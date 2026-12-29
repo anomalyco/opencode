@@ -52,11 +52,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Removed
 
 - **Breaking: `testing` Cargo feature and `opencode_ai::testing`:** removed the opt-in `testing` feature and `pub mod testing` (`TestLlm`, `TestLlmBuilder`, `TestLlmOptions`, `TestClient`, `TestClientBuilder`, `TestImageOps`, `TestVideoOps`, `TestSpeechOps`, `TestTranscriptionOps`, `TestResponse`, `TestGate`, and standalone `compile_request`). Use a custom `Transport` via `Client::builder().transport(...)` (or a custom `Api`) for offline tests, and `Client::compile_request` to inspect wire payloads without sending.
+- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Breaking: `ClientTls` and `HttpOptions::tls`:** removed the unread `ClientTls` struct (and its crate-root re-export) and `HttpOptions::tls` field. Configure mutual TLS on a custom `reqwest::Client` (with redirects disabled) passed to `ReqwestTransport::new(client)`.
 - **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
 
 ### Fixed
 
+- **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
+- **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.
 - **HTTP SSE connection reuse:** drain trailing raw response body bytes in the background (up to 1 s / 64 KiB) after a terminal SSE frame instead of dropping the body immediately, so HTTP/1.1 keep-alive connections return to the pool when the final `0\r\n\r\n` chunk arrives late (WebSocket streams and pre-terminal drops are unchanged).
 - **Anthropic Messages:** fold mid-conversation `Message::tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.

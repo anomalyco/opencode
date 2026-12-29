@@ -520,15 +520,16 @@ fn parse_retry_after_ms_at(headers: &BTreeMap<String, String>, now_epoch_ms: u64
     if let Some(raw) = headers.get("retry-after-ms")
         && let Ok(ms) = raw.trim().parse::<f64>()
         && ms.is_finite()
+        && ms >= 0.0
     {
-        return Some(ms.max(0.0).ceil() as u64);
+        return Some(ms.ceil() as u64);
     }
     if let Some(raw) = headers.get("retry-after") {
         let trimmed = raw.trim();
         if let Ok(secs) = trimmed.parse::<f64>()
             && secs.is_finite()
         {
-            return Some((secs * 1000.0).max(0.0).ceil() as u64);
+            return (secs >= 0.0).then_some((secs * 1000.0).ceil() as u64);
         }
         if let Some(target_ms) = parse_http_date_ms(trimmed) {
             return Some(target_ms.saturating_sub(now_epoch_ms));
@@ -1066,6 +1067,45 @@ mod tests {
         assert_eq!(
             parse_retry_after_ms_at(&headers, 1_792_567_685_000),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn ignores_negative_and_non_finite_retry_after_headers() {
+        let headers = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            parse_retry_after_ms_at(
+                &headers(&[("retry-after-ms", "-1"), ("retry-after", "60")]),
+                0
+            ),
+            Some(60_000)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(&headers(&[("retry-after-ms", "-1")]), 0),
+            None
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(
+                &headers(&[("retry-after-ms", "NaN"), ("retry-after", "60")]),
+                0
+            ),
+            Some(60_000)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(
+                &headers(&[("retry-after-ms", "0"), ("retry-after", "60")]),
+                0
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(&headers(&[("retry-after", "-5")]), 0),
+            None
         );
     }
 

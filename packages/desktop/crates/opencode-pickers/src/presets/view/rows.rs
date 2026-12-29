@@ -8,6 +8,7 @@ use std::rc::Rc;
 use opencode_kit::model::effort_label;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
+use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, PointerEvent, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
@@ -62,6 +63,7 @@ fn preset_row_hash(
         kind_tag,
         d.r.model.key.as_ref(),
         d.r.model.name.as_ref(),
+        d.r.model.latest(),
         pk.catalog.models.family(&d.r.model.key),
     )
         .hash(&mut h);
@@ -153,6 +155,9 @@ fn preset_row_inner(
             tag = tag.help(date).help_above();
         }
         name_group = name_group.child(tag);
+    }
+    if d.r.model.latest() {
+        name_group = name_group.child(pop::badge(p, opencode_i18n::t!("model.tag.latest")));
     }
 
     let fav_label = if is_preset {
@@ -267,6 +272,10 @@ fn preset_row_inner(
     if let Some(offer) = d.offer {
         row_label.push_str(", ");
         row_label.push_str(&short_offer_label(offer));
+    }
+    if d.r.model.latest() {
+        row_label.push_str(", ");
+        row_label.push_str(opencode_i18n::t!("model.tag.latest"));
     }
     (hooks.wire_row)(
         line.role("option")
