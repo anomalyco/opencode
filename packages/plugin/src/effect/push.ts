@@ -30,8 +30,24 @@ export interface PushSend {
   skip: boolean
 }
 
+/** One result per phone. Acceptance means the relay returned 2xx. A lost response can leave delivery uncertain. */
+export type PushDelivery = Pick<PushSend, "id" | "type" | "sessionID" | "directory" | "time"> &
+  (
+    | { readonly status: "skipped"; readonly reason: "no-devices"; readonly deviceID?: never }
+    | { readonly status: "skipped"; readonly reason: "paused" | "bell" | "hook" | "cleared"; readonly deviceID: string }
+    | {
+        readonly status: "accepted" | "rejected"
+        readonly deviceID: string
+        readonly attempts: number
+        readonly httpStatus: number
+      }
+    | { readonly status: "failed"; readonly deviceID: string; readonly attempts: number; readonly httpStatus?: number }
+  )
+
 export interface PushHooks {
   readonly send: PushSend
+  /** Runs in the background for plugin and automatic pushes while the location is active. */
+  readonly delivery: PushDelivery
 }
 
 /** A phone notification a plugin sends. */
@@ -49,7 +65,7 @@ export interface PushNotification {
 
 export interface ExperimentalPushDomain {
   readonly hook: Hooks<PushHooks>
-  /** Runs this location's `send` hooks, then sends to the phones that want it. Does nothing when no phone is registered. */
+  /** Queues a push. Listen to `delivery` for relay outcomes, including `no-devices` when no phone is registered. */
   readonly send: (notification: PushNotification) => Effect.Effect<void, unknown>
   /** Removes the notifications sent under these ids from the phones that got them. */
   readonly clear: (ids: ReadonlyArray<string>) => Effect.Effect<void>

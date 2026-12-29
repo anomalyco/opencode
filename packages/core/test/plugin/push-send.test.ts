@@ -92,6 +92,8 @@ it.live("a plugin's notification runs through send hooks", () =>
     const context = yield* PluginHost.make(yield* Plugin.Service, "test")
     const session = yield* context.session.create({ title: "Fix the login bug" })
     const key = yield* phone()
+    const results: unknown[] = []
+    yield* context.experimental.push.hook("delivery", (event) => Effect.sync(() => void results.push(event)))
     yield* context.experimental.push.hook("send", (event) =>
       Effect.sync(() => {
         if (event.id === "skip") event.skip = true
@@ -105,7 +107,14 @@ it.live("a plugin's notification runs through send hooks", () =>
 
     yield* context.experimental.push.send({ id: "skip", sessionID: session.id, body: "Dropped" })
     yield* context.experimental.push.send({ id: "ci-1", sessionID: session.id, title: "CI", body: "Failed" })
-    yield* waitUntil(Effect.sync(() => boxes.length === 1))
+    yield* waitUntil(Effect.sync(() => results.length === 2))
+    expect(results).toContainEqual(
+      expect.objectContaining({ id: "skip", deviceID: id, status: "skipped", reason: "hook" }),
+    )
+    expect(results).toContainEqual(
+      expect.objectContaining({ id: "ci-1", deviceID: id, status: "accepted", httpStatus: 202 }),
+    )
+    expect(boxes).toHaveLength(1)
     expect(open(key, boxes[0]!)).toMatchObject({
       id: "ci-1",
       title: "plugin: CI",
@@ -116,15 +125,17 @@ it.live("a plugin's notification runs through send hooks", () =>
   }),
 )
 
-it.live("a plugin's notification runs no hook when no phone is registered", () =>
+it.live("reports a skip without running send hooks when no phone is registered", () =>
   Effect.gen(function* () {
     const context = yield* PluginHost.make(yield* Plugin.Service, "test")
     const session = yield* context.session.create()
     const seen: string[] = []
     yield* context.experimental.push.hook("send", (event) => Effect.sync(() => void seen.push(event.id)))
+    yield* context.experimental.push.hook("delivery", (event) => Effect.sync(() => void seen.push(event.status)))
 
     yield* context.experimental.push.send({ id: "ci-1", sessionID: session.id, body: "Failed" })
-    expect(seen).toEqual([])
+    yield* waitUntil(Effect.sync(() => seen.length > 0))
+    expect(seen).toEqual(["skipped"])
   }),
 )
 
@@ -140,14 +151,19 @@ it.live("a Promise plugin sends with a plain session id", () =>
   Effect.gen(function* () {
     const context = yield* PluginHost.make(yield* Plugin.Service, "test")
     const key = yield* phone()
+    const results: unknown[] = []
     yield* PluginPromise.fromPromise({
       id: "test.push-send",
       async setup(ctx) {
         const session = await ctx.session.create()
+        await ctx.experimental.push.hook("delivery", (event) => {
+          results.push(event)
+        })
         await ctx.experimental.push.send({ id: "ci-1", sessionID: session.id, body: "Failed" })
       },
     }).effect(context)
-    yield* waitUntil(Effect.sync(() => boxes.length === 1))
+    yield* waitUntil(Effect.sync(() => results.length === 1))
+    expect(results[0]).toMatchObject({ id: "ci-1", type: "plugin", deviceID: id, status: "accepted" })
     expect(open(key, boxes[0]!)).toMatchObject({ id: "ci-1", type: "plugin", body: "Failed" })
   }),
 )

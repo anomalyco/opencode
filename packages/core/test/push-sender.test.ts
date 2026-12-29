@@ -32,6 +32,7 @@ const relay = async (input: Request | string | URL, init?: RequestInit) => {
   if (path.endsWith("/missing")) return new Response("", { status: 404 })
   if (path.endsWith("/busy")) return new Response("", { status: 429 })
   if (path.endsWith("/broken")) return new Response("", { status: 503 })
+  if (path.endsWith("/offline")) throw new TypeError("Network unavailable")
   return new Response('{"status":"accepted"}', { status: 202 })
 }
 
@@ -101,6 +102,7 @@ const ids = {
   quiet: "00000000-0000-4000-8000-000000000004",
   missing: "00000000-0000-4000-8000-000000000005",
   busy: "00000000-0000-4000-8000-000000000006",
+  offline: "00000000-0000-4000-8000-000000000007",
 }
 
 beforeEach(() => {
@@ -139,11 +141,28 @@ describe("PushSender", () => {
       yield* phone(ids.missing, "missing")
       yield* phone(ids.busy, "busy")
       yield* phone(ids.broken, "broken")
+      yield* phone(ids.offline, "offline")
       yield* phone(ids.quiet, "quiet", { default: "attention" })
 
-      yield* sender.send(finished)
-      yield* advance(() => calls.filter((call) => call.path.endsWith("/broken")).length === 3)
-      yield* drain
+      const results: unknown[] = []
+      yield* sender.send(finished, { report: (event) => Effect.sync(() => void results.push(event)) })
+      yield* advance(() => results.length === 7)
+      expect(results).toContainEqual(
+        expect.objectContaining({ deviceID: ids.offline, status: "failed", attempts: 3, httpStatus: undefined }),
+      )
+      expect(results).toContainEqual(expect.objectContaining({ deviceID: ids.ok, status: "accepted", httpStatus: 202 }))
+      expect(results).toContainEqual(
+        expect.objectContaining({ deviceID: ids.gone, status: "rejected", httpStatus: 410 }),
+      )
+      expect(results).toContainEqual(
+        expect.objectContaining({ deviceID: ids.busy, status: "rejected", httpStatus: 429 }),
+      )
+      expect(results).toContainEqual(
+        expect.objectContaining({ deviceID: ids.broken, status: "failed", attempts: 3, httpStatus: 503 }),
+      )
+      expect(results).toContainEqual(
+        expect.objectContaining({ deviceID: ids.quiet, status: "skipped", reason: "bell" }),
+      )
 
       expect(calls.filter((call) => call.path.endsWith("/quiet"))).toEqual([])
       expect(calls.filter((call) => call.path.endsWith("/busy"))).toHaveLength(1)
@@ -163,7 +182,7 @@ describe("PushSender", () => {
         data: { outcome: "succeeded" },
       })
       const devices: string[] = (yield* list.info()).devices.map((device) => device.id)
-      expect(devices.toSorted()).toEqual([ids.ok, ids.broken, ids.quiet, ids.busy].toSorted())
+      expect(devices.toSorted()).toEqual([ids.ok, ids.broken, ids.offline, ids.quiet, ids.busy].toSorted())
     }),
   )
 

@@ -1,6 +1,7 @@
 export * as PushWatcher from "./watcher.js"
 
 import { Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
+import type { PushDelivery } from "@opencode/plugin/effect/push"
 import { Form } from "@opencode/schema/form"
 import { Permission } from "@opencode/schema/permission"
 import { SessionError } from "@opencode/schema/session-error"
@@ -81,9 +82,14 @@ const layer = Layer.effectDiscard(
         Effect.catchCause(() => Effect.succeedNone),
       )
       const hooks = Option.map(services, (services) => Context.get(services, PluginHooks.Service))
-      if (Option.isNone(hooks) || !(yield* hooks.value.has("push", "send"))) {
+      if (Option.isNone(hooks)) {
         yield* Scope.close(borrow, Exit.void)
         return yield* sender.send(notification)
+      }
+      const report = (result: PushDelivery) => hooks.value.trigger("push", "delivery", result)
+      if (!(yield* hooks.value.has("push", "send"))) {
+        yield* Scope.close(borrow, Exit.void)
+        return yield* sender.send(notification, { report })
       }
       const entry = { notification, cleared: false }
       hooking.add(entry)
@@ -91,15 +97,19 @@ const layer = Layer.effectDiscard(
         Scope.use(borrow),
         // Only these fields are the hook's to change; whatever it writes to the others is ignored.
         Effect.flatMap((event) =>
-          event.skip || entry.cleared
-            ? Effect.void
-            : sender.send({
-                ...notification,
-                title: event.title,
-                body: event.body,
-                attention: event.attention,
-                data: event.data,
-              }),
+          sender.send(
+            {
+              ...notification,
+              title: event.title,
+              body: event.body,
+              attention: event.attention,
+              data: event.data,
+            },
+            {
+              report,
+              skip: entry.cleared ? "cleared" : event.skip ? "hook" : undefined,
+            },
+          ),
         ),
         Effect.ignoreCause({ log: "Warn", message: "Failed to notify phones" }),
         Effect.ensuring(Effect.sync(() => hooking.delete(entry))),

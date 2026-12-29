@@ -565,8 +565,11 @@ describe("PushWatcher", () => {
       // Boot the Location without holding it.
       const hooks = Context.get(yield* Effect.scoped(locations.contextEffect(running)), PluginHooks.Service)
 
+      const outcomes: unknown[] = []
+      yield* hooks.register("push", "delivery", (event) => Effect.sync(() => void outcomes.push(event)))
       yield* ask("per_0")
-      yield* waitUntil(Effect.sync(() => boxes.length === 1))
+      yield* waitUntil(Effect.sync(() => outcomes.length === 1))
+      expect(outcomes[0]).toMatchObject({ type: "permission", id: "per_0", deviceID: id, status: "accepted" })
 
       const release = yield* Deferred.make<void>()
       const seen: string[] = []

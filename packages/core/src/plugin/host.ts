@@ -354,7 +354,6 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         hook: (name, callback) => hooks.register("push", name, callback),
         send: Effect.fn(function* (input) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* pushList.hasDevices())) return
           const notification = {
             id: input.id,
             type: "plugin" as const,
@@ -366,16 +365,29 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             data: {},
             attention: input.attention ?? false,
           }
+          if (!(yield* pushList.hasDevices())) {
+            if (yield* hooks.has("push", "delivery"))
+              yield* pushSender.send(notification, {
+                skip: "no-devices",
+                report: (result) => hooks.trigger("push", "delivery", result),
+              })
+            return
+          }
           const event = yield* hooks.trigger("push", "send", { ...notification, skip: false })
-          if (event.skip) return
           // Only these fields are the hook's to change, as for OpenCode's own notifications.
-          yield* pushSender.send({
-            ...notification,
-            title: event.title,
-            body: event.body,
-            attention: event.attention,
-            data: event.data,
-          })
+          yield* pushSender.send(
+            {
+              ...notification,
+              title: event.title,
+              body: event.body,
+              attention: event.attention,
+              data: event.data,
+            },
+            {
+              skip: event.skip ? "hook" : undefined,
+              report: (result) => hooks.trigger("push", "delivery", result),
+            },
+          )
         }),
         clear: (ids) => Clock.currentTimeMillis.pipe(Effect.flatMap((time) => pushSender.clear(ids, time))),
       },
