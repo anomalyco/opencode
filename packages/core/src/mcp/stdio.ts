@@ -1,6 +1,13 @@
 export * as McpStdio from "./stdio.js"
 
-import { deserializeMessage, serializeMessage, type JSONRPCMessage, type Transport } from "@modelcontextprotocol/client"
+import {
+  deserializeMessage,
+  isJSONRPCResponse,
+  ProtocolErrorCode,
+  serializeMessage,
+  type JSONRPCMessage,
+  type Transport,
+} from "@modelcontextprotocol/client"
 import { Cause, Duration, Effect, Fiber, Option, Queue, Result, Scope, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
@@ -162,8 +169,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       try: () => deserializeMessage(text),
       catch: (cause) => new Error(`Invalid MCP stdio message from ${options.server}: ${cause}`, { cause }),
     })
-    if (Result.isFailure(message)) return transport.onerror?.(message.failure)
-    transport.onmessage?.(message.success)
+    if (Result.isSuccess(message)) return transport.onmessage?.(message.success)
+    transport.onerror?.(message.failure)
+    // The server has answered, so a request this line replies to must settle now instead of timing out.
+    const reply = salvageReply(text, message.failure.cause)
+    if (reply) transport.onmessage?.(reply)
   }
 
   // Closing fails every pending request at once rather than leaving the one this line answered waiting.
@@ -227,3 +237,53 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   return transport
 })
+
+/**
+ * The reply carried by a line that isn't a valid message: the reply itself when other output precedes it, or an error
+ * for the request a malformed reply answers. The SDK ignores replies to requests that are not pending.
+ */
+function salvageReply(text: string, cause: unknown): JSONRPCMessage | undefined {
+  const start = text.search(/\{\s*"(?:jsonrpc|id|result|error)"\s*:/)
+  if (start === -1) return
+  if (text.slice(0, start).trim() !== "") {
+    // Only a complete reply counts here: this may be a log line quoting a message, with the real reply still to come.
+    const message = Result.try(() => deserializeMessage(text.slice(start)))
+    return Result.isSuccess(message) && isJSONRPCResponse(message.success) ? message.success : undefined
+  }
+  const id = replyID(text)
+  if (id === undefined) return
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: ProtocolErrorCode.ParseError,
+      message: `MCP server sent an invalid reply${cause instanceof SyntaxError ? `: ${cause.message}` : ""}`,
+    },
+  }
+}
+
+/** Reads the top-level `id` of a malformed JSON-RPC reply; undefined for requests, notifications and other JSON. */
+function replyID(text: string) {
+  const keys = new Set<string>()
+  let depth = 0
+  let key = ""
+  let previous = ""
+  let id = ""
+  for (const [token] of text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|["{}[\]:,]|[^\s"{}[\]:,]+/g)) {
+    // An unterminated string: the line was cut short.
+    if (token === '"') break
+    if (token === "{" || token === "[") depth++
+    if (token === "}" || token === "]") depth--
+    if (depth === 0) break
+    if (depth === 1 && token === ":") {
+      key = previous
+      keys.add(key)
+    }
+    if (depth === 1 && previous === ":" && key === '"id"') id = token
+    previous = token
+  }
+  if (!keys.has('"jsonrpc"') || keys.has('"method"')) return
+  if (!keys.has('"result"') && !keys.has('"error"')) return
+  if (/^\d+$/.test(id)) return Number(id)
+  return id.startsWith('"') ? id.slice(1, -1) : undefined
+}
