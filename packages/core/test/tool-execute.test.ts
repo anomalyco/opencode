@@ -1191,7 +1191,7 @@ describe("Code Mode opencode:// fetch", () => {
       expect.objectContaining({
         action: "opencode_api",
         resources: [`POST /api/session/${context.sessionID}/prompt`],
-        save: ["POST *"],
+        save: ["POST /api/session/*/prompt"],
       }),
     ])
     const denied = permissionService({
