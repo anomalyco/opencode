@@ -41,6 +41,7 @@ pub(super) trait ComposerOps: 'static {
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, busy: bool) -> Vec<El>;
     fn attachment_chips(&self, p: &Pal) -> Option<El>;
     fn composer_before_editor(&self, p: &Pal) -> Option<El>;
+    fn composer_editor_face(&self, p: &Pal) -> Option<El>;
     fn attach_box_press(&self, el: El) -> El;
 }
 
@@ -87,6 +88,7 @@ impl<S: ComposerHost> ComposerOps for S {
     }
     fn attachment_chips(&self, p: &Pal) -> Option<El> { attachments::chips(self, p) }
     fn composer_before_editor(&self, p: &Pal) -> Option<El> { <S as ComposerHost>::composer_before_editor(self, p) }
+    fn composer_editor_face(&self, p: &Pal) -> Option<El> { <S as ComposerHost>::composer_editor_face(self, p) }
     fn attach_box_press(&self, el: El) -> El { el.on_press(on_box_press::<S>) }
 }
 
@@ -245,22 +247,27 @@ pub(super) fn composer_build_inner(
     match face {
         Some(face) => box_el.children(face),
         None => {
-            let multiline = prompt_multiline(s.composer_edit(), scope, min_editor_h);
-            if let Some(cell) = multiline_fade {
-                cell.set(multiline);
-            }
-            let fade = held.is_some() || multiline;
-            let pad = make_pad(p, scope);
-            let scrolled = s.build_editor_scroll(p, prompt_viewport_face(fade, held.is_some()), pad);
             let face_tr = s.composer_face_transition();
-            let editor = editor_frame(
-                face_tr,
-                held.is_some(),
-                flight.as_deref(),
-                flight_dest,
-                min_editor_h,
-                scrolled,
-            );
+            let editor = match s.composer_editor_face(p) {
+                Some(custom) => custom,
+                None => {
+                    let multiline = prompt_multiline(s.composer_edit(), scope, min_editor_h);
+                    if let Some(cell) = multiline_fade {
+                        cell.set(multiline);
+                    }
+                    let fade = held.is_some() || multiline;
+                    let pad = make_pad(p, scope);
+                    let scrolled = s.build_editor_scroll(p, prompt_viewport_face(fade, held.is_some()), pad);
+                    editor_frame(
+                        face_tr,
+                        held.is_some(),
+                        flight.as_deref(),
+                        flight_dest,
+                        min_editor_h,
+                        scrolled,
+                    )
+                }
+            };
             let toolbar = if !docked || !shell {
                 // `trailing` hands its resolved model/agent meta to `items` through a one-shot
                 // thread-local, so it must run first within this build.

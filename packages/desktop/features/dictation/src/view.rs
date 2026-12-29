@@ -112,7 +112,34 @@ fn toolbar_button(host: &dyn DictationHost, p: &Pal, style: FeedbackStyle) -> Op
     Some((b, !finishing, 28.0))
 }
 
-fn meter_button<H: DictationHost + 'static>(host: &H, p: &Pal, style: FeedbackStyle) -> (El, f32) {
+fn stop_surface(p: &Pal, finishing: bool) -> (rune::Color, rune::Color, rune::Color) {
+    if finishing {
+        (p.layer2.alpha(p.layer2.a * 0.55), p.border_muted.alpha(p.border_muted.a * 0.55), p.text.alpha(0.28))
+    } else {
+        // Slightly softened resting ink balances the stop square against the waveform and keeps it
+        // optically distinct from the adjacent full-contrast Send button.
+        (p.layer2, p.border_muted, p.text.alpha(0.84))
+    }
+}
+
+fn upper_stage_stop(host: &dyn DictationHost, p: &Pal, finishing: bool) -> El {
+    let still = Spring::NONE;
+    let motion = if host.reduced_motion() { still } else { EXPAND_SPRING };
+    let (fill, border, ink) = stop_surface(p, finishing);
+    let b = mic_base(el().center(), p, 28.0, motion)
+        .fill(fill)
+        .border(0.5, border)
+        .child(el().key("stop-glyph").size(10.0, 10.0).radius(2.0).fill(ink).motion(still));
+    if finishing {
+        b.label_static(opencode_i18n::t!("rune.dictation.finishing"))
+    } else {
+        b.label_static(opencode_i18n::t!("rune.dictation.stop"))
+            .help(opencode_i18n::t!("rune.dictation.stop"))
+            .help_keys(host.dictate_keycaps())
+    }
+}
+
+fn meter_button<H: DictationHost + 'static>(host: &H, p: &Pal, style: FeedbackStyle, finishing: bool) -> (El, f32) {
     let still = Spring::NONE;
     let motion = if host.reduced_motion() { still } else { EXPAND_SPRING };
     let colors = MeterColors::from_pal(p);
@@ -127,10 +154,9 @@ fn meter_button<H: DictationHost + 'static>(host: &H, p: &Pal, style: FeedbackSt
         .motion(still)
         .size(mw, mh)
         .retained(region, move |s: &H, _: &mut Cx<H>| s.dictation().meter.render(style, colors));
+    let (fill, border, stop_ink) = stop_surface(p, finishing);
     let (w, base) = if style.is_expanded() {
-        // Slightly softened resting ink keeps the stop square balanced against the waveform and
-        // optically distinct from the adjacent full-contrast Send button.
-        let stop = el().key("stop-glyph").size(10.0, 10.0).radius(2.0).fill(p.text.alpha(0.84)).motion(still);
+        let stop = el().key("stop-glyph").size(10.0, 10.0).radius(2.0).fill(stop_ink).motion(still);
         let r = row().justify_end().center_y().px(9.0).gap(6.0).child(meter_host).child(stop);
         (EXPANDED_W, mic_base(r, p, EXPANDED_W, motion).clip_rounded(6.0))
     } else {
@@ -140,40 +166,70 @@ fn meter_button<H: DictationHost + 'static>(host: &H, p: &Pal, style: FeedbackSt
             .child(meter_host);
         (28.0, b)
     };
-    let btn = base
-        .label_static(opencode_i18n::t!("rune.dictation.stop"))
-        .help(opencode_i18n::t!("rune.dictation.stop"))
-        .help_keys(host.dictate_keycaps())
-        .fill(p.layer2)
-        .border(0.5, p.border_muted);
+    let btn = base.fill(fill).border(0.5, border);
+    let btn = if finishing {
+        btn.label_static(opencode_i18n::t!("rune.dictation.finishing"))
+    } else {
+        btn.label_static(opencode_i18n::t!("rune.dictation.stop"))
+            .help(opencode_i18n::t!("rune.dictation.stop"))
+            .help_keys(host.dictate_keycaps())
+    };
     (btn, w)
 }
 
 /// What sits before Send, as in the iOS app's composer: the mic, a quiet stop (or the experimental
-/// voice-reactive meter) while it listens, and a spinner while the words come. Nothing while Hex
-/// isn't there. When `compact` is true, expanded styles collapse to the `28×28` `Compact` meter.
+/// voice-reactive meter) while it listens, and a spinner (or `Dot scope` `Flow`) while the words
+/// come. Nothing while Hex isn't there. When `compact` is true, expanded styles collapse to the
+/// `28×28` `Compact` meter.
 pub fn toolbar<H: DictationHost + 'static>(host: &H, p: &Pal, compact: bool) -> Option<El> {
     let style = host.dictation_feedback().effective(compact);
-    let recording = matches!(host.dictation().phase, Phase::Starting { .. } | Phase::Listening { .. });
-    let (mut b, clickable, w) = if recording && style != FeedbackStyle::Off {
+    let phase = &host.dictation().phase;
+    let recording = matches!(phase, Phase::Starting { .. } | Phase::Listening { .. });
+    let finishing = matches!(phase, Phase::Finishing { .. });
+    let takeover = host.dictation_takeover();
+    let upper_scope = crate::takeover::shows_upper_scope(host);
+    let inline_flow = finishing && style == FeedbackStyle::DotScope;
+    let (mut b, clickable, w) = if upper_scope && (recording || finishing) {
         if !ensure_watching(host) {
             return None;
         }
-        let (b, w) = meter_button(host, p, style);
-        (b, true, w)
+        (upper_stage_stop(host, p, finishing), !finishing, 28.0)
+    } else if (recording && style != FeedbackStyle::Off) || inline_flow {
+        if !ensure_watching(host) {
+            return None;
+        }
+        let (b, w) = meter_button(host, p, style, finishing);
+        (b, !finishing, w)
     } else {
         toolbar_button(host, p, style)?
     };
     if clickable {
         b = b.hover(p.hover).press(p.pressed).on_press(|s: &mut H, tx: &mut Tx| toggle(s, tx));
     }
+    // Keep `mic-slot` on the same layout spring as `toolbar-trailing` / `submit-slot` so width
+    // changes expand strictly leftward without ever drifting across `Send`.
     let slot = el().key("mic-slot").size(w, 28.0).transition(Transition::none()).child(b);
-    if style != FeedbackStyle::Off && !host.reduced_motion() {
-        Some(slot.motion(EXPAND_SPRING))
-    } else {
-        // Its slot rides the composer's edge on the panel's spring; the button's own swap lands at once.
-        Some(slot)
+    if host.dictation_feedback() == FeedbackStyle::FullComposer {
+        let show_cancel = takeover && recording && !compact;
+        let cancel_slot = row()
+            .key("dictation-cancel-slot")
+            .size(if show_cancel { 28.0 } else { 0.0 }, 28.0)
+            .mr(if show_cancel { 4.0 } else { 0.0 })
+            .clip_soft(0.0)
+            .transition(Transition::none())
+            .children(show_cancel.then(|| crate::takeover::cancel_button::<H>(p)));
+        return Some(
+            row()
+                .key("mic-cluster")
+                .h(28.0)
+                .justify_end()
+                .center_y()
+                .transition(Transition::none())
+                .child(cancel_slot)
+                .child(slot),
+        );
     }
+    Some(slot)
 }
 
 mod overlay_ops {
@@ -296,6 +352,9 @@ pub fn overlay<H: DictationHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
 /// Heard words rise out of the top of the composer. The editor and toolbar
 /// stay put below them, clear of the sent bubble's path.
 pub fn preview(host: &dyn DictationHost, p: &Pal) -> Option<El> {
+    if host.dictation_takeover() {
+        return None;
+    }
     let (rec, words) = match &host.dictation().phase {
         Phase::Listening { rec, heard: Some(w), .. } | Phase::Finishing { rec, heard: Some(w), .. } => (rec, w),
         _ => return None,

@@ -43,7 +43,7 @@ use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, 
 
 use machine::{Effect, Event, Notice, Phase, Rec, step};
 pub use meter::{EXPANDED_W, FeedbackStyle};
-pub use takeover::{can_takeover, takeover};
+pub use takeover::{CANCEL_CLUSTER_W, can_takeover, takeover};
 pub use view::{has_mic, overlay, preview, toolbar};
 use watch::{Backend, WatchGuard};
 

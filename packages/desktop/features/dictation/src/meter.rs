@@ -230,12 +230,13 @@ fn meter_el(w: f32, h: f32, shape: Shape) -> El {
 /// `Tracked<Dictation>` stays clean. Cancels its wake in every other phase and when `Off`.
 pub(crate) fn poll(host: &dyn DictationHost, now: f64, tx: &mut Tx) {
     let style = host.dictation_feedback();
-    let takeover = style == FeedbackStyle::FullComposer && host.dictation_takeover();
+    let upper_scope = style == FeedbackStyle::FullComposer && crate::takeover::shows_upper_scope(host);
     let d = host.dictation();
+    let scope_finishing = upper_scope || (style.uses_scope() && d.meter.region.is_mounted());
     let (stage, listening, fake) = match &d.phase {
         Phase::Starting { rec, .. } if style != FeedbackStyle::Off => (Stage::Recording, false, rec.is_fake()),
         Phase::Listening { rec, .. } if style != FeedbackStyle::Off => (Stage::Recording, true, rec.is_fake()),
-        Phase::Finishing { rec, .. } if takeover => (Stage::Processing, false, rec.is_fake()),
+        Phase::Finishing { rec, .. } if scope_finishing => (Stage::Processing, false, rec.is_fake()),
         _ => {
             if d.meter.sim.borrow().is_some() {
                 *d.meter.sim.borrow_mut() = None;
@@ -248,7 +249,7 @@ pub(crate) fn poll(host: &dyn DictationHost, now: f64, tx: &mut Tx) {
     };
 
     let reduced = host.reduced_motion();
-    let kind = if takeover {
+    let kind = if upper_scope {
         match d.meter.scope_kind.get() {
             ScopeKind::TakeoverNarrow => ScopeKind::TakeoverNarrow,
             _ => ScopeKind::TakeoverWide,
@@ -256,7 +257,7 @@ pub(crate) fn poll(host: &dyn DictationHost, now: f64, tx: &mut Tx) {
     } else {
         ScopeKind::Inline
     };
-    let use_scope = takeover || style.uses_scope();
+    let use_scope = upper_scope || style.uses_scope();
     let sample = if listening { d.meter.slot.load() } else { None };
     let (stepped, interval) = {
         let mut guard = d.meter.sim.borrow_mut();

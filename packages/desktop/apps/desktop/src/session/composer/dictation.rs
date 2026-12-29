@@ -73,18 +73,22 @@ pub fn toolbar(_: &App, _: &crate::palette::Pal, _: bool) -> Option<rune::El> {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub const CANCEL_CLUSTER_W: f32 = 0.0;
+
+#[cfg(target_arch = "wasm32")]
 pub(crate) fn takeover_active(_: &App) -> bool {
     false
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn takeover_face(_: &App, _: &crate::palette::Pal) -> Option<Vec<rune::El>> {
+pub(crate) fn takeover_editor(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
     None
 }
 
-/// Whether `Full composer` dictation takeover replaces the empty composer right now.
-/// Falls back to inline `Dot scope` whenever the draft has text, IME preedit, attachments,
-/// quotes, shell mode, a covering question/permission dock, or touch-docked actions.
+/// Whether `Full composer` dictation replaces the empty prompt input area right now (keeping
+/// attachments, quotes, and the entire bottom toolbar intact). Falls back to inline `Dot scope`
+/// whenever the draft already has text, IME preedit, shell mode, a covering question/permission
+/// dock, or touch-docked actions.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn takeover_active(s: &App) -> bool {
     use session_view::composer::ComposerHost as _;
@@ -102,19 +106,12 @@ pub(crate) fn takeover_active(s: &App) -> bool {
         return false;
     }
     let edit = rune::Tracked::untracked(&s.composer);
-    if !edit.text.is_empty() || edit.preedit().is_some() {
-        return false;
-    }
-    let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
-    if !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty() {
-        return false;
-    }
-    !s.kernel.slots.untracked(&crate::quote::QUOTE).any()
+    edit.text.is_empty() && edit.preedit().is_none()
 }
 
-/// Full-composer dictation face for `ComposerHost::composer_face`.
+/// Empty-draft dictation stage for `ComposerHost::composer_editor_face`.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn takeover_face(s: &App, p: &crate::palette::Pal) -> Option<Vec<rune::El>> {
+pub(crate) fn takeover_editor(s: &App, p: &crate::palette::Pal) -> Option<rune::El> {
     takeover_active(s).then(|| takeover(s, p)).flatten()
 }
 

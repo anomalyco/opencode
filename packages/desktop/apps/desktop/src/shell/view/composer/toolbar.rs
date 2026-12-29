@@ -230,7 +230,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        s.settings.dictation_feedback(),
+        (s.settings.dictation_feedback(), crate::dictation::takeover_active(s)),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -372,7 +372,8 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
 fn can_expand_mic(s: &App, scope: &str, meta: &ToolbarModelMeta) -> bool {
     let m = meta.measured(s);
     let chip = |text_w: f32| 11.0 + text_w + 27.0;
-    let mut need = 30.0 + 28.0 + crate::dictation::EXPANDED_W + MIC_GAP + EXPANDED_MIC_ROOM;
+    let cancel_w = if crate::dictation::takeover_active(s) { crate::dictation::CANCEL_CLUSTER_W } else { 0.0 };
+    let mut need = 30.0 + 28.0 + crate::dictation::EXPANDED_W + cancel_w + MIC_GAP + EXPANDED_MIC_ROOM;
     let mut count = 3usize;
     if let Some(w) = m.agent_w {
         need += chip(w);

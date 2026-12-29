@@ -242,7 +242,7 @@ impl Scan {
 /// a single frame reads as left-to-right processing rather than a symmetric pair of end flares.
 fn flow_light(x: f32, offset: f32, spacing: f32) -> f32 {
     let d = (x - offset + spacing * 0.5).rem_euclid(spacing) - spacing * 0.5;
-    let w = if d > 0.0 { 10.5 } else { 24.0 };
+    let w = if d > 0.0 { (spacing * 0.065).max(5.0) } else { (spacing * 0.14).max(11.0) };
     bump(d, w)
 }
 
