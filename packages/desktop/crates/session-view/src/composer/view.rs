@@ -123,6 +123,7 @@ fn composer_box_shell(p: &Pal, spec: ComposerBoxSpec<'_>) -> El {
         .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .w_full()
         .max_w(crate::style::dock_w())
+        .shrink()
         .min_h(if spec.docked && spec.shell {
             spec.min_editor_h
         } else {
@@ -158,6 +159,7 @@ fn prompt_viewport_face(fade: bool, held: bool) -> El {
     let vp = col()
         .w_full()
         .shrink()
+        .min_h(0.0)
         .scroll_fade(rune::ScrollFade::feather(16.0).end_only())
         .scroll_margin(16.0);
     let vp = if fade {
@@ -295,6 +297,7 @@ fn editor_frame(
         .transition(transition)
         .w_full()
         .shrink()
+        .min_h(0.0)
         .children(editor_anchor)
         .child(scrolled);
     // Only call `.grow(1.0)` while height is held (matching `prompt_viewport_face`): `El::grow(0.0)`
