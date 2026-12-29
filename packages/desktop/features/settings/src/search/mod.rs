@@ -225,7 +225,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::Shortcuts => "keybind keyboard hotkey",
             Page::About => "version license credits",
             Page::Experimental => "experiments preview beta",
-            Page::Worktrees => "workspaces disk usage cleanup delete",
+            Page::Worktrees => "workspaces disk usage cleanup delete default worktrees folder directory",
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
             Page::Roles => "subagents agents general explore title model",

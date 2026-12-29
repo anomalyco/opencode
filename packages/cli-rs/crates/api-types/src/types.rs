@@ -15117,6 +15117,7 @@ pub struct ExperimentalConfigUpdateInputExperimental {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalConfigUpdateInput {
     pub shell: Option<Option<String>>,
+    pub worktree: Option<Option<ConfigWorktree>>,
     pub agents: Option<IndexMap<String, ExperimentalConfigUpdateInputAgentsValue>>,
     pub experimental: Option<ExperimentalConfigUpdateInputExperimental>,
 }
