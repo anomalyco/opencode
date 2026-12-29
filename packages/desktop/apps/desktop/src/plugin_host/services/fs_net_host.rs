@@ -46,8 +46,6 @@ impl GoalSettlementSink {
 #[derive(Clone, Copy)]
 pub(super) struct Caller<'a> {
     pub(super) id: &'a Rc<str>,
-    /// Originating server key for remote package plugins (None for local or built-in plugins).
-    pub(super) server: Option<&'a str>,
 }
 
 /// Window-thread dialog request queued by workspace filesystem services on the active plugin host.
