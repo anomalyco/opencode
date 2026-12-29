@@ -769,3 +769,20 @@ fn palette_uses_cached_archived_session_and_open_matches_short_id() {
     kit.app.paste("ses_12345678901234567");
     kit.wait_for("Short direct");
 }
+
+#[test]
+fn side_threads_are_hidden_from_lists_open_and_pins() {
+    let kit = Kit::new(Mode::List);
+    let side: opencode_api::generated::SessionInfo = serde_json::from_value(scoped().remove(0)).unwrap();
+    kit.tui.data.remember_side(SessionID("ses_a".into()), side);
+    opencode_tui::dialogs::session_list::pins::toggle(&kit.tui, &SessionID("ses_b".into()));
+    assert!(opencode_tui::dialogs::session_list::pins::slots(&kit.tui).is_empty());
+    kit.open_list();
+    kit.wait_gone("Loading");
+    let list = kit.wait_for("Fix the parser");
+    assert!(list.contains("Fix the parser") && !list.contains("Write docs"), "{list}");
+    kit.app.press("escape");
+    kit.app.press("ctrl+o");
+    let open = kit.wait_for("Fix the parser");
+    assert!(!open.contains("Write docs"), "{open}");
+}

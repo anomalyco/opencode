@@ -10,6 +10,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
+- **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `content-filter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 - **Portable `reasoning` option:** added `reasoning?: ReasoningLevel` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, exported as `ReasoningLevel`) to `LLMRequest`, `ai.request`, `ai.generate`, `ai.stream`, `ai.text`, and `ai.loop` on both Promise and Effect surfaces. Omitting it leaves requests unchanged; non-reasoning models (`capabilities.reasoning.supported === false`) emit nothing; otherwise it clamps strictly from `model.capabilities.reasoning` (up first, then down, including toggle-only and token-budget-only models) and lowers into each protocol's `native` options before `fromRequest` and deep-merges in order `model.options.native < reasoning < request.native` (no cross-key stripping).
 - **Bundled catalogs for all first-class providers:** added models.dev catalogs for the remaining 30 first-class providers present in models.dev (33 total, excluding `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` / `anthropic-compatible` adapters), covering the APIs each provider registers at its default endpoint.
 - **Bundled non-chat catalogs and OpenCode media APIs:** `openai` and `opencode` (alongside `anthropic`) now bundle models.dev entries for all seven SDK model kinds (`chat`, `image`, `video`, `speech`, `transcription`, `embedding`, `decision`; non-chat entries are `{}` for API routing and IDs), provider accessor autocomplete is narrowed to each kind's bundled model IDs, and `opencode()` registers `openrouter-images`, `minimax-openai-images`, `meta-video`, and `openrouter-video`.
@@ -79,6 +81,9 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
+- **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
+- **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, decode 88 base64 characters (66 bytes) when sniffing so the full 64-byte EBML `matroska` scan is covered, ignore dotless and leading-dot filenames, and guard extension/alias lookups with `Object.hasOwn`.
 - **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
 - **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.
 - **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.

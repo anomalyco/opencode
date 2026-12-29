@@ -268,6 +268,19 @@ fn a_streamed_reply_updates_in_place_and_gains_its_footer() {
     assert!(screen.contains("The plan has three steps."), "{screen}");
 }
 
+/// A streamed reply ends Markdown streaming while tools in the same step still run (TS #77122).
+#[test]
+fn a_streamed_reply_shows_its_last_line_while_the_step_is_open() {
+    let text = "[Release](https://example.com) merged. STREAMED_END";
+    let reply = assistant("msg_2", 2000, json!([{ "type": "text", "text": text }]), None);
+    let h = open(80, 20, "ses_s", vec![user("msg_1", 1000, "Status?"), reply], Info::default());
+    let before = h.wait_for("Status?");
+    assert!(!before.contains("STREAMED_END"), "held while streaming:\n{before}");
+    h.apply(event("session.step.streamed", 1, json!({ "sessionID": "ses_s", "assistantMessageID": "msg_2" })));
+    let after = h.wait_for("STREAMED_END");
+    assert!(!after.contains("Build ·"), "step stays open:\n{after}");
+}
+
 /// 50 turns of 6 rows each; the first page (20 messages) is 60 rows, 40 of them mounted.
 fn long_session() -> View {
     let messages: Vec<Value> = (1..=50)

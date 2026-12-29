@@ -384,6 +384,15 @@ fn presentation_matches_the_typescript_rules() {
             ("←", "Access external directory /tmp/build", vec!["- /tmp/build/*"]),
         ),
         (
+            show("handoff", &["*"], Value::Null, json!({ "message": "Add a 5-minute TTL.\nKeep the LRU cap." })),
+            ("→", "Send to main agent", vec!["Add a 5-minute TTL.", "Keep the LRU cap."]),
+        ),
+        (
+            show("handoff", &["*"], json!({ "message": "Fallback from tool input" }), Value::Null),
+            ("→", "Send to main agent", vec!["Fallback from tool input"]),
+        ),
+        (show("handoff", &["*"], Value::Null, Value::Null), ("→", "Send to main agent", vec![])),
+        (
             show(
                 "artifact_publish",
                 &[],

@@ -451,10 +451,15 @@ const supportsAdaptiveThinking = (model: Model) => claudeAtLeast(model.id, 4, 6)
 
 const effortFields = (model: Model, effort: string) => {
   if (model.id.includes("anthropic")) return { output_config: { effort } }
-  // gpt-oss takes the flat chat-completions spelling; newer OpenAI and xAI models take the Responses one.
-  if (model.id.includes("openai.gpt-oss")) return { reasoning_effort: effort }
-  if (model.id.includes("openai.") || model.id.includes("xai.")) return { reasoning: { effort } }
-  return { reasoningConfig: { type: "enabled", maxReasoningEffort: effort } }
+  if (model.id.includes("amazon.nova")) return { reasoningConfig: { type: "enabled", maxReasoningEffort: effort } }
+  // Newer OpenAI (excluding gpt-oss), xAI, and Amazon Ergo take the Responses spelling; others take flat reasoning_effort.
+  if (
+    (model.id.includes("openai.") && !model.id.includes("openai.gpt-oss")) ||
+    model.id.includes("xai.") ||
+    model.id.includes("amazon.ergo")
+  )
+    return { reasoning: { effort } }
+  return { reasoning_effort: effort }
 }
 
 const Options = Schema.Struct({
