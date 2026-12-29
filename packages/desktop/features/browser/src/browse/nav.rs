@@ -43,6 +43,7 @@ pub(super) struct EnabledDomains {
     pub log: bool,
     pub network: Option<Value>,
     pub file_chooser: bool,
+    pub device_metrics: Option<Value>,
 }
 
 impl EnabledDomains {
@@ -57,6 +58,8 @@ impl EnabledDomains {
             "Log.disable" => self.log = false,
             "Network.enable" => self.network = Some(params.clone()),
             "Network.disable" => self.network = None,
+            "Emulation.setDeviceMetricsOverride" => self.device_metrics = Some(params.clone()),
+            "Emulation.clearDeviceMetricsOverride" => self.device_metrics = None,
             "Page.setInterceptFileChooserDialog"
                 if params.get("enabled").and_then(Value::as_bool) == Some(true) =>
             {
@@ -408,4 +411,292 @@ fn parse_remote_file_url_path(input: &str, is_win: bool) -> Option<String> {
         return Some(stripped.to_owned());
     }
     Some(norm)
+}
+
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(1);
+const RESTORE_RETRY_AFTER: Duration = Duration::from_millis(200);
+const RESTORE_POLL_INTERVAL: Duration = Duration::from_millis(30);
+const RESTORE_SETTLE: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug)]
+struct ViewportSig {
+    css_w: f64,
+    css_h: f64,
+    dev_w: f64,
+    scale: f64,
+}
+
+impl ViewportSig {
+    fn parse(val: &Value) -> Option<Self> {
+        let css = val.get("cssVisualViewport")?;
+        let css_w = css.get("clientWidth").and_then(Value::as_f64)?;
+        let css_h = css.get("clientHeight").and_then(Value::as_f64)?;
+        let scale = css.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+        let dev_w = val
+            .get("visualViewport")
+            .and_then(|v| v.get("clientWidth"))
+            .and_then(Value::as_f64)
+            .unwrap_or(css_w);
+        Some(Self { css_w, css_h, dev_w, scale })
+    }
+
+    fn matches(self, other: Self) -> bool {
+        (self.css_w - other.css_w).abs() < 0.5
+            && (self.css_h - other.css_h).abs() < 0.5
+            && (self.dev_w - other.dev_w).abs() < 1.0
+            && (self.scale - other.scale).abs() < 0.01
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShotStage {
+    PreMetrics { request_id: u64 },
+    Capture { request_id: u64 },
+    WaitReset { request_id: u64 },
+    WaitClear { request_id: u64, retried: bool },
+    WaitMetrics { request_id: u64, retried: bool, started: Instant, restore_deadline: Instant },
+    RetryMetrics { at: Instant, retried: bool, started: Instant, restore_deadline: Instant },
+    Settle { until: Instant },
+}
+
+/// Wraps a `Page.captureScreenshot` with `captureBeyondViewport: true` (or a non-null `clip`).
+///
+/// On fractional-DPI CEF OSR (e.g. Windows 150% DPI), Chromium applies `clip.scale` (`1 / dpr`)
+/// via `DevToolsEmulator` and returns the screenshot before the restored `VisualProperties` and
+/// scrollbar commit (leaving the next viewport capture at `1 / dpr` scale in the top-left corner).
+/// This state machine snapshots `Page.getLayoutMetrics` beforehand, runs the capture, forces
+/// `Emulation.setDeviceMetricsOverride(scale: 1)` -> `Emulation.clearDeviceMetricsOverride` (or
+/// re-applies the tab's active `emulate` override), and waits for `Page.getLayoutMetrics` to
+/// return to the pre-capture viewport plus a short compositor settle before replying.
+pub(super) struct BeyondViewportShot {
+    params: Value,
+    device_metrics: Option<Value>,
+    pre: Option<ViewportSig>,
+    reply: Option<Result<Value, Value>>,
+    stage: ShotStage,
+}
+
+impl BeyondViewportShot {
+    pub fn start(
+        app: &mut dyn BrowseHost,
+        tab_id: u64,
+        params: Value,
+        device_metrics: Option<Value>,
+    ) -> Result<Self, String> {
+        let stage = match app.browser_mut().host.send_typed_cdp(tab_id, "Page.getLayoutMetrics", json!({}), None) {
+            Ok(request_id) => ShotStage::PreMetrics { request_id },
+            Err(_) => {
+                let request_id = app.browser_mut().host.send_typed_cdp(
+                    tab_id,
+                    "Page.captureScreenshot",
+                    params.clone(),
+                    None,
+                )?;
+                ShotStage::Capture { request_id }
+            }
+        };
+        Ok(Self { params, device_metrics, pre: None, reply: None, stage })
+    }
+
+    pub fn in_flight_request_id(&self) -> Option<u64> {
+        match self.stage {
+            ShotStage::PreMetrics { request_id }
+            | ShotStage::Capture { request_id }
+            | ShotStage::WaitReset { request_id }
+            | ShotStage::WaitClear { request_id, .. }
+            | ShotStage::WaitMetrics { request_id, .. } => Some(request_id),
+            ShotStage::RetryMetrics { .. } | ShotStage::Settle { .. } => None,
+        }
+    }
+
+    pub fn next_wake(&self, deadline: Instant) -> Instant {
+        match self.stage {
+            ShotStage::RetryMetrics { at, .. } => at.min(deadline),
+            ShotStage::Settle { until } => until.min(deadline),
+            ShotStage::WaitMetrics { restore_deadline, .. } => restore_deadline.min(deadline),
+            _ => deadline,
+        }
+    }
+
+    /// Advances the capture/restore machine. Returns `true` when finished (reply sent).
+    pub fn step(&mut self, app: &mut dyn BrowseHost, rpc_id: u64, tab_id: u64, deadline: Instant, now: Instant) -> bool {
+        if now >= deadline {
+            self.cancel_in_flight(app);
+            if !self.finish_with_reply(rpc_id) {
+                global_hub().reply_err(rpc_id, "timeout", "CDP command timed out.");
+            }
+            return true;
+        }
+        match self.stage {
+            ShotStage::PreMetrics { request_id } => {
+                let Some(res) = app.browser_mut().host.take_cdp_response(request_id) else {
+                    return false;
+                };
+                self.pre = res.ok().as_ref().and_then(ViewportSig::parse);
+                let params = std::mem::take(&mut self.params);
+                match app.browser_mut().host.send_typed_cdp(tab_id, "Page.captureScreenshot", params, None) {
+                    Ok(req) => {
+                        self.stage = ShotStage::Capture { request_id: req };
+                        false
+                    }
+                    Err(msg) => {
+                        global_hub().reply_err(rpc_id, "refused", &msg);
+                        true
+                    }
+                }
+            }
+            ShotStage::Capture { request_id } => {
+                let Some(res) = app.browser_mut().host.take_cdp_response(request_id) else {
+                    return false;
+                };
+                self.reply = Some(res);
+                if let Some(ref saved) = self.device_metrics {
+                    match app.browser_mut().host.send_typed_cdp(
+                        tab_id,
+                        "Emulation.setDeviceMetricsOverride",
+                        saved.clone(),
+                        None,
+                    ) {
+                        Ok(req) => {
+                            self.stage = ShotStage::WaitClear { request_id: req, retried: true };
+                            false
+                        }
+                        Err(_) => self.finish_with_reply(rpc_id),
+                    }
+                } else {
+                    let reset = json!({
+                        "width": 0,
+                        "height": 0,
+                        "deviceScaleFactor": 0,
+                        "mobile": false,
+                        "scale": 1,
+                    });
+                    match app.browser_mut().host.send_typed_cdp(
+                        tab_id,
+                        "Emulation.setDeviceMetricsOverride",
+                        reset,
+                        None,
+                    ) {
+                        Ok(req) => {
+                            self.stage = ShotStage::WaitReset { request_id: req };
+                            false
+                        }
+                        Err(_) => self.finish_with_reply(rpc_id),
+                    }
+                }
+            }
+            ShotStage::WaitReset { request_id } => {
+                if app.browser_mut().host.take_cdp_response(request_id).is_none() {
+                    return false;
+                }
+                self.send_clear_or_finish(app, rpc_id, tab_id, false)
+            }
+            ShotStage::WaitClear { request_id, retried } => {
+                if app.browser_mut().host.take_cdp_response(request_id).is_none() {
+                    return false;
+                }
+                if self.pre.is_none() {
+                    self.stage = ShotStage::Settle { until: now + RESTORE_SETTLE };
+                    return false;
+                }
+                self.send_metrics_or_settle(app, tab_id, retried, now, now + RESTORE_TIMEOUT, now);
+                false
+            }
+            ShotStage::WaitMetrics { request_id, retried, started, restore_deadline } => {
+                let Some(res) = app.browser_mut().host.take_cdp_response(request_id) else {
+                    if now >= restore_deadline {
+                        app.browser_mut().host.cancel_cdp(request_id);
+                        return self.finish_with_reply(rpc_id);
+                    }
+                    return false;
+                };
+                let matched = self.pre.is_some_and(|pre| {
+                    res.ok().as_ref().and_then(ViewportSig::parse).is_some_and(|cur| pre.matches(cur))
+                });
+                if matched {
+                    self.stage = ShotStage::Settle { until: now + RESTORE_SETTLE };
+                    return false;
+                }
+                if now >= restore_deadline {
+                    return self.finish_with_reply(rpc_id);
+                }
+                if !retried
+                    && self.device_metrics.is_none()
+                    && now.saturating_duration_since(started) >= RESTORE_RETRY_AFTER
+                {
+                    return self.send_clear_or_finish(app, rpc_id, tab_id, true);
+                }
+                self.stage = ShotStage::RetryMetrics {
+                    at: now + RESTORE_POLL_INTERVAL,
+                    retried,
+                    started,
+                    restore_deadline,
+                };
+                false
+            }
+            ShotStage::RetryMetrics { at, retried, started, restore_deadline } => {
+                if now >= restore_deadline {
+                    return self.finish_with_reply(rpc_id);
+                }
+                if now >= at {
+                    self.send_metrics_or_settle(app, tab_id, retried, started, restore_deadline, now);
+                }
+                false
+            }
+            ShotStage::Settle { until } => {
+                if now < until {
+                    return false;
+                }
+                self.finish_with_reply(rpc_id)
+            }
+        }
+    }
+
+    fn send_clear_or_finish(&mut self, app: &mut dyn BrowseHost, rpc_id: u64, tab_id: u64, retried: bool) -> bool {
+        match app.browser_mut().host.send_typed_cdp(tab_id, "Emulation.clearDeviceMetricsOverride", json!({}), None) {
+            Ok(req) => {
+                self.stage = ShotStage::WaitClear { request_id: req, retried };
+                false
+            }
+            Err(_) => self.finish_with_reply(rpc_id),
+        }
+    }
+
+    fn send_metrics_or_settle(
+        &mut self,
+        app: &mut dyn BrowseHost,
+        tab_id: u64,
+        retried: bool,
+        started: Instant,
+        restore_deadline: Instant,
+        now: Instant,
+    ) {
+        match app.browser_mut().host.send_typed_cdp(tab_id, "Page.getLayoutMetrics", json!({}), None) {
+            Ok(req) => self.stage = ShotStage::WaitMetrics { request_id: req, retried, started, restore_deadline },
+            Err(_) => self.stage = ShotStage::Settle { until: now + RESTORE_SETTLE },
+        }
+    }
+
+    fn cancel_in_flight(&self, app: &mut dyn BrowseHost) {
+        if let Some(req_id) = self.in_flight_request_id() {
+            app.browser_mut().host.cancel_cdp(req_id);
+        }
+    }
+
+    fn finish_with_reply(&mut self, rpc_id: u64) -> bool {
+        let Some(res) = self.reply.take() else { return false };
+        let hub = global_hub();
+        match res {
+            Ok(val) => hub.reply_ok(rpc_id, val),
+            Err(err) => {
+                let msg = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| err.to_string());
+                hub.reply_err(rpc_id, "protocol", &msg);
+            }
+        }
+        true
+    }
 }

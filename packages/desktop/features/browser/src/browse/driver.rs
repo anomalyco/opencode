@@ -10,7 +10,7 @@ use rune::time::Instant;
 use serde_json::{Value, json};
 
 use super::hold;
-use super::nav::{ClassifiedNav, EnabledDomains, ReopenNav, classify_agent_nav};
+use super::nav::{BeyondViewportShot, ClassifiedNav, EnabledDomains, ReopenNav, classify_agent_nav};
 use super::relay::{WindowMail, global_hub};
 use super::{BrowseHost, BrowseWindowState};
 use crate::host::AgentTabTarget;
@@ -58,6 +58,8 @@ pub(super) enum PendingCdpKind {
     InFlight { request_id: u64 },
     /// Completing a `Page.navigate` that reopened the tab across preview/web contexts.
     Reopen(Box<ReopenNav>),
+    /// Completing a `captureBeyondViewport`/clipped screenshot and restoring CEF OSR metrics.
+    BeyondShot(Box<BeyondViewportShot>),
 }
 
 impl PendingCdpKind {
@@ -65,6 +67,7 @@ impl PendingCdpKind {
         match self {
             Self::InFlight { request_id } => Some(*request_id),
             Self::Reopen(nav) => nav.in_flight_request_id(),
+            Self::BeyondShot(shot) => shot.in_flight_request_id(),
             Self::Waking { .. } => None,
         }
     }
@@ -81,6 +84,7 @@ impl PendingCdp {
     pub(super) fn next_wake(&self) -> Instant {
         match &self.kind {
             PendingCdpKind::Reopen(nav) => nav.next_wake(self.deadline),
+            PendingCdpKind::BeyondShot(shot) => shot.next_wake(self.deadline),
             PendingCdpKind::Waking { .. } | PendingCdpKind::InFlight { .. } => self.deadline,
         }
     }
@@ -558,6 +562,31 @@ fn dispatch_typed_cdp(
     deadline: Instant,
 ) {
     let hub = global_hub();
+    if method == "Page.captureScreenshot" && session_id.is_none() {
+        let is_beyond = params.get("captureBeyondViewport").and_then(Value::as_bool) == Some(true)
+            || params.get("clip").is_some_and(|v| !v.is_null());
+        let is_nudge = params.get("format").and_then(Value::as_str) == Some("jpeg")
+            && params.get("quality").and_then(Value::as_i64) == Some(1);
+        if is_nudge
+            && app.browse_untracked().pending_cdp.iter().any(|p| {
+                p.tab_id == tab_id && matches!(p.kind, PendingCdpKind::BeyondShot(_))
+            })
+        {
+            // Avoid letting a concurrent clipped nudge overwrite Chromium's saved emulation params.
+            hub.reply_err(rpc_id, "overloaded", "Full-page screenshot already in progress.");
+            return;
+        }
+        if is_beyond && !app.use_mock_browser() {
+            let saved = app.browse_untracked().owned_tabs.get(&tab_id).and_then(|o| o.domains.device_metrics.clone());
+            match BeyondViewportShot::start(app, tab_id, params, saved) {
+                Ok(shot) => app.browse_mut().pending_cdp.push(PendingCdp {
+                    rpc_id, tab_id, kind: PendingCdpKind::BeyondShot(Box::new(shot)), deadline,
+                }),
+                Err(msg) => hub.reply_err(rpc_id, "refused", &msg),
+            }
+            return;
+        }
+    }
     match app.browser_mut().host.send_typed_cdp(tab_id, method, params, session_id) {
         Ok(request_id) => {
             app.browse_mut().pending_cdp.push(PendingCdp {
@@ -639,6 +668,14 @@ pub(super) fn step_pending_cdp(app: &mut dyn BrowseHost, now: Instant) {
                         tab_id: item.tab_id,
                         kind: PendingCdpKind::Reopen(nav),
                         deadline: item.deadline,
+                    });
+                }
+            }
+            PendingCdpKind::BeyondShot(mut shot) => {
+                if !shot.step(app, item.rpc_id, item.tab_id, item.deadline, now) {
+                    keep.push(PendingCdp {
+                        rpc_id: item.rpc_id, tab_id: item.tab_id,
+                        kind: PendingCdpKind::BeyondShot(shot), deadline: item.deadline,
                     });
                 }
             }
