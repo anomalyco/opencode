@@ -274,7 +274,7 @@ fn clear_dirty(tx: &Connection, entity: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn schema_ready(tx: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn schema_ready(tx: &Connection) -> rusqlite::Result<bool> {
     Ok(schema::user_version(tx)? >> schema::FLAG_BITS == schema::SCHEMA_VERSION)
 }
 
@@ -666,6 +666,7 @@ fn index_session(
     }
     let last_idx = desired.len().saturating_sub(1);
     let mut upserted = Vec::with_capacity(if prev.is_none() { desired.len() } else { 0 });
+    let before_ops = writer.ops;
     for (idx, item) in desired.into_iter().enumerate() {
         let Some((bs, be)) = item.body else { continue };
         let msg_id = &id_buf[item.id.0..item.id.1];
@@ -683,6 +684,7 @@ fn index_session(
             upserted.push((msg_id.to_owned(), item.kind, item.hash));
         }
     }
+    if writer.ops > before_ops { super::meta::apply_to_session(writer.tx, server, session)?; }
     if prev.is_some() && removed.is_empty() && upserted.is_empty() {
         return Ok(CacheUpdate::Noop);
     }

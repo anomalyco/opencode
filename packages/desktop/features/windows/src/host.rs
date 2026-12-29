@@ -187,6 +187,10 @@ pub trait WindowsHost {
     /// Attempts to close the active side-region or focused bottom-dock tab; returns `true` if handled.
     fn try_close_side_tab(&mut self, tx: &mut Tx) -> bool;
 
+    /// Attempts to close a session page shown without a tab (the Sidebar's session list);
+    /// returns `true` if handled.
+    fn try_close_session_page(&mut self, tx: &mut Tx) -> bool;
+
     /// Returns `(current_tab, has_non_closing_tabs)` for ⌘W / Ctrl+W close-key resolution.
     fn tab_close_state(&self) -> (Option<String>, bool);
 
