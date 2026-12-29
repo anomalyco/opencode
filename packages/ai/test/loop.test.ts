@@ -12,7 +12,7 @@ import {
 } from "../src/effect.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { testEffect } from "./lib/effect.js"
 import { languageModel } from "./lib/model.js"
 

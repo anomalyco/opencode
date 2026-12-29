@@ -67,6 +67,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: Testing entry point:** removed the `@opencode/ai/testing` export (`TestLLM`, `TestAI`, and `compileRequest`), matching `opencode-ai`. Test against a fake HTTP transport via `AI.make({ fetch })` or `AI.layerWith(http)` instead.
 - **Breaking: Per-kind `*Model` type aliases:** removed `LanguageModel`, `ImageModel`, `VideoModel`, `SpeechModel`, `TranscriptionModel`, `EmbeddingModel`, and `DecisionModel` (with no deprecated aliases); use `Model` (or `Model<"language", Options, Compact>`) and `Model<"<kind>">` (or `Model<"<kind>", Options>`). The `*ModelSchema` runtime schemas and experimental `ExtractionModel` are unchanged.
 - **Breaking: Redundant status aliases and internal root types:** removed `ImageStatus`, `VideoStatus`, and `TranscriptionStatus` (use `JobStatus`), and stopped exporting `PromiseRequest` and `AssetRunOptions` from `@opencode/ai`.
 - **Breaking: `ReasoningLevel`:** removed `ReasoningLevel` in favor of `ReasoningEffort` (including on `TextRequest.reasoning`, `TextRequestInput`, `TextInput`, and `LoopInput`); unknown effort strings pass through unclamped on reasoning models, matching `opencode-ai`.

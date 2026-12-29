@@ -1,6 +1,6 @@
 import { Effect, Layer, Stream } from "effect"
-import { AI } from "./ai.js"
-import { generateWith } from "./route/client.js"
+import { AI } from "../../src/ai.js"
+import { generateWith } from "../../src/route/client.js"
 
 type Interface = AI.Interface
 

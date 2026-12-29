@@ -3,7 +3,7 @@ import { Effect } from "effect"
 import { ai, Message, type Capabilities, type ReasoningEffort } from "../src/effect.js"
 import { lowerReasoning } from "../src/reasoning.js"
 import { anthropic, google, minimax, openai, openrouter } from "../src/providers.js"
-import { compileRequest } from "../src/testing.js"
+import { compileRequest } from "../src/route/client.js"
 import { it } from "./lib/effect.js"
 
 const noKey = { apiKey: false as const }

@@ -12,7 +12,7 @@ import {
   type StreamOptions,
 } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { TestAI, TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"

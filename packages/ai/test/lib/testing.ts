@@ -1,8 +1,8 @@
 export * as TestLLM from "./testing.js"
 export { TestAI } from "./test-ai.js"
-export { compileRequest } from "./route/client.js"
+export { compileRequest } from "../../src/route/client.js"
 
-import { AI } from "./ai.js"
+import { AI } from "../../src/ai.js"
 import { TestAI } from "./test-ai.js"
 import {
   generateWith,
@@ -11,7 +11,7 @@ import {
   type CheckpointRequest,
   type EndpointCompactOptions,
   type TriggerCompactOptions,
-} from "./route/client.js"
+} from "../../src/route/client.js"
 import {
   StreamEvent,
   CompactionResponse,
@@ -21,7 +21,7 @@ import {
   type TextRequest,
   type NativeMetadata,
   type UsageInput,
-} from "./schema/index.js"
+} from "../../src/schema/index.js"
 import { Context, Deferred, Effect, Latch, Layer, Queue, Scope, Stream } from "effect"
 
 export type Response =

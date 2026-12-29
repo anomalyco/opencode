@@ -16,7 +16,7 @@ import {
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { anthropic } from "@opencode/ai/providers/anthropic"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "../../ai/test/lib/testing"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"

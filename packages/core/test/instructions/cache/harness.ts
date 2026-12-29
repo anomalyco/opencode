@@ -2,7 +2,7 @@
 // database that outlives each simulated process. See README.md next to this file.
 import { type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "../../../../ai/test/lib/testing"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"

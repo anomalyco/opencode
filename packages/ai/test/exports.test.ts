@@ -25,7 +25,6 @@ import {
   xai,
   zai,
 } from "@opencode/ai/providers"
-import { TestLLM } from "@opencode/ai/testing"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -55,6 +54,7 @@ describe("public exports", () => {
   test("package exports no protocol modules", () => {
     expect(Object.keys(manifest.exports).filter((path) => path.startsWith("./protocols"))).toEqual([])
     expect(manifest.exports["./apis"]).toBe("./src/apis.ts")
+    expect("./testing" in manifest.exports).toBe(false)
   })
 
   test("root exposes app-facing runtime APIs", async () => {
@@ -87,8 +87,6 @@ describe("public exports", () => {
     expect(Object.keys(experimental).filter((name) => /^(Speech|Transcription)/.test(name))).toEqual([])
     expect(experimental.Realtime).toBeDefined()
     expect(experimental.Extraction).toBeDefined()
-    expect(TestLLM.layer).toBeFunction()
-    expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decide).toBeFunction()
     expect(ai.embed).toBeFunction()
     expect(promise.ai.decide).toBeFunction()

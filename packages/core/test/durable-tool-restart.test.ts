@@ -7,7 +7,7 @@ import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream }
 import type { ChildProcess } from "effect/process"
 import { AI, StreamEvent, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
