@@ -168,6 +168,7 @@ type AttachedEntry = {
   readonly scope: Scope.Closeable
   readonly client: McpClient.Connection
   tools: ReadonlyArray<Tool>
+  skills: ReadonlyArray<McpClient.Skill>
 }
 
 // How long a model call may wait for a server that is still connecting, counted from when it began.
@@ -1164,7 +1165,9 @@ export const layer = (options?: Options) =>
         if (!next) {
           attached.delete(name)
           yield* Scope.close(entry.scope, Exit.void)
-          return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (entry.client.skills) yield* bus.publish(SkillsChanged, { server: name })
+          return
         }
         // Unlocked reads must never pick a closing connection, so update the stack before closing it.
         attached.set(name, remaining)
@@ -1184,6 +1187,17 @@ export const layer = (options?: Options) =>
         // Readers may have seen the stored tools in the meantime, so compare against both.
         if (!isDeepStrictEqual(entry.tools, next.tools) || !isDeepStrictEqual(previous, next.tools))
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        const previousSkills = next.skills
+        if (next.client.skills)
+          yield* next.client.skills.list().pipe(
+            Effect.timeout(FALLBACK_LIST_TIMEOUT),
+            Effect.map((skills) => {
+              next.skills = skills
+            }),
+            Effect.ignore,
+          )
+        if (!isDeepStrictEqual(entry.skills, next.skills) || !isDeepStrictEqual(previousSkills, next.skills))
+          yield* bus.publish(SkillsChanged, { server: name })
       })
 
       // The handshake runs interruptibly and outside the lock, so a stalled client never blocks detach or
@@ -1201,6 +1215,7 @@ export const layer = (options?: Options) =>
           directory: location.directory,
           elicitation,
           clientInfo: options?.clientInfo,
+          skills: true,
         }).pipe(
           Effect.tap((connection) =>
             Effect.sync(() =>
@@ -1209,7 +1224,22 @@ export const layer = (options?: Options) =>
               }),
             ),
           ),
-          Effect.flatMap((connection) => connection.tools().pipe(Effect.map((tools) => ({ connection, tools })))),
+          Effect.flatMap((connection) =>
+            Effect.gen(function* () {
+              const tools = yield* connection.tools()
+              const skills: ReadonlyArray<McpClient.Skill> = connection.skills
+                ? yield* connection.skills.list().pipe(
+                    // A failed list keeps the client attached without skills, matching configured connections.
+                    Effect.catch((error) =>
+                      Effect.logWarning("mcp skills list failed", { server: name, error: error.message }).pipe(
+                        Effect.as([]),
+                      ),
+                    ),
+                  )
+                : []
+              return { connection, tools, skills }
+            }),
+          ),
           Effect.provideService(Environment.Service, environment),
           Scope.provide(scope),
           Effect.onError(() => Scope.close(scope, Exit.void)),
@@ -1224,7 +1254,13 @@ export const layer = (options?: Options) =>
             yield* Scope.close(scope, Exit.void)
             return yield* new McpClient.ConnectError({ server: name, message: "Connection closed" })
           }
-          const entry: AttachedEntry = { scope, client: result.connection, tools: toAttachedTools(name, result.tools) }
+          const previous = attached.get(name)?.at(-1)
+          const entry: AttachedEntry = {
+            scope,
+            client: result.connection,
+            tools: toAttachedTools(name, result.tools),
+            skills: result.skills,
+          }
           attached.set(name, [...(attached.get(name) ?? []), entry])
           const locked = <E>(effect: Effect.Effect<void, E>) =>
             fork(effect.pipe(attachedLocks.withLock(name), Effect.ignore))
@@ -1240,8 +1276,28 @@ export const layer = (options?: Options) =>
           result.connection.onToolsChanged(() =>
             locked(Effect.suspend(() => (attached.get(name)?.at(-1) === entry ? refresh : Effect.void))),
           )
+          const skills = result.connection.skills
+          if (skills) {
+            const refreshSkills = skills.list().pipe(
+              Effect.timeout(FALLBACK_LIST_TIMEOUT),
+              Effect.flatMap((listed) => {
+                if (isDeepStrictEqual(entry.skills, listed)) return Effect.void
+                entry.skills = listed
+                return bus.publish(SkillsChanged, { server: name })
+              }),
+              Effect.catch((error) =>
+                Effect.logWarning("mcp skills list failed", { server: name, error: error.message }),
+              ),
+            )
+            // MCP Skills announces a changed skill list as a resource list change.
+            result.connection.onResourcesChanged(() =>
+              locked(Effect.suspend(() => (attached.get(name)?.at(-1) === entry ? refreshSkills : Effect.void))),
+            )
+          }
           yield* Effect.logInfo("mcp client attached", { server: name, tools: entry.tools.length })
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (!isDeepStrictEqual(previous?.skills ?? [], entry.skills))
+            yield* bus.publish(SkillsChanged, { server: name })
           return entry
         })
         yield* Effect.acquireRelease(register.pipe(attachedLocks.withLock(name)), (entry) =>
@@ -1551,14 +1607,27 @@ export const layer = (options?: Options) =>
           })
         }),
         skills: Effect.fn("MCP.skills")(function* () {
-          return Array.from(entries).flatMap(([server, entry]) =>
+          const configured = Array.from(entries).flatMap(([server, entry]) =>
             (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map(
               (skill): Skill => ({ server, entry: skill }),
             ),
           )
+          if (attached.size === 0) return configured
+          const clients = Array.from(attached).flatMap(([server, stack]) =>
+            (stack.at(-1)?.skills ?? []).map((skill): Skill => ({ server, entry: skill })),
+          )
+          if (clients.length === 0) return configured
+          // Match getSkill/readSkill: an attached client's skill shadows a configured server's skill of the same URI.
+          const shadowed = new Set(clients.map((skill) => `${skill.server}\0${skill.entry.uri}`))
+          return [...configured.filter((skill) => !shadowed.has(`${skill.server}\0${skill.entry.uri}`)), ...clients]
         }),
         getSkill: Effect.fn("MCP.getSkill")(function* (input) {
           const name = ServerName.make(input.server)
+          const client = attached.get(name)?.at(-1)
+          if (client && (client.skills.some((skill) => skill.uri === input.uri) || !entries.has(name)))
+            return yield* client.client.skills
+              ? client.client.skills.get(input.uri)
+              : Effect.fail(new Error(`MCP server "${name}" does not offer skills`))
           const target = yield* connected(name)
           if (!target.client) return yield* Effect.fail(new Error(McpLifecycle.unavailable(name, target.entry.phase)))
           return yield* target.entry.connection.recovering(target.client, (connection) =>
@@ -1569,6 +1638,11 @@ export const layer = (options?: Options) =>
         }),
         readSkill: Effect.fn("MCP.readSkill")(function* (input) {
           const name = ServerName.make(input.server)
+          const client = attached.get(name)?.at(-1)
+          if (client && (client.skills.some((skill) => skill.uri === input.entry.uri) || !entries.has(name)))
+            return yield* client.client.skills
+              ? client.client.skills.read(input.entry, input.ref)
+              : Effect.fail(new Error(`MCP server "${name}" does not offer skills`))
           const target = yield* connected(name)
           if (!target.client) return yield* Effect.fail(new Error(McpLifecycle.unavailable(name, target.entry.phase)))
           return yield* target.entry.connection.recovering(target.client, (connection) =>
