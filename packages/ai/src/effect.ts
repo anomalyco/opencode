@@ -35,8 +35,14 @@ export const ai = {
   transcription: Transcription,
 } as const
 
-// Attached here instead of `schema/events.ts` to avoid a cycle with `loop.ts` and keep the Promise surface Effect-free.
-const EffectStreamEvent = withStatics(StreamEvent, { collect: Text.collect })
+// Cloned here instead of mutating `schema/events.ts` to avoid a cycle with `loop.ts` and keep the Promise `StreamEvent` untouched at runtime.
+const EffectStreamEvent = withStatics(
+  Object.create(
+    Object.getPrototypeOf(StreamEvent),
+    Object.getOwnPropertyDescriptors(StreamEvent),
+  ) as typeof StreamEvent,
+  { collect: Text.collect },
+)
 type EffectStreamEvent = StreamEvent
 export { EffectStreamEvent as StreamEvent }
 
