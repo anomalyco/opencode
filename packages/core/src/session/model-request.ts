@@ -40,7 +40,6 @@ import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
 import { Mime } from "../mime.js"
-import { ModelResolver } from "../model-resolver.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
@@ -549,8 +548,6 @@ export const layer = Layer.effect(
         input.added === undefined || input.added.length === 0
           ? hooked
           : new Map([...hooked, ...input.added.map((definition) => [definition.name, definition] as const)])
-      const toolUpdates = flags !== undefined && (yield* flags.enabled("tool_updates"))
-      const requestModel = toolUpdates ? model.model : ModelResolver.withoutToolUpdates(model.model)
       const offered = Array.from(hooked, ([name, t]) => ({ ...t, name }))
       const preparedMessages = boundMedia(
         unsupportedParts(
@@ -566,11 +563,10 @@ export const layer = Layer.effect(
         mediaLimits?.bounds(session.id, model),
       )
       const tracked =
-        toolUpdates &&
         kind === "primary" &&
         database !== undefined &&
         input.messageSeqs !== undefined &&
-        (requestModel.capabilities?.tools?.updates?.length ?? 0) > 0
+        (model.model.capabilities?.tools?.updates?.length ?? 0) > 0
           ? yield* ToolState.apply({
               db: database.db,
               sessionID: session.id,
@@ -593,7 +589,7 @@ export const layer = Layer.effect(
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
-        model: requestModel,
+        model: model.model,
         http: {
           headers: {
             "x-opencode-session-id": session.id,

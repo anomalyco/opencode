@@ -21894,9 +21894,6 @@
               "model_speeds": {
                 "type": "boolean"
               },
-              "tool_updates": {
-                "type": "boolean"
-              },
               "full_codemode": {
                 "type": "boolean"
               },
