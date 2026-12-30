@@ -15,6 +15,7 @@ describe("pluralCategory", () => {
   test.each([
     ["en", 0, "other"],
     ["en", 1, "one"],
+    ["fr", 0, "one"],
   ] as const)("selects %s for %d as %s", (locale, count, expected) => {
     expect(pluralCategory(locale, count)).toBe(expected)
   })
