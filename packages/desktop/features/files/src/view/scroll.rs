@@ -79,15 +79,17 @@ pub fn attach_tree_width<H: 'static>(key: &str, sid: &str, version: u64, list: E
         st.min_width(version)
     });
     let list = if min_w > 0.0 { list.min_w(min_w) } else { list };
+    let reveal_key = key.to_owned();
     list.on_layout_tx(move |_: &mut H, r, tx| {
         let vp_w = TREE_VIEWPORT_W.with_borrow(|m| m.get(&slot).copied().unwrap_or(0.0));
         let widened = TREE_WIDTHS.with_borrow_mut(|m| {
             let st = m.entry(slot.clone()).or_default();
             st.step(TreeWidthEvent::LaidOut { version, list_w: r[2], viewport_w: vp_w }) == TreeWidthEffect::Widen
         });
+        let revealed = flush_tree_reveal(&slot, &reveal_key, tx);
         if widened {
             TREE_WIDTH_GEN.set(TREE_WIDTH_GEN.get().wrapping_add(1));
-        } else {
+        } else if !revealed {
             tx.live_only();
         }
     })
@@ -114,14 +116,35 @@ pub fn tree_width_generation() -> u64 {
 pub fn tree_scroll<H: 'static>(p: &Pal, key: &str, sid: &str, rows: El) -> El {
     let watched = scroll_slot(key, sid);
     let vp_slot = watched.clone();
+    let unmount_slot = watched.clone();
+    let reveal_key = key.to_owned();
     let viewport = col()
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .on_layout_tx(move |_: &mut H, r, tx| {
-            tx.live_only();
             TREE_VIEWPORT_W.with_borrow_mut(|m| {
                 let _ = m.insert(vp_slot.clone(), r[2]);
+            });
+            let revealed = if r[2] > 0.0 && r[3] > 0.0 {
+                TREE_MOUNTED.with_borrow_mut(|m| {
+                    let _ = m.insert(vp_slot.clone(), true);
+                });
+                flush_tree_reveal(&vp_slot, &reveal_key, tx)
+            } else {
+                TREE_MOUNTED.with_borrow_mut(|m| {
+                    let _ = m.remove(&vp_slot);
+                });
+                false
+            };
+            if !revealed {
+                tx.live_only();
+            }
+        })
+        .on_unmount(move |_: &mut H, tx| {
+            tx.live_only();
+            TREE_MOUNTED.with_borrow_mut(|m| {
+                let _ = m.remove(&unmount_slot);
             });
         })
         .on_scroll_offset(move |at: ScrollPos| {
@@ -147,6 +170,61 @@ thread_local! {
     static TREE_WIDTHS: std::cell::RefCell<FxHashMap<String, TreeWidthState>> = std::cell::RefCell::default();
     /// Bumped whenever any tree widens past its high-water width.
     static TREE_WIDTH_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tree scrollers currently mounted with a non-empty viewport, by key and session.
+    static TREE_MOUNTED: std::cell::RefCell<FxHashMap<String, bool>> = std::cell::RefCell::default();
+    /// One-shot pending row reveal `(path, in_tree)` for paths opened outside the tree sidebar.
+    static PENDING_REVEALS: std::cell::RefCell<FxHashMap<String, (String, bool)>> = std::cell::RefCell::default();
+}
+
+/// Scrolls `path` into view once inside tree `key` for `sid` when `reveal` is true, deferring
+/// until the tree is mounted and contains the row; clears any pending reveal when `reveal` is false.
+pub(crate) fn sync_tree_reveal(key: &str, sid: &str, path: &str, reveal: bool, in_tree: bool, tx: &mut Tx) {
+    let slot = scroll_slot(key, sid);
+    if !reveal {
+        PENDING_REVEALS.with_borrow_mut(|m| {
+            let _ = m.remove(&slot);
+        });
+        return;
+    }
+    let mounted = TREE_MOUNTED.with_borrow(|m| m.get(&slot).copied().unwrap_or(false));
+    if mounted && in_tree {
+        PENDING_REVEALS.with_borrow_mut(|m| {
+            let _ = m.remove(&slot);
+        });
+        tx.scroll_into_view_in(key, format!("ft:{path}"));
+    } else {
+        PENDING_REVEALS.with_borrow_mut(|m| {
+            let _ = m.insert(slot, (path.to_owned(), in_tree));
+        });
+    }
+}
+
+/// Marks a deferred reveal ready once the rebuilt tree contains its target path.
+pub(super) fn mark_tree_reveal_ready(key: &str, sid: &str, contains: impl FnOnce(&str) -> bool) {
+    let slot = scroll_slot(key, sid);
+    PENDING_REVEALS.with_borrow_mut(|m| {
+        if let Some((path, ready)) = m.get_mut(&slot) && !*ready && contains(path) {
+            *ready = true;
+        }
+    });
+}
+
+fn flush_tree_reveal(slot: &str, key: &str, tx: &mut Tx) -> bool {
+    if !TREE_MOUNTED.with_borrow(|m| m.get(slot).copied().unwrap_or(false)) {
+        return false;
+    }
+    let path = PENDING_REVEALS.with_borrow_mut(|m| {
+        if m.get(slot).is_some_and(|(_, ready)| *ready) {
+            m.remove(slot).map(|(p, _)| p)
+        } else {
+            None
+        }
+    });
+    let Some(path) = path else {
+        return false;
+    };
+    tx.scroll_into_view_in(key, format!("ft:{path}"));
+    true
 }
 
 fn scroll_slot(key: &str, sid: &str) -> String {
@@ -166,7 +244,11 @@ pub fn tree_scroll_tls_bytes() -> usize {
     let scrolls = TREE_SCROLLS.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
     let viewports = TREE_VIEWPORT_W.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
     let widths = TREE_WIDTHS.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
-    scrolls.saturating_add(viewports).saturating_add(widths)
+    let mounted = TREE_MOUNTED.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
+    let reveals = PENDING_REVEALS.with(|c| c.try_borrow().map_or(0, |m| {
+        m.values().fold(map_bytes(&m), |acc, (p, _)| acc.saturating_add(p.capacity()))
+    }));
+    scrolls.saturating_add(viewports).saturating_add(widths).saturating_add(mounted).saturating_add(reveals)
 }
 
 /// Drops scroll/width entries for closed sessions when memory reclamation runs.
@@ -190,6 +272,8 @@ pub(crate) fn retain_tree_state(keep: &impl Fn(&str) -> bool) {
             m.shrink_to(m.len().saturating_mul(2));
         }
     });
+    TREE_MOUNTED.with_borrow_mut(|m| m.retain(|k, _| retain_key(k)));
+    PENDING_REVEALS.with_borrow_mut(|m| m.retain(|k, _| retain_key(k)));
 }
 
 /// Pages session `sid`'s tree scroller `key` by `pages` as Chromium pages an `overflow: auto` box

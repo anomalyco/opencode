@@ -49,6 +49,12 @@ fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.is_open() {
         return false;
     }
+    // A touch field menu leaves focus in the active field; dismiss it on typing so the key passes
+    // through to the editor instead of being swallowed by menu navigation.
+    if s.shown().is_some_and(|m| m.menu.keep_focus) && !matches!(ev.key, Key::Escape | Key::Tab) {
+        s.close(None, focus::Reason::Outside, tx);
+        return false;
+    }
     // The keys move in the deepest open menu with a lit row.
     let level = s.key_level();
     let lit = s.active_at(level);

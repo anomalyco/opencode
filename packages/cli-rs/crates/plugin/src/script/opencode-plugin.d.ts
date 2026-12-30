@@ -1489,7 +1489,6 @@ declare module "opencode:plugin" {
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
-      opencode_api?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
@@ -1497,6 +1496,8 @@ declare module "opencode:plugin" {
       rich_media?: boolean
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
+      side_threads?: boolean
+      remote_gui_plugins?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -2396,6 +2397,7 @@ declare module "opencode:plugin" {
     progress?: JobProgress
     path: string
     model: string
+    callID?: string
   }
 
   export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
@@ -2451,6 +2453,7 @@ declare module "opencode:plugin" {
     time: JobTime
     progress?: JobProgress
     path: string
+    callID?: string
   }
 
   export type LocationPublicInfo = {
@@ -2698,6 +2701,7 @@ declare module "opencode:plugin" {
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
+    supportsToolUpdates?: ModelToolUpdate[]
     mediaInput?: ModelMediaInput
   }
 
@@ -2780,6 +2784,8 @@ declare module "opencode:plugin" {
     id: string
     faster: boolean
   }
+
+  export type ModelToolUpdate = "add" | "remove" | "replace"
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 
@@ -2952,13 +2958,6 @@ declare module "opencode:plugin" {
     manifest: string
     revision: string
     options: Record<string, unknown>
-    files?: PluginGuiFile[]
-    filesError?: string
-  }
-
-  export type PluginGuiFile = {
-    path: string
-    content: string
   }
 
   export type PluginID = string
@@ -4588,7 +4587,7 @@ declare module "opencode:plugin" {
     type: "websocket"
     url: string
     token: string
-    expiresAt: number | "Infinity" | "-Infinity" | "NaN"
+    expiresAt: number
   }
 
   export type VoiceWebSocketTransportInput = {
@@ -5109,6 +5108,7 @@ declare module "opencode:plugin" {
           }>
           experimental?: {
             mcp_apps?: boolean | null
+            remote_gui_plugins?: boolean | null
           }
         }) => Promise<void>
       }
@@ -5359,6 +5359,14 @@ declare module "opencode:plugin" {
           title?: string | null
         }) => Promise<PersistentPtyInfo>
       }
+      plugin: {
+        gui: {
+          bundle: (input: {
+            pluginID: string
+            location?: { directory?: string }
+          }) => Promise<string>
+        }
+      }
       push: {
         device: {
           register: (input: {
@@ -5460,6 +5468,22 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        side: {
+          create: (input: {
+            sessionID: string
+            question: string
+          }) => Promise<SessionInfo>
+          list: (input: {
+            sessionID: string
+          }) => Promise<SessionInfo[]>
+          metadata: (input: {
+            sessionID: string
+          }) => Promise<{
+            mainSessionID: SessionID
+            agent?: AgentID | null
+            model?: ModelRef | null
+          } | null>
+        }
         skill: (input: {
           sessionID: string
           id: SkillID
@@ -5758,8 +5782,6 @@ declare module "opencode:plugin" {
       gui: (input: {
         location?: { directory?: string }
         id: string
-        include?: "files"
-        revision?: string
       }) => Promise<{
         location: LocationPublicRef
         data: PluginGuiBundle

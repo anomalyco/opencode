@@ -107,8 +107,14 @@ const layer = Layer.effect(
         const gitDirectory = AbsolutePath.make(
           path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
         )
-        const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
-          ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        const existing = new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        // A store whose object format differs from the project's can't read its objects; `create` replaces it.
+        const reusable =
+          (yield* fs.existsSafe(path.join(gitDirectory, "HEAD"))) &&
+          (yield* git.repo.objectFormat(existing).pipe(Effect.mapError((cause) => failure("capture", cause)))) ===
+            (yield* git.repo.objectFormat(source).pipe(Effect.mapError((cause) => failure("capture", cause))))
+        const snapshotRepository = reusable
+          ? existing
           : yield* git.repo
               .create({ worktree, gitDirectory, seed: source })
               .pipe(Effect.mapError((cause) => failure("capture", cause)))
@@ -200,6 +206,7 @@ const layer = Layer.effect(
     })
 
     const files = Effect.fn("Snapshot.files")(function* (input: CompareInput) {
+      if (input.from === input.to) return []
       const compared = yield* comparison("files", input)
       const changed = yield* git.tree
         .files({ repository: compared.repository, from: compared.from, to: compared.to })
@@ -210,7 +217,7 @@ const layer = Layer.effect(
     })
 
     const diff = Effect.fn("Snapshot.diff")(function* (input: DiffInput) {
-      if (input.paths?.length === 0) return []
+      if (input.from === input.to || input.paths?.length === 0) return []
       const compared = yield* comparison("diff", input)
       // Only an explicit selection becomes a pathspec; ignored paths are dropped from the result instead.
       const diffs = yield* git.tree

@@ -413,15 +413,17 @@ impl App {
                 | "session.renamed"
                 | "session.moved"
         ) {
-            changed |= self.sync_home_project_sessions_event(
-                &servers::runtime::active(self).clone(),
-                ty,
-                data,
-                &done.deleted,
-            );
+            let srv = servers::runtime::active(self).clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(ty, "session.renamed" | "session.moved") && let Some(info) = self.session_untracked(sid) {
+                let meta = crate::restore::session_meta_of(info);
+                crate::restore::copies::meta::update_if_cached(self, &srv, sid, meta);
+            }
+            changed |= self.sync_home_project_sessions_event(&srv, ty, data, &done.deleted);
         }
         // A transcript shows only in its own family's page, and a child's steady text/reasoning
         // deltas leave its parent card unchanged unless the child itself is open.
+        if done.transcript { crate::plugin_host::native::thread::refresh(self, sid); }
         changed |= done.transcript
             && (self.showing_transcript_directly(sid)
                 || (done.child_summary && self.shows_transcript(sid)));

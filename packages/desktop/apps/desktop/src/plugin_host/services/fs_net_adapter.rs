@@ -98,12 +98,7 @@ pub(super) fn with_host_opt<R>(f: impl FnOnce(&dyn PluginFsNetHost) -> R) -> Opt
 
 #[inline]
 fn caller(half: &Half) -> Caller<'_> {
-    Caller {
-        id: &half.id,
-        tier: half.tier,
-        capabilities: half.capabilities.get(),
-        server: half.server.as_deref(),
-    }
+    Caller { id: &half.id }
 }
 
 fn ask(plugin: &Rc<str>, request: FsNetRequest) {
@@ -244,9 +239,6 @@ impl WorkspaceHost {
         self.vmx.half.kind == Kind::Window
     }
 
-    fn check_server_scope(&self, api: &str) -> JsResult<()> {
-        super::require_active_server(self.vmx.half.server.as_deref(), api)
-    }
 }
 
 impl binding::Service for WorkspaceHost {
@@ -256,7 +248,6 @@ impl binding::Service for WorkspaceHost {
         path: String,
         done: TypedCompleter<spec::ReadResult>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.ReadFileAsync")?;
         super::workspace_fs::read_file_spec(path, done);
         Ok(())
     }
@@ -268,11 +259,6 @@ impl binding::Service for WorkspaceHost {
         content: String,
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.SaveDownloadAsync")?;
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.SaveDownloadAsync",
-        )?;
         super::net::save_download_spec(name, content, done);
         Ok(())
     }
@@ -282,7 +268,6 @@ impl binding::Service for WorkspaceHost {
         ctx: &mut HostCtx<'_>,
         path: String,
     ) -> JsResult<HostHandle<spec::CodeDocument>> {
-        self.check_server_scope("Workspace.OpenDocument")?;
         super::super::native::files::open_document_spec(ctx, path).map(HostHandle::new)
     }
 
@@ -291,7 +276,6 @@ impl binding::Service for WorkspaceHost {
         ctx: &mut HostCtx<'_>,
         directory: String,
     ) -> JsResult<HostHandle<spec::FileTreeModel>> {
-        self.check_server_scope("Workspace.OpenTree")?;
         super::super::native::files::open_tree_spec(ctx, directory).map(HostHandle::new)
     }
 
@@ -300,10 +284,6 @@ impl binding::Service for WorkspaceHost {
     }
 
     fn open_in(&self, _ctx: &mut HostCtx<'_>, app_id: String, path: String) -> JsResult<()> {
-        self.check_server_scope("Workspace.OpenIn")?;
-        self.vmx
-            .half
-            .require(spec::Capability::WorkspaceWrite, "Workspace.OpenIn")?;
         cx::ask(&self.vmx.half.id, cx::Request::OpenIn { app: app_id, path });
         Ok(())
     }
@@ -314,7 +294,6 @@ impl binding::Service for WorkspaceHost {
         path: String,
         directory: String,
     ) -> JsResult<Option<String>> {
-        self.check_server_scope("Workspace.Relative")?;
         super::net::relative_path(path, directory)
     }
 
@@ -325,7 +304,6 @@ impl binding::Service for WorkspaceHost {
         path: String,
         options: Option<spec::OpenFileOptions>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.OpenFile")?;
         super::super::native::files::open_file_spec(ctx, session_id, path, options)
     }
 
@@ -335,7 +313,6 @@ impl binding::Service for WorkspaceHost {
         path: Option<String>,
         done: TypedCompleter<Vec<spec::DirEntry>>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.ListDirAsync")?;
         super::workspace::list_dir(path.unwrap_or_default(), done);
         Ok(())
     }
@@ -346,7 +323,6 @@ impl binding::Service for WorkspaceHost {
         path: String,
         done: TypedCompleter<spec::StatResult>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.StatAsync")?;
         super::workspace::stat_path(path, done);
         Ok(())
     }
@@ -358,7 +334,6 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::SearchFilesOptions>,
         done: TypedCompleter<Vec<String>>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.SearchFilesAsync")?;
         super::workspace::search_files(query, opts.unwrap_or_default(), done);
         Ok(())
     }
@@ -369,7 +344,6 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::PickFileOptions>,
         done: TypedCompleter<Option<Vec<String>>>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.PickFileAsync")?;
         super::workspace::pick_file(
             opts.unwrap_or_default(),
             done,
@@ -387,10 +361,6 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::WriteFileOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.WriteFileAsync")?;
-        self.vmx
-            .half
-            .require(spec::Capability::WorkspaceWrite, "Workspace.WriteFileAsync")?;
         super::workspace::write_file(path, content, opts.unwrap_or_default(), done);
         Ok(())
     }
@@ -401,7 +371,6 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::PickDirectoryOptions>,
         done: TypedCompleter<Option<String>>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.PickDirectoryAsync")?;
         super::workspace::pick_directory(
             opts.unwrap_or_default(),
             done,
@@ -416,7 +385,6 @@ impl binding::Service for WorkspaceHost {
         ctx: &mut HostCtx<'_>,
         path: String,
     ) -> JsResult<HostHandle<spec::WatchHandle>> {
-        self.check_server_scope("Workspace.WatchPath")?;
         super::workspace::watch_path(
             ctx,
             &self.vmx.half.watchers,
@@ -433,12 +401,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::CreateDirOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.vmx
-            .half
-            .require(spec::Capability::WorkspaceWrite, "Workspace.CreateDirAsync")?;
-        self.check_server_scope("Workspace.CreateDirAsync")?;
         super::workspace_fs::create_dir_spec(
-            caller(&self.vmx.half),
             path,
             opts.and_then(|o| o.recursive) == Some(true),
             done,
@@ -453,13 +416,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::DeleteFileOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.DeleteFileAsync",
-        )?;
-        self.check_server_scope("Workspace.DeleteFileAsync")?;
         super::workspace_fs::delete_file_spec(
-            caller(&self.vmx.half),
             path,
             opts.and_then(|o| o.recursive) == Some(true),
             done,
@@ -475,13 +432,7 @@ impl binding::Service for WorkspaceHost {
         opts: Option<spec::RenameFileOptions>,
         done: TypedCompleter<spec::WriteFileResult>,
     ) -> JsResult<()> {
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.RenameFileAsync",
-        )?;
-        self.check_server_scope("Workspace.RenameFileAsync")?;
         super::workspace_fs::rename_file_spec(
-            caller(&self.vmx.half),
             from,
             to,
             opts.and_then(|o| o.overwrite) == Some(true),
@@ -496,7 +447,6 @@ impl binding::Service for WorkspaceHost {
         path: String,
         done: TypedCompleter<Option<Bytes>>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.ReadBytesAsync")?;
         super::workspace_fs::read_bytes_spec(path, done);
         Ok(())
     }
@@ -508,11 +458,6 @@ impl binding::Service for WorkspaceHost {
         content: Vec<u8>,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
-        self.check_server_scope("Workspace.SaveFileAsAsync")?;
-        self.vmx.half.require(
-            spec::Capability::WorkspaceWrite,
-            "Workspace.SaveFileAsAsync",
-        )?;
         super::workspace_fs::save_file_as_spec(caller(&self.vmx.half), name, content, done);
         Ok(())
     }
@@ -551,35 +496,25 @@ pub fn build_http(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()
 /// Attaches handwritten `RequestAsync` onto the `Server` service object (lenient method-case
 /// normalization and unknown-method fallback to `POST`).
 pub(super) fn attach_server_asyncs(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    let half = vmx.half.clone();
+    let half = &vmx.half;
     let app_half = half.kind == Kind::App;
     let is_builtin_goal = !app_half && half.is_builtin_or_override("goal");
-    let origin_server = half.server.clone();
-    super::net::attach_server_asyncs_host(
-        ctx,
-        obj,
-        app_half,
-        is_builtin_goal,
-        origin_server,
-        Box::new(move |cap, api| half.require(cap, api)),
-    )
+    super::net::attach_server_asyncs_host(ctx, obj, app_half, is_builtin_goal)
 }
 
 /// `Server.PairAsync(options?)`: calls `POST /api/pair` on the target server.
 pub(super) fn pair_spec(
-    half: &Half,
     options: Option<spec::ServerRequestOptions>,
     done: TypedCompleter<Option<spec::PairingCode>>,
     app_half: bool,
 ) -> JsResult<()> {
-    super::net::pair_spec_host(caller(half), options, done, app_half)
+    super::net::pair_spec_host(options, done, app_half)
 }
 
 /// `Server.RpcAsync(rpcId, method, input?, options?)`: `POST /api/rpc/<rpcId>/<method>`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rpc_spec(
     ctx: &mut HostCtx<'_>,
-    half: &Half,
     rpc_id: String,
     method: String,
     input: Option<Val>,
@@ -587,14 +522,5 @@ pub(super) fn rpc_spec(
     done: TypedCompleter<spec::ServerResponse>,
     app_half: bool,
 ) -> JsResult<()> {
-    super::net::rpc_spec_host(
-        ctx,
-        caller(half),
-        rpc_id,
-        method,
-        input,
-        options,
-        done,
-        app_half,
-    )
+    super::net::rpc_spec_host(ctx, rpc_id, method, input, options, done, app_half)
 }

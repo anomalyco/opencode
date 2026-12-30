@@ -22,8 +22,8 @@ export async function main(fetch?: typeof globalThis.fetch) {
       },
       { poll: { interval: 5_000, timeout: 10 * 60_000 } },
     )
-    // Finished videos are usually URLs that expire: download them with ai.write, ai.chunks or ai.materialize.
-    const video = await ai.materialize(videos[0])
+    // Finished videos are usually URLs that expire: download them with ai.media.write, ai.media.chunks or ai.media.materialize.
+    const video = await ai.media.materialize(videos[0])
     // #endregion
     return { mediaType: video.mediaType, source: video.source.type }
   }
@@ -40,7 +40,7 @@ export async function docsExample() {
     },
     { poll: { interval: 5_000, timeout: 10 * 60_000 } },
   )
-  await ai.write(videos[0], "balloon.mp4")
+  await ai.media.write(videos[0], "balloon.mp4")
   // #endregion
 }
 

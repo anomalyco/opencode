@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai } from "../../src/effect.js"
+import { ai, Media, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -152,4 +152,32 @@ it.effect("Meta resolves environment credentials and accepts explicit auth overr
       }
     }
   }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { META_API_KEY: "environment-key" } })))),
+)
+
+it.effect("Meta Responses lowers inline and URL audio as input_audio", () =>
+  Effect.gen(function* () {
+    const compiled = yield* compileRequest(
+      ai.request({
+        model: Meta.meta({ apiKey: "fixture" }).model("muse-spark-1.3"),
+        messages: [
+          Message.user([
+            { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+            { type: "media", media: Media.url("https://example.test/clip.mp3", { mediaType: "audio/mpeg" }) },
+            { type: "media", media: Media.url("https://example.test/doc.pdf", { mediaType: "application/pdf" }) },
+          ]),
+        ],
+      }),
+    )
+    expect(compiled.body.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_audio", audio_url: "https://example.test/clip.mp3" },
+          { type: "input_file", file_url: "https://example.test/doc.pdf" },
+        ],
+      },
+    ])
+  }),
 )

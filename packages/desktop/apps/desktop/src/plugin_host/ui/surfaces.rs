@@ -78,7 +78,10 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     if half.failed.borrow().contains(surface) {
         return settings_page.then(|| page_error_card(p, &plugin.manifest.id, &plugin.manifest.name, None));
     }
-    plugins.dark.set(p.dark);
+    struct DarkGuard<'a>(&'a std::cell::Cell<bool>, bool);
+    impl Drop for DarkGuard<'_> { fn drop(&mut self) { self.0.set(self.1); } }
+    let prev_dark = plugins.dark.replace(p.dark);
+    let _dark = opencode_ui::glass::is_active().then(|| DarkGuard(&plugins.dark, prev_dark));
     let reduced_motion = *app.appearance_state.reduced_motion;
     let dep_stamp = {
         let reads = half.reads.borrow();
@@ -98,7 +101,7 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     let vm_id = f.vm_id();
     (
         (half.surface_version(Some(vm)), vm_id, surface_epoch_for_key(surface)),
-        (p.theme, p.generation, p.dark, reduced_motion),
+        (p.theme, p.generation, p.dark, opencode_ui::glass::stamp(), reduced_motion),
         (
             opencode_ui::scroller::device_scale().to_bits(),
             panel_scale,
@@ -468,7 +471,7 @@ pub fn server_cover(app: &App, p: &Pal, key: &str, rec: &crate::plugin_host::Ser
             ])
         })
     });
-    // Sized by the edges `view` pins it to (the main area under the titlebar), not the window's.
+    // Sized by the main-card frame `view` mounts it in, not the window's.
     Some(with_prefixed_key("plugin-server-cover-", key, |k| col().key(k)).fill(p.bg_base).on_background_press(|_: &mut App| {}).child(body))
 }
 

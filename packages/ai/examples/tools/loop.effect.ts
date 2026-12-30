@@ -1,6 +1,6 @@
 // #region docs
 import { Effect, Schema } from "effect"
-import { AI, ai, Message, tool } from "@opencode/ai/effect"
+import { AI, ai, Message, StreamEvent, tool } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 // #endregion
 import { Stream } from "effect"
@@ -26,9 +26,9 @@ const events = ai
 // #endregion
 
 // #region loop-collect
-const collected = ai.collect(
-  ai.loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] }),
-)
+const collected = ai
+  .loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] })
+  .pipe(StreamEvent.collect)
 // #endregion
 
 export const program = Effect.gen(function* () {
@@ -48,14 +48,15 @@ export async function docsExample() {
   })
 
   const program = ai
-    .collect(
-      ai.loop({
-        model: openai().model("gpt-4.1-mini"),
-        prompt: "How warm is Paris?",
-        tools: [weather],
-      }),
+    .loop({
+      model: openai().model("gpt-4.1-mini"),
+      prompt: "How warm is Paris?",
+      tools: [weather],
+    })
+    .pipe(
+      StreamEvent.collect,
+      Effect.map((result) => Message.text(result.message)),
     )
-    .pipe(Effect.map((result) => Message.text(result.message)))
 
   const answer = await Effect.runPromise(
     program.pipe(Effect.provide(AI.layerFetch)),

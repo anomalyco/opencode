@@ -23,7 +23,7 @@ use super::host::{
     PluginLifecycleHost, PluginLifecycleVmHost, StartInputs, VmOptU64, VmQuery as VQ,
     VmRoAction as VR,
 };
-use super::{drive_host, reap, restart_later, sync};
+use super::{drive_host_inner, reap, restart_later, sync};
 use crate::App;
 
 /// [`LifeEffect::Start`]: plugin `i`'s stores, `.psbcpack` (on `wasm32`), lazy `psychoscript`
@@ -81,10 +81,6 @@ pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &st
         host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
         host.run(A::NotifyBrowserPluginChanged(id));
-    } else if !summary.trust_allows {
-        host.run(A::SetLifeAwaitingTrust(i));
-        host.run_ro(R::ClearPrecompile(id));
-        host.run(A::MarkLifecycleDirty);
     } else {
         host.run(A::EnsureEngineAndStartLoaded { index: i, tx: Some(tx) });
     }
@@ -186,11 +182,6 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
         host.run(A::NotifyBrowserPluginChanged(&id));
         return;
     }
-    if !host.plugin_summary(i).is_some_and(|s| s.trust_allows) {
-        host.run(A::SetLifeAwaitingTrust(i));
-        host.run(A::MarkLifecycleDirty);
-        return;
-    }
     super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), &id);
     let StartInputs { manifest, origin, tier, precompiled, options, provenance, server } =
         host.clone_start_inputs(i, true);
@@ -240,7 +231,8 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
             error.unwrap_or_else(|| "its setup contributed nothing".to_owned()),
         ),
     };
-    drive_host(host.as_lifecycle_mut(), i, event);
+    let will_retry = spawned.timed_out && host.restarts().can_restart(&id);
+    drive_host_inner(host.as_lifecycle_mut(), i, event, !will_retry);
     if let Some(started_vm) = keep_vm
         && host.vm_opt_u64(VmOptU64::ScriptVmId(i)) != Some(started_vm)
     {

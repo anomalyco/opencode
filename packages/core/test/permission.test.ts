@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
@@ -24,6 +24,8 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionMessage } from "@opencode/core/session/message"
+import { SessionSide } from "@opencode/core/session/side"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { ShellParse } from "@opencode/core/shell/parse"
@@ -365,6 +367,33 @@ describe("Permission", () => {
       expect(yield* service.list()).toEqual([])
       yield* setRules([{ action: "read", resource: "*", effect: "deny" }])
       expect(yield* service.assertNotDenied(assertion()).pipe(Effect.flip)).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("refuses edits and agents other than explore in a side thread, whatever the rules allow", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const { db } = yield* Database.Service
+      yield* db
+        .update(SessionTable)
+        .set({
+          fork_session_id: Session.ID.make("ses_main"),
+          fork_boundary: { type: "through", messageID: SessionMessage.ID.make("msg_main") },
+          metadata: SessionSide.writeStored(undefined, true),
+        })
+        .where(eq(SessionTable.id, Session.ID.make("ses_test")))
+        .run()
+        .pipe(Effect.orDie)
+      const service = yield* Permission.Service
+      const blocked = yield* service.assert(assertion({ action: "edit" })).pipe(Effect.flip)
+      expect(blocked).toBeInstanceOf(Permission.BlockedError)
+      expect(blocked).toMatchObject({ reason: expect.stringContaining("/btw side thread") })
+      expect(
+        yield* service.assert(assertion({ action: "subagent", resources: ["general"] })).pipe(Effect.flip),
+      ).toBeInstanceOf(Permission.BlockedError)
+      yield* service.assert(assertion({ action: "subagent", resources: ["explore"] }))
+      yield* service.assert(assertion({ action: "shell", resources: ["git status"] }))
+      yield* service.assert(assertion())
     }),
   )
 
@@ -804,6 +833,91 @@ describe("Permission", () => {
       yield* Fiber.join(fiber)
       expect(yield* service.list()).toEqual([])
       expect(yield* service.get(request.id)).toBeUndefined()
+    }),
+  )
+
+  it.effect("settles a request once when two replies arrive together", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const bus = yield* Bus.Service
+      const saved = yield* PermissionSaved.Service
+      const replies: string[] = []
+      const publishing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type) return Effect.void
+        replies.push((event.data as { reply: string }).reply)
+        return Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const first = yield* service.reply({ requestID: request.id, reply: "once" }).pipe(Effect.forkScoped)
+      yield* Deferred.await(publishing)
+      expect(yield* service.list()).toEqual([])
+      const second = yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.flip)
+      expect(second).toBeInstanceOf(Permission.NotFoundError)
+      yield* service.close
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(first)
+      yield* Fiber.join(fiber)
+      expect(replies).toEqual(["once"])
+      expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
+    }),
+  )
+
+  it.effect("keeps a request answerable when publishing its reply fails", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const bus = yield* Bus.Service
+      const saved = yield* PermissionSaved.Service
+      const unsubscribe = yield* bus.listen((event) =>
+        event.type === Permission.Event.Replied.type ? Effect.die("reply listener failed") : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unsubscribe)
+      expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit))._tag).toBe("Failure")
+      expect(yield* service.list()).toEqual([request])
+      expect(yield* saved.list({ projectID: Project.ID.global })).toEqual([])
+
+      yield* unsubscribe
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("releases the tool when an always reply can't be saved", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { service, fiber, request } = yield* waitForRequest({ save: ["src/*"] })
+      const saved = yield* PermissionSaved.Service
+      const add = spyOn(saved, "add").mockReturnValue(Effect.die("disk full"))
+      yield* Effect.addFinalizer(() => Effect.sync(() => add.mockRestore()))
+      expect((yield* service.reply({ requestID: request.id, reply: "always" }).pipe(Effect.exit))._tag).toBe("Failure")
+      yield* Fiber.join(fiber)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("cancels remaining pending requests when close fails to publish a reply", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const first = yield* waitForRequest({ id: Permission.ID.create("per_first") })
+      const second = yield* waitForRequest({ id: Permission.ID.create("per_second") })
+      const bus = yield* Bus.Service
+      let failed = false
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type || failed) return Effect.void
+        failed = true
+        return Effect.die("reply listener failed")
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      expect((yield* first.service.close.pipe(Effect.exit))._tag).toBe("Failure")
+      expect(yield* first.service.list()).toEqual([])
+      for (const fiber of [first.fiber, second.fiber]) {
+        const exit = yield* Fiber.await(fiber)
+        expect(exit._tag === "Failure" && Cause.squash(exit.cause)).toBeInstanceOf(Permission.CancelledError)
+      }
     }),
   )
 

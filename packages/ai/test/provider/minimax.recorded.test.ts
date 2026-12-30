@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, type LanguageModel, StreamEvent, Message } from "../../src/effect.js"
+import { ai, type Model, StreamEvent, Message } from "../../src/effect.js"
 import { MiniMax } from "../../src/providers/minimax.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -14,7 +14,7 @@ const textCases: ReadonlyArray<{
   name: string
   api: string
   protocol: string
-  model: LanguageModel
+  model: Model
   reasoning: boolean
   body: Record<string, unknown>
 }> = [
@@ -125,7 +125,7 @@ describe("MiniMax recorded", () => {
     60_000,
   )
 
-  const loops: ReadonlyArray<{ api: string; protocol: string; mode: string; model: LanguageModel }> = [
+  const loops: ReadonlyArray<{ api: string; protocol: string; mode: string; model: Model }> = [
     {
       api: "messages",
       protocol: "anthropic-messages",

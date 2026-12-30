@@ -18,7 +18,7 @@ use crate::media::protocol::{
 use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos/generations";
@@ -63,7 +63,7 @@ pub struct XaiVideoOptions {
     pub reference_audios: Option<Vec<Value>>,
 }
 
-impl From<XaiVideoOptions> for NativeOptions {
+impl From<XaiVideoOptions> for NativeMap {
     fn from(options: XaiVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -120,7 +120,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
     }
 
     fn start_path(&self, request: &VideoRequest) -> String {
-        match request.native.get("mode").and_then(Value::as_str) {
+        match request.native_raw.get("mode").and_then(Value::as_str) {
             Some("edit") => EDIT_PATH.to_owned(),
             Some("extend") => EXTEND_PATH.to_owned(),
             _ => PATH.to_owned(),
@@ -182,14 +182,18 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             );
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            let value = match res {
+                Resolution::K4 => "4k",
+                _ => res.as_str(),
+            };
+            body.insert("resolution".into(), Value::String(value.to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "mode" {
                 continue;
             }
@@ -198,9 +202,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

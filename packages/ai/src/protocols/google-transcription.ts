@@ -1,10 +1,10 @@
 import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
-  type TranscriptionModel,
   TranscriptionSegmentEvent,
   TranscriptionTextDeltaEvent,
   type TranscriptionRequest,
@@ -33,7 +33,7 @@ export type GoogleTranscriptionOptions = {
   }
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<GoogleTranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", GoogleTranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema

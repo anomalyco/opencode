@@ -17,6 +17,8 @@ export const context = createContext<{
   /** Shared reactive terminal size for transcript rows. */
   terminal: { width: number; height: number }
   sessionID: string
+  /** True when the session sits on a raised side-panel surface, so cards step one level off it. */
+  raised?: () => boolean
   anchors: ReturnType<typeof createTimelineAnchors>
   /** Saved disclosure, falling back to the verbosity default for the group kind. */
   groupExpanded: (groupID: string, kind: GroupKind | "compaction") => boolean

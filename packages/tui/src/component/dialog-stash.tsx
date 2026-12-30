@@ -22,9 +22,10 @@ function getRelativeTime(timestamp: number): string {
   return Locale.datetime(timestamp)
 }
 
-function getStashPreview(input: string, maxLength: number = 50): string {
-  const firstLine = input.split("\n")[0].trim()
-  return Locale.truncate(firstLine, maxLength)
+// Title each entry by its first nonblank line so prompts with leading blank lines still show their text.
+export function stashPreview(input: string, maxLength = 50): string {
+  const line = input.split("\n").find((item) => item.trim()) ?? ""
+  return Locale.truncate(line.trim(), maxLength)
 }
 
 export function DialogStash(props: { onSelect: (entry: StashEntry) => void }) {
@@ -46,7 +47,7 @@ export function DialogStash(props: { onSelect: (entry: StashEntry) => void }) {
         return {
           title: isDeleting
             ? `Press ${shortcuts.get("stash.delete")} again to confirm`
-            : getStashPreview(entry.prompt.text),
+            : stashPreview(entry.prompt.text),
           bg: isDeleting ? theme.background.action.destructive.focused : undefined,
           fg: isDeleting ? theme.text.action.destructive.focused : undefined,
           value: entry,

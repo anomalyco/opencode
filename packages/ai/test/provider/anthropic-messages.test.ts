@@ -6,7 +6,7 @@ import {
   ai,
   AIError,
   CacheHint,
-  type LLMRequest,
+  type TextRequest,
   Media,
   Message,
   ToolCallPart,
@@ -39,7 +39,7 @@ const model = anthropicModel("claude-sonnet-4-5")
 
 const opus48 = anthropicModel("claude-opus-4-8")
 
-const compileUnsignedReasoning = (model: LLMRequest["model"]) =>
+const compileUnsignedReasoning = (model: TextRequest["model"]) =>
   compileRequest(
     ai.request({
       model,
@@ -1764,6 +1764,7 @@ describe("Anthropic Messages route", () => {
         outputTokens: 8,
         reasoningTokens: 3,
         totalTokens: 15,
+        webSearches: 2,
         native: {
           anthropic: {
             input_tokens: null,
@@ -1781,6 +1782,31 @@ describe("Anthropic Messages route", () => {
           },
         },
       })
+    }),
+  )
+
+  it.effect("preserves webSearches from message_start when omitted on message_delta", () =>
+    Effect.gen(function* () {
+      const response = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                type: "message_start",
+                message: { usage: { input_tokens: 5, server_tool_use: { web_search_requests: 3 } } },
+              },
+              {
+                type: "message_delta",
+                delta: { stop_reason: "end_turn" },
+                usage: { output_tokens: 8 },
+              },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.usage?.webSearches).toBe(3)
     }),
   )
 
@@ -2968,6 +2994,36 @@ describe("Anthropic Messages route", () => {
       expect(marked).toHaveLength(4)
       expect(system[4]?.cache_control).toBeUndefined()
       expect(system[5]?.cache_control).toBeUndefined()
+    }),
+  )
+
+  it.effect("counts top-level cache_control against the 4-per-request breakpoint cap", () =>
+    Effect.gen(function* () {
+      const hint = new CacheHint({ type: "ephemeral" })
+      for (const native of [
+        { cache_control: { type: "ephemeral" as const } },
+        { cacheControl: { type: "ephemeral" as const } },
+      ]) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model,
+            system: [
+              { type: "text", text: "a", cache: hint },
+              { type: "text", text: "b", cache: hint },
+              { type: "text", text: "c", cache: hint },
+              { type: "text", text: "d", cache: hint },
+            ],
+            prompt: "hi",
+            native,
+            cache: "none",
+          }),
+        )
+
+        const body = prepared.body as { cache_control?: unknown; system: Array<{ cache_control?: unknown }> }
+        expect(body.cache_control).toEqual({ type: "ephemeral" })
+        expect(body.system.filter((part) => part.cache_control !== undefined)).toHaveLength(3)
+        expect(body.system[3]?.cache_control).toBeUndefined()
+      }
     }),
   )
 

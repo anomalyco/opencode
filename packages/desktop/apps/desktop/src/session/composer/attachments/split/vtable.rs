@@ -1,7 +1,7 @@
 //! Plain-function-pointer vtable returned across the `#[rune::split("composer_input")]` boundary.
 //!
 //! On split `wasm32` builds, [`build_module`] only coerces `&App` / `&mut App` to
-//! `&dyn SlashHost` and `&dyn SuggestionsHost`; the 13 attachment and dropzone entries delegate
+//! `&dyn SlashHost` and `&dyn SuggestionsHost`; the 14 attachment and dropzone entries delegate
 //! through `super::attach_split` (`#[rune::split("composer_attachments")]`) so `composer_input`
 //! and `main.wasm` never pull in `opencode-feature-composer-input::{attachments, dropzone}` runtime
 //! code or `dyn AttachmentsHost` / `dyn DropzoneHost` vtables.
@@ -15,7 +15,7 @@ use opencode_feature_composer_input::{attachments, dropzone, slash, suggestions}
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use opencode_feature_composer_input::{slash, suggestions};
 #[cfg(target_arch = "wasm32")]
-use rune::FileHandle;
+use rune::{FileHandle, WebFile};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::Waker;
 use rune::{Cx, El, KeyEvent, Tx};
@@ -32,6 +32,8 @@ pub(crate) struct ComposerInputModule {
     pub(crate) attach_path: fn(&mut App, &Path),
     #[cfg(target_arch = "wasm32")]
     pub(crate) attach_handles: fn(&mut App, Vec<FileHandle>),
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) attach_web_files: fn(&mut App, Vec<WebFile>),
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) handle_picked_file_handles: fn(&mut App, PickedHandlesResult, &mut Tx),
     pub(crate) upload_clipboard: fn(&mut App, String, &str, Vec<u8>),
@@ -91,6 +93,10 @@ pub(super) fn build_module() -> ComposerInputModule {
         attach_handles: |s, handles| attachments::attach_handles(s, handles),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         attach_handles: super::attach_split::attach_handles,
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        attach_web_files: |s, files| attachments::attach_web_files(s, files),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        attach_web_files: super::attach_split::attach_web_files,
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         handle_picked_file_handles: super::attach_split::handle_picked_file_handles,
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -181,6 +187,7 @@ pub(super) fn attach_only_module() -> ComposerInputModule {
     ComposerInputModule {
         attach_path: super::attach_split::attach_path,
         attach_handles: super::attach_split::attach_handles,
+        attach_web_files: super::attach_split::attach_web_files,
         handle_picked_file_handles: super::attach_split::handle_picked_file_handles,
         upload_clipboard: super::attach_split::upload_clipboard,
         stage_incompatible_audio: super::attach_split::stage_incompatible_audio,

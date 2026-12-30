@@ -41,7 +41,7 @@ pub(crate) mod layer {
     pub const SURFACE_POPOVER: OverlayLayer = OverlayLayer::new("layer.surface_popover", key_band::LOW);
     /// Command/file/session and project/worktree switchers.
     pub const SWITCHER: OverlayLayer = OverlayLayer::new("layer.switcher", key_band::LOW);
-    /// Fullscreen image lightbox, Mermaid diagram lightbox, and tool execution details dialog.
+    /// Mermaid diagram lightbox, file video overlay, and tool execution details dialog.
     pub const MEDIA_LIGHTBOX: OverlayLayer = OverlayLayer::new("layer.media_lightbox", key_band::MID);
     /// Session delete/rename, terminal paste guard, and worktree delete confirmation dialogs.
     pub const ACTION_DIALOG: OverlayLayer = OverlayLayer::new("layer.action_dialog", key_band::MID);
@@ -49,7 +49,7 @@ pub(crate) mod layer {
     pub const FLOATING_CHROME: OverlayLayer = OverlayLayer::new("layer.floating_chrome", key_band::MID);
     /// Standard modal dialogs (default layer for feature dialogs: fork, jump, connect, mcp, and `layer = "standard"` plugin dialogs).
     pub const DIALOG: OverlayLayer = OverlayLayer::new("layer.dialog", key_band::MODAL);
-    /// Elevated confirmation, system, and plugin dialogs drawn above standard dialogs.
+    /// Elevated confirmation, system, and plugin dialogs, plus the fullscreen image lightbox, drawn above standard dialogs.
     pub const ELEVATED_DIALOG: OverlayLayer = OverlayLayer::new("layer.elevated_dialog", key_band::MODAL);
     /// Tab hover preview card and drawn context/dropdown popup menus.
     pub const CHROME_POPUP: OverlayLayer = OverlayLayer::new("layer.chrome_popup", key_band::POPUP);

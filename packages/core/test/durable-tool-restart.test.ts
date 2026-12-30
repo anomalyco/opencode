@@ -5,9 +5,9 @@ import { readdir, stat } from "node:fs/promises"
 import path from "path"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, StreamEvent, type LLMRequest } from "@opencode/ai/effect"
+import { AI, StreamEvent, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
@@ -1493,7 +1493,7 @@ describe("Code Mode scripts across a graceful restart", () => {
         const childRelease = yield* Deferred.make<void>()
         let turns = 0
         let childTurns = 0
-        const isChild = (request: LLMRequest) =>
+        const isChild = (request: TextRequest) =>
           JSON.stringify(request.messages).includes("You are a subagent started by a Code Mode script")
         yield* built.llm.serve((request) => {
           if (isChild(request)) {

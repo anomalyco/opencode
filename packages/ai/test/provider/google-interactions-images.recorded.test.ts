@@ -1,12 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { ai, Media, type ImageStatus } from "../../src/effect.js"
+import { ai, Media, type JobStatus } from "../../src/effect.js"
 import { Google } from "../../src/providers/google.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-// `paper-volcano-eap` requires EAP allowlist access (HTTP 404 on standard keys), so these cassettes record against
-// `gemini-nano-banana-3`, Google's closest GA image model on `/v1beta/interactions`.
+// Recorded against `gemini-nano-banana-3` on `/v1beta/interactions`.
 const model = Google.google({
   apiKey: process.env.GEMINI_API_KEY ?? "fixture",
 }).image("gemini-nano-banana-3", { api: "interactions-images" })
@@ -35,7 +34,7 @@ describe("Google Interactions Images recorded", () => {
             generation_config: { thinking_level: "minimal" },
           },
         })
-        const observed: Array<ImageStatus> = []
+        const observed: Array<JobStatus> = []
         yield* ai.image.status(model, job.id).pipe(
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({
@@ -48,7 +47,7 @@ describe("Google Interactions Images recorded", () => {
         const response = yield* ai.image.result(model, job.id)
         expect(response.images).toHaveLength(1)
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
         expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
         expect(response.native?.google?.interactionId).toBe(job.id)
       }),
@@ -93,7 +92,7 @@ describe("Google Interactions Images recorded", () => {
         )
         expect(edited.images).toHaveLength(1)
         expect(edited.images[0].mediaType).toBe("image/jpeg")
-        expect((yield* ai.bytes(edited.images[0])).length).toBeGreaterThan(0)
+        expect((yield* ai.media.bytes(edited.images[0])).length).toBeGreaterThan(0)
         expect(edited.native?.google?.interactionId).not.toBe(firstId)
       }),
     { timeout: 5 * 60 * 1000 },
@@ -125,7 +124,7 @@ describe("Google Interactions Images recorded", () => {
         )
         expect(response.images).toHaveLength(1)
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
+        expect(dimensions(yield* ai.media.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
         expect(response.usage?.image?.output?.tokens).toBeGreaterThan(0)
       }),
     { timeout: 5 * 60 * 1000 },

@@ -2,7 +2,7 @@
 //! `SettingsReply`) and applied back on the UI thread via [`apply_reply`].
 
 use opencode_i18n::t;
-use opencode_kit::client::{PluginEndpoint, Server};
+use opencode_kit::client::{FlagsOutcome, PluginEndpoint, Server};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{ConsoleMcp, PluginInfo, Project, SkillInfo, console_mcps, parse_project, plugin_labels};
 use opencode_kit::path::{same as same_path, trim as trim_path};
@@ -104,10 +104,8 @@ pub enum SettingsRequest {
         value: String,
         previous: String,
     },
-    SetMcpApps {
-        key: ServerKey,
-        value: bool,
-    },
+    SetMcpApps { key: ServerKey, value: bool },
+    SetRemoteGuiPlugins { key: ServerKey, value: bool },
     LoadGoUsage {
         key: ServerKey,
         active_dir: Option<String>,
@@ -153,9 +151,9 @@ pub enum PluginUpdateResult {
 }
 
 /// Result of a [`SettingsRequest`], applied on the UI thread by [`apply_reply`].
-/// Failure when toggling the server's `experimental.mcp_apps` flag.
+/// Failure when toggling a server-backed `experimental.*` feature flag.
 #[derive(Clone, Debug)]
-pub enum McpAppsSaveError {
+pub enum FlagSaveError {
     Wire(WireError),
     Overridden,
 }
@@ -167,6 +165,7 @@ pub enum SettingsReply {
         plugins: Result<Vec<PluginInfo>, ()>,
         skills: Option<Vec<SkillInfo>>,
         sources: Result<Vec<ConsoleMcp>, ()>,
+        remote_gui_plugins: Option<bool>,
     },
     PluginsReloaded {
         server: ServerKey,
@@ -234,11 +233,8 @@ pub enum SettingsReply {
         previous: String,
         failed: Option<WireError>,
     },
-    McpAppsSaved {
-        key: ServerKey,
-        value: bool,
-        outcome: Result<(), McpAppsSaveError>,
-    },
+    McpAppsSaved { key: ServerKey, value: bool, outcome: Result<(), FlagSaveError> },
+    RemoteGuiPluginsSaved { key: ServerKey, value: bool, outcome: Result<(), FlagSaveError> },
     GoUsageLoaded {
         key: ServerKey,
         generation: u64,
@@ -319,7 +315,15 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             // 503 until the server's plugins load; a list that still fails keeps the last one.
             let skills = load_skills(srv, None).await;
             let sources = load_console_sources(srv, active_dir.as_deref(), default_dir.as_deref()).await;
-            SettingsReply::ExtensionsLoaded { server, plugins, skills, sources }
+            let remote_gui_plugins = if cfg!(target_arch = "wasm32") || !server.is_sidecar() || !srv.is_local() {
+                match srv.flags(None).await {
+                    FlagsOutcome::Loaded { flags, .. } => flags.get("remote_gui_plugins").copied(),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            SettingsReply::ExtensionsLoaded { server, plugins, skills, sources, remote_gui_plugins }
         }
         SettingsRequest::ReloadPlugins { server } => {
             SettingsReply::PluginsReloaded { server, plugins: load_plugins(srv, None).await }
@@ -446,25 +450,11 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             SettingsReply::ServerShellSaved { key, previous, failed }
         }
         SettingsRequest::SetMcpApps { key, value } => {
-            let outcome = if let Err(e) = srv.write(
-                "PATCH",
-                "/api/experimental/config",
-                Some(json!({ "experimental": { "mcp_apps": value } })),
-            ).await {
-                Err(McpAppsSaveError::Wire(e))
-            } else if let Err(e) = srv.write("POST", "/api/location/reload", None).await {
-                Err(McpAppsSaveError::Wire(e))
-            } else {
-                match srv.flags(None).await {
-                    opencode_kit::client::FlagsOutcome::Loaded { flags, .. }
-                        if (flags.get("mcp_apps").copied() == Some(true)) != value =>
-                    {
-                        Err(McpAppsSaveError::Overridden)
-                    }
-                    _ => Ok(()),
-                }
-            };
-            SettingsReply::McpAppsSaved { key, value, outcome }
+            SettingsReply::McpAppsSaved { key, value, outcome: save_experimental_flag(srv, "mcp_apps", value, true).await }
+        }
+        SettingsRequest::SetRemoteGuiPlugins { key, value } => {
+            // Config.update reloads the location and emits config.updated; skip location/reload so pending prompts stay intact.
+            SettingsReply::RemoteGuiPluginsSaved { key, value, outcome: save_experimental_flag(srv, "remote_gui_plugins", value, false).await }
         }
         SettingsRequest::LoadGoUsage { key, active_dir, generation } => {
             let path = format!("/api/experimental/usage/limits{}", location_query(active_dir.as_deref()));
@@ -528,16 +518,40 @@ fn apply_plugins_list(host: &mut dyn SettingsHost, plugins: Result<Vec<PluginInf
     }
 }
 
+async fn save_experimental_flag(srv: &Server, name: &str, value: bool, reload_locations: bool) -> Result<(), FlagSaveError> {
+    let mut exp = serde_json::Map::new();
+    exp.insert(name.to_owned(), Value::Bool(value));
+    srv.write("PATCH", "/api/experimental/config", Some(json!({ "experimental": exp }))).await.map_err(FlagSaveError::Wire)?;
+    if reload_locations {
+        srv.write("POST", "/api/location/reload", None).await.map_err(FlagSaveError::Wire)?;
+    }
+    match srv.flags(None).await {
+        FlagsOutcome::Loaded { flags, .. } if (flags.get(name).copied() == Some(true)) != value => Err(FlagSaveError::Overridden),
+        _ => Ok(()),
+    }
+}
+
+fn finish_flag_save(host: &mut dyn SettingsHost, outcome: Result<(), FlagSaveError>, value: bool, overridden: &str) -> Option<bool> {
+    match outcome {
+        Ok(()) => Some(value),
+        Err(FlagSaveError::Overridden) => { host.toast_fail(t!("common.requestFailed").into(), overridden.into()); None }
+        Err(FlagSaveError::Wire(e)) => { host.toast_failed_wire(t!("common.requestFailed").into(), &e); None }
+    }
+}
+
 /// Applies a completed [`SettingsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut Tx) {
     match reply {
-        SettingsReply::ExtensionsLoaded { server, plugins, skills, sources } => {
+        SettingsReply::ExtensionsLoaded { server, plugins, skills, sources, remote_gui_plugins } => {
             if !check_extensions_server(host, &server, tx) {
                 return;
             }
             let ext = &mut host.settings_pages_mut().extensions;
             if skills.is_some() {
                 ext.skills = skills;
+            }
+            if remote_gui_plugins.is_some() {
+                ext.remote_gui_flag = remote_gui_plugins;
             }
             ext.sources.apply(sources);
             apply_plugins_list(host, plugins, tx);
@@ -668,24 +682,25 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         }
         SettingsReply::McpAppsSaved { key, value, outcome } => {
             tx.instant();
-            crate::pages::experimental::step_mcp_apps(
+            crate::pages::experimental::step_server_flag(
                 &mut host.settings_pages_mut().mcp_apps,
-                crate::pages::experimental::McpAppsEvent::Saved { server: key.clone() },
+                crate::pages::experimental::ServerFlagEvent::Saved { server: key.clone() },
             );
-            match outcome {
-                Ok(()) => host.on_mcp_apps_changed(&key, Some(value), tx),
-                Err(McpAppsSaveError::Overridden) => {
-                    host.on_mcp_apps_changed(&key, None, tx);
-                    host.toast_fail(
-                        t!("common.requestFailed").into(),
-                        t!("rune.settings.experimental.row.mcpApps.overridden").into(),
-                    );
-                }
-                Err(McpAppsSaveError::Wire(e)) => {
-                    host.on_mcp_apps_changed(&key, None, tx);
-                    host.toast_failed_wire(t!("common.requestFailed").into(), &e);
-                }
+            let applied = finish_flag_save(host, outcome, value, t!("rune.settings.experimental.row.mcpApps.overridden"));
+            host.on_mcp_apps_changed(&key, applied, tx);
+        }
+        SettingsReply::RemoteGuiPluginsSaved { key, value, outcome } => {
+            tx.instant();
+            crate::pages::experimental::step_server_flag(
+                &mut host.settings_pages_mut().remote_gui_plugins,
+                crate::pages::experimental::ServerFlagEvent::Saved { server: key.clone() },
+            );
+            let applied = finish_flag_save(host, outcome, value, t!("rune.settings.extensions.remoteGuiPlugins.overridden"));
+            if let Some(on) = applied {
+                let ext = &mut host.settings_pages_mut().extensions;
+                if ext.server == key { ext.remote_gui_flag = Some(on); }
             }
+            host.on_remote_gui_plugins_changed(&key, applied, tx);
         }
         SettingsReply::GoUsageLoaded { key, generation, go } => {
             tx.instant();

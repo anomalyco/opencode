@@ -1,7 +1,7 @@
 export * as SessionRunnerModel from "./model.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import type { LanguageModel } from "@opencode/ai/effect"
+import type { Model as AIModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -62,7 +62,7 @@ export const routeKey = (resolved: Resolved) =>
 
 /** Builds a Resolved whose catalog identity mirrors the route model. Test or embedding seam. */
 export const resolved = (
-  model: LanguageModel,
+  model: AIModel,
   options: {
     readonly capabilities: Model.Capabilities
     readonly variant?: Model.VariantID

@@ -19,7 +19,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::{ImageMeter, Usage, UsageFlow, VideoMeter};
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos";
@@ -56,7 +56,7 @@ pub struct MetaVideoOptions {
     pub moderation: Option<String>,
 }
 
-impl From<MetaVideoOptions> for NativeOptions {
+impl From<MetaVideoOptions> for NativeMap {
     fn from(options: MetaVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -227,19 +227,21 @@ impl VideoRouteProtocol for MetaVideoProtocol {
             body.insert("ratio".into(), Value::String(aspect.as_str().to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            let value = match res {
+                Resolution::K4 => "4k",
+                _ => res.as_str(),
+            };
+            body.insert("resolution".into(), Value::String(value.to_owned()));
         }
 
         let native_out: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(_, v)| !v.is_null())
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

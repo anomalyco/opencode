@@ -7,7 +7,6 @@ use opencode_i18n::t;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 use opencode_ui::style::dock_w;
 use rune::{El, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::Loader;
 use rune_theme_opencode::icons as ic;
 use session_view::dock::{Variant, button};
 
@@ -31,8 +30,6 @@ const TUCK: f32 = 9.0;
 pub(crate) fn panel(s: &App, p: &Pal) -> El {
     // A frame before the poll that mounts its steps still draws what is running or at rest.
     let Some((subject, card)) = super::current(s) else { return el() };
-    // `light-dark(yellow-800, yellow-700)`.
-    let yellow = opencode_ui::palette::token(p.dark, if p.dark { "yellow-700" } else { "yellow-800" }).unwrap_or(p.warning);
     let (title, description) = match subject.kind {
         Kind::Session => (t!("session.location.unavailable"), t!("session.location.description").to_owned()),
         Kind::Draft => {
@@ -47,7 +44,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         .items_start()
         .gap(8.0)
         .padding(4.0)
-        .child(icon(&ic::WARNING, 16.0).color(yellow))
+        .child(icon(&ic::WARNING, 16.0).color(p.warning))
         .child(
             col()
                 .key("location-details")
@@ -56,29 +53,41 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
                 .min_w(0.0)
                 .gap(4.0)
                 .child(text(title).key("location-title").role("status").font(TITLE).color(p.text).wrap())
-                .child(text(subject.directory.clone()).key("location-missing-path").font(PATH).color(p.faint).wrap_anywhere().selectable(true).selection_style(p.field_selection))
+                .child(text(subject.directory.clone()).key("location-missing-path").font(PATH).color(p.muted).wrap_anywhere().selectable(true).selection_style(p.field_selection))
                 .child(text(description.clone()).key("location-description").font(COPY).color(p.muted).wrap()),
         );
-    let body = col().key("location-body").w_full().padding(8.0).radius(10.0).fill(p.bg_base).elevate(p.raised).child(status);
+    let glass = opencode_ui::glass::is_active();
+    let body_base = col().key("location-body").w_full().padding(8.0).radius(10.0);
+    let body = if glass {
+        opencode_ui::glass::apply(body_base, opencode_ui::glass::GlassTier::Composer)
+    } else {
+        body_base.fill(p.bg_base).elevate(p.raised)
+    }
+    .child(status);
 
     // The tray (`location-footer`): `layer-01` with a 0.5 border, under the body's bottom edge so
     // the body's shadow falls on it.
-    let footer = row()
+    let footer_base = row()
         .key("location-footer")
         .w_full()
-        .mt(-TUCK)
-        .pt(16.0)
         .pb(8.0)
         .px(12.0)
         .gap(8.0)
         .flex_wrap()
         .center_y()
-        .justify_end()
-        .corners([0.0, 0.0, 10.0, 10.0])
-        .fill(p.layer1)
-        .border_sides([0.5, 0.5, 0.5, 0.5], p.border)
-        .border_layout()
-        .paint_order(-1);
+        .justify_end();
+    let footer = if glass {
+        opencode_ui::glass::apply(footer_base.mt(8.0).pt(8.0).radius(10.0), opencode_ui::glass::GlassTier::Composer)
+    } else {
+        footer_base
+            .mt(-TUCK)
+            .pt(16.0)
+            .corners([0.0, 0.0, 10.0, 10.0])
+            .fill(p.layer1)
+            .border_sides([0.5, 0.5, 0.5, 0.5], p.border)
+            .border_layout()
+            .paint_order(-1)
+    };
     let footer = match subject.kind {
         Kind::Session => session_actions(s, p, &subject, &card, footer),
         Kind::Draft => draft_actions(s, p, footer),
@@ -168,7 +177,7 @@ fn loading(p: &Pal, key: &str, label: &'static str) -> El {
         .focusable(false)
         .hit()
         .cursor(rune::Cursor::NotAllowed)
-        .child(Loader::new().size(16.0).build(&kit(p)))
+        .child(opencode_ui::widgets::loader().size(16.0).color(p.icon_muted).build(&kit(p)))
         .child(text(label).font(BUTTON).color(p.text))
 }
 

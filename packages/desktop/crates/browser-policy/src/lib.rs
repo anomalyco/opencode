@@ -182,12 +182,12 @@ pub fn local_file_path(input: &str) -> Option<String> {
 /// Whether `input` is a local `file://` URL inside `roots`, both lexically (`..` / prefix boundary)
 /// and physically after resolving symlinks/junctions (`policy.ts:32-43`, `#63002` `contained-file.ts`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn file_url_within(input: &str, roots: &[String]) -> bool {
+pub fn file_url_within(input: &str, roots: &[String], home: Option<&str>) -> bool {
     if roots.is_empty() {
         return false;
     }
     let Some(target) = local_file_path(input) else { return false };
-    roots.iter().any(|root| path_within_root(&target, root))
+    roots.iter().any(|root| path_within_root(&target, root, home))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

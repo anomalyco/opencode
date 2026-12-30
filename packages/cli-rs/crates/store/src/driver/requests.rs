@@ -12,7 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Data, Remote, Task, Tasks};
 use crate::core::{
-    Asks, CatalogRead, Completion, Effect, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore, Shells,
+    Asks, CatalogRead, Completion, Effect, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore,
+    Shells, SideRead,
 };
 use crate::forms::GLOBAL;
 use crate::inbox::Admission;
@@ -88,6 +89,43 @@ impl Fetch for Info {
             Ok(found) => Completion::Session(self, Ok(found), false),
             Err((error, evicts)) => Completion::Session(self, Err(error), evicts),
         }
+    }
+}
+
+impl Fetch for SideRead {
+    async fn fetch(self, remote: &Remote) -> Completion {
+        let result = fetch_side_parent(remote.client(), &self.id).await;
+        Completion::Side(self, result)
+    }
+}
+
+async fn fetch_side_parent(client: &Client, session: &SessionID) -> Result<Option<SessionID>, Error> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: ExperimentalSessionSideMetadataOutput,
+    }
+    let input = ExperimentalSessionSideMetadataInput { session_id: session.clone() };
+    let call = Client::experimental_session_side_metadata_call(&input).map_err(Error::new)?;
+    // `reply_bytes` preserves the HTTP status on non-JSON/empty unrouted 404 responses from older servers.
+    let bytes = match client.reply_bytes(call).await {
+        Ok(bytes) => bytes,
+        Err(error) if is_unrouted_404(&error) => return Ok(None),
+        Err(error) => return Err(Error::new(error)),
+    };
+    let body: Envelope = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::new(opencode_api::error::Error::MalformedResponse(error.to_string())))?;
+    Ok(body.data.map(|metadata| metadata.main_session_id))
+}
+
+fn is_unrouted_404(error: &opencode_api::error::Error) -> bool {
+    match error {
+        opencode_api::error::Error::Declared(declared) => {
+            declared.status == 404 && !declared.is::<SessionNotFoundError>()
+        }
+        opencode_api::error::Error::UnexpectedStatus { status } | opencode_api::error::Error::Status { status, .. } => {
+            *status == 404
+        }
+        _ => false,
     }
 }
 
@@ -257,6 +295,24 @@ impl Data {
         self.write(|state| state.remember(info));
     }
 
+    /// Stores a `/btw` side thread and its main session (`session.rememberSide`).
+    pub fn remember_side(&self, parent: SessionID, thread: SessionInfo) {
+        self.write(|state| {
+            let id = thread.id.clone();
+            state.remember(thread);
+            state.set_side_parent(&id, Some(parent));
+        });
+    }
+
+    /// Looks up whether a loaded fork is a `/btw` side thread (`session.syncSideParent`). Deduplicates in-flight
+    /// lookups and treats an unrouted `404` from an older server as an ordinary fork.
+    pub fn sync_side_parent(&self, id: &SessionID) -> Task<()> {
+        if !self.read(|state| state.needs_side_parent(id)) {
+            return futures_util::future::ready(Ok(())).boxed().shared();
+        }
+        self.sync(Read::Session(id.as_str(), SessionRead::Side), State::begin_side_read)
+    }
+
     pub fn set_status(&self, id: &SessionID, status: SessionStatus) {
         self.write(|state| state.set_status(id, status));
     }
@@ -319,7 +375,14 @@ impl Data {
                     Some(family) => drop(futures_util::future::try_join(own, family).await?),
                     None => own.await?,
                 }
-                remote.call(move |data| data.complete(Completion::Renamed { session, title }, |_| {})).await
+                remote
+                    .call(move |data| {
+                        if data.live() {
+                            drop(data.sync_side_parent(&session));
+                        }
+                        data.complete(Completion::Renamed { session, title }, |_| {});
+                    })
+                    .await
             }
         });
     }

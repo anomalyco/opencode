@@ -173,6 +173,7 @@ fn flyout_hash(host_type: TypeId, p: &Pal, stamp: (u64, u64), inputs: &FlyoutInp
         p.forced,
         p.readable,
         opencode_ui::readability::stamp(),
+        opencode_ui::glass::stamp(),
         opencode_ui::style::settled_software(),
     )
         .hash(&mut h);

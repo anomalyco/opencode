@@ -17,7 +17,8 @@ use crate::error::{AiError, HttpContext, Result};
 use crate::media::job::Clock;
 use crate::media::multipart::MultipartForm;
 use crate::media::read_executed_body;
-use crate::schema::options::TimeoutConfig;
+use crate::protocols::shared::encode_uri_component;
+use crate::schema::options::TimeoutOptions;
 use crate::secret::{REDACTED, RedactedHeaders, RedactedUrl, Secret};
 use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor};
 
@@ -271,7 +272,7 @@ pub struct RealtimeConnectInput {
     /// send no key ([`RealtimeAuth::None`]), or pass `api_key` directly ([`RealtimeAuth::Direct`]).
     pub auth: RealtimeAuth,
     /// Optional per-phase HTTP timeouts for session negotiation requests.
-    pub timeout: Option<TimeoutConfig>,
+    pub timeout: Option<TimeoutOptions>,
     /// Optional provider-specific session configuration JSON object.
     ///
     /// Merged with `model` (with [`Self::model`] taking precedence). Must be a JSON object when
@@ -336,7 +337,7 @@ impl RealtimeConnectInput {
     }
 
     /// Set per-phase HTTP timeouts for session negotiation requests.
-    pub fn timeout(mut self, timeout: TimeoutConfig) -> Self {
+    pub fn timeout(mut self, timeout: TimeoutOptions) -> Self {
         self.timeout = Some(timeout);
         self
     }
@@ -520,7 +521,7 @@ async fn execute_connect(
                         client.executor()?,
                         format!("{base_url}/realtime/calls{query}"),
                         input.api_key.as_ref(),
-                        content_type,
+                        PostContentType::Multipart(content_type),
                         bytes,
                         post_opts,
                     )
@@ -656,7 +657,7 @@ struct AuthTokenResponse {
 struct PostOptions<'a> {
     auth_header: Option<&'a str>,
     headers: &'a BTreeMap<String, String>,
-    timeout: Option<TimeoutConfig>,
+    timeout: Option<TimeoutOptions>,
     middlewares: &'a [Arc<dyn HttpMiddleware>],
 }
 
@@ -737,7 +738,7 @@ async fn post_json<T: DeserializeOwned>(
         executor,
         url,
         api_key,
-        "application/json".to_owned(),
+        PostContentType::Default("application/json"),
         Bytes::from(bytes),
         options,
     )
@@ -753,17 +754,22 @@ async fn post_json<T: DeserializeOwned>(
     })
 }
 
+enum PostContentType {
+    Default(&'static str),
+    Multipart(String),
+}
+
 async fn post_raw(
     executor: &RequestExecutor,
     url: String,
     api_key: Option<&Secret>,
-    content_type: String,
+    content_type: PostContentType,
     body: Bytes,
     options: PostOptions<'_>,
 ) -> Result<(String, HttpContext)> {
     let mut request = HttpRequest::new("POST", url);
-    for (name, value) in options.headers {
-        request.set_header(name.clone(), value.clone());
+    if let PostContentType::Default(default_ct) = &content_type {
+        request.set_header("content-type", *default_ct);
     }
     if let Some(auth_value) = api_key.map(Secret::expose).filter(|v| !v.is_empty()) {
         match options.auth_header {
@@ -771,7 +777,13 @@ async fn post_raw(
             None => request.set_header("authorization", format!("Bearer {auth_value}")),
         }
     }
-    request.set_header("content-type", content_type);
+    for (name, value) in options.headers {
+        request.set_header(name.clone(), value.clone());
+    }
+    if let PostContentType::Multipart(multipart_ct) = content_type {
+        // Multipart owns content-type with its generated boundary.
+        request.set_header("content-type", multipart_ct);
+    }
     request.body = Some(body);
 
     let executed = executor
@@ -831,25 +843,6 @@ fn realtime_websocket_url(base_url: &str, model: &str) -> String {
         to_websocket_url(base_url),
         encode_uri_component(model)
     )
-}
-
-/// JS `encodeURIComponent` encoder matching `@opencode/ai`.
-fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 /// Format Unix epoch milliseconds as `YYYY-MM-DDTHH:mm:ss.sssZ` (matching JS `Date::toISOString`)
@@ -1292,7 +1285,7 @@ mod tests {
             "https://litellm.example.com/v1/realtime/client_secrets" => {
                 assert_eq!(
                     req.headers.get("authorization").map(String::as_str),
-                    Some("Bearer sk-litellm")
+                    Some("Bearer overridden")
                 );
                 assert_eq!(
                     req.headers.get("x-tenant").map(String::as_str),
@@ -1760,5 +1753,91 @@ mod tests {
         assert!(!transport_dbg.contains("qs-secret"));
         assert!(transport_dbg.contains("gpt-realtime"));
         assert!(transport_dbg.contains(REDACTED));
+    }
+
+    #[cfg(any_queued_media)]
+    #[tokio::test]
+    async fn caller_headers_override_auth_and_json_content_type_but_keep_multipart_boundary() {
+        let client = test_client(|req| {
+            if req.url.ends_with("/realtime/client_secrets") {
+                assert_eq!(
+                    req.headers.get("authorization").map(String::as_str),
+                    Some("Bearer caller-rt")
+                );
+                assert_eq!(
+                    req.headers.get("content-type").map(String::as_str),
+                    Some("application/json; charset=utf-8")
+                );
+                respond(
+                    200,
+                    json!({ "value": "ek_1", "expires_at": 1_760_000_060 }).to_string(),
+                    &[],
+                )
+            } else if req.url.ends_with("/auth_tokens") {
+                assert_eq!(
+                    req.headers.get("x-goog-api-key").map(String::as_str),
+                    Some("caller-gemini")
+                );
+                respond(200, json!({ "name": "auth_tokens/ek_2" }).to_string(), &[])
+            } else if req.url.ends_with("/realtime/calls") {
+                assert_eq!(
+                    req.headers.get("authorization").map(String::as_str),
+                    Some("Bearer caller-rtc")
+                );
+                let ct = req.headers.get("content-type").expect("content-type");
+                assert!(
+                    ct.starts_with("multipart/form-data; boundary="),
+                    "expected multipart boundary, got {ct}"
+                );
+                respond(
+                    200,
+                    "v=0\r\no=answer\r\n",
+                    &[("content-type", "application/sdp")],
+                )
+            } else {
+                panic!("unexpected URL: {}", req.url);
+            }
+        });
+
+        client
+            .realtime_connect(
+                RealtimeConnectInput::new(
+                    RealtimeEngine::OpenAiRealtime,
+                    "gpt-realtime",
+                    RealtimeTransportInput::websocket(),
+                )
+                .api_key("sk-openai")
+                .header("Authorization", "Bearer caller-rt")
+                .header("Content-Type", "application/json; charset=utf-8"),
+            )
+            .await
+            .unwrap();
+
+        client
+            .realtime_connect(
+                RealtimeConnectInput::new(
+                    RealtimeEngine::GeminiLive,
+                    "gemini-3.8-live",
+                    RealtimeTransportInput::websocket(),
+                )
+                .api_key("gemini-key")
+                .header("X-Goog-Api-Key", "caller-gemini"),
+            )
+            .await
+            .unwrap();
+
+        client
+            .realtime_connect(
+                RealtimeConnectInput::new(
+                    RealtimeEngine::OpenAiRealtime,
+                    "gpt-realtime",
+                    RealtimeTransportInput::webrtc("v=0\r\no=offer\r\n"),
+                )
+                .api_key("sk-openai")
+                .header("Authorization", "Bearer caller-rtc")
+                .header("Content-Type", "application/json"),
+            )
+            .await
+            .unwrap();
     }
 }

@@ -51,6 +51,12 @@ pub struct Running {
     pub agent: String,
     pub label: String,
     pub started: i64,
+    /// Nesting depth below the session the list was queried for: 0 for a direct subagent,
+    /// 1 for its child, and so on.
+    pub depth: u8,
+    /// True when the session itself is not running and the row is shown only because a
+    /// descendant below it is.
+    pub idle: bool,
 }
 
 /// Display labels and provider logo for a subagent's model in `SubagentBar` and activity rows
@@ -389,7 +395,7 @@ pub(crate) fn live_counts(host: &dyn SubagentsHost, id: &str) -> (usize, usize, 
     let sh = shells::running_for(host, id);
     let same_panel = host.same_server_scope(&host.shells().activity.panel_scope, host.server_scope());
     let (extra_scr, extra_sh) = match &host.shells().activity.panel {
-        activity::Panel::Script { script, .. } if same_panel && script.session == id && !scr.iter().any(|s| s.id == script.id) => (1, 0),
+        activity::Panel::Script { script, .. } if same_panel && descends(host, &script.session, id) && !scr.iter().any(|s| s.id == script.id) => (1, 0),
         activity::Panel::Shell { shell, .. } if same_panel && shell.session == id && !sh.iter().any(|r| r.id == shell.id) => (0, 1),
         _ => (0, 0),
     };

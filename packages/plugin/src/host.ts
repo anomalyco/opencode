@@ -48,13 +48,18 @@ const MISSING_CODES = new Set([
 ])
 
 export function resolve(input: Target): Entrypoints {
+  // Canonicalize before calling the runtime resolver so Bun.resolveSync does not cache a symlinked directory's
+  // target for the life of the process and return stale entrypoints after a retarget.
+  const directory = realDirectory(input.directory)
+  if (directory === undefined) return { server: undefined, tui: undefined, rpc: undefined, gui: undefined }
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
-  // published package; without them it uses the conventional file names at its root.
-  const manifest = packageManifest(input.directory)
-  const target =
-    !input.name && typeof manifest?.name === "string" && manifest.exports !== undefined
-      ? { ...input, name: manifest.name }
-      : input
+  // published package; without them it uses the conventional file names at its root. A named package without
+  // matching self-referencing `exports` keeps its input path so a symlinked `node_modules/<name>` still resolves.
+  const manifest = packageManifest(directory)
+  const selfName = typeof manifest?.name === "string" && manifest.exports != null ? manifest.name : undefined
+  const name = input.name || selfName
+  const target: Target =
+    input.name && selfName !== input.name ? input : { directory, ...(name !== undefined ? { name } : {}) }
   const entry = (subpaths: readonly string[]) => {
     for (const subpath of subpaths) {
       const specifier = target.name
@@ -63,7 +68,7 @@ export function resolve(input: Target): Entrypoints {
       try {
         return resolveModule(specifier, target.directory)
       } catch (error) {
-        if (!(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) throw error
+        if (!isMissing(error)) throw error
       }
     }
     return undefined
@@ -110,7 +115,7 @@ function resolveGui(
       try {
         file = resolveModule(`${target.name}/gui-experimental`, target.directory)
       } catch (error) {
-        if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
+        if (declared || !isMissing(error)) {
           return { guiError: error instanceof Error ? error.message : String(error) }
         }
         return {}
@@ -201,4 +206,17 @@ function packageManifest(directory: string) {
   const file = path.join(directory, "package.json")
   if (!existsSync(file)) return undefined
   return Option.getOrUndefined(Schema.decodeUnknownOption(Manifest)(readFileSync(file, "utf8")))
+}
+
+function realDirectory(directory: string) {
+  try {
+    return realpathSync(directory)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+}
+
+function isMissing(error: unknown) {
+  return error instanceof Error && "code" in error && MISSING_CODES.has(String(error.code))
 }

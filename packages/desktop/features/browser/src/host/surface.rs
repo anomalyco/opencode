@@ -138,6 +138,8 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn side_stored_open(&self) -> bool;
     fn bottom_stored_open(&self) -> bool;
     fn side_closing_active(&self) -> bool;
+    /// The side card is being uncovered from its leading edge as it slides into Full panel.
+    fn side_reveals_from_end(&self) -> bool;
     fn note_panel_moved(&self);
     fn side_version(&self) -> u64;
     fn side_structural_version(&self) -> u64;

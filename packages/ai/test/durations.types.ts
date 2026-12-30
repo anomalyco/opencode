@@ -1,12 +1,12 @@
 import { Duration } from "effect"
-import { ai, type VideoModel, WebSocket } from "../src/effect.js"
+import { ai, WebSocket } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
-import { type LanguageModel, type RequestTimeout, WebSocket as PromiseWebSocket } from "../src/index.js"
+import { type Model, type RequestTimeout, WebSocket as PromiseWebSocket } from "../src/index.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 
 // The Effect API takes any `Duration.Input` for a time option; the Promise API takes the same options in milliseconds.
 
-declare const video: VideoModel
+declare const video: Model<"video">
 const model = OpenAI.openai({ apiKey: "test" }).model("gpt-4.1-mini", { api: "chat-completions" })
 
 void ai.video.generate(
@@ -43,7 +43,7 @@ void PromiseAPI.ai.generate({
   prompt: "Hello",
 })
 // @ts-expect-error A model's HTTP time limits are milliseconds.
-export const slowModel: LanguageModel = { ...model, options: { http: { timeout: { headers: "30 seconds" } } } }
+export const slowModel: Model = { ...model, options: { http: { timeout: { headers: "30 seconds" } } } }
 // @ts-expect-error An API's HTTP time limits are milliseconds.
 void model.api.with({ options: { http: { timeout: Duration.seconds(30) } } })
 // @ts-expect-error Provider settings take no HTTP time limits.

@@ -927,6 +927,7 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "browser",
         icon: "globe",
         title: I18n.T("settings.title"),
+        description: I18n.T("settings.description"),
         entries: settingsEntries(I18n, settingsCapabilities()),
         render: (view, props) => getImportDialogs().renderSettingsPage(view, props),
     });
