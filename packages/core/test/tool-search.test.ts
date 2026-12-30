@@ -347,6 +347,36 @@ describe("search tools", () => {
     )
   }
 
+  // Windows does not enforce POSIX mode bits, and root can list any directory.
+  const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  for (const name of ["glob", "grep"] as const) {
+    itWithPermissions(`${name} reports a directory it cannot list instead of an empty search`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const locked = path.join(tmp.path, "locked")
+        yield* Effect.promise(() => Bun.write(path.join(locked, "file.ts"), "needle\n"))
+        yield* Effect.addFinalizer(() => Effect.promise(() => fs.chmod(locked, 0o755)))
+        // Search permission without read permission: ripgrep starts there but cannot list it, as under macOS privacy rules.
+        yield* Effect.promise(() => fs.chmod(locked, 0o111))
+        yield* withTools(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(
+              registry,
+              call(name, { path: "locked", pattern: name === "glob" ? "*.ts" : "needle" }),
+            )
+            expect(result).toMatchObject({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message: expect.stringMatching(/^Unable to search locked: EACCES: permission denied, scandir '[^']*'$/),
+              },
+            })
+          }),
+        )
+      }),
+    )
+  }
+
   it.live("glob treats null and undefined as literal directory names", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()

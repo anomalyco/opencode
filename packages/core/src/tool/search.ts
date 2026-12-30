@@ -18,6 +18,12 @@ export const pathType = (files: Environment.Files, absolute: string, display: st
     ),
   )
 
+/** ripgrep skips a directory it cannot list, so an empty search checks that the directory was searched at all. */
+export const assertListable = (files: Environment.Files, absolute: string, display: string) =>
+  files
+    .list(absolute)
+    .pipe(Effect.mapError((error) => new ToolFailure({ message: `Unable to search ${display}`, error })))
+
 // Fetches one result past the limit so truncation can be reported without a second search.
 export const bounded = <A, E, R>(limit: number, search: (limit: number) => Effect.Effect<readonly A[], E, R>) =>
   search(limit + 1).pipe(
