@@ -5106,6 +5106,7 @@ declare module "opencode:plugin" {
           }>
           experimental?: {
             mcp_apps?: boolean | null
+            remote_gui_plugins?: boolean | null
           }
         }) => Promise<void>
       }

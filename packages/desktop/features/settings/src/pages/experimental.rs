@@ -13,9 +13,9 @@ use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
 use crate::{Settings, list};
 
-/// Explicit save state machine for the server-backed `mcp_apps` toggle.
+/// Explicit save state machine for a server-backed boolean feature-flag toggle.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum McpAppsState {
+pub enum ServerFlagState {
     #[default]
     Idle,
     Saving {
@@ -24,19 +24,19 @@ pub enum McpAppsState {
     },
 }
 
-pub enum McpAppsEvent {
+pub enum ServerFlagEvent {
     Toggle { server: ServerKey, value: bool },
     Saved { server: ServerKey },
 }
 
-pub fn step_mcp_apps(state: &mut McpAppsState, event: McpAppsEvent) {
+pub fn step_server_flag(state: &mut ServerFlagState, event: ServerFlagEvent) {
     match event {
-        McpAppsEvent::Toggle { server, value } => {
-            *state = McpAppsState::Saving { server, optimistic: value };
+        ServerFlagEvent::Toggle { server, value } => {
+            *state = ServerFlagState::Saving { server, optimistic: value };
         }
-        McpAppsEvent::Saved { server } => {
-            if matches!(state, McpAppsState::Saving { server: s, .. } if *s == server) {
-                *state = McpAppsState::Idle;
+        ServerFlagEvent::Saved { server } => {
+            if matches!(state, ServerFlagState::Saving { server: s, .. } if *s == server) {
+                *state = ServerFlagState::Idle;
             }
         }
     }
@@ -56,7 +56,7 @@ pub fn mcp_apps_visible(s: &dyn SettingsHost) -> bool {
 }
 
 fn mcp_apps_checked(s: &dyn SettingsHost, server: &ServerKey) -> bool {
-    if let McpAppsState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
+    if let ServerFlagState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
         && *saving == *server
     {
         return *optimistic;
@@ -70,9 +70,9 @@ fn toggle_mcp_apps(host: &mut dyn SettingsHost) {
     }
     let server = host.active_server_key();
     let next = !mcp_apps_checked(host, &server);
-    step_mcp_apps(
+    step_server_flag(
         &mut host.settings_pages_mut().mcp_apps,
-        McpAppsEvent::Toggle { server: server.clone(), value: next },
+        ServerFlagEvent::Toggle { server: server.clone(), value: next },
     );
     host.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
