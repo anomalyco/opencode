@@ -177,38 +177,68 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          sparse-checkout: |
+            /.gitignore
+            /.github/release/
+            /packages/desktop/
+          sparse-checkout-cone-mode: false
+      - name: Hash desktop tree
+        id: desktop-tree
+        if: ${{ !inputs.release_gate }}
+        run: echo "sha=$(git rev-parse HEAD:packages/desktop)" >> "$GITHUB_OUTPUT"
+      - name: Restore Rune Web bundle
+        id: web-cache
+        if: ${{ !inputs.release_gate }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/web
+          key: rune-web-fast-${{ steps.desktop-tree.outputs.sha }}
       - name: Install Rust toolchain
+        if: ${{ steps.web-cache.outputs.cache-hit != 'true' }}
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-      - if: ${{ !inputs.release_gate }}
+      - if: ${{ !inputs.release_gate && steps.web-cache.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/desktop -> target
-          key: web-wasm32
+          key: web-wasm32-fast
           save-if: ${{ github.ref == 'refs/heads/dev' }}
       - name: Read wasm-bindgen version
         id: bindgen
+        if: ${{ steps.web-cache.outputs.cache-hit != 'true' }}
         run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
       - id: bindgen-cache
-        if: ${{ !inputs.release_gate }}
+        if: ${{ !inputs.release_gate && steps.web-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-linux
       - name: Install wasm-bindgen-cli
-        if: steps.bindgen-cache.outputs.cache-hit != 'true'
+        if: ${{ steps.web-cache.outputs.cache-hit != 'true' && steps.bindgen-cache.outputs.cache-hit != 'true' }}
         env:
           WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
         run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
-      - if: ${{ !inputs.release_gate }}
+      - if: ${{ !inputs.release_gate && steps.web-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/seer/ghostty-vt
           key: ghostty-vt-wasm32-${{ hashFiles('packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
       - name: Build Rune Web
+        if: ${{ steps.web-cache.outputs.cache-hit != 'true' }}
         shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          # Match release.yml's non-latest builds: skip fat LTO, wasm-opt -Oz --converge, and .br sidecars
+          # (which packages/cli/script/app-assets.ts discards) on dev pushes. The release gate keeps the full build.
+          OPENCODE_WEB_FAST: ${{ !inputs.release_gate && '1' || '0' }}
         run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - name: Save Rune Web bundle
+        if: ${{ !inputs.release_gate && github.ref == 'refs/heads/dev' && steps.web-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/web
+          key: ${{ steps.web-cache.outputs.cache-primary-key }}
       - id: upload
         name: Upload Rune Web bundle
         uses: ./.github/release/upload
