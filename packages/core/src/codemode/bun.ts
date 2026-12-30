@@ -1,6 +1,7 @@
 export * as CodeModeBun from "./bun.js"
 
 import { Extension, Host } from "@opencode/codemode"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Glob } from "@opencode/util/glob"
 import { isUtf8 } from "buffer"
 import { Context, Effect, Option } from "effect"
@@ -12,7 +13,9 @@ import { EnvironmentPath } from "../environment/path.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
+import { Location } from "../location.js"
 import { Permission } from "../permission.js"
+import { AbsolutePath } from "../schema.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution, later } from "./execution.js"
@@ -29,6 +32,7 @@ type Host = {
   readonly fileWrite: FileWrite.Interface
   readonly fileMutation: FileMutation.Interface
   readonly permission: Permission.Interface
+  readonly workingDirectory: Environment.Place
 }
 type Range = { readonly offset: number; readonly length: number }
 
@@ -52,12 +56,19 @@ const service = <I, S>(key: Context.Key<I, S>) =>
 // reports it; any other failure carries Node's `code`, `syscall` and `path`, so `e.code === "ENOENT"` works.
 const call = <A, E>(syscall: string, name: string, body: (host: Host) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
+    const location = yield* service(Location.Service)
+    const environment = yield* service(Environment.Service)
+    const workingDirectory = (yield* Environment.CurrentWorkingDirectory) ?? {
+      absolute: location.directory,
+      environment,
+    }
     return yield* body({
       context: yield* CodeModeExecution.Service,
       access: yield* service(FileAccess.Service),
       fileWrite: yield* service(FileWrite.Service),
       fileMutation: yield* service(FileMutation.Service),
       permission: yield* Permission.Service,
+      workingDirectory,
     })
   }).pipe(Effect.mapError((error) => nodeError(error, syscall, name)))
 
@@ -144,6 +155,115 @@ export const readWhole = (files: Environment.Files, absolute: string, name: stri
     // A plain Uint8Array over the same memory: a driver may give a Buffer.
     return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   })
+
+const MAX_LINK_HOPS = 40
+
+const statOption = (files: Environment.Files, absolute: string) =>
+  files.stat(absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+
+/**
+ * The file a destination symlink leads to, with its external directory approved, or the target itself. Writes follow
+ * links, even to a file that does not exist yet, so edit approval has to cover this file too, and writeStream's atomic
+ * rename has to land on it instead of replacing the link.
+ */
+export const linkDestination = (
+  host: {
+    readonly context: FileAccess.Invocation
+    readonly access: FileAccess.Interface
+    readonly workingDirectory: Environment.Place
+  },
+  target: FileAccess.Target,
+) =>
+  Effect.gen(function* () {
+    const files = target.environment.files
+    const realpath = files.realpath
+    if (!realpath) return target
+    const info = yield* statOption(files, target.absolute)
+    if (info?.type !== "symlink") return target
+    const resolved = yield* realpath(target.absolute).pipe(
+      Effect.catchTag("Environment.NotFound", () => danglingDestination(target.environment, target.absolute)),
+    )
+    const lexical = yield* mapToWorkingDirectory(target.environment, host.workingDirectory, resolved)
+    const destination = yield* host.access.resolve({ path: lexical, kind: "file", base: target })
+    const result = lexical === resolved ? destination : { ...destination, absolute: AbsolutePath.make(resolved) }
+    if (result.externalDirectory?.resource !== target.externalDirectory?.resource)
+      yield* host.access.authorizeExternal([result], host.context)
+    return result
+  })
+
+// A realpath target under the working directory's real path must keep the lexical working directory prefix so
+// FileAccess.resolve computes the expected internal flag and relative permission resource.
+const mapToWorkingDirectory = (
+  environment: Environment.Interface,
+  workingDirectory: Environment.Place,
+  resolved: string,
+): Effect.Effect<string, Environment.NotFound | Environment.Failed> =>
+  Effect.gen(function* () {
+    const files = environment.files
+    if (!files.realpath || workingDirectory.environment.id !== environment.id) return resolved
+    const rules = environment.path
+    const canonical = yield* files
+      .realpath(workingDirectory.absolute)
+      .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+    if (canonical === undefined || !FSUtil.contains(canonical, resolved, rules)) return resolved
+    return rules.resolve(workingDirectory.absolute, rules.relative(canonical, resolved))
+  })
+
+/** The missing file a dangling symlink leads to, with its parent's links resolved. Fails when that parent is missing. */
+const danglingDestination = (
+  environment: Environment.Interface,
+  link: string,
+  hops = MAX_LINK_HOPS,
+): Effect.Effect<string, Environment.NotFound | Environment.Failed> =>
+  Effect.gen(function* () {
+    const files = environment.files
+    const rules = environment.path
+    if (!files.realpath || !files.readlink)
+      return yield* new Environment.Failed({ path: link, cause: new Error("Cannot resolve the symlink's target") })
+    if (hops === 0)
+      return yield* new Environment.Failed({
+        path: link,
+        cause: Object.assign(new Error("ELOOP: too many symbolic links encountered"), { code: "ELOOP" }),
+      })
+    const text = yield* files.readlink(link)
+    const parts = linkTarget(environment, link, text)
+    if (parts === undefined) return yield* new Environment.NotFound({ path: link })
+    const parent = yield* files.realpath(parts.directory)
+    const next = rules.join(parent, parts.name)
+    const info = yield* statOption(files, next)
+    return info?.type === "symlink" ? yield* danglingDestination(environment, next, hops - 1) : next
+  })
+
+// Splits a symlink target into its parent directory and final name without normalizing "..", so realpath follows the
+// operating system's own resolution (and rejects empty, "." and ".." names and trailing separators).
+const linkTarget = (environment: Environment.Interface, link: string, text: string) => {
+  const rules = environment.path
+  const name = rules.basename(text)
+  if (
+    name === "" ||
+    name === "." ||
+    name === ".." ||
+    text.endsWith(rules.sep) ||
+    (rules.sep === "\\" && text.endsWith("/"))
+  )
+    return
+  const directory = rules.dirname(text)
+  if (rules.sep !== "\\") {
+    if (text.startsWith("/")) return { directory, name }
+    return { directory: joinRaw(rules, rules.dirname(link), directory), name }
+  }
+  const parsed = rules.parse(text)
+  if (parsed.root === "") return { directory: joinRaw(rules, rules.dirname(link), directory), name }
+  if (/^[A-Za-z]:$/.test(parsed.root)) return
+  if (/^[\\/]$/.test(parsed.root))
+    return { directory: rules.parse(rules.dirname(link)).root + directory.replace(/^[\\/]+/, ""), name }
+  return { directory, name }
+}
+
+const joinRaw = (rules: path.PlatformPath, base: string, part: string) => {
+  const separated = base.endsWith(rules.sep) || (rules.sep === "\\" && base.endsWith("/"))
+  return separated ? base + part : base + rules.sep + part
+}
 
 const read = (handle: Handle) =>
   call("open", handle.name, () =>
@@ -247,33 +367,36 @@ const put = (
   call("open", typeof to === "string" ? to : to.name, (host) =>
     Effect.gen(function* () {
       const target = typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : to.target
+      const destination = yield* linkDestination(host, target)
+      const targets = destination === target ? [target] : [target, destination]
       return yield* Effect.gen(function* () {
-        const type = yield* typeOf(target.environment.files, target.absolute)
-        if (type === "directory") return yield* new Environment.WrongKind({ path: target.absolute, actual: type })
+        const type = yield* typeOf(destination.environment.files, destination.absolute)
+        if (type === "directory") return yield* new Environment.WrongKind({ path: destination.absolute, actual: type })
         if (
           type === undefined &&
           !options.parents &&
-          (yield* typeOf(target.environment.files, target.environment.path.dirname(target.absolute))) === undefined
+          (yield* typeOf(destination.environment.files, destination.environment.path.dirname(destination.absolute))) ===
+            undefined
         )
-          return yield* new Environment.NotFound({ path: target.absolute })
+          return yield* new Environment.NotFound({ path: destination.absolute })
         const after = options.diff ? text(bytes) : undefined
         const before =
           after === undefined || options.append || type === undefined
             ? ""
-            : text((yield* target.environment.files.read(target.absolute)).bytes)
+            : text((yield* destination.environment.files.read(destination.absolute)).bytes)
         const status = type === undefined ? "added" : "modified"
         const preview =
           after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
-        yield* host.fileWrite.authorize(target, host.context, preview)
+        yield* host.fileWrite.authorize(targets, host.context, preview)
         yield* options.append
-          ? host.fileMutation.append({ target, content: bytes })
-          : host.fileMutation.write({ target, content: bytes })
+          ? host.fileMutation.append({ target: destination, content: bytes })
+          : host.fileMutation.write({ target: destination, content: bytes })
         // The run's record reuses the request's diff. An append's diff starts at an empty file, so only its counts hold.
         yield* options.append
           ? CodeModeDiffs.appended(target, status, after)
           : CodeModeDiffs.written(target, status, preview)
         return bytes.byteLength
-      }).pipe(host.fileMutation.withLock([target]))
+      }).pipe(host.fileMutation.withLock(targets))
     }),
   )
 
