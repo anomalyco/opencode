@@ -3,12 +3,15 @@
 // `ui.surface` fed by `Images.CreateSurface` / `UpdateRgba`) instead of host code.
 //
 // The mesh is parsed (bounded ASCII and binary, 1M-triangle cap; `ReadBytesAsync` itself
-// caps payloads at 32 MiB) and rasterized here into an RGBA frame — the same camera and
-// flat shading as the former host-side preview: yaw-then-pitch rotation, perspective-correct
-// nearest-wins depth, key + fill light over a neutral base. Drag rotates, Mod+drag pans,
-// wheel/pinch zooms, and a quick double-press (or `r` / `Escape`) resets the opening view.
-// Rendering is a fixed 960x720 buffer fitted by `ui.surface`, so the frame never re-renders
-// on panel resize; large meshes are CPU-bound, which the maintainer flagged as untested.
+// caps payloads at 32 MiB) into flat `Float32Array`s — one position and one normal array,
+// no per-triangle objects, so a 225k-triangle mesh fits the plugin VM's 64 MiB heap —
+// and rasterized here into an RGBA frame. Same camera and flat shading as the former
+// host-side preview: yaw-then-pitch rotation, perspective-correct nearest-wins depth,
+// key + fill light over a neutral base. Drag rotates, Mod+drag pans, wheel/pinch zooms,
+// and a quick double-press (or `r` / `Escape`) resets the opening view.
+// No GPU 3D is available through the plugin API (`ui.canvas` is capped at 2,048 ops and
+// `ui.shader` is fragment-only post-processing), so rendering stays CPU-bound; drags
+// render at draft resolution and settle at full resolution on release.
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
@@ -16,6 +19,8 @@ const ui = require("@opencode/ui");
 const MAX_TRIANGLES = 1000000;
 const W = 960;
 const H = 720;
+const DRAFT_W = 480;
+const DRAFT_H = 360;
 
 const OPENING = { yaw: Math.PI - 0.62, pitch: -0.38, zoom: 1, pan: [0, 0] };
 const ZOOM_MIN = 0.2;
@@ -49,51 +54,55 @@ function rotate(v, sinYaw, cosYaw, sinPitch, cosPitch) {
 }
 
 // Z-up STL -> Y-up view, outward winding by signed volume, centered at bounding radius.
-async function finish(tris) {
-    for (const t of tris) {
-        for (const c of t.v) {
-            const y = c[1];
-            c[1] = c[2];
-            c[2] = -y;
-        }
+// `pos` holds 9 floats per triangle (three corners), `nrm` 3 floats per triangle.
+async function finish(pos, nrm) {
+    for (let i = 0; i < pos.length; i += 3) {
+        const y = pos[i + 1];
+        pos[i + 1] = pos[i + 2];
+        pos[i + 2] = -y;
     }
     const min = [Infinity, Infinity, Infinity];
     const max = [-Infinity, -Infinity, -Infinity];
     let volume = 0;
-    for (const t of tris) {
-        for (const c of t.v) {
-            for (let k = 0; k < 3; k++) {
-                min[k] = Math.min(min[k], c[k]);
-                max[k] = Math.max(max[k], c[k]);
-            }
+    for (let t = 0; t < pos.length; t += 9) {
+        for (let k = 0; k < 9; k++) {
+            min[k % 3] = Math.min(min[k % 3], pos[t + k]);
+            max[k % 3] = Math.max(max[k % 3], pos[t + k]);
         }
-        volume += t.v[0][0] * cross(
-            [t.v[1][0] - t.v[0][0], t.v[1][1] - t.v[0][1], t.v[1][2] - t.v[0][2]],
-            [t.v[2][0] - t.v[0][0], t.v[2][1] - t.v[0][1], t.v[2][2] - t.v[0][2]],
-        )[0];
+        const e1 = [pos[t + 3] - pos[t], pos[t + 4] - pos[t + 1], pos[t + 5] - pos[t + 2]];
+        const e2 = [pos[t + 6] - pos[t], pos[t + 7] - pos[t + 1], pos[t + 8] - pos[t + 2]];
+        volume += pos[t] * cross(e1, e2)[0];
     }
     if (volume < 0) {
-        for (const t of tris) {
-            const tmp = t.v[1];
-            t.v[1] = t.v[2];
-            t.v[2] = tmp;
+        for (let t = 0; t < pos.length; t += 9) {
+            for (let k = 0; k < 3; k++) {
+                const tmp = pos[t + 3 + k];
+                pos[t + 3 + k] = pos[t + 6 + k];
+                pos[t + 6 + k] = tmp;
+            }
         }
     }
     const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
     let radius = 0;
-    for (let ti = 0; ti < tris.length; ti++) {
-        const t = tris[ti];
-        if ((ti & 0x7ff) === 0) await yieldFrame();
-        for (const c of t.v) for (let k = 0; k < 3; k++) c[k] -= center[k];
-        const n = cross(
-            [t.v[1][0] - t.v[0][0], t.v[1][1] - t.v[0][1], t.v[1][2] - t.v[0][2]],
-            [t.v[2][0] - t.v[0][0], t.v[2][1] - t.v[0][1], t.v[2][2] - t.v[0][2]],
-        );
+    for (let t = 0; t < pos.length; t += 9) {
+        if ((t / 9 & 0x7ff) === 0) await yieldFrame();
+        for (let k = 0; k < 9; k++) pos[t + k] -= center[k % 3];
+        const e1 = [pos[t + 3] - pos[t], pos[t + 4] - pos[t + 1], pos[t + 5] - pos[t + 2]];
+        const e2 = [pos[t + 6] - pos[t], pos[t + 7] - pos[t + 1], pos[t + 8] - pos[t + 2]];
+        const n = cross(e1, e2);
         const len = Math.hypot(n[0], n[1], n[2]);
-        t.n = len > 1e-12 ? [n[0] / len, n[1] / len, n[2] / len] : [0, 0, 0];
-        for (const c of t.v) radius = Math.max(radius, Math.hypot(c[0], c[1], c[2]));
+        if (len > 1e-12) {
+            nrm[t / 3] = n[0] / len;
+            nrm[t / 3 + 1] = n[1] / len;
+            nrm[t / 3 + 2] = n[2] / len;
+        } else {
+            nrm[t / 3] = nrm[t / 3 + 1] = nrm[t / 3 + 2] = 0;
+        }
+        for (let v = 0; v < 3; v++) {
+            radius = Math.max(radius, Math.hypot(pos[t + v * 3], pos[t + v * 3 + 1], pos[t + v * 3 + 2]));
+        }
     }
-    return { tris, radius };
+    return { pos, nrm, count: pos.length / 9, radius };
 }
 
 async function parseBinary(bytes) {
@@ -102,20 +111,17 @@ async function parseBinary(bytes) {
     const count = view.getUint32(80, true);
     if (84 + count * 50 !== bytes.length) return null; // Not the binary layout: try ASCII.
     if (count > MAX_TRIANGLES) return { error: "too-large" };
-    const tris = [];
+    const pos = new Float32Array(count * 9);
     for (let i = 0; i < count; i++) {
         if ((i & 0x7ff) === 0) await yieldFrame();
         const off = 84 + i * 50;
-        const f = (j) => view.getFloat32(off + j * 4, true);
-        const v = [
-            [f(3), f(4), f(5)],
-            [f(6), f(7), f(8)],
-            [f(9), f(10), f(11)],
-        ];
-        if (!v.every((c) => c.every(Number.isFinite))) return { error: "malformed" };
-        tris.push({ v, n: [0, 0, 0] });
+        for (let j = 0; j < 9; j++) {
+            const f = view.getFloat32(off + 12 + j * 4, true);
+            if (!Number.isFinite(f)) return { error: "malformed" };
+            pos[i * 9 + j] = f;
+        }
     }
-    return { mesh: await finish(tris) };
+    return { mesh: await finish(pos, new Float32Array(count * 3)) };
 }
 
 // Lossy UTF-8 for vertex lines: ASCII passes through, multibyte sequences collapse to a
@@ -134,8 +140,22 @@ function decodeLossy(bytes) {
 }
 
 async function parseAscii(bytes) {
-    const tris = [];
-    const cur = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    // Growable flat storage: one chunk of 12,288 floats, appended to until full.
+    const chunks = [];
+    let chunk = new Float32Array(12288);
+    let used = 0;
+    const append = (x, y, z) => {
+        if (used + 3 > chunk.length) {
+            chunks.push(chunk);
+            chunk = new Float32Array(12288);
+            used = 0;
+        }
+        chunk[used] = x;
+        chunk[used + 1] = y;
+        chunk[used + 2] = z;
+        used += 3;
+    };
+    const tris = []; // triangle starts in chunk space: vertex counts, for the cap check
     let filled = 0;
     let lines = 0;
     for (const raw of decodeLossy(bytes).split("\n")) {
@@ -145,15 +165,23 @@ async function parseAscii(bytes) {
         const nums = line.slice(6).trim().split(/\s+/);
         const vals = nums.slice(0, 3).map(Number);
         if (vals.length < 3 || !vals.every(Number.isFinite)) return { error: "malformed" };
-        cur[filled] = vals;
+        append(vals[0], vals[1], vals[2]);
         filled += 1;
-        if (filled < 3) continue;
-        tris.push({ v: cur.slice(), n: [0, 0, 0] });
-        filled = 0;
-        if (tris.length > MAX_TRIANGLES) return { error: "too-large" };
+        if (filled === 3) {
+            filled = 0;
+            if (++tris.length > MAX_TRIANGLES) return { error: "too-large" };
+        }
     }
     if (tris.length === 0) return { error: "malformed" };
-    return { mesh: await finish(tris) };
+    const total = used + chunks.reduce((n, c) => n + c.length, 0);
+    const pos = new Float32Array(total);
+    let at = 0;
+    for (const c of chunks) {
+        pos.set(c, at);
+        at += c.length;
+    }
+    pos.set(chunk.subarray(0, used), at);
+    return { mesh: await finish(pos, new Float32Array(tris.length * 3)) };
 }
 
 async function parse(bytes) {
@@ -175,57 +203,68 @@ function camera(radius, pose, w, h) {
     return { sinYaw, cosYaw, sinPitch, cosPitch, dist, fit, cx: w / 2 + pose.pan[0] * short, cy: h / 2 + pose.pan[1] * short };
 }
 
-async function render(mesh, pose) {
-    const rgba = new Uint8Array(W * H * 4);
-    const cam = mesh && mesh.tris.length && camera(mesh.radius, pose, W, H);
+async function render(mesh, pose, w, h) {
+    const rgba = new Uint8Array(w * h * 4);
+    const cam = mesh && mesh.count && camera(mesh.radius, pose, w, h);
     if (!cam) return rgba;
-    const zbuf = new Float32Array(W * H);
-    const corner = (p) => {
-        const r = rotate(p, cam.sinYaw, cam.cosYaw, cam.sinPitch, cam.cosPitch);
+    const zbuf = new Float32Array(w * h);
+    const pos = mesh.pos;
+    const nrm = mesh.nrm;
+    const corner = (t, v) => {
+        const r = rotate([pos[t + v * 3], pos[t + v * 3 + 1], pos[t + v * 3 + 2]], cam.sinYaw, cam.cosYaw, cam.sinPitch, cam.cosPitch);
         const inv = 1 / (cam.dist + r[2]);
         return [r[0] * inv * cam.fit + cam.cx, -r[1] * inv * cam.fit + cam.cy, inv];
     };
-    for (let triIndex = 0; triIndex < mesh.tris.length; triIndex++) {
-        if ((triIndex & 0x3ff) === 0) await yieldFrame();
-        const t = mesh.tris[triIndex];
-        const [x0, y0, z0] = corner(t.v[0]);
-        const [x1, y1, z1] = corner(t.v[1]);
-        const [x2, y2, z2] = corner(t.v[2]);
+    for (let tri = 0; tri < mesh.count; tri++) {
+        if ((tri & 0x3ff) === 0) await yieldFrame();
+        const t = tri * 9;
+        const [x0, y0, z0] = corner(t, 0);
+        const [x1, y1, z1] = corner(t, 1);
+        const [x2, y2, z2] = corner(t, 2);
         const area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
         if (Math.abs(area) < 1e-9) continue;
         const invArea = 1 / area;
         const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
-        const maxX = Math.min(W - 1, Math.ceil(Math.max(x0, x1, x2)));
+        const maxX = Math.min(w - 1, Math.ceil(Math.max(x0, x1, x2)));
         const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
-        const maxY = Math.min(H - 1, Math.ceil(Math.max(y0, y1, y2)));
+        const maxY = Math.min(h - 1, Math.ceil(Math.max(y0, y1, y2)));
         if (minX > maxX || minY > maxY) continue;
-        const n = rotate(t.n, cam.sinYaw, cam.cosYaw, cam.sinPitch, cam.cosPitch);
+        const n = rotate([nrm[tri * 3], nrm[tri * 3 + 1], nrm[tri * 3 + 2]], cam.sinYaw, cam.cosYaw, cam.sinPitch, cam.cosPitch);
         const light = AMBIENT + KEY_STRENGTH * Math.max(0, dot(n, KEY_LIGHT)) + FILL_STRENGTH * Math.max(0, dot(n, FILL_LIGHT));
         const shade = (c) => Math.min(255, Math.max(0, Math.round(Math.min(1, Math.max(0, c * light)) * 255)));
         const r = shade(BASE_COLOR[0]);
         const g = shade(BASE_COLOR[1]);
         const b = shade(BASE_COLOR[2]);
+        // Edge-function barycentrics, advanced by a constant per pixel instead of
+        // recomputed from scratch for every pixel.
+        const a0 = y1 - y2, b0 = -(x1 - x2);
+        const a1 = y2 - y0, b1 = -(x2 - x0);
+        const a2 = y0 - y1, b2 = -(x0 - x1);
         for (let py = minY; py <= maxY; py++) {
             const cy = py + 0.5;
-            const row = py * W;
+            const row = py * w;
+            let e0 = (minX + 0.5 - x2) * a0 + (cy - y2) * b0;
+            let e1 = (minX + 0.5 - x0) * a1 + (cy - y0) * b1;
+            let e2 = (minX + 0.5 - x1) * a2 + (cy - y1) * b2;
             for (let px = minX; px <= maxX; px++) {
-                const cx = px + 0.5;
-                const e0 = (cx - x2) * (y1 - y2) - (x1 - x2) * (cy - y2);
-                const e1 = (cx - x0) * (y2 - y0) - (x2 - x0) * (cy - y0);
-                const e2 = (cx - x1) * (y0 - y1) - (x0 - x1) * (cy - y1);
                 const w0 = e0 * invArea;
                 const w1 = e1 * invArea;
                 const w2 = e2 * invArea;
-                if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-                const invDepth = z0 * w0 + z1 * w1 + z2 * w2;
-                const idx = row + px;
-                if (invDepth <= zbuf[idx]) continue;
-                zbuf[idx] = invDepth;
-                const o = idx * 4;
-                rgba[o] = r;
-                rgba[o + 1] = g;
-                rgba[o + 2] = b;
-                rgba[o + 3] = 255;
+                if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+                    const invDepth = z0 * w0 + z1 * w1 + z2 * w2;
+                    const idx = row + px;
+                    if (invDepth > zbuf[idx]) {
+                        zbuf[idx] = invDepth;
+                        const o = idx * 4;
+                        rgba[o] = r;
+                        rgba[o + 1] = g;
+                        rgba[o + 2] = b;
+                        rgba[o + 3] = 255;
+                    }
+                }
+                e0 += a0;
+                e1 += a1;
+                e2 += a2;
             }
         }
     }
@@ -249,27 +288,33 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Renders are async (they yield), so coalesce: while one is in flight, pointer
     // events only mark the entry dirty; the in-flight render re-runs once with the
-    // newest pose instead of queueing a stale frame per move.
-    async function draw(entry) {
+    // newest pose instead of queueing a stale frame per move. Drags render at draft
+    // resolution; release (and scroll / reset) settle at full resolution.
+    async function draw(entry, draft) {
         entry.rendering = true;
-        if (entry.surface == null) entry.surface = Images.CreateSurface(W, H);
-        if (entry.surface != null && entry.mesh) {
-            Images.UpdateRgba(entry.surface, await render(entry.mesh, entry.pose), W, H);
+        const w = draft ? DRAFT_W : W;
+        const h = draft ? DRAFT_H : H;
+        const key = draft ? "draftSurface" : "surface";
+        if (entry[key] == null) entry[key] = Images.CreateSurface(w, h);
+        if (entry[key] != null && entry.mesh) {
+            Images.UpdateRgba(entry[key], await render(entry.mesh, entry.pose, w, h), w, h);
+            entry.activeSurface = entry[key];
         }
         entry.rendering = false;
         if (entry.dirty) {
             entry.dirty = false;
-            draw(entry);
+            draw(entry, entry.dirtyDraft);
         }
     }
 
-    function requestDraw(entry) {
+    function requestDraw(entry, draft) {
         if (!entry.mesh) return;
         if (entry.rendering) {
             entry.dirty = true;
+            entry.dirtyDraft = draft;
             return;
         }
-        task.spawn(() => draw(entry));
+        task.spawn(() => draw(entry, draft));
     }
 
     function load(entry) {
@@ -284,7 +329,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 entry.status = "error";
                 entry.message = "Could not read this file.";
             } else {
-                const parsed = await parse(new Uint8Array(bytes));
+                const parsed = await parse(bytes);
                 if (parsed.error) {
                     entry.status = "error";
                     entry.message = parsed.error === "too-large"
@@ -294,7 +339,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     entry.mesh = parsed.mesh;
                     entry.status = "ready";
                     entry.pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] };
-                    await draw(entry);
+                    await draw(entry, false);
                 }
             }
             changed.Fire();
@@ -311,11 +356,11 @@ module.exports = plugin.defineWindow((ctx) => {
             if (entry.status === "error") {
                 return ui.col({ w: "full", h: "full", center: true }, [ui.text(entry.message)]);
             }
-            if (entry.status !== "ready" || entry.surface == null) {
+            if (entry.status !== "ready" || entry.activeSurface == null) {
                 return ui.col({ w: "full", h: "full", center: true }, [ui.text("Loading STL…")]);
             }
             return ui.surface({
-                image: entry.surface,
+                image: entry.activeSurface,
                 w: "full",
                 h: "full",
                 fit: "contain",
@@ -326,7 +371,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         && Math.abs(e.x - entry.lastDown.x) < 6 && Math.abs(e.y - entry.lastDown.y) < 6) {
                         entry.lastDown = null;
                         entry.pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] };
-                        requestDraw(entry);
+                        requestDraw(entry, false);
                         return;
                     }
                     entry.lastDown = { at: now, x: e.x, y: e.y };
@@ -346,21 +391,21 @@ module.exports = plugin.defineWindow((ctx) => {
                         entry.pose.pan[0] += dx / short;
                         entry.pose.pan[1] += dy / short;
                     }
-                    requestDraw(entry);
+                    requestDraw(entry, true);
                 },
                 onPointerUp() {
                     entry.drag = null;
-                    requestDraw(entry);
+                    requestDraw(entry, false);
                 },
                 onScroll(e) {
                     if (e.dy === 0) return;
                     entry.pose.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, entry.pose.zoom * Math.exp(-e.dy * 0.002)));
-                    requestDraw(entry);
+                    requestDraw(entry, false);
                 },
                 onKeyDown(e) {
                     if (e.key === "r" || e.key === "R" || e.key === "Escape") {
                         entry.pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] };
-                        requestDraw(entry);
+                        requestDraw(entry, false);
                     }
                 },
             });
@@ -370,6 +415,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.Disposing.Connect(() => {
         for (const entry of Object.values(files)) {
             if (entry.surface != null) Images.Release(entry.surface);
+            if (entry.draftSurface != null) Images.Release(entry.draftSurface);
         }
     });
 });
