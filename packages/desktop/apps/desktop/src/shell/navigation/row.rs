@@ -273,8 +273,8 @@ fn render_session_row(
     // Subagents nest under their parent's tile instead of repeating it.
     let tile = design.tile() && !under_project && sr.depth == 0;
     let stacked = design.two_line() || sr.hidden_until_reply;
-    let target_mark = Target::on(&info.server, &info.id, Spot::Row);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
+    let target = Target::on(&info.server, &info.id, Spot::Row);
+    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
     let has_draft = crate::view::sidebar::pins::session_has_draft(s, &info.server, &info.id, selected);
     let multi_selected = with_prefixed_key("nav:", &sr.session.key, |sel_key| {
@@ -318,9 +318,12 @@ fn render_session_row(
         h.finish()
     };
 
+    let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let is_editing = editing.is_some();
     let h = design.height();
     let row_el = with_prefixed_key("nav-row-", sr.uid(), |row_key| {
-        rune::memo(row_key, row_ver, || {
+        let build = || {
+            let rename_target = target.clone();
             let title = crate::tabs::tab_title(&info.title);
             // Reserve the trailing slot beside the status column; the title stays at its
             // usual depth when the last running subagent disappears.
@@ -367,7 +370,7 @@ fn render_session_row(
             } else {
                 (actions_clear(act_count) - STATUS_OVERHANG - trail).max(0.0)
             };
-            let inline = inline_actions(p, sr, actions, always_show_actions, 16.0);
+            let inline = if is_editing { None } else { inline_actions(p, sr, actions, always_show_actions, 16.0) };
             let highlighted = selected || multi_selected;
             // Active rows use text ink; inactive rows stay calm muted ink.
             let title_color = if sr.archived { p.faint } else { section_head::row_ink(p, highlighted) };
@@ -391,7 +394,9 @@ fn render_session_row(
             // the time and status columns stay put. On hover `rest` fades out under a copy inset by
             // `end_clear`, a zero-rebuild swap that never shifts the row.
             let space = el().key("space").grow(1.0).shrink().min_w(0.0).h(16.0);
-            let space = if hover_actions && end_clear > 0.0 {
+            let space = if let Some(field) = editing {
+                space.child(row().key("title").grow(1.0).shrink().min_w(0.0).child(field))
+            } else if hover_actions && end_clear > 0.0 {
                 space
                     .child(lane(false).key("rest").w_full().group_opacity(1.0, 0.0))
                     // Not `w_full`: a full width would override the pin's end inset.
@@ -483,6 +488,10 @@ fn render_session_row(
                     use crate::session_menu::SessionMenuHost as _;
                     s.open_session(&srv_open, &id_open, tx);
                 })
+                .on_double_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    s.begin_rename(&rename_target);
+                })
                 .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                     tx.live_only();
                     if srv_hover == *crate::servers::runtime::active(s) {
@@ -519,7 +528,9 @@ fn render_session_row(
             } else {
                 row_el
             }
-        })
+        };
+        // The field owns the draft text, so skip the memo while its value changes.
+        if is_editing { build() } else { rune::memo(row_key, row_ver, build) }
     });
 
     let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
