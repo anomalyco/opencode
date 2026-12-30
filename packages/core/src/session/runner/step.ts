@@ -61,6 +61,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** Final step of the agent's step allowance: refuse other tool calls and end the turn. */
   readonly lastStep?: boolean
+  /** Whether background work owned by this session (or a descendant) was running when the step started. */
+  readonly hasBackgroundWork?: boolean
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
@@ -393,8 +395,10 @@ export const make = Effect.gen(function* () {
         const record = publisher.record()
         if (record.finish || record.failure) {
           const startSnapshot = yield* Fiber.join(pendingStartSnapshot)
-          // Skip a second full git tree capture when no local tools ran in this step.
-          const snapshot = toolRuns.length === 0 ? startSnapshot : yield* snapshots.capture()
+          // Skip a second full git tree capture only when no local tools ran and no background work was active
+          // when the step started; a job finishing mid-step may still write files that revert must record.
+          const snapshot =
+            toolRuns.length === 0 && !input.hasBackgroundWork ? startSnapshot : yield* snapshots.capture()
           const files =
             startSnapshot && snapshot
               ? startSnapshot === snapshot
