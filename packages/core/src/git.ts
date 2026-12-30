@@ -1151,7 +1151,11 @@ const layer = Layer.effect(
                 { discard: true },
               )
             const groups = new Map<TreeID, RelativePath[]>()
-            input.files.forEach((tree, file) => groups.set(tree, [...(groups.get(tree) ?? []), file]))
+            input.files.forEach((tree, file) => {
+              const list = groups.get(tree)
+              if (list) return void list.push(file)
+              groups.set(tree, [file])
+            })
             const plan = yield* Effect.forEach(groups, ([tree, files]) =>
               pathsInTree(input.repository, tree, files).pipe(
                 Effect.map((present) => ({
