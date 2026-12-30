@@ -25,7 +25,7 @@ export default Runtime.handler(Commands.commands.mini, (input) =>
           endpoint: server.endpoint,
           reconnect: service ? (signal) => runServicePromise(service.reconnect(), { signal }) : undefined,
         },
-        continue: input.continue,
+        continue: input.continue || input.resume,
         session: Option.getOrUndefined(input.session),
         fork: input.fork,
         model: Option.getOrUndefined(input.model),

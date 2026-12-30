@@ -18,6 +18,7 @@ export type RunCommandInput = {
   server: ServerConnection.Resolved
   message: string[]
   continue?: boolean
+  resume?: boolean
   session?: string
   fork?: boolean
   worktree?: string | true
@@ -57,9 +58,10 @@ export function runNonInteractive(input: RunCommandInput, signal: AbortSignal) {
 }
 
 async function run(input: RunCommandInput, signal: AbortSignal) {
-  if (input.fork && !input.continue && !input.session) fail("--fork requires --continue or --session")
-  if (input.worktree !== undefined && (input.continue || input.session))
-    fail("--worktree starts a new session and cannot be combined with --continue or --session")
+  const cont = input.continue || input.resume
+  if (input.fork && !cont && !input.session) fail("--fork requires --continue, --resume, or --session")
+  if (input.worktree !== undefined && (cont || input.session))
+    fail("--worktree starts a new session and cannot be combined with --continue, --resume, or --session")
   const directory = process.cwd()
   const argument = input.message.join(" ") || undefined
   // With a message argument, stdin is extra context: a shell pipe is read in full, but the open, silent
@@ -95,10 +97,11 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
           name: input.worktree === true ? undefined : input.worktree,
         })
   if (worktree) UI.println(UI.Style.TEXT_DIM + "worktree " + worktree.root + UI.Style.TEXT_NORMAL)
+  const cont = input.continue || input.resume
   const target = await resolveSessionTarget({
     client,
     location: worktree ? { directory: worktree.directory } : location,
-    continue: input.continue,
+    continue: cont,
     session: input.session,
     fork: input.fork,
     model: explicit
