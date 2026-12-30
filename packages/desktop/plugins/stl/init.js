@@ -240,7 +240,9 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function load(entry) {
-        if (entry.status === "loading" || entry.status === "ready") return;
+        // Errors are sticky too: re-reading on every render would loop parse and
+        // only surface the message after a redraw.
+        if (entry.status === "loading" || entry.status === "ready" || entry.status === "error") return;
         entry.status = "loading";
         changed.Fire();
         task.spawn(async () => {
