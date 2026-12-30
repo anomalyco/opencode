@@ -71,7 +71,8 @@ async function launch(prefix: string) {
 
 test("an exact built-in slash command without arguments runs when the autocomplete is closed", async () => {
   takeDraft(undefined)
-  const { setup, prompts } = await launch("ses_slash_new")
+  const run = await launch("ses_slash_new")
+  await using setup = run.setup
   await setup.mockInput.typeText("/new")
   // The autocomplete row reads `/new  New session`; Escape closes it and leaves `/new` in the prompt.
   await setup.waitForFrame((frame) => /\/new\s+New session/.test(frame))
@@ -81,28 +82,31 @@ test("an exact built-in slash command without arguments runs when the autocomple
   // The new-session view keeps the active session tab.
   const frame = await setup.waitForFrame((frame) => frame.includes("New session") && frame.includes("Slash fixture"))
   expect(frame).toContain("Slash fixture")
-  expect(prompts).toEqual([])
+  expect(run.prompts).toEqual([])
 })
 
 test("a built-in slash command with text after it stays a prompt", async () => {
-  const { setup, prompts } = await launch("ses_slash_text")
+  const run = await launch("ses_slash_text")
+  await using setup = run.setup
   await setup.mockInput.typeText("/new extra text")
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("/new extra text"))
-  await setup.waitFor(() => prompts.length > 0)
-  expect(prompts).toEqual(["/new extra text"])
+  await setup.waitFor(() => run.prompts.length > 0)
+  expect(run.prompts).toEqual(["/new extra text"])
 })
 
 test("an exact built-in slash alias with trailing whitespace opens its dialog", async () => {
-  const { setup, posts } = await launch("ses_slash_alias")
+  const run = await launch("ses_slash_alias")
+  await using setup = run.setup
   await setup.mockInput.typeText("/resume ")
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Sessions"))
-  expect(posts).toEqual([])
+  expect(run.posts).toEqual([])
 })
 
 test("prompt.submit keeps the dialog a built-in slash command opens", async () => {
-  const { setup, posts } = await launch("ses_slash_models")
+  const run = await launch("ses_slash_models")
+  await using setup = run.setup
   await setup.mockInput.typeText("/models")
   await setup.waitForFrame((frame) => /\/models\s+Switch model/.test(frame))
   setup.mockInput.pressEscape()
@@ -112,5 +116,5 @@ test("prompt.submit keeps the dialog a built-in slash command opens", async () =
   expect(frame).toContain("Select model")
   await setup.renderOnce()
   expect(setup.captureCharFrame()).toContain("Select model")
-  expect(posts).toEqual([])
+  expect(run.posts).toEqual([])
 })
