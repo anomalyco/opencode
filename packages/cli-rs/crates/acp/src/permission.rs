@@ -154,6 +154,7 @@ async fn completed_diff(file: &FileDiff, hunks: &[patch::Hunk], cwd: &str) -> Op
         .map(|chunk| patch::Chunk {
             old_lines: chunk.new_lines.clone(),
             new_lines: chunk.old_lines.clone(),
+            context_lines: chunk.context_lines.iter().map(|&(old, new)| (new, old)).collect(),
             ..chunk.clone()
         })
         .collect();

@@ -427,6 +427,39 @@ async fn leaves_a_scripts_changes_alone_some_have_no_diff_and_a_file_can_change_
     assert_eq!(json!(update), before);
 }
 
+#[tokio::test]
+async fn rebuilds_a_patchs_old_text_with_the_files_own_context_lines() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let new_text = "    if a:\n        flag = 3\n        extra = 4\n        value = 2\n";
+    std::fs::write(dir.path().join("a.py"), new_text).unwrap();
+    let call =
+        opencode_acp::tools::completed_tool_update("call_1".into(), "patch", &Default::default(), &[], None, "/");
+    let mut update = opencode_acp::update::Kind::ToolCallUpdate(call).into();
+    let patch_text = patch(&[
+        "*** Update File: a.py",
+        "@@",
+        "-        flag = 1",
+        "+        flag = 3",
+        "+        extra = 4",
+        "     value = 2",
+    ]);
+    let source = opencode_acp::tools::DiffSource {
+        tool_name: "patch".to_owned(),
+        input: std::sync::Arc::new(serde_json::from_value(json!({ "patchText": patch_text })).unwrap()),
+        // Core trims the common indentation from the patch tool's diffs.
+        metadata: Some(serde_json::from_value(json!({ "files": [
+            { "file": "a.py", "status": "modified", "additions": 2, "deletions": 1, "patch": "@@ -1,3 +1,4 @@\n if a:\n-    flag = 1\n+    flag = 3\n+    extra = 4\n     value = 2\n" },
+        ] })).unwrap()),
+    };
+    let cwd = dir.path().to_string_lossy();
+    opencode_acp::permission::add_completed_diffs(&mut update, Some(&source), &cwd).await;
+    let old_text = "    if a:\n        flag = 1\n        value = 2\n";
+    assert_matches(
+        &json!(update),
+        &json!({ "content": [{ "type": "diff", "oldText": old_text, "newText": new_text }] }),
+    );
+}
+
 fn ask(s: &str, id: &str, tool: &str) -> Value {
     let src = (!tool.is_empty()).then(|| json!({ "source": { "type": "tool", "messageID": "mt", "id": tool } }));
     permission_asked(s, id, src.unwrap_or_else(|| json!({})))

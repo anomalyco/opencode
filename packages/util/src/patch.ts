@@ -37,6 +37,8 @@ export type Hunk =
 export interface UpdateFileChunk {
   readonly oldLines: ReadonlyArray<string>
   readonly newLines: ReadonlyArray<string>
+  /** The `[oldLines index, newLines index]` of each context line. */
+  readonly contextLines?: ReadonlyArray<readonly [oldIndex: number, newIndex: number]>
   readonly changeContext?: string
   readonly endOfFile?: boolean
 }
@@ -177,6 +179,7 @@ function parseUpdate(
   const chunks: Array<{
     oldLines: string[]
     newLines: string[]
+    contextLines?: Array<[oldIndex: number, newIndex: number]>
     changeContext?: string
     endOfFile?: boolean
   }> = []
@@ -242,13 +245,9 @@ function parseUpdate(
     }
     if (chunks.length === 0) chunks.push({ oldLines: [], newLines: [] })
     const chunk = chunks.at(-1)!
-    if (line === "") {
-      chunk.oldLines.push("")
-      chunk.newLines.push("")
-      index++
-      continue
-    }
-    if (line.startsWith(" ")) {
+    if (line === "" || line.startsWith(" ")) {
+      chunk.contextLines ??= []
+      chunk.contextLines.push([chunk.oldLines.length, chunk.newLines.length])
       chunk.oldLines.push(line.slice(1))
       chunk.newLines.push(line.slice(1))
       index++
@@ -337,7 +336,15 @@ function computeReplacements(lines: ReadonlyArray<string>, path: string, chunks:
       throw new Error(`Failed to find ${expected} in ${path}`)
     }
     if (found === -1) throw new Error(`Failed to find expected lines in ${path}:\n${chunk.oldLines.join("\n")}`)
-    replacements.push([found, oldLines.length, newLines])
+    const insert = [...newLines]
+    if (!matches(lines, oldLines, found, exact)) {
+      // A loose match can differ from the file, so context lines keep the file's own text.
+      for (const [oldIndex, newIndex] of chunk.contextLines ?? []) {
+        // The retry above can drop the last old and new line.
+        if (oldIndex < oldLines.length && newIndex < newLines.length) insert[newIndex] = lines[found + oldIndex]!
+      }
+    }
+    replacements.push([found, oldLines.length, insert])
     lineIndex = found + oldLines.length
   }
   return replacements.sort((left, right) => left[0] - right[0])

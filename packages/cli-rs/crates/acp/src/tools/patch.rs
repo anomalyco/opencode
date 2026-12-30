@@ -21,6 +21,8 @@ impl Hunk {
 pub struct Chunk {
     pub old_lines: Vec<String>,
     pub new_lines: Vec<String>,
+    /// The `(old_lines index, new_lines index)` of each context line.
+    pub context_lines: Vec<(usize, usize)>,
     pub change_context: Option<String>,
     pub end_of_file: bool,
 }
@@ -157,10 +159,9 @@ fn parse_update(lines: &[&str], start: usize, end: usize) -> Option<(Vec<Chunk>,
             chunks.push(Chunk::default());
         }
         let chunk = chunks.last_mut()?;
-        if line.is_empty() {
-            chunk.old_lines.push(String::new());
-            chunk.new_lines.push(String::new());
-        } else if let Some(rest) = line.strip_prefix(' ') {
+        if line.is_empty() || line.starts_with(' ') {
+            let rest = line.strip_prefix(' ').unwrap_or_default();
+            chunk.context_lines.push((chunk.old_lines.len(), chunk.new_lines.len()));
             chunk.old_lines.push(rest.to_owned());
             chunk.new_lines.push(rest.to_owned());
         } else if let Some(rest) = line.strip_prefix('-') {
@@ -209,7 +210,18 @@ fn compute_replacements(lines: &[String], path: &str, chunks: &[Chunk]) -> Resul
             found = seek(lines, old_lines, line_index, chunk.end_of_file);
         }
         let found = found.ok_or_else(|| format!("Failed to find expected lines in {path}"))?;
-        replacements.push((found, old_lines.len(), new_lines.to_vec()));
+        let mut insert = new_lines.to_vec();
+        let matched = &lines[found..found + old_lines.len()];
+        if matched != old_lines {
+            // A loose match can differ from the file, so context lines keep the file's own text.
+            for &(old, new) in &chunk.context_lines {
+                // The retry above can drop the last old and new line.
+                if let (Some(line), Some(slot)) = (matched.get(old), insert.get_mut(new)) {
+                    slot.clone_from(line);
+                }
+            }
+        }
+        replacements.push((found, old_lines.len(), insert));
         line_index = found + old_lines.len();
     }
     replacements.sort_by_key(|replacement| replacement.0);
@@ -325,6 +337,7 @@ mod tests {
                     chunks: vec![Chunk {
                         old_lines: vec!["old".into()],
                         new_lines: vec!["new".into()],
+                        context_lines: Vec::new(),
                         change_context: Some("fn main".into()),
                         end_of_file: false,
                     }],
@@ -362,5 +375,32 @@ mod tests {
         let append = vec![Chunk { new_lines: vec!["z".into()], ..Chunk::default() }];
         assert_eq!(derive("f", &append, "a\n"), Ok("a\nz\n".into()));
         assert!(derive("f", &chunks, "x\n").is_err());
+    }
+
+    #[test]
+    fn keeps_the_files_text_on_context_lines_matched_loosely() {
+        let update = |body: &str, original: &str| {
+            let hunks = parse(&format!("*** Begin Patch\n*** Update File: f\n@@\n{body}\n*** End Patch"));
+            let Some([Hunk::Update { path, chunks, .. }]) = hunks.as_deref() else { panic!("expected update") };
+            derive(path, chunks, original).unwrap()
+        };
+        let nested = "if enabled:\n        flag = 1\n        value = 2\n";
+        assert_eq!(update("     value = 2", nested), nested);
+        assert_eq!(
+            update("-        flag = 1\n+        flag = 3\n+        extra = 4\n     value = 2", nested),
+            "if enabled:\n        flag = 3\n        extra = 4\n        value = 2\n"
+        );
+        assert_eq!(
+            update("-        value = 2\n+    value = 2", nested),
+            "if enabled:\n        flag = 1\n    value = 2\n"
+        );
+        assert_eq!(update(" one\n\n-a\n+b", "one  \n \na\n"), "one  \n \nb\n");
+        assert_eq!(update(" say 'hi'\n-a\n+b", "say ‘hi’\na\n"), "say ‘hi’\nb\n");
+        // The hunk's blank line is not in the file, so there is no file text to keep for it.
+        assert_eq!(update(" a\n\n+b", "a  \nc\n"), "a  \n\nb\nc\n");
+        assert_eq!(update(" a\n\n-", "a  \n\nc\n"), "a  \nc\n");
+        let calls = "if enabled:\n    audit()\n    save()\nsave()\n";
+        assert_eq!(update("-save()\n save()", calls), "if enabled:\n    audit()\nsave()\n");
+        assert_eq!(update(" save()\n-save()", calls), "if enabled:\n    audit()\n    save()\n");
     }
 }
