@@ -2033,7 +2033,10 @@ describe("SessionRunnerLLM", () => {
       const thread = yield* s.session.createSide({ sessionID, question: "What next?" })
       yield* s.session.wait(thread.id)
 
-      const copied = yield* s.session.messages({ sessionID: thread.id, order: "asc" })
+      const own = yield* s.session.messages({ sessionID: thread.id, order: "asc" })
+      expect(own[0]).toMatchObject({ type: "synthetic", metadata: { notice: "side-thread" } })
+      expect(own.some((message) => message.type === "user" && message.text === "After summary")).toBe(false)
+      const copied = yield* s.session.messages({ sessionID: thread.id, order: "asc", includeInherited: true })
       expect(copied[0]?.type).toBe("compaction")
       expect(copied.some((message) => message.type === "user" && message.text === "Before summary")).toBe(false)
       expect(copied.some((message) => message.type === "user" && message.text === "After summary")).toBe(true)

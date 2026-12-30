@@ -2,7 +2,7 @@ export * as HandoffTool from "./handoff.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
-import { DateTime, Effect, Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { Permission } from "../../permission.js"
 import { SessionSide } from "../../session/side.js"
 import { Session } from "../../session.js"
@@ -45,17 +45,13 @@ export const Plugin = {
                 metadata: { message: input.message, required: true },
                 ...Permission.invocation(context),
               })
-              const started = DateTime.toEpochMillis(thread.time.created)
-              // The thread's own questions, not the ones it copied from the main session.
+              // The thread's own questions, not the ones it inherited from the main session.
               const questions = (yield* sessions.messages({
                 sessionID: thread.id,
                 type: "user",
                 order: "asc",
-              })).flatMap((message) =>
-                message.type === "user" && DateTime.toEpochMillis(message.time.created) >= started
-                  ? [message.text]
-                  : [],
-              )
+                includeInherited: false,
+              })).flatMap((message) => (message.type === "user" ? [message.text] : []))
               yield* sessions.synthetic({
                 sessionID: main,
                 text: SessionSide.handoffText({ message: input.message, questions }),

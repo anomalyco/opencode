@@ -467,6 +467,43 @@ describe("SessionStats", () => {
       expect(empty).toEqual(omitted)
     }),
   )
+
+  it.effect("uses own_start_seq to skip copied fork messages created in the same millisecond", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const at = Date.UTC(2026, 1, 1, 12)
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: projectID, worktree: AbsolutePath.make("/stats"), sandboxes: [] })
+        .run()
+      yield* db
+        .insert(SessionTable)
+        .values([
+          { id: sessionID, project_id: projectID, slug: "root", directory: "/stats", version: "test", time_created: at },
+          {
+            id: forkID,
+            project_id: projectID,
+            fork_session_id: sessionID,
+            own_start_seq: 2,
+            slug: "fork",
+            directory: "/stats",
+            version: "test",
+            time_created: at,
+          },
+        ])
+        .run()
+      yield* db
+        .insert(SessionMessageTable)
+        .values([
+          messageRow(sessionID, 1, assistant("msg_same_ms_parent", at, [])),
+          messageRow(forkID, 1, assistant("msg_same_ms_copied", at, [])),
+          messageRow(forkID, 2, assistant("msg_same_ms_own", at, [])),
+        ])
+        .run()
+      const stats = yield* SessionStats.get({ projectID, from: at - 1, to: at + 1 })
+      expect(stats.steps).toBe(2)
+    }),
+  )
 })
 
 function assistant(

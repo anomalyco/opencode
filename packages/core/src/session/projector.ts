@@ -12,6 +12,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
 import { SessionAffinity } from "./affinity.js"
+import { SessionAttached } from "./attached.js"
 import { SessionSide } from "./side.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
@@ -149,7 +150,9 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
 ) {
   // Kept in publish metadata while side_threads is experimental so session.forked's schema stays unchanged;
   // EventTable omits metadata, so move this into event data before graduating or replaying persisted logs.
-  const side = event.metadata?.sideThread === true
+  const attachedSource = SessionAttached.fromMetadata(event.metadata)
+  const attached = attachedSource !== undefined
+  const side = attachedSource === SessionSide.SOURCE
   const parent = yield* db
     .select()
     .from(SessionTable)
@@ -195,6 +198,9 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       fork_session_id: event.data.parentID,
       fork_boundary: event.data.boundary,
       cache_root_id: parent.cache_root_id ?? (yield* SessionAffinity.root(db, parent.id)),
+      attached_to_session_id: attached ? event.data.parentID : null,
+      attached_source: attachedSource ?? null,
+      own_start_seq: (copiedSeq ?? -1) + 1,
       project_id: parent.project_id,
       workspace_id: parent.workspace_id,
       slug: Slug.create(),
@@ -227,9 +233,11 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
   // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
   const media = yield* SessionBlob.ForkMedia
-  // A side thread copies only what the model reads now; older rows stay on the parent.
+  // An attached fork hides inherited history from the UI and copies only what the model reads now.
   const start =
-    side && copiedSeq !== undefined ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq) : undefined
+    attached && copiedSeq !== undefined
+      ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq)
+      : undefined
   const searchIndexed =
     copiedSeq !== undefined &&
     (yield* db

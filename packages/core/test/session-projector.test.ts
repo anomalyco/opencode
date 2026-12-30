@@ -2784,6 +2784,45 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("stores generic attached forks separately from /btw and hides inherited rows by own_start_seq", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const parentMsg = SessionMessage.ID.make("msg_attached_parent")
+      const reviewID = Session.ID.make("ses_attached_review")
+      yield* db
+        .insert(SessionMessageTable)
+        .values(assistantRow(parentMsg, 2, { created, completed: created }))
+        .run()
+        .pipe(Effect.orDie)
+      yield* bus.publish(
+        SessionEvent.Forked,
+        {
+          sessionID: reviewID,
+          parentID: sessionID,
+          boundary: { type: "through", messageID: parentMsg },
+        },
+        { metadata: { attachedSource: "review" } },
+      )
+      expect((yield* store.list({})).map((item) => item.id)).not.toContain(reviewID)
+      expect((yield* store.listAttached(sessionID)).map((item) => item.id)).toEqual([reviewID])
+      expect((yield* store.listAttached(sessionID, "review")).map((item) => item.id)).toEqual([reviewID])
+      expect(yield* store.listSides(sessionID)).toEqual([])
+      expect(yield* store.attachedParent(reviewID)).toBe(sessionID)
+      expect(yield* store.attachedParent(reviewID, "review")).toBe(sessionID)
+      expect(yield* store.sideParent(reviewID)).toBeUndefined()
+      // Before any own message arrives, transcript reads stay empty while model context keeps the inherited row.
+      expect(yield* store.messages({ sessionID: reviewID, order: "asc" })).toEqual([])
+      expect(yield* store.messages({ sessionID: reviewID, order: "asc", includeInherited: true })).toHaveLength(1)
+      expect(yield* store.context(reviewID)).toHaveLength(1)
+      yield* bus.publish(SessionEvent.Synthetic, { sessionID: reviewID, text: "review note" })
+      expect(yield* store.messages({ sessionID: reviewID, order: "asc" })).toMatchObject([
+        { type: "synthetic", text: "review note" },
+      ])
+    }),
+  )
+
   it.effect("keeps session_part rows when an older build left inline content on the same message", () =>
     Effect.gen(function* () {
       const db = yield* seedSession()

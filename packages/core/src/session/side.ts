@@ -5,6 +5,9 @@ import type { SessionSchema } from "./schema.js"
 
 // Experimental storage inside session_v2.metadata so this stays internal with zero DB migration.
 // Stripped from public Session.Info.metadata and preserved across MetadataUpdated.
+/** Attached-fork source identifier for /btw side threads. */
+export const SOURCE = "btw"
+
 const metadataKey = "$opencode_experimental_side"
 export const METADATA_PATH = `$."${metadataKey}"`
 
