@@ -96,7 +96,7 @@ export const layer = Layer.effect(
       })
       if (prepared.event.result !== undefined) return prepared.event.result
       const metadataKey = prepared.request.model.api.metadataKey ?? prepared.request.model.provider
-      yield* llm.stream(prepared.request, prepared.options).pipe(
+      yield* llm.stream(prepared.request, { ...prepared.options, retry: false }).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
           if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {

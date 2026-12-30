@@ -35,6 +35,7 @@ pub mod provider;
 pub mod providers;
 pub(crate) mod reasoning;
 pub(crate) mod response;
+pub mod retry;
 /// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
@@ -242,6 +243,7 @@ pub use media::video::{
     VideoClient, VideoEvent, VideoEventStream, VideoFinishEvent, VideoRequest, VideoResponse,
 };
 pub use provider::{AuthSource, Model, Provider, ProviderBuilder};
+pub use retry::{RetryEvent, RetryOptions, RetryPolicy};
 pub use schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,

@@ -47,6 +47,7 @@ type EffectStreamEvent = StreamEvent
 export { EffectStreamEvent as StreamEvent }
 
 export { AI } from "./ai.js"
+export { Retry, type RetryEvent, type RetryOptions } from "./retry.js"
 export { WebSocket } from "./websocket.js"
 export { Media } from "./media.js"
 export { Api } from "./effect-api.js"

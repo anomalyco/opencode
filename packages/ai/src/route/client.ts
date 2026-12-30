@@ -13,6 +13,7 @@ import { costFacts, estimateCost } from "../cost.js"
 import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
 import { lowerReasoning } from "../reasoning.js"
+import { retryEffect, retryStream, type RetryOptions } from "../retry.js"
 import { mapToolUpdates, planToolUpdates } from "../tool-updates.js"
 import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
@@ -54,6 +55,8 @@ export interface TextOperations {
 export interface StreamOptions {
   readonly http?: HttpMiddleware
   readonly webSocket?: WebSocketPool.Options
+  /** Retry policy for this call. Enabled by default (`maxRetries: 2`); pass `false` to disable. */
+  readonly retry?: boolean | RetryOptions
 }
 
 /** `StreamOptions` with `webSocket` resolved to the executor that carries the call. */
@@ -105,7 +108,7 @@ export interface CompactionOperations {
   readonly trigger?: TriggerCompactOperation
 }
 
-export interface EndpointCompactOptions extends Pick<StreamOptions, "http"> {
+export interface EndpointCompactOptions extends Pick<StreamOptions, "http" | "retry"> {
   readonly mechanism?: "endpoint"
   readonly webSocket?: never
 }
@@ -479,7 +482,8 @@ export const generateWith = (stream: TextOperations["stream"]) =>
   })
 
 export const textOperations = (executor: RequestExecutor.Interface): TextOperations => {
-  const stream = streamRequestWith({ http: executor })
+  const rawStream = streamRequestWith({ http: executor })
+  const rawGenerate = generateWith(rawStream)
   function compact(
     request: TextRequest & { readonly model: TriggerModel },
     options: TriggerCompactOptions,
@@ -489,29 +493,32 @@ export const textOperations = (executor: RequestExecutor.Interface): TextOperati
     options?: EndpointCompactOptions,
   ): Effect.Effect<CompactionResponse, AIError>
   function compact(request: TextRequest, options?: EndpointCompactOptions | TriggerCompactOptions) {
-    return Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
-      const api = internal(request.model.api)
-      if (isCustom(api)) return unsupportedCompaction(request.model, options?.mechanism)
-      const trigger = api.compact?.trigger
-      if (options?.mechanism === "trigger" && trigger)
-        return requireBaseURL(request).pipe(
-          Effect.flatMap((resolved) =>
-            executeOptions(options).pipe(
-              Effect.flatMap((resolvedOptions) => trigger(prepareRequest(resolved), api, executor, resolvedOptions)),
+    return retryEffect(
+      Effect.suspend((): Effect.Effect<CompactionResponse | CompactionCheckpointResponse, AIError> => {
+        const api = internal(request.model.api)
+        if (isCustom(api)) return unsupportedCompaction(request.model, options?.mechanism)
+        const trigger = api.compact?.trigger
+        if (options?.mechanism === "trigger" && trigger)
+          return requireBaseURL(request).pipe(
+            Effect.flatMap((resolved) =>
+              executeOptions(options).pipe(
+                Effect.flatMap((resolvedOptions) => trigger(prepareRequest(resolved), api, executor, resolvedOptions)),
+              ),
             ),
-          ),
-        )
-      const endpoint = api.compact?.endpoint
-      if ((options?.mechanism === undefined || options.mechanism === "endpoint") && endpoint)
-        return requireBaseURL(request).pipe(
-          Effect.flatMap((resolved) => endpoint(prepareRequest(resolved), api, executor, options)),
-        )
-      return unsupportedCompaction(request.model, options?.mechanism)
-    })
+          )
+        const endpoint = api.compact?.endpoint
+        if ((options?.mechanism === undefined || options.mechanism === "endpoint") && endpoint)
+          return requireBaseURL(request).pipe(
+            Effect.flatMap((resolved) => endpoint(prepareRequest(resolved), api, executor, options)),
+          )
+        return unsupportedCompaction(request.model, options?.mechanism)
+      }),
+      options?.retry,
+    )
   }
   return {
-    stream,
-    generate: generateWith(stream),
+    stream: (request, options) => retryStream(rawStream(request, options), options?.retry),
+    generate: (request, options) => retryEffect(rawGenerate(request, options), options?.retry),
     compact,
   }
 }
