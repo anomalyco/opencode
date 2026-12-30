@@ -504,11 +504,14 @@ impl Connect {
     }
 
     fn start_oauth(self: &Rc<Self>, form: &[Value]) {
-        let answer: serde_json::Map<String, Value> = form
+        let mut answer: serde_json::Map<String, Value> = form
             .iter()
             .filter(|field| field["type"] != "external" && !field["default"].is_null())
             .filter_map(|field| Some((field["key"].as_str()?.to_owned(), field["default"].clone())))
             .collect();
+        if form.iter().any(|field| field["key"] == "client_id") {
+            answer.insert("client_id".to_owned(), Value::String("opencode-tui".to_owned()));
+        }
         let input = IntegrationOauthConnectInput {
             integration_id: IntegrationID("opencode".into()),
             location: self.location(),

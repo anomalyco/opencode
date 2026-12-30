@@ -73,11 +73,13 @@ export function toolPolicy<Policy extends ConfigPolicy.Info>(
   request: ToolRequest,
   options?: EvaluateOptions,
 ) {
-  const denied = request.resources
+  // A request naming no resources is judged by the wildcard rules, so blanket denies still apply.
+  const resources = request.resources.length ? request.resources : ["*"]
+  const denied = resources
     .map((resource) => matchTool(policies, "tool.use", request.action, resource, options))
     .find((policy) => policy?.effect === "deny")
   if (denied) return denied
-  const autoDenied = request.resources.some(
+  const autoDenied = resources.some(
     (resource) => matchTool(policies, "experimental.tool.auto", request.action, resource, options)?.effect === "deny",
   )
   if (autoDenied) return { effect: "ask" as const, message: undefined }
@@ -102,9 +104,11 @@ function opaqueShellDenied(policies: readonly ConfigPolicy.Info[], action: "tool
 
 /** True when `experimental.permission.save` denies saving or replaying approvals for the request. */
 export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: EvaluateOptions) {
+  // A request naming no resources is judged by the wildcard rules, so blanket denies still apply.
+  const resources = request.resources.length ? request.resources : ["*"]
   // `request.save` carries wildcard patterns rather than resolved resources, so only `request.resources` uses aliases.
   return (
-    request.resources.some(
+    resources.some(
       (resource) =>
         matchTool(policies, "experimental.permission.save", request.action, resource, options)?.effect === "deny",
     ) ||

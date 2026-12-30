@@ -709,6 +709,57 @@ it.effect("sends AI SDK requests through the client's HTTP when the provider nam
   }),
 )
 
+it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
+  Effect.gen(function* () {
+    const messages: unknown[] = []
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = createOpenAICompatible({
+        ...event.options,
+        name: "test",
+        baseURL: "https://example.test/v1",
+        transformRequestBody: (body) => {
+          messages.push(body.messages)
+          return body
+        },
+      })
+    })
+    const audio = (type: string, filename: string) =>
+      ({ type: "media", media: Media.base64("AAAA", type), filename }) as const
+    yield* ai
+      .stream({
+        model: yield* aisdk.model(model("test-audio-provider")),
+        messages: [
+          Message.user([
+            audio("audio/wav", "clip.wav"),
+            audio("audio/flac", "clip.flac"),
+            audio("audio/ogg", "clip.ogg"),
+          ]),
+        ],
+      })
+      .pipe(Stream.runDrain, Effect.provide(answering(() => Effect.void)))
+
+    expect(messages).toEqual([
+      [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.flac" (the ai-sdk API does not support audio/flac input). Inform the user.',
+            },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.ogg" (the ai-sdk API does not support audio/ogg input). Inform the user.',
+            },
+          ],
+        },
+      ],
+    ])
+  }),
+)
+
 it.effect("routes AI SDK requests and responses through HTTP hook middleware", () =>
   Effect.gen(function* () {
     const sent: Array<{ url: string; headers: Headers; body: string }> = []

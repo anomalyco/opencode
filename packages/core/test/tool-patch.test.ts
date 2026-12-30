@@ -293,6 +293,18 @@ describe("PatchTool", () => {
     ),
   )
 
+  it.live("keeps a deleted file's indentation in its recorded patch (#76975)", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "receipt.txt"), "    total = 3\n"))
+        const settled = yield* executeTool(registry, call("*** Begin Patch\n*** Delete File: receipt.txt\n*** End Patch"))
+        expect(settled.status).toBe("completed")
+        if (settled.status !== "completed") return
+        expect(settled.metadata?.files?.[0]?.patch).toContain("\n-    total = 3\n")
+      }),
+    ),
+  )
+
   it.live("serializes concurrent patch transactions", () =>
     withTempTool((directory, registry) => {
       const target = path.join(directory, "concurrent.txt")

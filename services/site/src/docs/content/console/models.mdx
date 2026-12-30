@@ -170,6 +170,7 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Muse Ember 1.1 Free         | muse-ember-1.1-free         | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -410,6 +411,7 @@ token where noted.
 | Model                               | Input           | Output            | Cached Read        | Cached Write |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Free            | Free              | Free               | -            |
+| Crux-Alpha Free                     | Free            | Free              | Free               | -            |
 | Muse Ember 1.1 Free                 | Free            | Free              | Free               | -            |
 | Tidepool Alpha Free                 | Free            | Free              | Free               | -            |
 | Iceman Free                         | Free            | Free              | Free               | -            |
@@ -653,6 +655,7 @@ Embedding models charge for input tokens only. Prices are **per 1M tokens**.
 
 ### Free models
 
+- Crux-Alpha Free is a stealth model that’s free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model, and your data may be used for training.
 - DeepSeek V4.1 Flash 1214 Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.
 - MiMo-V2.6-Flash Free is available on OpenCode for a limited time. The team is using this time to collect feedback.
 - Nemotron 3.5 Lightning Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
@@ -707,8 +710,9 @@ To hide free models in OpenCode, set `OPENCODE_DISABLE_FREE_MODELS=1`. See [free
 
 ## Privacy
 
-All our models are hosted in the US and EU. Our providers follow a zero-retention policy and do not use your data for model training, with the following exceptions:
+All our models are hosted in the US and EU, except as noted below. Our providers follow a zero-retention policy and do not use your data for model training, with the following exceptions:
 
+- Crux-Alpha Free: Trial use only — do not submit personal or confidential data. During its free period, collected data may be retained and used to improve the model. Hosted outside the US and EU; not available in the US.
 - Big Pickle: During its free period, collected data may be used to improve the model.
 - Muse Ember 1.1: Not used for model training. Data is retained for 30 days.
 - Muse Ember 1.1 Free: Not used for model training. Data is retained for 30 days.

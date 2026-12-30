@@ -466,7 +466,18 @@ export const Plugin = {
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview)
+              // An edit that cannot apply has nothing to approve: report a policy denial, but never ask.
+              if (preview) yield* fileWrite.authorize(target, context, preview)
+              else
+                yield* permission.assertNotDenied(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows(

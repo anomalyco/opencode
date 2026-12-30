@@ -333,6 +333,7 @@ pub(super) fn open_session_menu(
     }
     menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
+    s.finish_rename(true);
     s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
     tx.instant();
     popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
