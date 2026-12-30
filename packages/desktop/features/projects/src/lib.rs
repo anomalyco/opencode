@@ -360,11 +360,31 @@ pub fn preserve_project_activity(existing: &[Project], incoming: &mut [Project])
 }
 
 /// Whether `p` is the server's internal `"global"` pseudo-project rooted at the filesystem root
-/// (a legacy row with `worktree = "/"`). It is not a folder the user opened, so project lists
-/// never show it and touching it is a no-op (`opencode#77180`); its sessions still resolve to
-/// their real project by directory.
+/// (a legacy row with `worktree = "/"`, `C:\` or a UNC share root). It is not a folder the user
+/// opened, so project lists never show it and touching it is a no-op (`opencode#77180`); its
+/// sessions still resolve to their real project by directory.
 pub fn is_global_sentinel(p: &Project) -> bool {
-    p.id == "global" && p.directory.trim_end_matches(['/', '\\']).is_empty()
+    p.id == "global" && is_root_path(&p.directory)
+}
+
+/// Whether `path` is a filesystem root: POSIX `/`, a Windows drive root (`C:` or `C:\`), or a
+/// UNC share root (`\\server\share`), ignoring trailing separators.
+fn is_root_path(path: &str) -> bool {
+    let path = path.trim_end_matches(['/', '\\']);
+    if path.is_empty() {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    let Some(rest) = path.strip_prefix("\\\\").or_else(|| path.strip_prefix("//")) else {
+        return false;
+    };
+    let mut parts = rest.split(['/', '\\']);
+    parts.next().is_some_and(|s| !s.is_empty())
+        && parts.next().is_some_and(|s| !s.is_empty())
+        && parts.next().is_none()
 }
 
 /// All projects on the server, most recently active first, one per directory
@@ -389,7 +409,7 @@ pub fn used_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
         .project_state()
         .used
         .iter()
-        .filter_map(|id| projects.iter().find(|p| &p.id == id))
+        .filter_map(|id| projects.iter().find(|p| &p.id == id && !is_global_sentinel(p)))
         .map(|p| opencode_servers::home::same_directory_key(&p.directory))
         .collect();
     unique_projects(host)

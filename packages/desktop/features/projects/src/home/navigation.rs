@@ -1,6 +1,6 @@
 //! Project selection, server synchronization, and project-add effects for Home.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::Project;
@@ -11,7 +11,7 @@ use rune::machine::Effects;
 
 use super::{Adding, STORE, ServerView, StoreTarget, ensure_hydrated_host, visible_servers, write_store};
 use crate::host::{ProjectsHost, on_server};
-use crate::{cmp_projects, try_open_project_dir, unique_projects, used_projects};
+use crate::{cmp_projects, is_global_sentinel, try_open_project_dir, unique_projects, used_projects};
 
 /// Borrows `(server, directory)` from steady-state selection variants without cloning, falling
 /// back to [`machine::State::selection`] only while [`machine::State::Hydrating`].
@@ -67,6 +67,9 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
     // the earliest project rooted at `raw_dir` under [`cmp_projects`] (earliest-index on tie).
     let mut exact: Option<&'a Project> = None;
     for p in projects {
+        if is_global_sentinel(p) {
+            continue;
+        }
         if exact.is_some_and(|b| cmp_projects(p, b).is_ge()) {
             continue;
         }
@@ -82,6 +85,9 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
     let mut best_used: Option<&'a Project> = None;
     let mut best_any: Option<&'a Project> = None;
     for (i, p) in projects.iter().enumerate() {
+        if is_global_sentinel(p) {
+            continue;
+        }
         if best_used.is_some_and(|b| cmp_projects(p, b).is_ge()) {
             continue;
         }
@@ -100,10 +106,12 @@ fn selected_in_dir<'a>(host: &'a dyn ProjectsHost, raw_dir: &str) -> Option<&'a 
 /// Whether `candidate` at `index` is the entry [`unique_projects`] keeps for its directory
 /// (ordered by [`cmp_projects`], breaking exact ties by earliest index).
 fn is_directory_winner(projects: &[Project], index: usize, candidate: &Project) -> bool {
-    !projects.iter().enumerate().any(|(j, other)| {
-        cmp_projects(other, candidate).then_with(|| j.cmp(&index)).is_lt()
-            && same_directory(&other.directory, &candidate.directory)
-    })
+    !is_global_sentinel(candidate)
+        && !projects.iter().enumerate().any(|(j, other)| {
+            !is_global_sentinel(other)
+                && cmp_projects(other, candidate).then_with(|| j.cmp(&index)).is_lt()
+                && same_directory(&other.directory, &candidate.directory)
+        })
 }
 
 /// Whether `directory` belongs to [`used_projects`]'s directory set (matching each used ID to the
@@ -112,7 +120,7 @@ fn is_used_directory(projects: &[Project], used_ids: &[String], directory: &str)
     used_ids.iter().any(|id| {
         projects
             .iter()
-            .find(|p| p.id == *id)
+            .find(|p| p.id == *id && !is_global_sentinel(p))
             .is_some_and(|p| same_directory(&p.directory, directory))
     })
 }
@@ -324,6 +332,7 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
     let entries = visible_servers(host);
     let mut servers = Vec::with_capacity(entries.len());
     let mut snap_by_server = Vec::with_capacity(entries.len());
+    let mut sentinel_only_dirs = Vec::with_capacity(entries.len());
     for e in entries {
         let key = e.key();
         let health = host.server_health(&key);
@@ -359,9 +368,22 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
             let used = used_projects(hr).into_iter().cloned().collect::<Vec<_>>();
             let used_snap = used.iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
             let all_snap = unique_projects(hr).into_iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
-            (used, used_snap, all_snap, is_loaded)
+            let mut sentinel_dirs = HashSet::new();
+            let mut project_dirs = HashSet::new();
+            for p in hr.projects() {
+                let dir = opencode_servers::home::same_directory_key(&p.directory);
+                if is_global_sentinel(p) {
+                    sentinel_dirs.insert(dir);
+                } else {
+                    project_dirs.insert(dir);
+                }
+            }
+            sentinel_dirs.retain(|d| !project_dirs.contains(d));
+            (used, used_snap, all_snap, is_loaded, sentinel_dirs)
         };
-        let (projects, used_projects, all_projects, is_loaded) = on_server(host, &key, read).unwrap_or_default();
+        let (projects, used_projects, all_projects, is_loaded, sentinel_dirs) = on_server(host, &key, read).unwrap_or_default();
+        snap_by_server.push((used_projects, all_projects));
+        sentinel_only_dirs.push((key.clone(), sentinel_dirs));
         servers.push(ServerView {
             label: host.server_label(&e.conn),
             health,
@@ -370,9 +392,22 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
             projects,
             loaded: is_loaded,
         });
-        snap_by_server.push((used_projects, all_projects));
     }
     let (stored, version) = STORE.with_borrow(|st| (st.selection.clone(), st.version));
+    let stored_cleared = stored.directory.as_deref().is_some_and(|dir| {
+        let dir = opencode_servers::home::same_directory_key(dir);
+        sentinel_only_dirs
+            .iter()
+            .any(|(server, dirs)| stored.server.as_ref() == Some(server) && dirs.contains(&dir))
+    });
+    let stored = if stored_cleared {
+        let cleared = Selection { directory: None, ..stored };
+        write_store(StoreTarget::Host(host), |st| st.selection = cleared.clone());
+        cleared
+    } else {
+        stored
+    };
+    let version = if stored_cleared { STORE.with_borrow(|st| st.version) } else { version };
     if has_failed {
         host.home_state_mut().worktrees_failed.retain(|(srv, pid)| {
             servers.iter().zip(&snap_by_server).any(|(v, (used, all))| {

@@ -11,7 +11,7 @@ use opencode_servers::home::same_directory_key;
 use rune::Tracked;
 
 use crate::{
-    ProjectsHost, load_closed_projects, load_persisted_used_projects, project_at,
+    ProjectsHost, is_global_sentinel, load_closed_projects, load_persisted_used_projects, project_at,
     project_for_session, save_closed_projects, save_used_projects,
 };
 
@@ -127,13 +127,14 @@ fn project_for_worktree<'a>(host: &'a dyn ProjectsHost, worktree: &str) -> Optio
     let key = same_directory_key(trimmed);
     host.projects()
         .iter()
-        .find(|p| same_directory_key(&p.directory) == key)
+        .find(|p| !is_global_sentinel(p) && same_directory_key(&p.directory) == key)
         .or_else(|| {
             host.projects().iter().find(|p| {
-                host.has_worktree_at(p, trimmed)
-                    || opencode_kit::project::project_sandboxes(&p.id)
-                        .iter()
-                        .any(|d| same_directory_key(d) == key)
+                !is_global_sentinel(p)
+                    && (host.has_worktree_at(p, trimmed)
+                        || opencode_kit::project::project_sandboxes(&p.id)
+                            .iter()
+                            .any(|d| same_directory_key(d) == key))
             })
         })
 }
@@ -169,7 +170,7 @@ fn recover_from_tabs_and_sessions(
         host.session(&t.id)
             .and_then(|s| project_for_session(host, s))
             .or_else(|| project_at(host, &t.directory))
-            .filter(|p| !closed.contains_project(p))
+            .filter(|p| !is_global_sentinel(p) && !closed.contains_project(p))
             .map(|p| p.id.clone())
     });
     push_unique(&mut seen, &mut used, tab_ids);
@@ -177,7 +178,7 @@ fn recover_from_tabs_and_sessions(
     sessions.sort_by_key(|s| Reverse(host.session_active_ms(s)));
     let session_ids = sessions.into_iter().filter_map(|s| {
         project_for_session(host, s)
-            .filter(|p| !closed.contains_project(p))
+            .filter(|p| !is_global_sentinel(p) && !closed.contains_project(p))
             .map(|p| p.id.clone())
     });
     push_unique(&mut seen, &mut used, session_ids);
@@ -185,7 +186,10 @@ fn recover_from_tabs_and_sessions(
         push_unique(
             &mut seen,
             &mut used,
-            host.projects().iter().filter(|p| !closed.contains_project(p)).map(|p| p.id.clone()),
+            host.projects()
+                .iter()
+                .filter(|p| !is_global_sentinel(p) && !closed.contains_project(p))
+                .map(|p| p.id.clone()),
         );
     }
     used
@@ -220,6 +224,9 @@ fn reconcile(host: &dyn ProjectsHost, seed: &ProjectSeed, closed: &ClosedIndex<'
             }
             if persisted_seen.insert(id.clone()) {
                 if let Some(project) = host.project(id) {
+                    if is_global_sentinel(project) {
+                        continue;
+                    }
                     persisted_live_count += 1;
                     persisted_live_dirs.insert(same_directory_key(&project.directory));
                 } else {
