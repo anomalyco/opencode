@@ -490,6 +490,8 @@ export function createData(config: CreateDataInput) {
     Object.values(store.session.info).toSorted((a, b) => b.time.updated - a.time.updated),
   )
   const messageIndex = new Map<string, Map<string, number>>()
+  // Reverse index of store.session.family: session ID -> root IDs whose family array contains it.
+  const familyRoots = new Map<string, Set<string>>()
   // A compaction keeps its start ID when it settles, so the index alone cannot recognize a replay.
   const compactionSeq = new Map<string, number>()
   // Sessions whose transcript starts at a known place in the server's: a page read, or the session's creation.
@@ -847,14 +849,30 @@ export function createData(config: CreateDataInput) {
         if (sessionID !== rootID && draft[sessionID]) {
           const members = (draft[rootID] ??= [])
           for (const id of draft[sessionID]) {
-            if (!members.includes(id)) members.push(id)
+            familyRoots.get(id)?.delete(sessionID)
+            if (!members.includes(id)) {
+              members.push(id)
+              trackFamily(id, rootID)
+            }
           }
           delete draft[sessionID]
         }
         const family = (draft[rootID] ??= [])
-        if (!family.includes(sessionID)) family.push(sessionID)
+        if (!family.includes(sessionID)) {
+          family.push(sessionID)
+          trackFamily(sessionID, rootID)
+        }
       }),
     )
+  }
+
+  function trackFamily(sessionID: string, rootID: string) {
+    const roots = familyRoots.get(sessionID)
+    if (roots) {
+      roots.add(rootID)
+      return
+    }
+    familyRoots.set(sessionID, new Set([rootID]))
   }
 
   function syncMessages(sessionID: string, read: (live: MessageRead) => Promise<void>) {
@@ -942,6 +960,8 @@ export function createData(config: CreateDataInput) {
     sync.invalidate(`session.pending:${sessionID}`)
     sync.invalidate(`session.permission:${sessionID}`)
     sync.invalidate(`session.form:${sessionID}:`)
+    const roots = familyRoots.get(sessionID)
+    familyRoots.delete(sessionID)
     setStore(
       "session",
       produce((draft) => {
@@ -953,10 +973,16 @@ export function createData(config: CreateDataInput) {
         delete draft.pending[sessionID]
         delete draft.permission[sessionID]
         delete draft.form[sessionID]
-        for (const [rootID, family] of Object.entries(draft.family)) {
+        if (!roots) return
+        for (const rootID of roots) {
+          const family = draft.family[rootID]
+          if (!family) continue
           const next = family.filter((id) => id !== sessionID)
-          if (next.length === 0) delete draft.family[rootID]
-          else draft.family[rootID] = next
+          if (next.length === 0) {
+            delete draft.family[rootID]
+            continue
+          }
+          draft.family[rootID] = next
         }
       }),
     )
