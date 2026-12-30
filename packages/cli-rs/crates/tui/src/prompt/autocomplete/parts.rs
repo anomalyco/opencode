@@ -267,10 +267,12 @@ pub fn skills(entry: &Value) -> Option<Vec<PromptInputSkillAttachment>> {
 }
 
 /// Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup (`typedSkillMentions`).
-/// A token counts when whitespace-delimited, naming a known skill (ignoring trailing prose punctuation), not already
-/// attached, and not overlapping an existing mention. Ranges are cell offsets produced by `measure`.
+/// A token counts when whitespace-delimited, naming a known skill (ignoring trailing prose punctuation), outside
+/// fenced code blocks, not already attached, and not overlapping an existing mention. Ranges are cell offsets
+/// produced by `measure`.
 pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(&str) -> u32) -> Vec<Value> {
     let text = entry["text"].as_str().unwrap_or_default();
+    let fenced = fenced_code_ranges(text);
     let known: std::collections::HashSet<&str> = skill_ids.iter().copied().collect();
     let mut attached: std::collections::HashSet<&str> =
         entry["skills"].as_array().into_iter().flatten().filter_map(|skill| skill["id"].as_str()).collect();
@@ -288,6 +290,9 @@ pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(
     while let Some(rel) = text[cursor..].find('@') {
         let at = cursor + rel;
         cursor = at + 1;
+        if fenced.iter().any(|&(start, end)| at >= start && at < end) {
+            continue;
+        }
         if text[..at].chars().next_back().is_some_and(|ch| !ch.is_whitespace()) {
             continue;
         }
@@ -308,6 +313,47 @@ pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(
         result.push(json!({ "id": id, "mention": { "start": start, "end": end, "text": mention } }));
     }
     result
+}
+
+/// Byte ranges of CommonMark-style fenced code blocks: 0-3 leading spaces, 3+ backticks with no backtick later on
+/// the line or 3+ tildes, closed by the same character with at least its length and only whitespace around it. An
+/// unclosed fence runs to the end of the text, as in Markdown.
+fn fenced_code_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut open: Option<(usize, &str)> = None;
+    let mut offset = 0;
+    for line in text.split('\n') {
+        if let Some(fence) = fence_run(line) {
+            if let Some((start, open_fence)) = open {
+                if fence.as_bytes()[0] == open_fence.as_bytes()[0]
+                    && fence.len() >= open_fence.len()
+                    && line.trim() == fence
+                {
+                    ranges.push((start, offset + line.len()));
+                    open = None;
+                }
+            } else {
+                open = Some((offset, fence));
+            }
+        }
+        offset += line.len() + 1;
+    }
+    if let Some((start, _)) = open {
+        ranges.push((start, text.len()));
+    }
+    ranges
+}
+
+/// The fence run on a line, if the line opens or closes a fenced code block.
+fn fence_run(line: &str) -> Option<&str> {
+    let indent = line.bytes().take(3).take_while(|&byte| byte == b' ').count();
+    let rest = line.get(indent..)?;
+    let marker = rest.chars().next().filter(|marker| matches!(marker, '`' | '~'))?;
+    let run = rest.len() - rest.trim_start_matches(marker).len();
+    if run < 3 || (marker == '`' && rest[run..].contains('`')) {
+        return None;
+    }
+    Some(&rest[..run])
 }
 
 pub use opencode_tui_ui::prompt_input::replace;
@@ -353,5 +399,40 @@ fn typed_skill_mentions_match_plain_tokens() {
             &["triage", "audit"]
         ),
         vec![]
+    );
+    assert_eq!(
+        run(json!({ "text": "explain, do not follow:\n```text\n@triage run\n```" }), &["triage", "audit"]),
+        vec![]
+    );
+    assert_eq!(run(json!({ "text": "~~~\n@triage\n~~~ \n```\n@audit" }), &["triage", "audit"]), vec![]);
+    assert_eq!(
+        run(json!({ "text": "````md\n```\n@audit\n````\n@triage" }), &["triage", "audit"]),
+        vec![("triage".into(), 23, 30)]
+    );
+    assert_eq!(
+        run(json!({ "text": "```\n@audit\n```\nuse @triage" }), &["triage", "audit"]),
+        vec![("triage".into(), 19, 26)]
+    );
+    assert_eq!(
+        run(json!({ "text": "```ts``` is inline\nuse @triage" }), &["triage", "audit"]),
+        vec![("triage".into(), 23, 30)]
+    );
+    assert_eq!(
+        run(json!({ "text": "   ```\n@audit\n   ```\n@triage" }), &["triage", "audit"]),
+        vec![("triage".into(), 21, 28)]
+    );
+    assert_eq!(
+        run(json!({ "text": "    ```\n@triage\n    ```" }), &["triage", "audit"]),
+        vec![("triage".into(), 8, 15)]
+    );
+    assert_eq!(run(json!({ "text": "```\n@audit\n~~~\n@triage" }), &["triage", "audit"]), vec![]);
+    assert_eq!(run(json!({ "text": "```\n@triage\n``` end\n@audit" }), &["triage", "audit"]), vec![]);
+    assert_eq!(
+        run(json!({ "text": "```\r\n@triage\r\n```\r\n@audit" }), &["triage", "audit"]),
+        vec![("audit".into(), 19, 25)]
+    );
+    assert_eq!(
+        run(json!({ "text": "```\n@triage\n```\n@triage" }), &["triage", "audit"]),
+        vec![("triage".into(), 16, 23)]
     );
 }

@@ -105,8 +105,8 @@ export function promptMentionsToCells<T extends PromptInput.Prompt>(prompt: T, w
 
 /**
  * Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup. A token counts when it is
- * whitespace-delimited, names a known skill (ignoring trailing punctuation), is outside fenced code blocks, and does not overlap an
- * existing mention. Ranges are in cells.
+ * whitespace-delimited, names a known skill (ignoring trailing punctuation), is outside fenced code blocks, and does
+ * not overlap an existing mention. Ranges are in cells.
  */
 export function typedSkillMentions(
   prompt: PromptInput.Prompt,
@@ -127,7 +127,7 @@ export function typedSkillMentions(
   let open: { start: number; fence: string } | undefined
   let offset = 0
   for (const line of prompt.text.split("\n")) {
-    const fence = line.match(/^ {0,3}(`{3,}(?!.*`)|~{3,})/)?.[1]
+    const fence = line.match(/^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/)?.[1]
     if (fence && !open) open = { start: offset, fence }
     else if (
       fence &&
