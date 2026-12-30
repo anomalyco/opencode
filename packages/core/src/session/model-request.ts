@@ -105,7 +105,7 @@ export interface Input {
   readonly added?: ReadonlyArray<ToolDefinition>
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
-  /** Stored sequence numbers by message ID. Set only by the durable runner to track in-place tool updates. */
+  /** Stored sequence numbers by message ID, for in-place tool updates. Only primary requests record new ones. */
   readonly messageSeqs?: ReadonlyMap<string, number>
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
@@ -581,7 +581,6 @@ export const layer = Layer.effect(
         mediaLimits?.bounds(session.id, model),
       )
       const tracked =
-        kind === "primary" &&
         database !== undefined &&
         input.messageSeqs !== undefined &&
         (model.model.capabilities?.tools?.updates?.length ?? 0) > 0
@@ -592,6 +591,7 @@ export const layer = Layer.effect(
               tools: offered,
               messages: preparedMessages,
               seqs: input.messageSeqs,
+              persist: kind === "primary",
             })
           : undefined
       const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
