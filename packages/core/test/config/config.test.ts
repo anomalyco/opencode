@@ -1,7 +1,20 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import {
+  Duration,
+  Arbitrary,
+  Clock,
+  Context,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  PlatformError,
+  Schema,
+  Stream,
+  Tracer,
+} from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
@@ -23,6 +36,7 @@ import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Bus } from "@opencode/core/bus"
 import { Global } from "@opencode/util/global"
 import { Location } from "@opencode/core/location"
+import { Workspace } from "@opencode/core/workspace"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -980,6 +994,57 @@ describe("Config", () => {
           ),
         )
       }),
+    ),
+  )
+
+  it.live("skips config watches for unreadable local directories at startup", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const filesystem = yield* FSUtil.Service
+        const directory = AbsolutePath.make(tmp.path)
+        const global = path.join(directory, "global")
+        yield* filesystem.makeDirectory(global)
+        const denied = (method: string) =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method,
+              pathOrDescriptor: directory,
+            }),
+          )
+        const watches = (method?: "realPath" | "access", workspaceID?: Workspace.ID) => {
+          const built = AppNodeBuilder.build(Config.node, [
+            Config.node.replace(Config.configured({ system: false })),
+            Location.node.replace(Layer.succeed(Location.Service, location({ directory, workspaceID }))),
+            FSUtil.node.replace(
+              Layer.succeed(FSUtil.Service, {
+                ...filesystem,
+                realPath: (target) =>
+                  method === "realPath" && target === directory ? denied(method) : filesystem.realPath(target),
+                access: (target, options) =>
+                  method === "access" && target === directory && options?.readable
+                    ? denied(method)
+                    : filesystem.access(target, options),
+              }),
+            ),
+            Global.node.replace(Global.layerWith({ config: global, home: path.join(global, "home") })),
+            Credential.node.replace(emptyCredentialNode),
+            WellKnown.node.replace(emptyWellknownNode),
+            Watcher.node.replace(Watcher.testLayer),
+          ])
+          return Effect.gen(function* () {
+            const config = yield* Config.Service
+            yield* config.entries()
+            const watcher = yield* Watcher.Test
+            return (yield* watcher.subscriptions()).length
+          }).pipe(Effect.provide(Layer.merge(built, Watcher.testLayer)))
+        }
+
+        expect([yield* watches("realPath"), yield* watches("access")]).toEqual([0, 0])
+        expect(yield* watches()).toBeGreaterThan(0)
+        expect(yield* watches("realPath", Workspace.ID.make("wrk_config"))).toBeGreaterThan(0)
+      }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node))),
     ),
   )
 
