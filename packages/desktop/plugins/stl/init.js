@@ -570,6 +570,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const Workspace = ctx.GetService("Workspace");
     const Images = ctx.GetService("Images");
     const Embeds = ctx.GetService("Embeds");
+    const Console = ctx.GetService("Console");
+    const log = (...args) => { if (Console) Console.Log("[stl]", ...args); };
     const changed = ctx.CreateSignal();
     const files = {};
 
@@ -578,7 +580,7 @@ module.exports = plugin.defineWindow((ctx) => {
         return files[key] || (files[key] = {
             key, path, directory, status: "idle", mesh: null, surface: null,
             embedId: null, embedStatus: "idle", embedReady: false, embedSent: false,
-            pendingBytes: null, pendingKind: null,
+            pendingBytes: null, pendingKind: null, embedFailed: false, stage: "starting",
             pose: { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] },
             drag: null, lastDown: null,
         });
@@ -650,9 +652,20 @@ module.exports = plugin.defineWindow((ctx) => {
         entry.pendingBytes = null;
     }
 
+    function fallbackToCpu(entry, reason) {
+        log("embed fallback:", reason, entry.path);
+        entry.embedFailed = true;
+        if (entry.embedId != null) Embeds.Close(entry.embedId);
+        entry.embedId = null;
+        entry.embedStatus = "failed";
+        entry.status = "idle";
+        changed.Fire();
+    }
+
     function loadViaEmbed(entry) {
         if (entry.status === "loading" || entry.status === "ready" || entry.status === "error") return;
         entry.status = "loading";
+        entry.stage = "reading file";
         changed.Fire();
         task.spawn(async () => {
             const bytes = await Workspace.ReadBytesAsync(entry.path);
@@ -665,16 +678,38 @@ module.exports = plugin.defineWindow((ctx) => {
             const isBinary = bytes.length >= 84 && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true) * 50 + 84 === bytes.length;
             entry.pendingBytes = bytes;
             entry.pendingKind = isBinary ? "binary" : "ascii";
+            log("read", entry.path, bytes.length, "bytes,", entry.pendingKind);
             if (entry.embedReady) {
+                entry.stage = "sending mesh";
                 await sendMeshToEmbed(entry);
                 entry.status = "ready";
             } else if (entry.embedStatus === "idle") {
                 entry.embedStatus = "creating";
-                entry.embedId = await Embeds.CreateAsync({ html: VIEWER_HTML, title: "STL model", width: 960, height: 720 });
-                if (entry.embedId == null) {
-                    entry.status = "error";
-                    entry.message = "The WebGL embed could not be created.";
+                entry.stage = "creating WebGL embed";
+                changed.Fire();
+                try {
+                    entry.embedId = await Embeds.CreateAsync({ html: VIEWER_HTML, title: "STL model", width: 960, height: 720 });
+                } catch (err) {
+                    entry.embedId = null;
+                    fallbackToCpu(entry, "CreateAsync rejected: " + (err && err.message ? err.message : String(err)));
+                    return;
                 }
+                if (entry.embedId == null) {
+                    fallbackToCpu(entry, "CreateAsync returned null");
+                    return;
+                }
+                log("embed created:", entry.embedId);
+                entry.stage = "waiting for WebGL page";
+                changed.Fire();
+                // If the page never reports ready (engine/WebGL problem), fall
+                // back to the CPU path instead of showing Loading forever.
+                const id = entry.embedId;
+                task.spawn(async () => {
+                    for (let i = 0; i < 20 && !entry.embedReady; i++) await task.wait(0.5);
+                    if (!entry.embedReady && entry.embedId === id && entry.status === "loading") {
+                        fallbackToCpu(entry, "WebGL page did not report ready within 10s");
+                    }
+                });
             }
             changed.Fire();
         });
@@ -685,6 +720,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const entry = Object.values(files).find((e) => e.embedId === embedId);
             if (!entry || !payload || typeof payload !== "object") return;
             if (payload.type === "ready") {
+                log("embed ready:", embedId);
                 entry.embedReady = true;
                 entry.embedStatus = "ready";
                 task.spawn(async () => {
@@ -695,6 +731,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     }
                 });
             } else if (payload.type === "error") {
+                log("embed error:", embedId, payload.message);
                 entry.status = "error";
                 entry.embedStatus = "error";
                 entry.message = payload.message === "too-large"
@@ -706,7 +743,7 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     function load(entry) {
-        if (Embeds && Embeds.Available()) {
+        if (Embeds && !entry.embedFailed && Embeds.Available()) {
             loadViaEmbed(entry);
             return;
         }
@@ -714,6 +751,7 @@ module.exports = plugin.defineWindow((ctx) => {
         // only surface the message after a redraw.
         if (entry.status === "loading" || entry.status === "ready" || entry.status === "error") return;
         entry.status = "loading";
+        entry.stage = "parsing (CPU fallback)";
         changed.Fire();
         task.spawn(async () => {
             const bytes = await Workspace.ReadBytesAsync(entry.path);
@@ -755,7 +793,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 return ui.col({ w: "full", h: "full", center: true }, [ui.text(entry.message)]);
             }
             if (entry.status !== "ready" || entry.activeSurface == null) {
-                return ui.col({ w: "full", h: "full", center: true }, [ui.text("Loading STL…")]);
+                return ui.col({ w: "full", h: "full", center: true }, [ui.text("Loading STL… (" + entry.stage + ")")]);
             }
             return ui.surface({
                 image: entry.activeSurface,
