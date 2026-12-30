@@ -139,3 +139,24 @@ test("file logger flattens nested objects", async () => {
   expect(line).toContain("session.id=session-1")
   expect(line).not.toContain("request={")
 })
+
+test("file logger restricts log directory and file permissions on POSIX", async () => {
+  if (process.platform === "win32") return
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-log-perm-"))
+  await using _ = {
+    async [Symbol.asyncDispose]() {
+      await fs.rm(root, { recursive: true, force: true })
+    },
+  }
+  const dir = path.join(root, "log")
+  const file = path.join(dir, "opencode.log")
+
+  await Effect.logInfo("perm check").pipe(
+    Effect.provide(Logger.layer([fileLogger(file, "run-perm")]).pipe(Layer.provide(NodeFileSystem.layer), Layer.orDie)),
+    Effect.scoped,
+    Effect.runPromise,
+  )
+
+  expect((await fs.stat(dir)).mode & 0o777).toBe(0o700)
+  expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+})

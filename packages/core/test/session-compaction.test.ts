@@ -1251,7 +1251,11 @@ for (const background of [false, true]) {
         }),
       })
       if (background) yield* fixture.compaction.precompute(Effect.succeed(fixture.context))
-      expect(yield* fixture.run()).toEqual({ status: "completed" })
+      expect(
+        yield* (background
+          ? fixture.compaction.compact({ reason: "overflow", context: fixture.context })
+          : fixture.run()),
+      ).toEqual({ status: "completed" })
       expect(requests).toHaveLength(1)
       expect(requests[0]).toMatchObject({
         system: normal.request.system,
@@ -1446,6 +1450,39 @@ it.effect("automatic compaction swaps in the background summary without another 
         Bus.versionedType(SessionEvent.Compaction.Ended.type, 1),
       ].toSorted(),
     )
+  }),
+)
+
+it.effect("manual compaction ignores a held background summary and summarizes current history", () =>
+  Effect.gen(function* () {
+    requests = []
+    const store = yield* SessionStore.Service
+    const compaction = yield* SessionCompaction.Service
+    const sessionID = Session.ID.make("ses_manual_ignores_precomputed")
+    const session = yield* insertSession(sessionID)
+    const history = precomputeHistory()
+    yield* storeMessages(sessionID, history.due)
+
+    yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+    while (requests.length === 0) yield* Effect.yieldNow
+    expect(
+      yield* compaction.compact({
+        reason: "manual",
+        context: loaded(session, history.due),
+        inputID: SessionMessage.ID.create(),
+      }),
+    ).toEqual({ status: "completed" })
+
+    expect(requests).toHaveLength(2)
+    expect(JSON.stringify(requests[0].messages)).not.toContain("Second answer")
+    expect(JSON.stringify(requests[1].messages)).toContain("Third question")
+    expect(yield* store.context(sessionID)).toMatchObject([
+      {
+        type: "compaction",
+        reason: "manual",
+        summary: "## Objective\n- manual summary",
+      },
+    ])
   }),
 )
 
