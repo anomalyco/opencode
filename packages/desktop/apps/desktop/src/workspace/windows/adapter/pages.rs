@@ -78,6 +78,7 @@ mod native {
             // `windows::register` unconditionally calls `focused(id)`, bumping `FOCUSES` whenever an
             // `Open` entry is replaced with a fresh `reported: false, shown_stamp: 0` record.
             focus_gen: registry::focus_gen(),
+            splits: s.kernel.slots.version(&crate::view::splits::SPLITS),
         };
         let slot = s.kernel.slots.try_untracked(&runtime::TURN_STAMP);
         let prev = slot.and_then(|c| c.shown.get());
@@ -114,6 +115,7 @@ mod native {
             p.window != stamp.window
                 || p.tabs != stamp.tabs
                 || p.desired != stamp.desired
+                || p.splits != stamp.splits
                 || p.checkout != stamp.checkout
                 || p.swap_gen != stamp.swap_gen
         });
@@ -152,6 +154,11 @@ mod native {
                 push_server(&mut servers, &t.server);
                 if !t.is_draft() {
                     shown_list.push((t.server.clone(), t.id.clone()));
+                }
+            }
+            for id in crate::view::splits::previews(s, checked_out) {
+                if !shown_list.iter().any(|(srv, sid)| srv == checked_out && sid == id) {
+                    shown_list.push((checked_out.clone(), id.to_owned()));
                 }
             }
             let active_session = match Tracked::untracked(&s.route) {

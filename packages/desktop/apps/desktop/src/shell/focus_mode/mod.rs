@@ -42,7 +42,7 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
             crate::commands::order::FOCUS_TOGGLE,
             toggle,
         )
-        .keybind("mod+shift+e")
+        // `Bind::SplitDown` owns mod+shift+e. `Bind::PanelFull` (mod+alt+3) opens the full panel.
         .section("session")
         .when(|s| s.settings.full_panel() && !s.narrow() && !s.settings_open() && matches!(&*s.route, Route::Session { .. }) && s.side_open()),
     );

@@ -52,10 +52,16 @@ pub(in crate::shell::view) fn used_state() -> Option<bool> {
 /// pickers and the folder. `show_folder` is `width > 560.0`: at 560 or less the folder goes
 /// (`@max-[560px]:hidden`).
 pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> El {
-    let dir = s.draft_dir();
-    let creates = s.draft_creates();
-    let source = s.draft_branch_dir();
-    let project = s.draft_project();
+    location_for(s, p, show_folder, None)
+}
+
+pub(super) fn location_for(s: &App, p: &Pal, show_folder: bool, parked: Option<&str>) -> El {
+    let dir = parked.and_then(|id| s.tab(id)).map_or_else(|| s.draft_dir(), |tab| tab.directory.as_str());
+    let project = s.project_at(dir);
+    let destination = parked.and_then(|id| s.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).draft_destination(id));
+    let creates = if parked.is_some() { destination.is_some() } else { s.draft_creates() };
+    let source = if creates { project.map_or(dir, |p| p.directory.as_str()) } else { dir };
+    let scope = parked.unwrap_or_default();
     let projectless = dir.is_empty() || path::is_scratch(dir);
     let home = !projectless && s.home_folder().is_some_and(|home| path::same_directory(&home, dir));
     let name = if projectless {
@@ -75,7 +81,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
     // Desktop's `TRIGGER`: 28 tall, 6 in and 8 from the end, 4 pt corners, muted words that
     // turn base under the pointer with the hover overlay. It opens the location dialog on its
     // projects (`view.tsx:127`).
-    let button = trigger(p, "project", t!("session.new.project.trigger.tooltip"))
+    let button = trigger(p, &super::header::scoped(scope, "project"), t!("session.new.project.trigger.tooltip"))
         .help(t!("session.new.project.trigger.tooltip"))
         .help_keys(crate::keymap::Bind::SelectProject.keycaps())
         .hover(p.hover)
@@ -105,12 +111,16 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
             } else {
                 crate::new_worktree::TriggerBranch::Unresolved
             };
+            if parked.is_some() {
+                let display = destination.flatten().map_or(current, crate::new_worktree::TriggerBranch::Branch);
+                return crate::new_worktree::branch_trigger(p, display, false).key(super::header::scoped(scope, "branch"));
+            }
             return crate::new_worktree::trigger(s, p, current);
         }
         // Match official `NewSessionLocation` (`new-session/view.tsx:343-364`, `checkout-machine.ts`):
         // wait for `/api/vcs` to settle before showing "No branch", painting a 48×8 skeleton pill
         // only if loading exceeds 250 ms.
-        let label = s.draft_base().or(branch).or_else(|| settled.then(|| t!("session.location.noBranch")));
+        let label = parked.is_none().then(|| s.draft_base()).flatten().or(branch).or_else(|| settled.then(|| t!("session.location.noBranch")));
         let skeleton = label.is_none() && s.sidebar_inbox.branches.skeleton(server, source);
         let a11y = label.unwrap_or_else(|| t!("session.location.worktree"));
         let id = project.id.clone();
@@ -118,7 +128,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         let help = if !onboarding { t!("session.location.worktree").to_owned() } else {
             format!("{}\n{}\n{}", t!("workspace.onboarding.title"), t!("workspace.onboarding.description"), t!("session.location.worktree"))
         };
-        trigger(p, "location-branch", a11y).busy(skeleton).max_w(220.0).help(help).help_keys(crate::keymap::Bind::LocationSelect.keycaps())
+        trigger(p, &super::header::scoped(scope, "location-branch"), a11y).busy(skeleton).max_w(220.0).help(help).help_keys(crate::keymap::Bind::LocationSelect.keycaps())
             .hover(p.hover)
             .press(p.pressed)
             .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -144,7 +154,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .child(button)
         .children(branch);
     row()
-        .key("location")
+        .key(super::header::scoped(scope, "location"))
         .w_full()
         .min_h(36.0)
         .pl(8.0)
@@ -152,7 +162,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .gap(12.0)
         .center_y()
         .child(pickers)
-        .children((show_folder && !projectless).then(|| folder(p, source)))
+        .children((show_folder && !projectless).then(|| folder(p, source, scope)))
 }
 
 /// A picker in the row, before its look: Desktop's `TRIGGER` (`view.tsx:274-275`).
@@ -164,13 +174,13 @@ fn trigger(p: &Pal, key: &str, label: &str) -> El {
 /// least half the row or its shortest cut, and shows as much of its start as fits. The path
 /// reads left to right in every language, at the end of its own left-to-right box (`dir="ltr"`,
 /// `view.tsx:443-454`).
-fn folder(p: &Pal, dir: &str) -> El {
+fn folder(p: &Pal, dir: &str, scope: &str) -> El {
     let fit = path_fit(dir);
     let idx = if fit.breakpoints.len() <= 1 {
         0
     } else {
         let breakpoints = Rc::clone(&fit.breakpoints);
-        rune::memo::layout_with("location-path", move |r| {
+        rune::memo::layout_with(&super::header::scoped(scope, "location-path"), move |r| {
             if !r[2].is_finite() || r[2] < 0.0 {
                 return 0;
             }
@@ -193,7 +203,7 @@ fn folder(p: &Pal, dir: &str) -> El {
     };
     let min_cap_bits = min_cap.to_bits();
     let min_w = f32::from_bits(
-        rune::memo::layout_with("location", move |r| {
+        rune::memo::layout_with(&super::header::scoped(scope, "location"), move |r| {
             if !r[2].is_finite() || r[2] < 0.0 {
                 return min_cap_bits;
             }
@@ -212,7 +222,7 @@ fn folder(p: &Pal, dir: &str) -> El {
         .dir(rune::Direction::Ltr)
         .child(text(shown).font(UI).color(p.faint).truncate_head());
     row()
-        .key("location-path")
+        .key(super::header::scoped(scope, "location-path"))
         .grow(1.0)
         .shrink()
         .min_w(min_w)

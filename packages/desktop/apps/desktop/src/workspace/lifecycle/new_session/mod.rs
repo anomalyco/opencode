@@ -620,6 +620,7 @@ impl App {
         crate::pickers::saved::save(self, session);
         crate::pickers::saved::save(self, &draft);
         self.demote_session(&active_srv, session, &draft, &directory);
+        crate::view::splits::demote(self, session, &draft);
         self.forget_history(|_, id| id == session);
         let follow_up = crate::restore::draft_key(&Route::here(session.to_owned())).and_then(|key| {
             let captured = Some(self.capture_draft(&key)).filter(|d| !d.is_empty());

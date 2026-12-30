@@ -70,6 +70,8 @@ pub(crate) fn main_focus_view(
     let active = (flying || owed)
         && laid_w > 0.0
         && s.active_session_id().is_some()
+        // The flight slides one chat card and centers its composer. Split panes switch at once.
+        && !crate::view::splits::shown(s)
         && !s.narrow()
         && !s.settings_open()
         && !side.chat_resize.dragging()

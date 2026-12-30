@@ -9,14 +9,14 @@
 
 use std::sync::LazyLock;
 
-use rune::{ChordKey, ChordMod, KeyEvent, KeyPlatform, Keybind, Mods, Tx};
+use rune::{ChordKey, ChordMod, KeyEvent, KeyPlatform, Keybind, Tx};
 
 pub mod base;
 pub mod overrides;
 pub mod sequence;
 pub mod view;
 
-pub use base::{KeybindRef, caps, is_bare_escape, label, sentence, types_plain_text_in_field};
+pub use base::{KeybindRef, caps, is_bare_escape, label, logo_held, modifier_label, sentence, types_plain_text_in_field};
 pub use rune::Chord;
 pub use crate::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 pub use view::{LABEL, chips, keycaps};
@@ -68,6 +68,8 @@ pub enum Bind {
     TabClose,
     TabCloseSession,
     TabReopen,
+    SplitRight,
+    SplitDown,
     TabClosedSearch,
     TabPrev,
     TabNext,
@@ -294,6 +296,8 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx:480-486`: the session tab, even while a pane's tab would take Ctrl+W.
         row(TabCloseSession, "tab.closeSession", key!("command.tab.closeSession"), General, on("mod+alt+w")),
         row(TabReopen, "tab.reopenClosed", key!("command.tab.reopenClosed"), General, on("mod+shift+t")),
+        row(SplitRight, "session.split.right", key!("rune.session.splitHorizontal"), Session, on("mod+d")),
+        row(SplitDown, "session.split.down", key!("rune.session.splitVertical"), Session, on("mod+shift+e")),
         // Search recently closed tabs (opencode#66196): Ctrl+H off macOS; unbound on macOS
         // to avoid Cmd+H (system Hide) and Cocoa Ctrl+H (deleteBackward).
         row(TabClosedSearch, "tab.closedSearch", key!("session.tabs.closed.search"), General, on("ctrl+h").on(Mac, "none")),
@@ -486,16 +490,6 @@ pub fn takes_from_pane(ev: &KeyEvent, tx: &Tx) -> bool {
     })
 }
 
-/// Whether `m` holds the logo key: ⌘ on macOS, where it is the primary key; Win or Super elsewhere.
-pub fn logo_held(m: Mods) -> bool {
-    m.logo || (m.cmd && KeyPlatform::current() == Mac)
-}
-
-/// A modifier's cap alone, for a hint about holding it: "⌥" on macOS, "Alt" elsewhere.
-pub fn modifier_label(m: rune::ChordMod) -> String {
-    Chord::new(rune::ChordKey::Char('x')).with(m).keycaps_on(KeyPlatform::current()).swap_remove(0)
-}
-
 /// Whether `chord` can start a prompt shortcut without hijacking typing, `Space`, `Tab`, or
 /// navigation keys in the composer: requires a shortcut modifier (not `Shift` alone), `Enter`,
 /// or a function key (`F1`–`F24`).
@@ -617,6 +611,8 @@ impl Bind {
             | Self::TabClose
             | Self::TabCloseSession
             | Self::TabReopen
+            | Self::SplitRight
+            | Self::SplitDown
             | Self::TabClosedSearch
             | Self::TabPrev
             | Self::TabNext

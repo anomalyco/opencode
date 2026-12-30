@@ -5,7 +5,7 @@
 use std::ops::Deref;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use rune::{Chord, ChordKey, Key, KeyEvent, KeyPlatform, Keybind, Tx};
+use rune::{Chord, ChordKey, Key, KeyEvent, KeyPlatform, Keybind, Mods, Tx};
 
 use KeyPlatform::{Linux, Mac, Windows};
 
@@ -246,4 +246,14 @@ fn localized(cap: &str) -> Option<&'static str> {
         "Space" => t!("common.key.space"),
         _ => return None,
     })
+}
+
+/// Whether `m` holds the logo key: ⌘ on macOS, where it is the primary key; Win or Super elsewhere.
+pub fn logo_held(m: Mods) -> bool {
+    m.logo || (m.cmd && KeyPlatform::current() == Mac)
+}
+
+/// A modifier's cap alone, for a hint about holding it: "⌥" on macOS, "Alt" elsewhere.
+pub fn modifier_label(m: rune::ChordMod) -> String {
+    Chord::new(rune::ChordKey::Char('x')).with(m).keycaps_on(KeyPlatform::current()).swap_remove(0)
 }
