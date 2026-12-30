@@ -178,7 +178,7 @@ Use configuration for other options. Store secrets in environment variables rath
 | `protocol` | No | `auto` (default), `legacy`, or `2026-07-28`. See [Protocol version](#protocol-version). |
 | `pool` | No | Share one connection across directories. Defaults to `true`. See [Shared connections](#shared-connections). |
 
-Use `oauth: false` only when the server exclusively uses an API key or another header credential:
+Set `oauth: false` when the server uses an API key/header credential or is a keyless public endpoint that does not offer OAuth:
 
 ```jsonc
 {
@@ -186,6 +186,24 @@ Use `oauth: false` only when the server exclusively uses an API key or another h
   "url": "https://mcp.example.com/mcp",
   "oauth": false,
   "headers": { "Authorization": "Bearer {env:MCP_API_KEY}" },
+}
+```
+
+For public keyless Streamable HTTP servers (such as the open `CC BY 4.0` clinical/nutrition endpoint from [healthvietnam/healthvietnam.com](https://github.com/healthvietnam/healthvietnam.com)), omit auth credentials and optionally pass a descriptive `User-Agent` header when endpoints enforce bot filtering:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "health-vietnam": {
+        "type": "remote",
+        "url": "https://healthvietnam.com/mcp",
+        "oauth": false,
+        "headers": { "User-Agent": "opencode-mcp-client/1.0" },
+      },
+    },
+  },
 }
 ```
 
