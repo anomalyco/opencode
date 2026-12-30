@@ -31,6 +31,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
     let (outcome, custom_outcome) = SessionOutcome::parse(p["outcome"].as_str());
     let revert = p["revert"]["messageID"].as_str().map(Box::<str>::from);
     let archived = OptTimestamp::from_option(p["time"]["archived"].as_i64());
+    let codemode_run = intern_parent_opt(p["metadata"]["codemodeAgent"]["runID"].as_str().filter(|id| !id.is_empty()));
     let mut info = SessionInfo {
         id: SharedStr::new(p["id"].as_str().unwrap_or("")),
         parent: intern_parent_opt(p["parentID"].as_str()),
@@ -46,7 +47,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         agent: intern_agent_opt(p["agent"].as_str().unwrap_or("")),
         created: i(&p["time"]["created"]),
         outcome,
-        cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
+        cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"]), codemode_run),
         browser: BrowserGrant::of(&p["permissions"]),
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
