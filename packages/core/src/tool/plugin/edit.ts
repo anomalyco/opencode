@@ -131,7 +131,9 @@ const lineEnding = (text: string, fallback: string) => {
  * Joins the replacement's lines with line endings taken from the matched source region. A replacement line that
  * keeps a region line (longest common subsequence, compared like the trailing-whitespace tier) reuses that line's
  * ending; a line that changes in place reuses the ending of the line it replaces; only lines beyond those take
- * `fallback`. Unchanged context inside a match therefore keeps its bytes even in a mixed-ending file.
+ * `fallback`. Unchanged context inside a match therefore keeps its bytes even in a mixed-ending file, except inside
+ * over-cap ranges requiring more than `maxAlignEdits` line edits that have no unique lines to anchor on (which pair
+ * positionally).
  */
 const withRegionEndings = (region: string, replacement: string, fallback: string) => {
   if (!replacement.includes("\n")) return replacement
@@ -153,6 +155,42 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
 }
 
 const maxAlignCells = 1_000_000
+const maxAlignEdits = 1_000
+
+/** Shortest edit script (Myers) as kept line pairs, or undefined when it needs more than `maxAlignEdits` edits. */
+const keptLines = (before: string[], bStart: number, bEnd: number, after: string[], aStart: number, aEnd: number) => {
+  const m = bEnd - bStart
+  const n = aEnd - aStart
+  if (Math.abs(m - n) > maxAlignEdits) return
+  const offset = maxAlignEdits + 1
+  const furthest = new Int32Array(2 * offset + 1)
+  const trace: Int32Array[] = []
+  for (let d = 0; d <= maxAlignEdits; d++) {
+    trace.push(furthest.slice(offset - d, offset + d + 1))
+    for (let k = -d; k <= d; k += 2) {
+      const down = k === -d || (k !== d && furthest[offset + k - 1]! < furthest[offset + k + 1]!)
+      let x = down ? furthest[offset + k + 1]! : furthest[offset + k - 1]! + 1
+      while (x < m && x - k < n && before[bStart + x] === after[aStart + x - k]) x++
+      furthest[offset + k] = x
+      if (x !== m || x - k !== n) continue
+      const pairs: { before: number; after: number }[] = []
+      let cx = m
+      let cy = n
+      for (let step = trace.length - 1; step >= 0; step--) {
+        const ck = cx - cy
+        const row = trace[step]!
+        const stepDown = step > 0 && (ck === -step || (ck !== step && row[ck - 1 + step]! < row[ck + 1 + step]!))
+        const fromK = stepDown ? ck + 1 : ck - 1
+        const fromX = step === 0 ? 0 : row[fromK + step]!
+        const fromY = step === 0 ? 0 : fromX - fromK
+        while (cx > fromX && cy > fromY) pairs.push({ before: bStart + --cx, after: aStart + --cy })
+        cx = fromX
+        cy = fromY
+      }
+      return pairs.reverse()
+    }
+  }
+}
 
 /**
  * Longest increasing subsequence of lines that appear exactly once in `before[bStart..bEnd)` and once in
@@ -215,8 +253,8 @@ const uniqueAnchors = (
 /**
  * For each line of `after`, the index of the `before` line it keeps (longest common subsequence) or, between kept
  * lines, the line it takes the place of; undefined for lines with no counterpart. Trims shared prefix and suffix lines
- * first; ranges exceeding `maxAlignCells` are split on lines unique to both sides, falling back to positional pairing
- * only inside remaining over-cap gaps with no unique anchors.
+ * first; ranges exceeding `maxAlignCells` try a Myers diff capped at `maxAlignEdits`, then split on lines unique to
+ * both sides, falling back to positional pairing only inside remaining over-cap gaps with no unique anchors.
  */
 const alignLines = (before: string[], after: string[]) => {
   const result = Array<number | undefined>(after.length).fill(undefined)
@@ -240,7 +278,8 @@ const alignLines = (before: string[], after: string[]) => {
     if (m === 0 || n === 0) continue
     const width = n + 1
     if ((m + 1) * width > maxAlignCells) {
-      const anchors = uniqueAnchors(before, bStart, bEnd, after, aStart, aEnd)
+      const anchors =
+        keptLines(before, bStart, bEnd, after, aStart, aEnd) ?? uniqueAnchors(before, bStart, bEnd, after, aStart, aEnd)
       if (anchors.length === 0) {
         const shared = Math.min(m, n)
         for (let k = 0; k < shared; k++) result[aStart + k] = bStart + k
