@@ -1,9 +1,11 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, mock, spyOn, test, type Mock } from "bun:test"
 import {
   ClientError,
   OpenCode,
   type EventSubscribeOutput,
   type ExperimentalJobListOutput,
+  type PermissionReplyInput,
+  type PermissionRequest,
   type SessionActiveOutput,
   type SessionInboxListOutput,
   type SessionMessageAssistantTool,
@@ -321,6 +323,7 @@ function successfulGrep(inboxID: string): V2Event[] {
 async function run(input: {
   turn: (inboxID: string) => V2Event[]
   pendingForms?: FormInfo[]
+  pendingPermissions?: PermissionRequest[]
   auto?: boolean
   standalone?: boolean
   format?: "default" | "json"
@@ -358,7 +361,7 @@ async function run(input: {
     }
   })()
   spyOn(sdk.event, "subscribe").mockImplementation((() => stream) as typeof sdk.event.subscribe)
-  spyOn(sdk.permission, "list").mockImplementation(() => ok([]) as never)
+  spyOn(sdk.permission, "list").mockImplementation(() => ok(input.pendingPermissions ?? []) as never)
   spyOn(sdk.permission, "reply").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session.form, "list").mockImplementation(
     (request) => ok(input.pendingForms?.filter((item) => item.sessionID === request.sessionID) ?? []) as never,
@@ -462,6 +465,46 @@ const subagentJob: ExperimentalJobListOutput[number] = {
   agent: "explore",
   description: "scan repo",
   time: { started: 1 },
+}
+
+function permission(id: string, sessionID: string): PermissionRequest {
+  return { id, sessionID, action: "shell", resources: ["touch x"] }
+}
+
+function asked(id: string, sessionID: string): V2Event {
+  return { id: `evt_${id}`, created: 1, type: "permission.asked", location, data: permission(id, sessionID) }
+}
+
+function childCreated(sessionID: string): V2Event {
+  return {
+    id: `evt_created_${sessionID}`,
+    created: 1,
+    type: "session.created",
+    durable: { aggregateID: sessionID, seq: 0, version: 1 },
+    data: { sessionID, projectID: "proj_1", location, parentID: "ses_1", slug: sessionID },
+  } as V2Event
+}
+
+function jobUpdated(info: ExperimentalJobListOutput[number]): V2Event {
+  return { id: `evt_job_${info.id}`, created: 1, type: "experimental.job.updated", data: { info } }
+}
+
+// A subagent's report, queued and then delivered.
+function notice(inboxID: string, childID: string): V2Event[] {
+  return [
+    {
+      id: `evt_enqueued_${inboxID}`,
+      created: 1,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: "ses_1", seq: 1, version: 1 },
+      data: {
+        sessionID: "ses_1",
+        inboxID,
+        item: { type: "synthetic", payload: { text: "report", metadata: { childID } }, delivery: "steer" },
+      },
+    },
+    prompted(inboxID),
+  ]
 }
 
 describe("runNonInteractivePrompt", () => {
@@ -632,10 +675,12 @@ describe("runNonInteractivePrompt", () => {
           return Promise.resolve()
         },
       })
-      const global = standalone ? ["frm_live", "frm_pending_global"] : []
-      expect(cancelled.map((request) => request.formID).sort()).toEqual(["frm_pending", ...global].sort())
-      expect(output.exitCode).toBe(1)
-      expect(jsonLines(output.stdout).filter((event) => event.type === "error")).toHaveLength(1)
+      // On a shared server, a request from before this prompt belongs to another client too.
+      expect(cancelled.map((request) => request.formID).sort()).toEqual(
+        standalone ? ["frm_live", "frm_pending", "frm_pending_global"] : [],
+      )
+      expect(output.exitCode ?? 0).toBe(standalone ? 1 : 0)
+      expect(jsonLines(output.stdout).filter((event) => event.type === "error")).toHaveLength(standalone ? 1 : 0)
     })
   }
 
@@ -1389,5 +1434,65 @@ describe("runNonInteractivePrompt", () => {
     expect(sdk.permission.reply).toHaveBeenCalledWith(
       expect.objectContaining({ sessionID: "ses_1", requestID: "per_req", decision: "reject" }),
     )
+  })
+
+  for (const auto of [false, true]) {
+    test(`${auto ? "--auto approves" : "rejects"} only requests from this prompt's turns and subagents`, async () => {
+      const output = await capture({
+        auto,
+        pendingPermissions: [permission("per_before", "ses_1")],
+        turn: (id) => [
+          asked("per_unclaimed", "ses_1"),
+          prompted(id),
+          asked("per_own", "ses_1"),
+          // A subagent from before this prompt ends during this prompt's turn.
+          jobUpdated({ ...subagentJob, id: "ses_old", childSessionID: "ses_old", status: "completed" }),
+          childCreated("ses_child"),
+          jobUpdated(subagentJob),
+          settled(),
+          // Another client's turn, with its own subagent.
+          prompted("msg_other"),
+          asked("per_other", "ses_1"),
+          childCreated("ses_other"),
+          jobUpdated({ ...subagentJob, id: "ses_other", childSessionID: "ses_other" }),
+          asked("per_other_child", "ses_other"),
+          asked("per_own_child", "ses_child"),
+          asked("per_old_child", "ses_old"),
+          // This prompt's subagent reports while the other turn runs, then once more when idle.
+          ...notice("msg_joined", "ses_child"),
+          asked("per_joined", "ses_1"),
+          settled(),
+          ...notice("msg_woken", "ses_child"),
+          asked("per_woken", "ses_1"),
+          settled(),
+        ],
+        wait: () => Bun.sleep(5),
+      })
+      const replies = output.sdk.permission.reply as unknown as Mock<(request: PermissionReplyInput) => void>
+      expect(replies.mock.calls.map((call) => [call[0].requestID, call[0].decision])).toEqual(
+        ["per_own", "per_own_child", "per_woken"].map((id) => [id, auto ? "once" : "reject"]),
+      )
+      expect(output.stderr).toContain("waiting for another client to answer 1 pending request")
+    })
+  }
+
+  test("does not wait for or stop jobs another client's turn started", async () => {
+    const other = shellJob("sh_other", "sleep 600")
+    const persistent = { ...shellJob("sh_other_serve", "bun dev"), persistent: true }
+    const output = await capture({
+      turn: (id) => [
+        prompted(id),
+        settled(),
+        prompted("msg_other"),
+        jobUpdated(other),
+        jobUpdated(persistent),
+        settled(),
+      ],
+      jobs: () => [other, persistent],
+      wait: () => Bun.sleep(5),
+    })
+    expect(output.exitCode ?? 0).toBe(0)
+    expect(output.stderr).not.toContain("waiting for")
+    expect(output.sdk.experimental.job.cancel).not.toHaveBeenCalled()
   })
 })
