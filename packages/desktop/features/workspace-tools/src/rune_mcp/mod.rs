@@ -17,8 +17,6 @@ mod sync;
 pub mod tools;
 
 use std::cell::{Cell, RefCell};
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -42,19 +40,10 @@ use self::sync::Registration;
 
 pub const MCP_NAME: &str = "rune";
 pub const SESSION_NOT_OPEN_ERROR: &str = "This session isn't open in OpenCode (Rune)";
-pub const REMOTE_BROWSER_MCP_ERROR: &str =
-    "Local browser MCP tools are refused on remote servers to prevent access to the local machine network.";
 pub const REMOTE_HOST_CONTROL_MCP_ERROR: &str =
     "Local host settings and knobs MCP tools are refused on remote servers.";
-pub const RPC_ATTACHED_BROWSER_MCP_ERROR: &str =
-    "This session is attached to the built-in experimental.browser tools; local browser_* MCP tools are refused.";
 /// Sent in `initialize.result.instructions` for the attached `rune` client MCP server.
 pub const MCP_INSTRUCTIONS: &str = "OpenCode (Rune) UI tools for sessions open in OpenCode (Rune).";
-
-/// Whether an MCP tool name belongs to the legacy local `browser_*` / `browser_cdp` tool family.
-pub fn is_browser_tool(name: &str) -> bool {
-    name.starts_with("browser_")
-}
 
 /// Whether an MCP tool name belongs to the host's local `knobs_*` or `settings_*` tool family.
 pub fn is_host_control_tool(name: &str) -> bool {
@@ -63,24 +52,7 @@ pub fn is_host_control_tool(name: &str) -> bool {
 
 /// Whether an MCP tool is strictly local-only and stripped from remote `tools/list`.
 pub fn is_local_only_tool(name: &str) -> bool {
-    is_browser_tool(name) || is_host_control_tool(name)
-}
-
-/// Updates the set of session IDs on `server` for which `window_id` currently suppresses legacy
-/// local `browser_*` MCP calls (because those sessions are attached to `experimental.browser` v4
-/// or in short transient reconnect).
-///
-/// Local servers keep `browser_*` listed in `tools/list` so unattached sessions (unopened tabs,
-/// subagents, or sessions whose attach failed) can fall back to legacy tools, while attached
-/// sessions are refused per session at call time. Remote servers still drop `browser_*` from
-/// `tools/list` and refuse every call unconditionally.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn set_browser_rpc_attached_sessions(
-    window_id: u64,
-    server: &Server,
-    sessions: BTreeSet<String>,
-) {
-    global_hub().set_browser_rpc_attached_sessions(window_id, server, sessions);
+    is_host_control_tool(name)
 }
 
 static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
@@ -165,10 +137,6 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str { id }
     fn active_server(&self) -> &ServerKey;
 
-    /// Returns `Some(reason)` when local `browser_*` / `browser_cdp` MCP tools must be refused for
-    /// `session_id` (remote server without tunnel confinement, or session/server attached via
-    /// `experimental.browser` v4 RPC).
-    fn browser_mcp_refusal(&self, _session_id: &str) -> Option<&'static str> { None }
     /// Returns `Some(reason)` when local host `knobs_*` / `settings_*` MCP tools must be refused
     /// (remote server without local same-machine confinement).
     fn host_control_mcp_refusal(&self) -> Option<&'static str> { None }
@@ -228,10 +196,6 @@ struct HubInner {
     rested_windows: FxHashSet<u64>,
     /// Explicit lifecycle for the single shared `desktop-rune-mcp-router` service.
     router: RouterState,
-    /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
-    /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
-    #[cfg(not(target_arch = "wasm32"))]
-    browser_rpc_attached: HashMap<(u64, EndpointKey), BTreeSet<String>>,
     /// `(provider_configured, tools::generation())` the open connections and `catalog` listed.
     tools_key: (bool, u64),
     /// Cached tool catalog (and lazy remote-filtered slice) for `tools_key`.
@@ -263,8 +227,6 @@ impl RuneMcpHub {
                 next_grace_due: None,
                 rested_windows: FxHashSet::default(),
                 router: RouterState::Stopped,
-                #[cfg(not(target_arch = "wasm32"))]
-                browser_rpc_attached: HashMap::new(),
                 tools_key: tools::catalog_key(),
                 catalog: tools::LazyCatalog::default(),
                 reconnect_min,
@@ -274,24 +236,6 @@ impl RuneMcpHub {
             has_grace: AtomicBool::new(false),
             has_rested: AtomicBool::new(false),
         })
-    }
-
-    /// Updates `(window_id, server)`'s per-session `experimental.browser` v4 suppression set.
-    /// An empty set clears the window's entry for `server`.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn set_browser_rpc_attached_sessions(
-        self: &Arc<Self>,
-        window_id: u64,
-        server: &Server,
-        sessions: BTreeSet<String>,
-    ) {
-        let ep = server.endpoint_key();
-        let mut inner = lock(&self.inner);
-        if sessions.is_empty() {
-            inner.browser_rpc_attached.remove(&(window_id, ep));
-        } else {
-            inner.browser_rpc_attached.insert((window_id, ep), sessions);
-        }
     }
 
     /// Returns `true` only when `folder` has an open connection that is not in leave grace.
@@ -324,22 +268,6 @@ impl RuneMcpHub {
         self.is_remote_endpoint(server).then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn browser_tools_refusal(&self, server: &Server, session_id: Option<&str>) -> Option<&'static str> {
-        if self.is_remote_endpoint(server) {
-            return Some(REMOTE_BROWSER_MCP_ERROR);
-        }
-        let sid = session_id.filter(|s| !s.is_empty())?;
-        let inner = lock(&self.inner);
-        let ep = server.endpoint_key();
-        let attached = inner
-            .browser_rpc_attached
-            .iter()
-            .any(|((_, k), sessions)| *k == ep && sessions.contains(sid));
-        attached.then_some(RPC_ATTACHED_BROWSER_MCP_ERROR)
-    }
-    #[cfg(target_arch = "wasm32")] fn browser_tools_refusal(&self, server: &Server) -> Option<&'static str> { self.is_remote_endpoint(server).then_some(REMOTE_BROWSER_MCP_ERROR) }
-
     /// The window shows `entry`'s server now. Entries for parked servers still in `keep` clear
     /// `routed_*` and `open_roots` (preventing cross-server dispatch into the active server's host)
     /// and retain `folders` only for actively busy tabs (clearing `folders` on idle parked servers
@@ -368,8 +296,6 @@ impl RuneMcpHub {
             let mut superseded: Vec<EndpointKey> = Vec::new();
             for old in &dropped {
                 if let Some(old_ep) = old.server.as_ref().map(Server::endpoint_key) {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    inner.browser_rpc_attached.remove(&(window_id, old_ep.clone()));
                     if old.runtime == entry.runtime && old_ep != key {
                         superseded.push(old_ep);
                     }
@@ -433,8 +359,6 @@ impl RuneMcpHub {
             if inner.rested_windows.remove(&window_id) {
                 self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
             let dropped = take_windows(&mut inner.windows, |w, _, _| w == window_id);
             if dropped.is_empty() && (!inner.windows.is_empty() || inner.next_grace_due.is_none()) {
                 drop(inner);
@@ -530,10 +454,8 @@ impl RuneMcpHub {
         if retool {
             inner.catalog = tools::LazyCatalog::default();
         }
-        // Drop local-only `browser_*`, `knobs_*`, and `settings_*` tools from `tools/list` on
-        // remote servers (same-machine security boundary). Keep `browser_*` listed on local servers
-        // so unattached sessions (unopened tabs, subagents, failed attaches) can fall back to them,
-        // while attached sessions are refused per session at call time.
+        // Drop local-only `knobs_*` and `settings_*` tools from `tools/list` on remote servers
+        // (same-machine security boundary).
         let suppress_for = |ep: &EndpointKey| -> bool { remote_endpoints.contains(ep) };
 
         // OpenCode's attached MCP client refreshes on `notifications/tools/list_changed`

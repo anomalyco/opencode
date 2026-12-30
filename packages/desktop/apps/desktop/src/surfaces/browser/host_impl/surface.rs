@@ -42,7 +42,6 @@ impl BrowserSurfaceHost for App {
         fn draft_dir(&self) -> &str;
         fn settings_open(&self) -> bool;
         fn find_focused(&self) -> bool;
-        fn browser_rpc_enabled(&self) -> bool;
         fn use_mock_browser(&self) -> bool;
         fn browser_plugin_ready(&self) -> bool;
         fn opens_as_page(&self, path: &str) -> bool;
@@ -139,11 +138,8 @@ impl BrowserSurfaceHost for App {
     }
 
     crate::kernel::forward_self_to! {
-        super::super::rpc =>
-            fn rpc_tab_or_session_busy(&self, tab_id: u64) -> bool = is_tab_or_session_busy;
-            fn rpc_on_tab_hibernated(&mut self, tab_id: u64) = on_tab_hibernated;
-            fn rpc_on_tab_closed(&mut self, tab_id: u64) = on_tab_closed;
-            fn rpc_grant_remote_navigation_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) = grant_remote_navigation_for;
+        super::super::tunnel =>
+            fn grant_remote_navigation_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) = grant_remote_navigation_for;
     }
 
     crate::kernel::forward_self_to! {
@@ -286,7 +282,12 @@ impl BrowserSurfaceHost for App {
     fn has_extension_notifications(&self) -> bool { crate::notifications::has_extension_notifications() }
     fn build_version(&self) -> &'static str { crate::updater::build_version() }
     fn official_dirs(&self) -> Vec<PathBuf> { crate::dirs::official() }
-    fn rpc_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String> { App::browser_rpc_session_directory(self, key, sid) }
+    fn transcripts_cell(&self) -> CellStamp { helpers::cell(&self.transcripts) }
+    fn edited_transcript_sessions(&self, cell: u64, from: u64, to: u64) -> Option<Vec<&str>> {
+        self.transcript_edits.edited_sessions(cell, from, to)
+    }
+    fn parked_session_busy(&self, server: &ServerKey, sid: &str) -> bool { helpers::parked_session_busy(self, server, sid) }
+    fn tab_session_busy(&self, tab_id: u64) -> bool { helpers::tab_session_busy(self, tab_id) }
     fn open_new_browser_tab_for_session(&mut self, sid: Option<&str>, url: &str, target_pane: Option<BrowserPaneTarget>, steal_focus: bool) -> u64 {
         App::open_new_browser_tab_for_session(self, sid, url, target_pane.map(to_session_pane), steal_focus)
     }

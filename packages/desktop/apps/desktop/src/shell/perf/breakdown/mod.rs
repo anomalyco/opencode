@@ -137,11 +137,6 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(rpc) = slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
-            let (captures, diagnostics) = rpc.estimated_bytes();
-            push("app.browser.captures", captures);
-            push("app.browser.diagnostics", diagnostics);
-        }
         let browser = Tracked::untracked(&app.workspace_panes.browser);
         push("app.browser.host", caches::browser_pane_bytes(browser));
         if let Ok(hist) = browser.history.try_borrow()

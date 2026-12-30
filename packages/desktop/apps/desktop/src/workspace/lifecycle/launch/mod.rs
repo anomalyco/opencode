@@ -392,23 +392,22 @@ pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     coalescing_waker(handle, |_, tx| { tx.wake_after(Duration::ZERO); false })
 }
 
-/// Wakes on browser-engine messages (and agent RPC announcements via `rpc::express`): drains them
-/// in a quiet poll so DevTools round trips skip a 17-45 ms frame wait; a frame follows only on change.
+/// Wakes on browser-engine messages: drains them in a quiet poll so DevTools round trips skip a
+/// 17-45 ms frame wait; a frame follows only on change.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     // Even ASCII `WakeKey` (`b"brw_scr0"`, LSB `0`) for deferred scroll-cursor settle.
     const BROWSER_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6272_775f_7363_7230);
     coalescing_waker(handle, |s, tx| {
-        crate::surfaces::browser::rpc::express::poll(s);
         let changed = s.poll_browser();
-        let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
-        if !changed && !rpc_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
+        let browse_changed = crate::surfaces::browser::browse::poll(s, tx);
+        if !changed && !browse_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
             rune::Tracked::untracked(&s.launch).scroll_wake_armed.set(true);
             tx.wake_after_key(BROWSER_SCROLL_WAKE_KEY, at.saturating_duration_since(Instant::now()));
         } else if rune::Tracked::untracked(&s.launch).scroll_wake_armed.replace(false) {
             tx.cancel_wake(BROWSER_SCROLL_WAKE_KEY);
         }
-        changed | rpc_changed
+        changed | browse_changed
     })
 }
 

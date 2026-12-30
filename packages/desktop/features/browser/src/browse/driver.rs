@@ -685,10 +685,10 @@ pub(super) fn step_pending_cdp(app: &mut dyn BrowseHost, now: Instant) {
     app.browse_mut().pending_cdp.extend(keep);
 }
 
-/// Drains `BrowserHost::cdp_events` when the legacy `browser_rpc` driver has no active sessions
-/// (when `browser_rpc` IS active, `rpc/router.rs` fans each popped event to `on_cdp_event`).
-pub(super) fn drain_cdp_events_if_unowned(app: &mut dyn BrowseHost) -> bool {
-    if app.has_legacy_rpc_sessions() || !app.browser_untracked().host.has_cdp_events() {
+/// Drains a bounded batch of `BrowserHost::cdp_events` and forwards events for owned tabs to the
+/// `/in-app` relay. Returns `true` if more events remain queued for the next tick.
+pub(super) fn drain_cdp_events(app: &mut dyn BrowseHost) -> bool {
+    if !app.browser_untracked().host.has_cdp_events() {
         return false;
     }
     let wid = app.browse_untracked().window_id;
