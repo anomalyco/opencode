@@ -270,6 +270,46 @@ const copy = (to: WholeHandle, from: Handle, mode: WriteMode) =>
     }),
   )
 
+/**
+ * The file a destination symlink leads to, with its external directory approved, or the target itself. Writes follow
+ * links, even to a file that does not exist yet, so edit approval has to cover this file too, and writeStream's atomic
+ * rename has to land on it instead of replacing the link.
+ */
+const linkDestination = (host: FileHost, target: FileAccess.Target) =>
+  Effect.gen(function* () {
+    const files = target.environment.files
+    const realpath = files.realpath
+    if (!realpath) return target
+    const info = yield* statOption(files, target.absolute)
+    if (info?.type !== "symlink") return target
+    const resolved = yield* realpath(target.absolute).pipe(
+      Effect.catchTag("Environment.NotFound", () => danglingDestination(target.environment, target.absolute)),
+    )
+    const destination = yield* host.access.resolve({ path: resolved, kind: "file", base: target })
+    yield* host.access.authorizeExternal([destination], host.context)
+    return destination
+  })
+
+const MAX_LINK_HOPS = 40
+
+/** The missing file a dangling symlink leads to, with its parent's links resolved. Fails when that parent is missing. */
+const danglingDestination = (
+  environment: Environment.Interface,
+  link: string,
+  hops = MAX_LINK_HOPS,
+): Effect.Effect<string, Environment.NotFound | Environment.Failed> =>
+  Effect.gen(function* () {
+    const files = environment.files
+    const rules = environment.path
+    if (!files.realpath || !files.readlink || hops === 0)
+      return yield* new Environment.Failed({ path: link, cause: new Error("Cannot resolve the symlink's target") })
+    const text = yield* files.readlink(link)
+    const parent = yield* files.realpath(rules.resolve(yield* files.realpath(rules.dirname(link)), rules.dirname(text)))
+    const next = rules.join(parent, rules.basename(text))
+    const info = yield* statOption(files, next)
+    return info?.type === "symlink" ? yield* danglingDestination(environment, next, hops - 1) : next
+  })
+
 const putStream = <E1, E2>(
   host: FileHost,
   to: WholeHandle,
@@ -278,19 +318,7 @@ const putStream = <E1, E2>(
 ) =>
   Effect.gen(function* () {
     const target = yield* host.fileWrite.target(to.name, host.context)
-    const realpath = mode === "write" ? target.environment.files.realpath : undefined
-    // Follow an existing destination symlink so writeStream's atomic rename updates its target instead of replacing the link.
-    const resolved = realpath
-      ? yield* target.environment.files.stat(target.absolute).pipe(
-          Effect.flatMap((info) =>
-            info.type === "symlink" ? realpath(target.absolute) : Effect.succeed(target.absolute),
-          ),
-          Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)),
-        )
-      : target.absolute
-    const destination =
-      resolved === target.absolute ? target : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
-    if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
+    const destination = yield* linkDestination(host, target)
     const targets = destination === target ? [target] : [target, destination]
     return yield* Effect.gen(function* () {
       const content = yield* prepare(destination)
@@ -315,6 +343,8 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
   call("open", to.name, (host) =>
     Effect.gen(function* () {
       const target = yield* host.fileWrite.target(to.name, host.context)
+      const destination = yield* linkDestination(host, target)
+      const targets = destination === target ? [target] : [target, destination]
       return yield* Effect.gen(function* () {
         const existing = yield* followedOption(target.environment.files, target.absolute)
         if (existing?.type === "directory")
@@ -330,18 +360,18 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
             : text((yield* target.environment.files.read(target.absolute)).bytes)
         const preview =
           after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
-        yield* host.fileWrite.authorize(target, host.context, preview)
+        yield* host.fileWrite.authorize(targets, host.context, preview)
         if (mode === "append") {
           if (existing === undefined)
             yield* target.environment.files.mkdir(target.environment.path.dirname(target.absolute))
-          yield* host.fileMutation.append({ target, content: bytes })
+          yield* host.fileMutation.append({ target: destination, content: bytes })
           yield* CodeModeDiffs.appended(target, status, after)
           return bytes.byteLength
         }
-        yield* host.fileMutation.write({ target, content: bytes })
+        yield* host.fileMutation.write({ target: destination, content: bytes })
         yield* CodeModeDiffs.written(target, status, preview)
         return bytes.byteLength
-      }).pipe(host.fileMutation.withLock([target]))
+      }).pipe(host.fileMutation.withLock(targets))
     }),
   )
 

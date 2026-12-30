@@ -89,6 +89,7 @@ export const localFiles: Files = {
   mkdir: (value) => attempt(value, () => mkdir(value)),
   append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
   realpath: (value) => attempt(value, () => fs.realpath(value), true),
+  readlink: (value) => attempt(value, () => fs.readlink(value), true),
   stream: (value, options) =>
     options?.bytesToRead !== undefined && options.bytesToRead <= 0
       ? Stream.empty

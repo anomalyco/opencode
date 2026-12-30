@@ -208,6 +208,10 @@ describe("Code Mode file(path)", () => {
       [path.join(tmp.path, "big.txt"), "big-link.txt"],
       [path.join(tmp.path, "locked.txt"), "plan/escape.txt"],
       [path.join(outside.path, "ext.txt"), "ext-link.txt"],
+      // Relative to plan/, and through a second link.
+      ["../locked-new.txt", "plan/dangling.txt"],
+      [path.join(outside.path, "ext-new.txt"), "ext-dangling.txt"],
+      ["ext-dangling.txt", "ext-chain.txt"],
     ]
     await Promise.all(links.map(([to, name]) => fs.symlink(to, path.join(tmp.path, name))))
     const bigReads: Array<string> = []
@@ -254,8 +258,14 @@ describe("Code Mode file(path)", () => {
         input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
       assertNotDenied: () => Effect.void,
     }
-    expect(await checkDenied(tmp.path, planOnly, [`file("plan/escape.txt").write(file("src.txt"))`])).toEqual([true])
-    expect(await checkDenied(tmp.path, deny(["external_directory"]), [`file("ext-link.txt").write(file("src.txt"))`])).toEqual([true])
+    const mutations = (name: string) =>
+      ["write", "append"].flatMap((op) => [`file("${name}").${op}(file("src.txt"))`, `file("${name}").${op}("x")`])
+    expect(await checkDenied(tmp.path, planOnly, mutations("plan/escape.txt"))).toEqual([true, true, true, true])
+    expect(await checkDenied(tmp.path, deny(["external_directory"]), mutations("ext-link.txt"))).toEqual([true, true, true, true])
+    expect(await checkDenied(tmp.path, planOnly, mutations("plan/dangling.txt"))).toEqual([true, true, true, true])
+    for (const name of ["ext-dangling.txt", "ext-chain.txt"])
+      expect(await checkDenied(tmp.path, deny(["external_directory"]), mutations(name))).toEqual([true, true, true, true])
+    expect(await Promise.all([path.join(tmp.path, "locked-new.txt"), path.join(outside.path, "ext-new.txt")].map((file) => Bun.file(file).exists()))).toEqual([false, false])
     expect([await Bun.file(path.join(tmp.path, "locked.txt")).text(), await Bun.file(path.join(outside.path, "ext.txt")).text()]).toEqual(["keep", "ext"])
   })
 
@@ -609,8 +619,9 @@ describe("Code Mode file(path)", () => {
     }))
     expect(await run(tmp.path, `return await file("dst.txt").append(file("src.txt"))`, allowAll, services)).toBe(5)
     expect(await Bun.file(path.join(tmp.path, "dst.txt")).text()).toBe("012345")
-    // One stat in copy() to reject directories and detect status, plus one inside FileMutation.appendStream (not 5).
-    expect(dstStats).toHaveLength(2)
+    // One stat to resolve a destination symlink, one to reject directories and detect status, plus one inside
+    // FileMutation.appendStream (not 5).
+    expect(dstStats).toHaveLength(3)
   })
 
   test("fetch streams file() across redirects, cancels unconsumed streams, and keeps Bun.file()", async () => {
