@@ -1,0 +1,9 @@
+{
+  "title": "Fonti",
+  "searched": "Ricerca sul web eseguita",
+  "searchFailed": "Ricerca non riuscita",
+  "noResults": "Nessun risultato",
+  "opened": "Pagina aperta",
+  "openFailed": "Impossibile aprire la pagina",
+  "tab.count": "Fonti · {{count}}"
+}
