@@ -94,7 +94,7 @@ export const make = <Key, E, Reason = never>(options: {
    * must take the doorbell: return `true`, or `"silenced"` when it no longer rings. Once `live`
    * is false an interrupt overtook the start, and the doorbell belongs to it: take nothing.
    */
-  readonly started?: (key: Key, force: boolean, live: () => boolean, continued: boolean) => Effect.Effect<Started>
+  readonly started?: (key: Key, force: boolean, live: () => boolean, continued: boolean) => Effect.Effect<Started, E>
   /**
    * Runs in the execution fiber for every exit of an execution that drained, including
    * interruption, after the final drain and before the execution settles (waiters resolve after
@@ -108,6 +108,11 @@ export const make = <Key, E, Reason = never>(options: {
    * returns whether it did. Settlement asks after a failed execution before starting a successor.
    */
   readonly silenceIdle?: (key: Key) => Effect.Effect<boolean>
+  /**
+   * Whether settlement may peek/silence the doorbell and start a successor after `exit`.
+   * Returning `false` prevents a non-owner from silencing or spinning on another process's doorbell.
+   */
+  readonly shouldRecheck?: (exit: Exit.Exit<void, E>) => boolean
 }): Effect.Effect<Coordinator<Key, E, Reason>, never, Scope.Scope> =>
   Effect.gen(function* () {
     const executions = new Map<Key, Execution<E, Reason>>()
@@ -156,7 +161,7 @@ export const make = <Key, E, Reason = never>(options: {
       execution: Execution<E, Reason>,
       force: boolean,
       continued: boolean,
-    ): Effect.Effect<boolean> =>
+    ): Effect.Effect<boolean, E> =>
       (options.started?.(key, force, () => !execution.stopping, continued) ?? Effect.succeed<Started>(undefined)).pipe(
         Effect.flatMap((started): Effect.Effect<boolean> => {
           if (started === "silenced" || started === false) return Effect.succeed(false)
@@ -224,6 +229,7 @@ export const make = <Key, E, Reason = never>(options: {
     const settle = (key: Key, execution: Execution<E, Reason>, exit: Exit.Exit<void, E>) => {
       execution.owner = undefined
       const teardown = Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) && !execution.stopping
+      const recheckAllowed = !teardown && (options.shouldRecheck?.(exit) ?? true)
       // A failed or defective drain may already have taken the work its doorbell rang for: with nothing left to
       // drain, a successor would only publish an empty turn over the failure.
       const failed = Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)
@@ -243,7 +249,7 @@ export const make = <Key, E, Reason = never>(options: {
           )
         })
       const finish = (): Effect.Effect<void> =>
-        (teardown ? Effect.succeed(false) : check()).pipe(
+        (recheckAllowed ? check() : Effect.succeed(false)).pipe(
           Effect.catchCause((cause) =>
             Effect.logError("Failed to check the doorbell after an execution", cause).pipe(Effect.as(false)),
           ),
@@ -253,7 +259,7 @@ export const make = <Key, E, Reason = never>(options: {
                 if (closed) return "closed" as const
                 // Fold the final recheck and map mutation into this synchronous callback so a poke
                 // cannot slip between deciding there is no successor and deleting the execution.
-                if (!teardown && execution.recheck) return "retry" as const
+                if (recheckAllowed && execution.recheck) return "retry" as const
                 if (next) start(key, false)
                 else executions.delete(key)
                 Deferred.doneUnsafe(execution.done, exit)

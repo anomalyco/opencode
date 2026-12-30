@@ -1503,6 +1503,28 @@ it.effect("cancelling stops a background summary still being written", () =>
   }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
 )
 
+it.effect("background precompute rejects a lost owner before provider work", () =>
+  Effect.gen(function* () {
+    beforeResponse = Effect.void
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    const sessionID = Session.ID.make("ses_precompute_fenced")
+    const session = yield* insertSession(sessionID)
+    const history = precomputeHistory()
+    const assertOwned = Effect.fail(new SessionStore.OwnerUnavailable({ sessionID, ownerID: "stale-owner" }))
+    yield* compaction.precompute(Effect.succeed(loaded(session, history.near)), undefined, assertOwned)
+    for (let index = 0; index < 10; index++) yield* Effect.yieldNow
+
+    const events = yield* (yield* Database.Service).db
+      .select({ type: EventTable.type })
+      .from(EventTable)
+      .where(eq(EventTable.aggregate_id, sessionID))
+      .all()
+    expect(requests).toEqual([])
+    expect(events.filter((event) => event.type === Bus.versionedType(SessionEvent.UsageRecorded.type, 1))).toEqual([])
+  }).pipe(Effect.ensuring(Effect.sync(() => (beforeResponse = Effect.void)))),
+)
+
 it.effect("traces the background summary and the wait for it", () =>
   Effect.gen(function* () {
     requests = []

@@ -57,9 +57,14 @@ export type Estimate = { readonly measured: number; readonly estimated: number }
 
 export type Trigger =
   /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
-  | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
-  /** `inputID` is the `/compact` inbox item, whose message shows the outcome. */
-  | { readonly reason: "manual"; readonly context: SessionContext.Loaded; readonly inputID: SessionMessage.ID }
+  (
+    | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
+    /** `inputID` is the `/compact` inbox item, whose message shows the outcome. */
+    | { readonly reason: "manual"; readonly context: SessionContext.Loaded; readonly inputID: SessionMessage.ID }
+  ) & {
+    /** When executing under a claim, every durable compaction write checks its current token. */
+    readonly assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>
+  }
 
 export type Outcome =
   /** Only `auto` skips: the context fits, or automatic compaction is off. */
@@ -76,6 +81,7 @@ export interface Interface extends State.Transformable<Editor> {
   readonly precompute: <E>(
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
+    assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>,
   ) => Effect.Effect<void, E>
   /** Stops and drops a background summary still being written, so an interrupted Session sends no more requests. */
   readonly cancel: (sessionID: SessionContext.Loaded["session"]["id"]) => Effect.Effect<void>
@@ -266,6 +272,8 @@ export const layer = Layer.effect(
     const db = (yield* Database.Service).db
     const requests = yield* SessionModelRequest.Service
     const store = yield* SessionStore.Service
+    const eventBus = (trigger: Trigger) =>
+      trigger.assertOwned ? Bus.fenced(bus, trigger.assertOwned.pipe(Effect.orDie)) : bus
 
     const scope = yield* Scope.Scope
     const precomputed = new Map<SessionContext.Loaded["session"]["id"], Precomputed>()
@@ -329,7 +337,10 @@ export const layer = Layer.effect(
       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
-        yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+        yield* eventBus(trigger).publish(SessionEvent.Compaction.Started, {
+          sessionID: context.session.id,
+          reason: "auto",
+        })
       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
       const compaction = swapped
         ? Effect.succeed(swapped)
@@ -359,6 +370,7 @@ export const layer = Layer.effect(
     const precompute = Effect.fn("SessionCompaction.precompute")(function* <E>(
       load: Effect.Effect<SessionContext.Loaded, E>,
       given?: Estimate,
+      assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>,
     ) {
       const settings = state.get()
       if (!settings.background || !settings.auto) return
@@ -371,10 +383,13 @@ export const layer = Layer.effect(
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
       if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
-      yield* startSummary(context)
+      yield* startSummary(context, assertOwned)
     })
 
-    const startSummary = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
+    const startSummary = Effect.fnUntraced(function* (
+      context: SessionContext.Loaded,
+      assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>,
+    ) {
       const settings = state.get()
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
@@ -412,10 +427,15 @@ export const layer = Layer.effect(
 
       const model = yield* selectModel(context, settings.buffer, false)
       const usage: SessionUsage.Recorded[] = []
-      const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
-        messages: context.messages.slice(0, anchorIndex),
-        usage: (recorded) => usage.push(recorded),
-      }).pipe(
+      const fiber = yield* summarize(
+        { reason: "auto", context: model.context, assertOwned },
+        model.cap,
+        settings.keep,
+        {
+          messages: context.messages.slice(0, anchorIndex),
+          usage: (recorded) => usage.push(recorded),
+        },
+      ).pipe(
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
@@ -551,15 +571,16 @@ export const layer = Layer.effect(
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
           )
-          const reply = yield* stream(context, prompted, prepared, background)
+          const reply = yield* stream(context, prompted, prepared, background, trigger.assertOwned)
           if (filled(reply.text)) return reply
 
+          if (trigger.assertOwned) yield* trigger.assertOwned.pipe(Effect.orDie)
           const nudged = fitOutput(
             { ...prompted, messages: [...prompted.messages, Message.user(NUDGE)] },
             context.model.limit,
             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
           )
-          const retry = yield* stream(context, nudged, prepared, background)
+          const retry = yield* stream(context, nudged, prepared, background, trigger.assertOwned)
           if (filled(retry.text)) return retry
           return yield* Effect.fail<Failure>({
             error: {
@@ -624,7 +645,12 @@ export const layer = Layer.effect(
       const prepared = yield* prepare(context, context.messages, budget, "session")
 
       const toResult = (window: ReadonlyArray<Message>, usage: Usage | undefined) =>
-        spend(context.session.id, usage && SessionUsage.record(usage, context.model.cost)).pipe(
+        spend(
+          context.session.id,
+          usage && SessionUsage.record(usage, context.model.cost),
+          undefined,
+          trigger.assertOwned,
+        ).pipe(
           Effect.as<Result>({
             text: "",
             // Plain JSON, not the schema encoder: provider metadata can hold undefined entries, which it rejects.
@@ -683,7 +709,7 @@ export const layer = Layer.effect(
       background?: Background,
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
-      if (prepared.event.result) return yield* fromHook(context, prepared.event.result, background)
+      if (prepared.event.result) return yield* fromHook(trigger, prepared.event.result, background)
 
       const policy = yield* SessionRunnerRetry.policy(context.session.id)
       let rejections = 0
@@ -692,6 +718,7 @@ export const layer = Layer.effect(
       let fit = shrink.fit
 
       while (true) {
+        if (trigger.assertOwned) yield* trigger.assertOwned.pipe(Effect.orDie)
         const measured = rejections === 0 ? shrink.measured : undefined
         const unchanged = asText
           ? undefined
@@ -847,6 +874,7 @@ export const layer = Layer.effect(
       request: TextRequest,
       prepared: Pick<SessionModelRequest.Prepared, "options" | "context">,
       background?: Background,
+      assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>,
     ) => {
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
@@ -859,11 +887,19 @@ export const layer = Layer.effect(
             if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
-              return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
+              const publisher = assertOwned ? Bus.fenced(bus, assertOwned.pipe(Effect.orDie)) : bus
+              return publisher
+                .publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text })
+                .pipe(Effect.as(next))
             }
 
             if (event.type !== "finish") return Effect.succeed(streamed)
-            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+            return spend(
+              sessionID,
+              SessionUsage.record(event.usage, context.model.cost),
+              background?.usage,
+              assertOwned,
+            ).pipe(
               Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {
                   case "unknown":
@@ -928,12 +964,13 @@ export const layer = Layer.effect(
     }
 
     /** A request hook supplied the summary itself, so no model call happens. */
-    const fromHook = (context: SessionContext.Loaded, supplied: SessionCompactionResult, background?: Background) => {
+    const fromHook = (trigger: Trigger, supplied: SessionCompactionResult, background?: Background) => {
+      const context = trigger.context
       const usage = supplied.tokens && {
         tokens: supplied.tokens,
         cost: SessionUsage.calculateCost(context.model.cost, supplied.tokens),
       }
-      return spend(context.session.id, usage, background?.usage).pipe(
+      return spend(context.session.id, usage, background?.usage, trigger.assertOwned).pipe(
         Effect.as<Result>({
           text: supplied.summary,
           native: supplied.native,
@@ -956,11 +993,13 @@ export const layer = Layer.effect(
       sessionID: SessionContext.Loaded["session"]["id"],
       usage: SessionUsage.Recorded | undefined,
       record = (recorded: SessionUsage.Recorded) => addSpent(sessionID, recorded),
+      assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>,
     ) =>
       Effect.gen(function* () {
         if (!usage) return
         record(usage)
-        yield* bus.publish(SessionEvent.UsageRecorded, { sessionID, source: "compaction", ...usage })
+        const publisher = assertOwned ? Bus.fenced(bus, assertOwned.pipe(Effect.orDie)) : bus
+        yield* publisher.publish(SessionEvent.UsageRecorded, { sessionID, source: "compaction", ...usage })
       })
 
     const publish = Effect.fnUntraced(function* (
@@ -973,7 +1012,7 @@ export const layer = Layer.effect(
       const usage = spent.get(sessionID)
 
       if ("error" in outcome) {
-        yield* bus.publish(SessionEvent.Compaction.Failed, {
+        yield* eventBus(trigger).publish(SessionEvent.Compaction.Failed, {
           sessionID,
           reason,
           inputID: trigger.reason === "manual" ? trigger.inputID : undefined,
@@ -991,7 +1030,7 @@ export const layer = Layer.effect(
       const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
       const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
 
-      yield* bus.publish(
+      yield* eventBus(trigger).publish(
         SessionEvent.Compaction.Ended,
         {
           sessionID,

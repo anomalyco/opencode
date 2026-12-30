@@ -13,6 +13,7 @@ import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
+import { SessionStore } from "../store.js"
 import { legacyNames, toSessionError } from "../to-session-error.js"
 import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
@@ -42,6 +43,8 @@ interface Input {
   readonly interruption?: () => "user" | "shutdown" | undefined
   /** Records that the step is about to stop the execution itself, so it settles as that stop rather than teardown. */
   readonly stopReason?: (reason: "user") => Effect.Effect<void>
+  /** Fails when this attempt's fenced execution generation has been replaced. */
+  readonly assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>
   /** Whether a daemon ticket or, with `full_codemode`, a Code Mode handoff is in flight. */
   readonly handoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
@@ -109,11 +112,12 @@ export const make = Effect.gen(function* () {
       metadataKey,
       pendingSnapshot: Fiber.join(pendingStartSnapshot),
       started,
+      assertOwned: input.assertOwned,
     })
     let endsTurn = false
     const toolRuns: Array<{
       readonly call: ToolCallEvent
-      readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError>
+      readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError | SessionStore.OwnerUnavailable>
       readonly cancel: Cancel
     }> = []
     const interruptTools = Effect.suspend(() => Fiber.interruptAll(toolRuns.map((run) => run.fiber)))
@@ -131,18 +135,20 @@ export const make = Effect.gen(function* () {
     // A daemon ticket, or with full_codemode a planned Code Mode handoff that issued no ticket: either leaves the
     // interrupted step as a crash would for the next server to settle.
     const handingOff = () => input.handoffPrepared?.() === true
-    const executeTool = (call: ToolCallEvent, cancel: Cancel) => {
-      if (input.lastStep && call.name !== input.endsTurnTool)
-        return new Tool.Error({ message: "Tools are disabled on the last step." })
-      return input.prepared.executeTool({
-        sessionID: input.sessionID,
-        agent: input.agent,
-        messageID: input.assistantMessageID,
-        call,
-        progress: (update) => publisher.progress(call.id, update),
-        cancel: cancel.effect,
+    const executeTool = (call: ToolCallEvent, cancel: Cancel) =>
+      Effect.gen(function* () {
+        if (input.assertOwned) yield* input.assertOwned
+        if (input.lastStep && call.name !== input.endsTurnTool)
+          return yield* new Tool.Error({ message: "Tools are disabled on the last step." })
+        return yield* input.prepared.executeTool({
+          sessionID: input.sessionID,
+          agent: input.agent,
+          messageID: input.assistantMessageID,
+          call,
+          progress: (update) => publisher.progress(call.id, update).pipe(Effect.orDie),
+          cancel: cancel.effect,
+        })
       })
-    }
 
     // Provider and tool fibers retain per-source order without a shared writer queue.
     // A local execution starts only after its Tool.Called publication completes.
@@ -154,6 +160,7 @@ export const make = Effect.gen(function* () {
       Stream.runForEach((event) =>
         Effect.gen(function* () {
           if (publisher.providerFailed()) return
+          if (input.assertOwned) yield* input.assertOwned
           // Wait here, where cancellation still works, rather than inside the uninterruptible publish.
           if (!publisher.hasStarted()) yield* Fiber.join(pendingStartSnapshot)
           yield* publisher.publish(event)
@@ -182,7 +189,7 @@ export const make = Effect.gen(function* () {
           })
         }),
       ),
-      Effect.ensuring(publisher.flush()),
+      Effect.ensuring(publisher.flush().pipe(Effect.catchTag("Session.OwnerUnavailable", () => Effect.void))),
     )
 
     // Keep the final tool and Step events uninterruptible, even when the work itself is cancelled.
@@ -193,6 +200,11 @@ export const make = Effect.gen(function* () {
         const streamDefect =
           Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)
+        if (streamFailure instanceof SessionStore.OwnerUnavailable) {
+          yield* stopTools
+          return yield* Effect.fail(streamFailure)
+        }
+        if (!streamInterrupted && input.assertOwned) yield* input.assertOwned
         // Cancelled before the start snapshot existed: record nothing, as when the capture preceded the request.
         if (
           Exit.isFailure(stream) &&
@@ -210,9 +222,11 @@ export const make = Effect.gen(function* () {
         // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
         const joined =
           fibers.length === 0
-            ? yield* restore(Effect.succeed<Array<Exit.Exit<void, SessionModelRequest.InteractionError>>>([])).pipe(
-                Effect.exit,
-              )
+            ? yield* restore(
+                Effect.succeed<
+                  Array<Exit.Exit<void, SessionModelRequest.InteractionError | SessionStore.OwnerUnavailable>>
+                >([]),
+              ).pipe(Effect.exit)
             : yield* restore(
                 Effect.raceAll([
                   Fiber.awaitAll(fibers),
@@ -233,6 +247,8 @@ export const make = Effect.gen(function* () {
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined), input.isLocationClosed())
+        if (tools.ownership) return yield* Effect.fail(tools.ownership)
+        if (!streamInterrupted && input.assertOwned) yield* input.assertOwned
         // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
         // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
         // commands still running for them. Any other interrupt settles the calls here.
@@ -406,16 +422,20 @@ export const make = Effect.gen(function* () {
           if (usage) yield* Effect.annotateCurrentSpan("opencode.usage.cost_usd", usage.cost)
           if (record.failure) yield* publisher.publishStepFailure({ ...usage, snapshot, files })
           if (record.finish && usage && !record.failure)
-            yield* bus.publish(SessionEvent.Step.Ended, {
-              sessionID: input.sessionID,
-              assistantMessageID: yield* publisher.startAssistant(),
-              finish: record.finish.finish,
-              rawFinish: record.finish.rawFinish,
-              native: record.finish.native,
-              ...usage,
-              snapshot,
-              files,
-            })
+            yield* bus.publish(
+              SessionEvent.Step.Ended,
+              {
+                sessionID: input.sessionID,
+                assistantMessageID: yield* publisher.startAssistant(),
+                finish: record.finish.finish,
+                rawFinish: record.finish.rawFinish,
+                native: record.finish.native,
+                ...usage,
+                snapshot,
+                files,
+              },
+              { commit: () => input.assertOwned ?? Effect.void },
+            )
         }
 
         if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)
@@ -474,20 +494,28 @@ const isInterruptedStream = (failure: AIError) => {
   return false
 }
 
-/** Tool.Error settles in each fiber; only interaction errors remain in the typed error channel. */
+/** Tool.Error settles in each fiber; interaction errors and ownership conflicts remain in the typed error channel. */
 const classifyToolExits = (
-  exits: ReadonlyArray<Exit.Exit<void, SessionModelRequest.InteractionError>>,
+  exits: ReadonlyArray<Exit.Exit<void, SessionModelRequest.InteractionError | SessionStore.OwnerUnavailable>>,
   runs: ReadonlyArray<{ readonly call: ToolCallEvent }>,
   // The step was interrupted while it waited for its tools.
   interruptedWhileWaiting: boolean,
   closed: boolean,
 ) => {
-  const interactions = exits.flatMap((exit, index) =>
+  const failures = exits.flatMap((exit, index) =>
     Exit.isFailure(exit)
       ? exit.cause.reasons.flatMap((reason) =>
-          Cause.isFailReason(reason) ? [{ call: runs[index].call, ...classifyInteraction(reason.error, closed) }] : [],
+          Cause.isFailReason(reason) ? [{ call: runs[index].call, reason: reason.error }] : [],
         )
       : [],
+  )
+  const ownership = failures
+    .flatMap((failure) => (failure.reason instanceof SessionStore.OwnerUnavailable ? [failure.reason] : []))
+    .at(0)
+  const interactions = failures.flatMap((failure) =>
+    failure.reason instanceof SessionStore.OwnerUnavailable
+      ? []
+      : [{ call: failure.call, ...classifyInteraction(failure.reason, closed) }],
   )
   const causes = exits.flatMap((exit) => (Exit.isFailure(exit) ? [exit.cause] : []))
   const failure = causes
@@ -497,7 +525,7 @@ const classifyToolExits = (
       return reasons.length > 0 ? [Cause.fromReasons<never>(reasons)] : []
     })
     .at(0)
-  return { interrupted: interruptedWhileWaiting || causes.some(Cause.hasInterrupts), interactions, failure }
+  return { interrupted: interruptedWhileWaiting || causes.some(Cause.hasInterrupts), ownership, interactions, failure }
 }
 
 // How long a user's stop waits for the tools it asked to stop before interrupting them.

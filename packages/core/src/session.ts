@@ -273,6 +273,7 @@ export interface Interface {
   ) => Effect.Effect<SessionInbox.Compaction, NotFoundError | ClosedError | CompactionConflictError>
   readonly wait: (id: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+  readonly ownerLive: (ownerID: string, generation: number) => Effect.Effect<boolean>
   readonly background: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly resume: (
     sessionID: SessionSchema.ID,
@@ -613,6 +614,7 @@ const layer = Layer.effect(
       compact: (input) => sessions.operations.compact(input.sessionID, input),
       wait: sessions.operations.wait,
       active: execution.active,
+      ownerLive: (ownerID, generation) => store.ownerLive(ownerID, generation),
       background: Effect.fn("Session.background")(function* (sessionID) {
         yield* result.get(sessionID)
         const backgrounded = yield* jobs.backgroundAll({ sessionID })

@@ -90,8 +90,12 @@ const layer = Layer.effect(
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     // Completes an assistant whose step never published a terminal, so its row cannot stay open.
-    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
-      bus.publish(SessionEvent.Step.Failed, {
+    const settleAssistant = (
+      sessionID: SessionSchema.ID,
+      assistantMessageID: SessionMessage.ID,
+      assertOwned?: DrainInput["assertOwned"],
+    ) =>
+      (assertOwned ? Bus.fenced(bus, assertOwned) : bus).publish(SessionEvent.Step.Failed, {
         sessionID,
         assistantMessageID,
         error: { type: "aborted", message: "Step interrupted" },
@@ -100,6 +104,7 @@ const layer = Layer.effect(
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
     const drain = Effect.fn("SessionRunner.drain", { root: true })(function* (input: DrainInput) {
       const sessionID = input.sessionID
+      const ownedBus = input.assertOwned ? Bus.fenced(bus, input.assertOwned) : bus
       const promotable = input.promotable ?? "input"
       let at: Position = input.at ?? { _tag: "Fresh", forced: false }
       // The step allowance. `at` carries it for a handoff: a mid-turn reset to step 1 always runs
@@ -113,8 +118,8 @@ const layer = Layer.effect(
         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
       }
       yield* plugins.awaitActivation
-      yield* settleStaleCompactions(sessionID)
-      yield* settleStaleToolCalls(sessionID)
+      yield* settleStaleCompactions(sessionID, input.assertOwned)
+      yield* settleStaleToolCalls(sessionID, input.assertOwned)
 
       const advanceToStep = Effect.fn("SessionRunner.advanceToStep")(() =>
         Effect.uninterruptibleMask((restore) =>
@@ -132,7 +137,7 @@ const layer = Layer.effect(
                   if (next._tag !== "Control") return next
                   const item = next.item
                   if (item.type === "compaction")
-                    yield* bus.publishAll([
+                    yield* ownedBus.publishAll([
                       [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }],
                       [SessionEvent.Compaction.Started, { sessionID, reason: "manual", inputID: item.id }],
                     ])
@@ -140,7 +145,7 @@ const layer = Layer.effect(
                     yield* restore(
                       Effect.gen(function* () {
                         yield* modelTransport.close(sessionID)
-                        yield* bus.publishAll([
+                        yield* ownedBus.publishAll([
                           [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }],
                           [SessionEvent.Moved, { sessionID, ...item.payload }],
                         ])
@@ -176,6 +181,7 @@ const layer = Layer.effect(
                     const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
+                      assertOwned: input.assertOwned,
                       context: {
                         session: selected.session,
                         agent: selected.agent,
@@ -190,7 +196,7 @@ const layer = Layer.effect(
                     return result
                   }).pipe(
                     Effect.catch((error) =>
-                      bus.publish(SessionEvent.Compaction.Failed, {
+                      ownedBus.publish(SessionEvent.Compaction.Failed, {
                         sessionID,
                         reason: "manual",
                         inputID,
@@ -200,7 +206,7 @@ const layer = Layer.effect(
                   ),
                 ).pipe(Effect.exit)
                 if (Exit.isFailure(compacted)) {
-                  yield* bus.publish(SessionEvent.Compaction.Failed, {
+                  yield* ownedBus.publish(SessionEvent.Compaction.Failed, {
                     sessionID,
                     reason: "manual",
                     error: Cause.hasInterruptsOnly(compacted.cause)
@@ -220,7 +226,11 @@ const layer = Layer.effect(
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
                     Effect.flatMap((background) =>
-                      hooks.trigger("session", "experimental.idle", { sessionID, background }),
+                      hooks.trigger("session", "experimental.idle", {
+                        sessionID,
+                        background,
+                        assertOwned: input.assertOwned,
+                      }),
                     ),
                   ),
                 )
@@ -234,6 +244,7 @@ const layer = Layer.effect(
                   yield* recordStep(
                     sessionID,
                     !hooked && (at._tag === "Fresh" || (at._tag === "BetweenTurns" && !steered)),
+                    input.assertOwned,
                   )
                   hooked = true
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
@@ -244,7 +255,7 @@ const layer = Layer.effect(
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
                   // Resolves the primary model first, so an unavailable model fails before any title request.
-                  const loaded = yield* loadContext(selected)
+                  const loaded = yield* loadContext(selected, input.assertOwned)
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
@@ -260,10 +271,18 @@ const layer = Layer.effect(
       )
 
       while (true) {
+        if (input.assertOwned) yield* input.assertOwned
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
         hooked = false
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const continuing = yield* runStep(
+          next.context,
+          step,
+          input.interruption,
+          input.stopReason,
+          input.assertOwned,
+          input.assertBackgroundOwned,
+        )
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
@@ -271,10 +290,15 @@ const layer = Layer.effect(
     })
 
     // Hook output is context, not input: written straight to history, so it never wakes the session or counts as a prompt.
-    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (sessionID: SessionSchema.ID, first: boolean) {
+    const recordStep = Effect.fn("SessionRunner.recordStep")(function* (
+      sessionID: SessionSchema.ID,
+      first: boolean,
+      assertOwned?: DrainInput["assertOwned"],
+    ) {
       const event = yield* hooks.trigger("session", "experimental.step", { sessionID, first, messages: [] })
+      const ownedBus = assertOwned ? Bus.fenced(bus, assertOwned) : bus
       yield* Effect.forEach(event.messages, (item) =>
-        bus.publish(SessionEvent.Synthetic, {
+        ownedBus.publish(SessionEvent.Synthetic, {
           sessionID,
           text: item.text,
           description: item.description,
@@ -293,11 +317,14 @@ const layer = Layer.effect(
       return selected
     })
 
-    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (selected: SessionContext.Selection) {
+    const loadContext = Effect.fn("SessionRunner.loadContext")(function* (
+      selected: SessionContext.Selection,
+      assertOwned?: DrainInput["assertOwned"],
+    ) {
       const loaded = yield* context.load(selected)
       if (selected.replModeKey !== undefined && CodeModeRepl.needsEmptyNotice(loaded.messages)) {
         if (yield* repl.isEmpty(db, selected.session.id, selected.replModeKey)) {
-          yield* bus.publish(SessionEvent.Synthetic, {
+          yield* (assertOwned ? Bus.fenced(bus, assertOwned) : bus).publish(SessionEvent.Synthetic, {
             sessionID: selected.session.id,
             text: CodeModeRepl.EMPTY_NOTICE,
             description: "Code Mode REPL reset",
@@ -315,10 +342,13 @@ const layer = Layer.effect(
       step: number,
       interruption: DrainInput["interruption"],
       stopReason: DrainInput["stopReason"],
+      assertOwned: DrainInput["assertOwned"],
+      assertBackgroundOwned: DrainInput["assertBackgroundOwned"],
     ) {
       const sessionID = first.session.id
+      const ownedBus = assertOwned ? Bus.fenced(bus, assertOwned) : bus
       let assistantMessageID = SessionMessage.ID.create()
-      const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+      const retry = yield* SessionRunnerRetry.make(bus, sessionID, assertOwned)
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
@@ -331,11 +361,18 @@ const layer = Layer.effect(
         const checked =
           initial ??
           (yield* prepareContext(sessionID).pipe(
-            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+            Effect.flatMap(
+              retryAttempt === undefined ? (selected) => loadContext(selected, assertOwned) : context.load,
+            ),
           ))
         initial = undefined
         const checkedEstimate = SessionCompaction.estimatePrompt(checked)
-        const compacted = yield* compaction.compact({ reason: "auto", context: checked, estimate: checkedEstimate })
+        const compacted = yield* compaction.compact({
+          reason: "auto",
+          context: checked,
+          estimate: checkedEstimate,
+          assertOwned,
+        })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
           mediaLimits.clearSession(sessionID)
@@ -345,12 +382,12 @@ const layer = Layer.effect(
         }
         // Only once the check has passed, so what the hook records can't start another compaction.
         const loaded =
-          compactedSinceStep && (yield* recordStep(sessionID, false))
+          compactedSinceStep && (yield* recordStep(sessionID, false, assertOwned))
             ? yield* prepareContext(sessionID).pipe(Effect.flatMap(context.load))
             : checked
         compactedSinceStep = false
         const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
-        yield* compaction.precompute(Effect.succeed(loaded), estimate)
+        yield* compaction.precompute(Effect.succeed(loaded), estimate, assertBackgroundOwned)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
@@ -406,6 +443,7 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
+            assertOwned,
             // Flag off sees exactly the daemon ticket, as on dev.
             handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
@@ -433,7 +471,7 @@ const layer = Layer.effect(
             recoverOverflow: Effect.suspend(() =>
               recoverOverflow
                 ? compaction
-                    .compact({ reason: "overflow", context: loaded, estimate })
+                    .compact({ reason: "overflow", context: loaded, estimate, assertOwned })
                     .pipe(Effect.map((result) => result.status === "completed"))
                 : Effect.succeed(false),
             ),
@@ -463,11 +501,13 @@ const layer = Layer.effect(
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                undefined,
+                assertBackgroundOwned,
               )
             return outcome.needsContinuation
           }),
           Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
-            yield* bus.publish(SessionEvent.Synthetic, {
+            yield* ownedBus.publish(SessionEvent.Synthetic, {
               sessionID,
               text: CONTINUE_AFTER_RELOAD,
               description: "Continuing after reload",
@@ -487,7 +527,7 @@ const layer = Layer.effect(
                 Effect.onInterrupt(() =>
                   outcome.freshAssistant || interruption?.() === "shutdown"
                     ? Effect.void
-                    : settleAssistant(sessionID, assistantMessageID),
+                    : settleAssistant(sessionID, assistantMessageID, assertOwned),
                 ),
               )
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
@@ -520,7 +560,7 @@ const layer = Layer.effect(
                 },
               })
             if (outcome.needsContinuation) return true
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
+            yield* ownedBus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
           }),
           EmptyResponse: Effect.fn("SessionRunner.continueEmptyResponse")(function* () {
@@ -543,7 +583,7 @@ const layer = Layer.effect(
                   message: "Response remained empty after two continuations",
                 },
               })
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
+            yield* ownedBus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {
@@ -568,7 +608,9 @@ const layer = Layer.effect(
 
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (
       sessionID: SessionSchema.ID,
+      assertOwned?: DrainInput["assertOwned"],
     ) {
+      const ownedBus = assertOwned ? Bus.fenced(bus, assertOwned) : bus
       // A process death skips compaction finalizers. Include orphans behind a
       // completed checkpoint, and settle newest first to match event projection.
       const rows = yield* db
@@ -587,7 +629,7 @@ const layer = Layer.effect(
       for (const row of rows) {
         const message = yield* SessionHistory.decodeMessageRow(row)
         if (message.type !== "compaction") continue
-        yield* bus.publish(SessionEvent.Compaction.Failed, {
+        yield* ownedBus.publish(SessionEvent.Compaction.Failed, {
           sessionID,
           reason: message.reason,
           inputID: message.id,
@@ -598,7 +640,9 @@ const layer = Layer.effect(
 
     const settleStaleToolCalls = Effect.fn("SessionRunner.settleStaleToolCalls")(function* (
       sessionID: SessionSchema.ID,
+      assertOwned?: DrainInput["assertOwned"],
     ) {
+      const ownedBus = assertOwned ? Bus.fenced(bus, assertOwned) : bus
       for (const message of yield* SessionHistory.incompleteAssistants(db, sessionID)) {
         if (message.type !== "assistant") continue
         for (const tool of message.content) {
@@ -606,7 +650,7 @@ const layer = Layer.effect(
           const metadata = tool.state.status === "running" ? tool.state.metadata : undefined
           const childID =
             tool.name === "subagent" && typeof metadata?.sessionID === "string" ? metadata.sessionID : undefined
-          yield* bus.publish(SessionEvent.Tool.Failed, {
+          yield* ownedBus.publish(SessionEvent.Tool.Failed, {
             sessionID,
             assistantMessageID: message.id,
             id: tool.id,
@@ -618,7 +662,7 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
-        yield* settleAssistant(sessionID, message.id)
+        yield* settleAssistant(sessionID, message.id, assertOwned)
       }
     })
 

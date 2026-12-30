@@ -2,6 +2,7 @@ import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@op
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
 import type { Credential } from "@opencode/schema/credential"
+import type { Event } from "@opencode/schema/event"
 import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
@@ -12,6 +13,7 @@ import { Bus } from "../../bus.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
+import type { SessionStore } from "../store.js"
 import { SessionError } from "@opencode/schema/session-error"
 import { Money } from "@opencode/schema/money"
 import { contentFilterError } from "../to-session-error.js"
@@ -31,6 +33,8 @@ type Input = {
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
   readonly assistantMessageID: SessionMessage.ID
+  /** Checked atomically with every durable write, including finalizers and background writers. */
+  readonly assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>
 }
 
 const asRecord = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : { value })
@@ -137,13 +141,35 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
+  const publishEvent = <D extends Event.Definition, E = never>(
+    definition: D,
+    data: Event.Data<D>,
+    options?: Bus.PublishOptions<E>,
+  ): Effect.Effect<Event.Payload<D>, E | SessionStore.OwnerUnavailable> =>
+    Effect.gen(function* () {
+      // Ephemeral events have no transaction to attach a local projection to;
+      // check immediately before publication. Durable events are fenced atomically.
+      if (!definition.durable) {
+        if (input.assertOwned) yield* input.assertOwned
+        return yield* bus.publish(definition, data, options)
+      }
+      return yield* bus.publish(definition, data, {
+        ...options,
+        commit: (seq) =>
+          Effect.gen(function* () {
+            if (input.assertOwned) yield* input.assertOwned
+            if (options?.commit) yield* options.commit(seq)
+          }),
+      })
+    })
+
   const startAssistant = Effect.fnUntraced(function* () {
     if (stepStarted) return assistantMessageID
     const snapshot = input.pendingSnapshot ? yield* input.pendingSnapshot : undefined
     // Check again after the await, so the check and the mark below never straddle a yield.
     if (stepStarted) return assistantMessageID
     stepStarted = true
-    yield* bus.publish(SessionEvent.Step.Started, {
+    yield* publishEvent(SessionEvent.Step.Started, {
       sessionID: input.sessionID,
       agent: input.agent,
       model: input.model,
@@ -157,7 +183,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const currentAssistantMessageID = () =>
     stepStarted ? Effect.succeed(assistantMessageID) : Effect.die(new Error("Tool event before assistant step start"))
   const streamed = Effect.fnUntraced(function* () {
-    yield* bus.publish(SessionEvent.Step.Streamed, {
+    yield* publishEvent(SessionEvent.Step.Streamed, {
       sessionID: input.sessionID,
       assistantMessageID: yield* startAssistant(),
     })
@@ -166,7 +192,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const firstToken = Effect.fnUntraced(function* () {
     if (firstTokenPublished) return
     firstTokenPublished = true
-    yield* bus.publish(SessionEvent.Step.FirstToken, {
+    yield* publishEvent(SessionEvent.Step.FirstToken, {
       sessionID: input.sessionID,
       assistantMessageID: yield* startAssistant(),
     })
@@ -174,15 +200,20 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const native = (metadata: NativeMetadata | undefined) => metadata?.[input.metadataKey]
   const fragments = (
     name: string,
-    ended: (id: string, value: string, ordinal: number, native?: SessionMessage.Native) => Effect.Effect<void>,
-    delta?: (id: string, value: string, ordinal: number) => Effect.Effect<void>,
+    ended: (
+      id: string,
+      value: string,
+      ordinal: number,
+      native?: SessionMessage.Native,
+    ) => Effect.Effect<void, SessionStore.OwnerUnavailable>,
+    delta?: (id: string, value: string, ordinal: number) => Effect.Effect<void, SessionStore.OwnerUnavailable>,
     single = false,
   ) => {
     type Fragment = {
       readonly ordinal: number
       readonly values: string[]
       pending: string
-      timer?: Fiber.Fiber<void>
+      timer?: Fiber.Fiber<void, SessionStore.OwnerUnavailable>
       native?: SessionMessage.Native
     }
     const chunks = new Map<string, Fragment>()
@@ -269,7 +300,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       name,
       (_id, value, ordinal, native) =>
         Effect.gen(function* () {
-          yield* bus.publish(events.Ended, {
+          yield* publishEvent(events.Ended, {
             sessionID: input.sessionID,
             assistantMessageID: yield* currentAssistantMessageID(),
             ordinal,
@@ -279,7 +310,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         }),
       (_id, value, ordinal) =>
         Effect.gen(function* () {
-          yield* bus.publish(events.Delta, {
+          yield* publishEvent(events.Delta, {
             sessionID: input.sessionID,
             assistantMessageID: yield* currentAssistantMessageID(),
             ordinal,
@@ -297,7 +328,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (!tool) return yield* Effect.die(new Error(`Tool input end before start: ${id}`))
       // Keep a bounded excerpt for recovery errors; the full argument text is persisted below.
       tool.input = inputExcerpt(value)
-      yield* bus.publish(SessionEvent.Tool.Input.Ended, {
+      yield* publishEvent(SessionEvent.Tool.Input.Ended, {
         sessionID: input.sessionID,
         assistantMessageID,
         id,
@@ -343,7 +374,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     tools.set(event.id, tool)
     yield* toolInput.start(event.id)
     yield* publishPendingDeltas()
-    yield* bus.publish(SessionEvent.Tool.Input.Started, {
+    yield* publishEvent(SessionEvent.Tool.Input.Started, {
       sessionID: input.sessionID,
       assistantMessageID,
       id: event.id,
@@ -398,7 +429,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     if (!tool || tool.settled) return false
     tool.settled = true
     LiveToolMetadata.clear(assistantMessageID, id)
-    yield* bus.publish(SessionEvent.Tool.Failed, {
+    yield* publishEvent(SessionEvent.Tool.Failed, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
@@ -446,7 +477,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   }) {
     if (stepFailure === undefined) return
     const assistantMessageID = yield* startAssistant()
-    yield* bus.publish(SessionEvent.Step.Failed, {
+    yield* publishEvent(SessionEvent.Step.Failed, {
       sessionID: input.sessionID,
       assistantMessageID,
       error: stepFailure,
@@ -468,7 +499,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         outputStarted = true
         const startedTextOrdinal = yield* text.start(event.id, native(event.native))
         yield* publishPendingDeltas()
-        yield* bus.publish(SessionEvent.Text.Started, {
+        yield* publishEvent(SessionEvent.Text.Started, {
           sessionID: input.sessionID,
           assistantMessageID: yield* startAssistant(),
           ordinal: startedTextOrdinal,
@@ -488,7 +519,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         outputStarted = true
         const startedReasoningOrdinal = yield* reasoning.start(event.id, native(event.native))
         yield* publishPendingDeltas()
-        yield* bus.publish(SessionEvent.Reasoning.Started, {
+        yield* publishEvent(SessionEvent.Reasoning.Started, {
           sessionID: input.sessionID,
           assistantMessageID: yield* startAssistant(),
           ordinal: startedReasoningOrdinal,
@@ -531,7 +562,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         if (tool.called) return yield* Effect.die(new Error(`Duplicate tool call: ${event.id}`))
         tool.called = true
         tool.providerExecuted = event.providerExecuted === true
-        yield* bus.publish(SessionEvent.Tool.Called, {
+        yield* publishEvent(SessionEvent.Tool.Called, {
           sessionID: input.sessionID,
           assistantMessageID,
           id: event.id,
@@ -557,7 +588,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveToolMetadata.clear(assistantMessageID, event.id)
         const executed = event.providerExecuted === true || tool.providerExecuted
         if (event.result.type === "error") {
-          yield* bus.publish(SessionEvent.Tool.Failed, {
+          yield* publishEvent(SessionEvent.Tool.Failed, {
             sessionID: input.sessionID,
             assistantMessageID,
             id: event.id,
@@ -569,7 +600,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           return
         }
         const providerNative = native(event.native)
-        yield* bus.publish(SessionEvent.Tool.Success, {
+        yield* publishEvent(SessionEvent.Tool.Success, {
           sessionID: input.sessionID,
           assistantMessageID,
           id: event.id,
@@ -609,7 +640,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     if (metadata === undefined) return
     tool.progress = metadata
     LiveToolMetadata.set(assistantMessageID, id, metadata)
-    yield* bus.publish(SessionEvent.Tool.Progress, {
+    yield* publishEvent(SessionEvent.Tool.Progress, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
@@ -628,7 +659,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     LiveToolMetadata.clear(assistantMessageID, id)
     const content = result.content
     if (!isReadonlyArrayNonEmpty(content)) return yield* Effect.die(new Error(`Tool execution has no content: ${id}`))
-    yield* bus.publish(SessionEvent.Tool.Success, {
+    yield* publishEvent(SessionEvent.Tool.Success, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
@@ -639,7 +670,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   })
 
   return {
-    publish: (event: StreamEvent): Effect.Effect<void> => publish(event),
+    publish: (event: StreamEvent): Effect.Effect<void, SessionStore.OwnerUnavailable> => publish(event),
     progress,
     toolExecution,
     flush,

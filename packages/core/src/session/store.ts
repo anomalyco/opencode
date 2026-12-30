@@ -1,7 +1,7 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm"
+import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
@@ -13,7 +13,7 @@ import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
-import { SessionMessageTable, SessionTable } from "./sql.js"
+import { ExecutionProcessTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
 import { SessionSide } from "./side.js"
@@ -56,6 +56,20 @@ export type MessagesInput = {
     direction: "previous" | "next"
   }
 }
+
+export interface Owner {
+  readonly id: string
+  readonly generation: number
+  readonly managed: boolean
+  readonly heartbeatTtlMs: number
+  /** Disable background heartbeat timers in single-tenant hibernatable runtimes (e.g. Durable Objects). */
+  readonly heartbeat?: boolean
+}
+
+export class OwnerUnavailable extends Schema.TaggedError<OwnerUnavailable>()("Session.OwnerUnavailable", {
+  sessionID: Schema.String,
+  ownerID: Schema.String,
+}) {}
 
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
@@ -105,6 +119,32 @@ export interface Interface {
    * down mid-turn.
    */
   readonly claim: (sessionID: Session.ID) => Effect.Effect<void>
+  /** Acquires a fenced claim or rejects a live foreign owner with an explicit conflict. */
+  readonly claimOwned: (sessionID: Session.ID, owner: Owner) => Effect.Effect<number, OwnerUnavailable>
+  /** Releases only the caller's current owner and claim generation. */
+  readonly releaseOwned: (sessionID: Session.ID, owner: Owner, claimGeneration?: number) => Effect.Effect<boolean>
+  /** Drops claim, resume accounting, and doorbell only for the caller's current owner and generation. */
+  readonly abandonOwned: (sessionID: Session.ID, owner: Owner, claimGeneration?: number) => Effect.Effect<boolean>
+  readonly registerOwner: (owner: Owner) => Effect.Effect<void>
+  readonly heartbeatOwner: (owner: Owner) => Effect.Effect<void>
+  readonly ownerLive: (ownerID: string, generation: number) => Effect.Effect<boolean>
+  /** Undefined when no process registration exists, allowing legacy claim-heartbeat fallback. */
+  readonly ownerLiveness: (ownerID: string, generation: number) => Effect.Effect<boolean | undefined>
+  readonly assertOwned: (
+    sessionID: Session.ID,
+    owner: Owner,
+    claimGeneration?: number,
+  ) => Effect.Effect<void, OwnerUnavailable>
+  /** Allows a normally released claim to finish background work, but rejects successors and retirement. */
+  readonly assertOwnedOrIdle: (
+    sessionID: Session.ID,
+    owner: Owner,
+    claimGeneration?: number,
+  ) => Effect.Effect<void, OwnerUnavailable>
+  readonly countResumeOwned: (
+    sessionID: Session.ID,
+    owner: Owner,
+  ) => Effect.Effect<{ readonly attempts: number; readonly generation: number } | undefined, OwnerUnavailable>
   /**
    * Releases the claim and resets resume accounting. Terminal events call this on commit. The
    * doorbell is left alone: work recorded during settlement still needs a successor.
@@ -117,12 +157,14 @@ export interface Interface {
    * `childID` names the Session itself). Callers keep the workers they still hold open. Clears their claims and
    * doorbells and deletes the still-running Job rows they own or are, so no Job resume revives
    * them; settled reports stay for the caller to deliver without waking anyone. Sessions in `keep`
-   * and their subtrees are left alone. Returns the abandoned Session IDs that had state to clear or
-   * own Job rows.
+   * (and, when `owner` is supplied, any Session currently held by a live foreign owner) and their
+   * subtrees are left alone. Returns the abandoned Session IDs that had state to clear or own Job rows.
    */
   readonly abandonSubtrees: (input: {
     readonly marker?: string
     readonly keep?: ReadonlySet<Session.ID>
+    readonly owner?: Owner
+    readonly dryRun?: boolean
   }) => Effect.Effect<ReadonlyArray<Session.ID>>
   /**
    * Durably counts one more resume of an orphaned claim, returning the new
@@ -178,6 +220,239 @@ const layer = Layer.effect(
 
     const messageRow = (messageID: SessionMessage.ID) =>
       db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, messageID)).get().pipe(Effect.orDie)
+
+    const processLive = Effect.fnUntraced(function* (ownerID: string, generation: number) {
+      const row = yield* db
+        .select()
+        .from(ExecutionProcessTable)
+        .where(eq(ExecutionProcessTable.id, ownerID))
+        .get()
+        .pipe(Effect.orDie)
+      if (!row) return undefined
+      if (generation !== 0 && row.generation !== generation) return false
+      const now = yield* Clock.currentTimeMillis
+      return row.retired_at === null && row.heartbeat_expires_at > now
+    })
+
+    const ownerLive = (ownerID: string, generation: number) =>
+      processLive(ownerID, generation).pipe(Effect.map((live) => live ?? false))
+
+    const claimOwned = (sessionID: Session.ID, owner: Owner, attempt = 0): Effect.Effect<number, OwnerUnavailable> =>
+      Effect.gen(function* () {
+        if (attempt >= 3) return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        if ((yield* processLive(owner.id, owner.generation)) === false)
+          return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
+        if (!row) return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        const now = yield* Clock.currentTimeMillis
+        const heartbeat = now + owner.heartbeatTtlMs
+        const currentGeneration = row.execution_generation ?? 0
+        const registeredLive = row.execution_owner
+          ? yield* processLive(row.execution_owner, row.execution_owner_generation ?? 0)
+          : undefined
+        const sameOwner = row.execution_owner === owner.id && row.execution_owner_generation === owner.generation
+        if (sameOwner && registeredLive !== false) {
+          const renewed = yield* db
+            .update(SessionTable)
+            .set({
+              time_suspended: row.time_suspended ?? now,
+              execution_heartbeat_expires_at: heartbeat,
+              time_updated: sql`${SessionTable.time_updated}`,
+            })
+            .where(
+              and(
+                eq(SessionTable.id, sessionID),
+                eq(SessionTable.execution_owner, owner.id),
+                eq(SessionTable.execution_owner_generation, owner.generation),
+                eq(SessionTable.execution_generation, currentGeneration),
+              ),
+            )
+            .returning({ generation: SessionTable.execution_generation })
+            .get()
+            .pipe(Effect.orDie)
+          if (renewed) return renewed.generation!
+        } else {
+          const heartbeatLive = (row.execution_heartbeat_expires_at ?? 0) > now
+          if (row.execution_owner && (registeredLive ?? heartbeatLive))
+            return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        }
+
+        const nextGeneration = currentGeneration + 1
+        const acquired = yield* db
+          .update(SessionTable)
+          .set({
+            time_suspended: now,
+            execution_owner: owner.id,
+            execution_owner_generation: owner.generation,
+            execution_generation: nextGeneration,
+            execution_heartbeat_expires_at: heartbeat,
+            time_updated: sql`${SessionTable.time_updated}`,
+          })
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              row.execution_generation === null
+                ? isNull(SessionTable.execution_generation)
+                : eq(SessionTable.execution_generation, row.execution_generation),
+              row.execution_owner === null
+                ? isNull(SessionTable.execution_owner)
+                : eq(SessionTable.execution_owner, row.execution_owner),
+              row.execution_owner_generation === null
+                ? isNull(SessionTable.execution_owner_generation)
+                : eq(SessionTable.execution_owner_generation, row.execution_owner_generation),
+            ),
+          )
+          .returning({ generation: SessionTable.execution_generation })
+          .get()
+          .pipe(Effect.orDie)
+        if (acquired) return acquired.generation!
+        return yield* claimOwned(sessionID, owner, attempt + 1)
+      })
+
+    const registerOwner = Effect.fnUntraced(function* (owner: Owner) {
+      return yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const existing = yield* tx
+              .select()
+              .from(ExecutionProcessTable)
+              .where(eq(ExecutionProcessTable.id, owner.id))
+              .get()
+              .pipe(Effect.orDie)
+            // A stale registration cannot clear retirement or replace a newer
+            // process generation. Treat it as a no-op, never as new liveness.
+            if (existing && existing.generation >= owner.generation) {
+              if (existing.retired_at !== null || existing.generation > owner.generation) return
+              return yield* tx
+                .update(ExecutionProcessTable)
+                .set({ heartbeat_expires_at: now + owner.heartbeatTtlMs })
+                .where(eq(ExecutionProcessTable.id, owner.id))
+                .run()
+                .pipe(Effect.orDie)
+            }
+            if (owner.managed) {
+              yield* tx
+                .update(ExecutionProcessTable)
+                .set({ retired_at: now })
+                .where(
+                  and(
+                    eq(ExecutionProcessTable.managed, true),
+                    ne(ExecutionProcessTable.id, owner.id),
+                    isNull(ExecutionProcessTable.retired_at),
+                  ),
+                )
+                .run()
+                .pipe(Effect.orDie)
+            }
+            yield* tx
+              .insert(ExecutionProcessTable)
+              .values({
+                id: owner.id,
+                generation: owner.generation,
+                managed: owner.managed,
+                heartbeat_expires_at: now + owner.heartbeatTtlMs,
+                retired_at: null,
+              })
+              .onConflictDoUpdate({
+                target: ExecutionProcessTable.id,
+                set: {
+                  generation: owner.generation,
+                  managed: owner.managed,
+                  heartbeat_expires_at: now + owner.heartbeatTtlMs,
+                  retired_at: null,
+                },
+              })
+              .run()
+              .pipe(Effect.orDie)
+          }),
+        )
+        .pipe(Effect.orDie)
+    })
+
+    const heartbeatOwner = Effect.fnUntraced(function* (owner: Owner) {
+      const now = yield* Clock.currentTimeMillis
+      const heartbeat = now + owner.heartbeatTtlMs
+      const renewed = yield* db
+        .update(ExecutionProcessTable)
+        .set({ heartbeat_expires_at: heartbeat })
+        .where(
+          and(
+            eq(ExecutionProcessTable.id, owner.id),
+            eq(ExecutionProcessTable.generation, owner.generation),
+            isNull(ExecutionProcessTable.retired_at),
+          ),
+        )
+        .returning({ id: ExecutionProcessTable.id })
+        .get()
+        .pipe(Effect.orDie)
+      if (!renewed) return
+      yield* db
+        .update(SessionTable)
+        .set({ execution_heartbeat_expires_at: heartbeat, time_updated: sql`${SessionTable.time_updated}` })
+        .where(
+          and(
+            eq(SessionTable.execution_owner, owner.id),
+            eq(SessionTable.execution_owner_generation, owner.generation),
+            isNotNull(SessionTable.time_suspended),
+          ),
+        )
+        .run()
+        .pipe(Effect.orDie)
+    })
+
+    const releaseOwned = (sessionID: Session.ID, owner: Owner, claimGeneration?: number): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const released = yield* db
+          .update(SessionTable)
+          .set({
+            time_suspended: null,
+            resume_attempts: 0,
+            execution_owner: null,
+            execution_owner_generation: null,
+            execution_heartbeat_expires_at: null,
+            time_updated: sql`${SessionTable.time_updated}`,
+          })
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              eq(SessionTable.execution_owner, owner.id),
+              eq(SessionTable.execution_owner_generation, owner.generation),
+              claimGeneration === undefined ? undefined : eq(SessionTable.execution_generation, claimGeneration),
+            ),
+          )
+          .returning({ owner: SessionTable.execution_owner })
+          .get()
+          .pipe(Effect.orDie)
+        return released !== undefined
+      })
+
+    const abandonOwned = (sessionID: Session.ID, owner: Owner, claimGeneration?: number): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const abandoned = yield* db
+          .update(SessionTable)
+          .set({
+            time_suspended: null,
+            resume_attempts: 0,
+            doorbell: false,
+            execution_owner: null,
+            execution_owner_generation: null,
+            execution_heartbeat_expires_at: null,
+            time_updated: sql`${SessionTable.time_updated}`,
+          })
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              eq(SessionTable.execution_owner, owner.id),
+              eq(SessionTable.execution_owner_generation, owner.generation),
+              claimGeneration === undefined ? undefined : eq(SessionTable.execution_generation, claimGeneration),
+            ),
+          )
+          .returning({ owner: SessionTable.execution_owner })
+          .get()
+          .pipe(Effect.orDie)
+        return abandoned !== undefined
+      })
 
     return Service.of({
       get: Effect.fnUntraced(function* (sessionID) {
@@ -382,10 +657,97 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
+      claimOwned: Effect.fn("SessionStore.claimOwned")(claimOwned),
+      releaseOwned: Effect.fn("SessionStore.releaseOwned")(releaseOwned),
+      abandonOwned: Effect.fn("SessionStore.abandonOwned")(abandonOwned),
+      registerOwner: Effect.fn("SessionStore.registerOwner")(registerOwner),
+      heartbeatOwner: Effect.fn("SessionStore.heartbeatOwner")(heartbeatOwner),
+      ownerLive: Effect.fn("SessionStore.ownerLive")(ownerLive),
+      ownerLiveness: Effect.fn("SessionStore.ownerLiveness")(processLive),
+      assertOwned: Effect.fn("SessionStore.assertOwned")(function* (sessionID, owner, claimGeneration) {
+        const processCurrentlyLive = yield* processLive(owner.id, owner.generation)
+        if (processCurrentlyLive === false) return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        const row = yield* db
+          .select({
+            owner: SessionTable.execution_owner,
+            ownerGeneration: SessionTable.execution_owner_generation,
+            generation: SessionTable.execution_generation,
+            heartbeat: SessionTable.execution_heartbeat_expires_at,
+          })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        const now = yield* Clock.currentTimeMillis
+        if (
+          !row ||
+          row.owner !== owner.id ||
+          row.ownerGeneration !== owner.generation ||
+          (claimGeneration !== undefined && row.generation !== claimGeneration) ||
+          ((row.heartbeat ?? 0) <= now && processCurrentlyLive !== true)
+        ) {
+          return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        }
+      }),
+      assertOwnedOrIdle: Effect.fn("SessionStore.assertOwnedOrIdle")(function* (sessionID, owner, claimGeneration) {
+        const processCurrentlyLive = yield* processLive(owner.id, owner.generation)
+        if (processCurrentlyLive === false) return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        const row = yield* db
+          .select({
+            owner: SessionTable.execution_owner,
+            ownerGeneration: SessionTable.execution_owner_generation,
+            generation: SessionTable.execution_generation,
+            heartbeat: SessionTable.execution_heartbeat_expires_at,
+          })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        if (!row || (claimGeneration !== undefined && row.generation !== claimGeneration)) {
+          return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        }
+        if (row.owner === null) return
+        const now = yield* Clock.currentTimeMillis
+        if (
+          row.owner !== owner.id ||
+          row.ownerGeneration !== owner.generation ||
+          ((row.heartbeat ?? 0) <= now && processCurrentlyLive !== true)
+        ) {
+          return yield* new OwnerUnavailable({ sessionID, ownerID: owner.id })
+        }
+      }),
+      countResumeOwned: Effect.fn("SessionStore.countResumeOwned")(function* (sessionID, owner) {
+        const generation = yield* claimOwned(sessionID, owner)
+        const row = yield* db
+          .update(SessionTable)
+          .set({
+            resume_attempts: sql`${SessionTable.resume_attempts} + 1`,
+            time_updated: sql`${SessionTable.time_updated}`,
+          })
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              eq(SessionTable.execution_owner, owner.id),
+              eq(SessionTable.execution_owner_generation, owner.generation),
+              eq(SessionTable.execution_generation, generation),
+            ),
+          )
+          .returning({ attempts: SessionTable.resume_attempts })
+          .get()
+          .pipe(Effect.orDie)
+        return row ? { attempts: row.attempts, generation } : undefined
+      }),
       release: Effect.fn("SessionStore.release")(function* (sessionID) {
         yield* db
           .update(SessionTable)
-          .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
+          .set({
+            time_suspended: null,
+            resume_attempts: 0,
+            execution_owner: null,
+            execution_owner_generation: null,
+            execution_heartbeat_expires_at: null,
+            time_updated: sql`${SessionTable.time_updated}`,
+          })
           .where(eq(SessionTable.id, sessionID))
           .run()
           .pipe(Effect.orDie)
@@ -404,8 +766,28 @@ const layer = Layer.effect(
                         (CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, ${markerPath}) END) = s.id
                         AND (CASE WHEN json_valid(s.metadata) THEN json_type(s.metadata, ${structuredPath}) END) IN ('true', 'false')
                       )`
+              const protectedIDs = new Set<Session.ID>(input.keep ?? [])
+              if (input.owner) {
+                const now = yield* Clock.currentTimeMillis
+                const claimed = yield* db
+                  .select({
+                    id: SessionTable.id,
+                    owner: SessionTable.execution_owner,
+                    ownerGeneration: SessionTable.execution_owner_generation,
+                    heartbeat: SessionTable.execution_heartbeat_expires_at,
+                  })
+                  .from(SessionTable)
+                  .where(isNotNull(SessionTable.execution_owner))
+                  .all()
+                  .pipe(Effect.orDie)
+                for (const row of claimed) {
+                  if (!row.owner || row.owner === input.owner.id) continue
+                  const registered = yield* processLive(row.owner, row.ownerGeneration ?? 0)
+                  if (registered ?? (row.heartbeat ?? 0) > now) protectedIDs.add(row.id)
+                }
+              }
               // One JSON parameter, so a large `keep` never meets SQLite's bind-variable limit.
-              const keep = JSON.stringify([...(input.keep ?? [])])
+              const keep = JSON.stringify([...protectedIDs])
               // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
               // restart, idle or not: its script and handle died with the previous process, so nothing
               // under it may revive it.
@@ -430,12 +812,19 @@ const layer = Layer.effect(
                     OR s.id IN (SELECT session_id FROM ${JobTable})
                     OR s.id IN (SELECT child_session_id FROM ${JobTable}))
               `)
+              if (input.dryRun) return rows.map((row) => row.id)
               yield* db.run(sql`
                 ${tree}
                 UPDATE ${SessionTable}
-                SET time_suspended = NULL, resume_attempts = 0, doorbell = 0, time_updated = time_updated
+                SET time_suspended = NULL,
+                    resume_attempts = 0,
+                    doorbell = 0,
+                    execution_owner = NULL,
+                    execution_owner_generation = NULL,
+                    execution_heartbeat_expires_at = NULL,
+                    time_updated = time_updated
                 WHERE id IN (SELECT id FROM dead_tree)
-                  AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1)
+                  AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1 OR execution_owner IS NOT NULL)
               `)
               yield* db.run(sql`
                 ${tree}
