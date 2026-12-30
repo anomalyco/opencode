@@ -139,6 +139,7 @@ Chaque modèle est listé avec son API native, mais chaque modèle texte fonctio
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -290,6 +291,7 @@ Console utilise une tarification à l’usage. Voici les prix **par million de t
 | Modèle | Entrée | Sortie | Lecture en cache | Écriture en cache |
 | --- | --- | --- | --- | --- |
 | Big Pickle | Gratuit | Gratuit | Gratuit | - |
+| Crux-Alpha Free                     | Gratuit            | Gratuit              | Gratuit               | -            |
 | Tidepool Alpha Free | Gratuit | Gratuit | Gratuit | - |
 | Iceman Free | Gratuit | Gratuit | Gratuit | - |
 | DeepSeek V4.1 Flash 1214 Free | Gratuit | Gratuit | Gratuit | - |
@@ -458,6 +460,7 @@ Les modèles d’embedding facturent uniquement les tokens d’entrée. Les prix
 - MiMo-V2.6-Flash Free est disponible sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours.
 - Nemotron 3.5 Lightning Free est disponible sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours et améliorer le modèle.
 - Nemotron 3.5 Super VL Free est disponible sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours et améliorer le modèle.
+- Crux-Alpha Free est un modèle stealth gratuit sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours et améliorer le modèle, et vos données peuvent être utilisées pour l’entraînement.
 - Big Pickle est un modèle dont l’identité n’a pas été annoncée, gratuit sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours et améliorer le modèle.
 - Tidepool Alpha Free est un modèle dont l’identité n’a pas été annoncée, gratuit sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours et améliorer le modèle.
 - Iceman Free est un modèle dont l’identité n’a pas été annoncée, gratuit sur OpenCode pour une durée limitée. L’équipe profite de cette période pour recueillir des retours et améliorer le modèle.
@@ -507,8 +510,9 @@ Le [rechargement automatique](/console/billing#auto-recharge) achète des crédi
 
 ## Confidentialité
 
-Tous nos modèles sont hébergés aux États-Unis et dans l’UE. Nos fournisseurs ne conservent pas vos données et ne les utilisent pas pour entraîner des modèles, à l’exception des cas suivants :
+Tous nos modèles sont hébergés aux États-Unis et dans l’UE, sauf mention contraire ci-dessous. Nos fournisseurs ne conservent pas vos données et ne les utilisent pas pour entraîner des modèles, à l’exception des cas suivants :
 
+- Crux-Alpha Free : réservé aux essais — ne soumettez pas de données personnelles ou confidentielles. Pendant sa période gratuite, les données collectées peuvent être conservées et utilisées pour améliorer le modèle. Hébergé hors États-Unis et UE ; indisponible aux États-Unis.
 - Big Pickle : pendant sa période gratuite, les données collectées peuvent être utilisées pour améliorer le modèle.
 - Tidepool Alpha Free : pendant sa période gratuite, les données collectées sont conservées et utilisées pour améliorer le modèle.
 - Iceman Free : pendant sa période gratuite, les données collectées sont conservées et utilisées pour améliorer le modèle.

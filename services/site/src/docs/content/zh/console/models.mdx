@@ -139,6 +139,7 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -290,6 +291,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型                               | 输入           | 输出            | 缓存读取        | 缓存写入 |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | 免费            | 免费              | 免费               | -            |
+| Crux-Alpha Free                     | 免费            | 免费              | 免费               | -            |
 | Tidepool Alpha Free                 | 免费            | 免费              | 免费               | -            |
 | Iceman Free                         | 免费            | 免费              | 免费               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | 免费            | 免费              | 免费               | -            |
@@ -457,6 +459,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - MiMo-V2.6-Flash Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈。
 - Nemotron 3.5 Lightning Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈并改进模型。
 - Nemotron 3.5 Super VL Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈并改进模型。
+- Crux-Alpha Free 是一款隐身模型，限时在 OpenCode 上免费提供。团队会利用这段时间收集反馈并改进模型，你的数据可能会用于训练。
 - Big Pickle 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Tidepool Alpha Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Iceman Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
@@ -506,8 +509,9 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 ## 隐私
 
-我们的所有模型都托管在美国和欧盟。我们的提供商遵循零留存政策，不使用你的数据训练模型，以下情况除外：
+除非下文另有说明，我们的所有模型都托管在美国和欧盟。我们的提供商遵循零留存政策，不使用你的数据训练模型，以下情况除外：
 
+- Crux-Alpha Free：仅供试用 — 请勿提交个人或机密数据。在免费期间，收集的数据可能会被保留并用于改进模型。托管在美国和欧盟以外地区；不适用于美国。
 - Big Pickle：在免费期间，收集的数据可能会用于改进模型。
 - Tidepool Alpha Free：在免费期间，收集的数据会被保留并用于改进模型。
 - Iceman Free：在免费期间，收集的数据会被保留并用于改进模型。

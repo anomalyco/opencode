@@ -143,6 +143,7 @@ Console ทำงานเหมือนผู้ให้บริการร
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -304,6 +305,7 @@ Console คิดค่าบริการตามการใช้งาน
 | โมเดล                               | อินพุต           | เอาต์พุต            | อ่านแคช        | เขียนแคช |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | ฟรี            | ฟรี              | ฟรี               | -            |
+| Crux-Alpha Free                     | ฟรี            | ฟรี              | ฟรี               | -            |
 | Tidepool Alpha Free                 | ฟรี            | ฟรี              | ฟรี               | -            |
 | Iceman Free                         | ฟรี            | ฟรี              | ฟรี               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | ฟรี            | ฟรี              | ฟรี               | -            |
@@ -472,6 +474,7 @@ Console คิดค่าบริการตามการใช้งาน
 - MiMo-V2.6-Flash Free ใช้งานได้บน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็น
 - Nemotron 3.5 Lightning Free ใช้งานได้บน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
 - Nemotron 3.5 Super VL Free ใช้งานได้บน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
+- Crux-Alpha Free เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล และข้อมูลของคุณอาจถูกใช้สำหรับการฝึกโมเดล
 - Big Pickle เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
 - Tidepool Alpha Free เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
 - Iceman Free เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
@@ -522,8 +525,9 @@ Console คิดค่าบริการตามการใช้งาน
 
 ## ความเป็นส่วนตัว
 
-โมเดลทั้งหมดของเราโฮสต์ในสหรัฐอเมริกาและสหภาพยุโรป ผู้ให้บริการของเราปฏิบัติตามนโยบายไม่เก็บรักษาข้อมูลและไม่ใช้ข้อมูลของคุณฝึกโมเดล ยกเว้นดังนี้
+โมเดลทั้งหมดของเราโฮสต์ในสหรัฐอเมริกาและสหภาพยุโรป ยกเว้นตามที่ระบุไว้ด้านล่าง ผู้ให้บริการของเราปฏิบัติตามนโยบายไม่เก็บรักษาข้อมูลและไม่ใช้ข้อมูลของคุณฝึกโมเดล ยกเว้นดังนี้
 
+- Crux-Alpha Free: ใช้ทดลองเท่านั้น — ห้ามส่งข้อมูลส่วนบุคคลหรือข้อมูลลับ ในช่วงฟรี ข้อมูลที่เก็บอาจถูกเก็บรักษาและใช้เพื่อปรับปรุงโมเดล โฮสต์นอกสหรัฐอเมริกาและสหภาพยุโรป ไม่พร้อมใช้งานในสหรัฐอเมริกา
 - Big Pickle: ในช่วงฟรี ข้อมูลที่เก็บอาจถูกใช้เพื่อปรับปรุงโมเดล
 - Tidepool Alpha Free: ในช่วงฟรี ข้อมูลที่เก็บจะถูกเก็บรักษาและใช้เพื่อปรับปรุงโมเดล
 - Iceman Free: ในช่วงฟรี ข้อมูลที่เก็บจะถูกเก็บรักษาและใช้เพื่อปรับปรุงโมเดล
