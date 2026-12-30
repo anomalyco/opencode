@@ -486,6 +486,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDescription("Output format"),
               Flag.withDefault("table"),
             ),
+            all: Flag.Boolean("all").pipe(
+              Flag.withDescription("List sessions from all projects"),
+              Flag.withDefault(false),
+            ),
           },
         }),
         Spec.make("delete", {
