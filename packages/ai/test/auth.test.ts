@@ -128,6 +128,37 @@ describe("Auth", () => {
       expect(headers.authorization).toBe("Bearer sk-test")
     }),
   )
+
+  it.effect("rejects invalid credential header values without echoing the secret or raw cause", () =>
+    Effect.gen(function* () {
+      const cases = [
+        ["authorization", Auth.bearer("sk-test\nsecret")],
+        ["x-api-key", Auth.header("x-api-key", "sk-test\rsecret")],
+        ["api-key", Auth.header("api-key", "sk-test\0secret")],
+        ["x-goog-api-key", Auth.header("x-goog-api-key", "sk-test\u0100secret")],
+        [
+          "authorization",
+          Auth.custom((req) => Effect.succeed(Headers.set(req.headers, "authorization", "Bearer sk-test\nsecret"))),
+        ],
+      ] as const
+
+      for (const [name, definition] of cases) {
+        const error = yield* Auth.toEffect(definition)(input).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("Authentication")
+        expect(error.message).toBe(`Invalid header value for "${name}"`)
+        expect(error.reason.cause).toBeUndefined()
+        expect(error.message).not.toContain("sk-test")
+        expect(String(error.cause)).not.toContain("sk-test")
+        expect(String(error.cause)).not.toContain("secret")
+      }
+
+      // Fetch trims leading/trailing HTTP whitespace before validating, so do not be stricter than fetch.
+      const trailing = yield* Auth.bearer("sk-test\n").apply(input)
+      expect(trailing.authorization).toBe("Bearer sk-test\n")
+      const padded = yield* Auth.header("x-api-key", " sk-test\t").apply(input)
+      expect(padded["x-api-key"]).toBe(" sk-test\t")
+    }),
+  )
 })
 
 describe("caller http.headers precedence", () => {

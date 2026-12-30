@@ -91,15 +91,29 @@ const auth = (
 /** Whether `definition` may read `AuthInput.body` (for example, `Auth.custom` request signing). */
 export const needsBody = (definition: Definition): boolean => !bodyless.has(definition)
 
+// Validate with the runtime's Fetch `Headers` so we match its exact normalization (such as trimming
+// leading/trailing HTTP whitespace) without letting Node's fetch echo a raw credential in a TypeError.
+const validateHeaders = (entries: ReadonlyArray<readonly [string, string]>): Effect.Effect<void, AIError> =>
+  Effect.forEach(
+    entries,
+    ([name, value]) =>
+      Effect.try({
+        try: () => new globalThis.Headers([[name, value]]),
+        catch: () =>
+          new AIError({ reason: new AIError.Authentication({ message: `Invalid header value for "${name}"` }) }),
+      }),
+    { discard: true },
+  )
+
 export const fromCredential = (source: Credential, render: (secret: string) => Headers.Input) =>
   auth(
     (input) =>
       source.load.pipe(
-        Effect.map((secret) => {
+        Effect.flatMap((secret) => {
           const caller = Headers.fromInput(input.request.http?.headers)
           const rendered = Headers.fromInput(render(Secret.value(secret)))
-          const next = Object.fromEntries(Object.entries(rendered).filter(([key]) => !Headers.has(caller, key)))
-          return Headers.setAll(input.headers, next)
+          const entries = Object.entries(rendered).filter(([key]) => !Headers.has(caller, key))
+          return validateHeaders(entries).pipe(Effect.as(Headers.setAll(input.headers, Object.fromEntries(entries))))
         }),
       ),
     undefined,
@@ -136,7 +150,14 @@ export const none = auth((input) => Effect.succeed(input.headers), undefined, tr
 export const remove = (name: string) =>
   auth((input) => Effect.succeed(Headers.remove(input.headers, name)), undefined, true)
 
-export const custom = (apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AIError>) => auth(apply)
+export const custom = (apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AIError>) =>
+  auth((input) =>
+    apply(input).pipe(
+      Effect.tap((headers) =>
+        validateHeaders(Object.entries(headers).filter(([name, value]) => input.headers[name] !== value)),
+      ),
+    ),
+  )
 
 export const withKey = (definition: Definition, override: (credential: Credential) => Definition): Definition =>
   auth(definition.apply, override, bodyless.has(definition))
