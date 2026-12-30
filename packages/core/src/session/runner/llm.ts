@@ -461,9 +461,18 @@ const layer = Layer.effect(
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
+            if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native")
               yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                // Reuse the warm runner history cache (evicted on drain exit) instead of reloading from SQLite,
+                // and refresh attachmentPaths so newly decoded FileAttachment instances stay mapped.
+                SessionHistory.entriesForRunner(db, sessionID, undefined, "latest").pipe(
+                  Effect.flatMap(({ entries }) => {
+                    const messages = entries.map((entry) => entry.message)
+                    return context
+                      .attachmentPaths(messages)
+                      .pipe(Effect.map((attachmentPaths) => ({ ...loaded, messages, attachmentPaths })))
+                  }),
+                ),
               )
             return outcome.needsContinuation
           }),
