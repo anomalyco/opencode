@@ -49,7 +49,7 @@ mod window_slots;
 pub(crate) use chrome::*;
 pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 use regions::{
-    active_main_tab_key, automations_region, draft_region, home_region, pin_to_main,
+    active_main_tab_key, automations_region, cover_frame, draft_region, home_region, pin_to_main,
     project_servers_stamp, settings_region, shell_region_stamp, sidebar_region,
 };
 pub(crate) use settings_window::window_title as settings_window_title;
@@ -660,11 +660,12 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             .child(dock);
         root = root.child(pin_to_main(s, wrap, live_main_w, measured_w, w, None, 0.0));
     }
-    // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
-    // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
-    // panels mounted under it.
+    // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): over the whole
+    // main area from under the titlebar row (`<main>`, not the panels' inset in it), the page and
+    // its panels mounted under it, but clipped to the page's own card frame so the window's ground
+    // stays visible around it as on any other page.
     if let Some(cover) = cover {
-        let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
+        let cover = pin_to_main(s, cover_frame(cover, &sb, &area, chrome()), live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
         root = root.child(cover.paint_contained(main));
     }
     if open {
