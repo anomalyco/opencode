@@ -1773,6 +1773,7 @@ dependencies = [
  "opencode-storage",
  "opencode-ui",
  "rune",
+ "rune-parts",
  "rune-theme-opencode",
  "rustc-hash",
 ]
