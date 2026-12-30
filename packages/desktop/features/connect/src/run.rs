@@ -485,10 +485,12 @@ fn run_sign_in(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>
             spawn_server_on(host, server, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return })));
         }
         SignIn::OpenBrowser { attempt_id, url } => {
+            let url = host.oauth_browser_url(&url).unwrap_or(url);
             let opened = !host.is_headless() && host.open_external(&url, tx);
             defer_dialog(host, server, session, provider, Answer::BrowserOpened { attempt_id, opened });
         }
         SignIn::FormOpenBrowser { attempt, browser, url } => {
+            let url = host.oauth_browser_url(&url).unwrap_or(url);
             let opened = !host.is_headless() && host.open_external(&url, tx);
             defer_dialog(host, server, session, provider, Answer::FormBrowserOpened { attempt, browser, opened });
         }
