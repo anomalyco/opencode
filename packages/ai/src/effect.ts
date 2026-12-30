@@ -1,4 +1,4 @@
-import { withStatics } from "@opencode/schema/schema"
+import { withStatics } from "./schema/shared.js"
 import { Decision } from "./decision.js"
 import { Embedding } from "./embedding.js"
 import { Image } from "./image.js"

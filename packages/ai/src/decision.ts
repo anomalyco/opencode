@@ -1,4 +1,3 @@
-import type { MediaInput } from "@opencode/schema/model-compatibility"
 import { Effect, Schema } from "effect"
 import { AIService } from "./ai-service.js"
 import { Media } from "./media.js"
@@ -181,7 +180,7 @@ export interface DecisionCompatibility {
    * where the media goes in the body: `assets` (TypeSafe's assets map, referenced from the state), `state` (items
    * inside a state list) or `root` (one top-level list per kind: `images`, `audio`, `videos`).
    */
-  readonly mediaInput?: MediaInput
+  readonly mediaInput?: "assets" | "state" | "root"
 }
 
 export const DecisionModelSchema = Schema.declare((value): value is Model<"decision"> => isModel(value, "decision"), {

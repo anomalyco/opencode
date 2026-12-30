@@ -60,7 +60,7 @@ pub struct ActionMeta {
 /// How the toast stack clears a bottom composer or dock surface when placed in [`view`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerClearance {
-    /// No composer on screen: stay at the standard bottom offset (48 pt desktop, 16 pt narrow).
+    /// No composer on screen: stay at the standard bottom offset (32 pt desktop, 16 pt narrow).
     #[default]
     None,
     /// Active session view: lift 8 pt above `"dock"` / `"composer"` when horizontally overlapping.

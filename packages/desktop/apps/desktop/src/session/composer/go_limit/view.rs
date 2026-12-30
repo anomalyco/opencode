@@ -196,20 +196,24 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
         actions = actions.flex_wrap().justify_end();
     }
 
-    let frame = row()
+    let base = row()
         .key("session-go-limit-tray")
         .role("status")
         .w_full()
         .max_w(dock_w())
-        .mb(-TUCK)
         .pl(12.0)
         .pr(6.0)
         .pt(6.0)
-        .pb(TUCK + 6.0)
-        .radius(10.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(p.border))
-        .center_y();
+        .radius(10.0);
+    let frame = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base.mb(6.0).pb(6.0), opencode_ui::glass::GlassTier::Composer)
+    } else {
+        base.mb(-TUCK)
+            .pb(TUCK + 6.0)
+            .fill(p.bg_base)
+            .box_shadow(Pal::ring_in(p.border))
+    }
+    .center_y();
 
     let el = match &current.next {
         Some(next) => {

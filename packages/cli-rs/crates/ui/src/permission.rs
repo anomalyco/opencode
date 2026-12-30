@@ -24,6 +24,7 @@ pub fn presentation(
     tool_metadata: &Value,
     format_path: &dyn Fn(&str) -> String,
 ) -> Presentation {
+    let raw_input = input;
     let input = ToolInput::json(input);
     let mut metadata = dict(tool_metadata);
     if let Some(extra) = request_metadata {
@@ -165,6 +166,16 @@ pub fn presentation(
                 icon: "%",
                 title: if target.is_empty() { "OpenCode API".to_owned() } else { format!("OpenCode API {target}") },
                 lines,
+                ..Presentation::default()
+            }
+        }
+        _ if action == "handoff" => {
+            let fallback = raw_input.get("message").and_then(Value::as_str).unwrap_or_default();
+            let message = or(&text(&metadata, "message"), fallback);
+            Presentation {
+                icon: "→",
+                title: "Send to main agent".to_owned(),
+                lines: if message.is_empty() { Vec::new() } else { message.split('\n').map(str::to_owned).collect() },
                 ..Presentation::default()
             }
         }

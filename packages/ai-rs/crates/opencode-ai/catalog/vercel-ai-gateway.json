@@ -342,7 +342,6 @@
 "nace-ai/drex-max-v2.5":{},
 "openai/gpt-6-luna-decisions":{},
 "parallel/parallel-decisions-fast":{},
-"perplexity/pplx-decider-flash-v1.2":{},
 "perplexity/pplx-decider-flash-v1.3":{},
 "perplexity/pplx-decider-v1.2":{},
 "perplexity/pplx-decider-v1.3":{},

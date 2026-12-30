@@ -7,14 +7,16 @@ use std::sync::Arc;
 
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
+use rune::time::Instant;
 use serde_json::{Map, Value, json};
 
 use super::host::McpAppsHost;
-use super::machine::Placement;
+use super::machine::{Placement, TabEvent, step_tab};
 use super::protocol::{
     MCP_APP_MAX_HEIGHT, MCP_APP_PROTOCOL, RpcId, RpcMessage, clamp_height, decode_rpc, rpc_error,
     rpc_notification, rpc_result, strip_resource_types, validate_external_link,
 };
+use super::reveal::size_hidden_view;
 use super::server::{InboundPacket, McpAppHttpServer};
 use super::state::{McpAppEntry, ViewKey};
 
@@ -76,7 +78,7 @@ fn handle_notification(
                     return false;
                 };
                 if let Some(ready) = entry.ready_mut() {
-                    ready.initialized = true;
+                    step_tab(&mut ready.tab, TabEvent::Initialized(Instant::now()));
                 }
                 (Rc::clone(&entry.input), entry.call.tool_result_json())
             };
@@ -119,6 +121,8 @@ fn handle_notification(
                 return false;
             }
             ready.height = next_h;
+            step_tab(&mut ready.tab, TabEvent::Resized(Instant::now()));
+            size_hidden_view(host, key);
             touched_sessions.insert((key.server.clone(), key.session.clone()));
             true
         }

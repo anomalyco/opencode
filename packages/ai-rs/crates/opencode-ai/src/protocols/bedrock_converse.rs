@@ -461,16 +461,19 @@ fn effort_fields(model_id: &str, effort: &str) -> (String, Value) {
     if model_id.contains("anthropic") {
         return ("output_config".into(), json!({ "effort": effort }));
     }
-    if model_id.contains("openai.gpt-oss") {
-        return ("reasoning_effort".into(), Value::String(effort.to_owned()));
+    if model_id.contains("amazon.nova") {
+        return (
+            "reasoningConfig".into(),
+            json!({ "type": "enabled", "maxReasoningEffort": effort }),
+        );
     }
-    if model_id.contains("openai.") || model_id.contains("xai.") {
+    if (model_id.contains("openai.") && !model_id.contains("openai.gpt-oss"))
+        || model_id.contains("xai.")
+        || model_id.contains("amazon.ergo")
+    {
         return ("reasoning".into(), json!({ "effort": effort }));
     }
-    (
-        "reasoningConfig".into(),
-        json!({ "type": "enabled", "maxReasoningEffort": effort }),
-    )
+    ("reasoning_effort".into(), Value::String(effort.to_owned()))
 }
 
 // =============================================================================

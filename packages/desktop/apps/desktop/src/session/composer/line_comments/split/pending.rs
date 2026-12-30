@@ -741,7 +741,8 @@ pub(super) fn render_pending_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
     {
         schedule_poll_now(s);
     }
-    let p = &crate::palette::pal(s.dark(cx));
+    let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+    let p = &*hud;
     let title = t!("session.quote.addComment");
     let body = if is_slot_stale(split) { lazy_body(p, &split.slot, title) }
         else if super::ui_split::is_stale(split) { lazy_body(p, &split.ui.slot, title) }
