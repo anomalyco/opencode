@@ -241,6 +241,8 @@ pub struct ServerInfo {
     pub hostname: Option<String>,
     pub urls: Vec<String>,
     pub tmp: Option<String>,
+    /// The server user's home folder; None from a server that predates it.
+    pub home: Option<String>,
     pub persistent_pty: bool,
 }
 
@@ -253,6 +255,7 @@ impl ServerInfo {
             hostname: text(&v["hostname"]),
             urls: v["urls"].as_array().into_iter().flatten().filter_map(text).collect(),
             tmp: text(&v["paths"]["tmp"]),
+            home: text(&v["paths"]["home"]),
             persistent_pty: v["capabilities"]["persistentPty"].as_bool().unwrap_or(false),
         })
     }
@@ -291,26 +294,32 @@ impl ServerInfo {
             }
         }
 
-        struct PathsTmp(Option<String>);
-        impl<'de> Deserialize<'de> for PathsTmp {
+        #[derive(Default)]
+        struct Paths {
+            tmp: Option<String>,
+            home: Option<String>,
+        }
+        impl<'de> Deserialize<'de> for Paths {
             fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 struct V;
                 impl<'de> Visitor<'de> for V {
-                    lenient_arms!(PathsTmp, PathsTmp(None));
+                    lenient_arms!(Paths, Paths::default());
                     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                         strict_drain_seq(seq)?;
-                        Ok(PathsTmp(None))
+                        Ok(Paths::default())
                     }
                     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                        let mut tmp = None;
+                        let mut paths = Paths::default();
                         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                            if &*k == "tmp" {
-                                tmp = map.next_value::<StrictLenientString>()?.0;
-                            } else {
-                                map.next_value::<StrictIgnored>()?;
+                            match &*k {
+                                "tmp" => paths.tmp = map.next_value::<StrictLenientString>()?.0,
+                                "home" => paths.home = map.next_value::<StrictLenientString>()?.0,
+                                _ => {
+                                    map.next_value::<StrictIgnored>()?;
+                                }
                             }
                         }
-                        Ok(PathsTmp(tmp))
+                        Ok(paths)
                     }
                 }
                 d.deserialize_any(V)
@@ -359,7 +368,7 @@ impl ServerInfo {
                         let mut pid = None;
                         let mut hostname = None;
                         let mut urls = Vec::new();
-                        let mut tmp = None;
+                        let mut paths = Paths::default();
                         let mut persistent_pty = false;
                         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                             match &*k {
@@ -367,7 +376,7 @@ impl ServerInfo {
                                 "pid" => pid = map.next_value::<StrictLenientU64>()?.0,
                                 "hostname" => hostname = map.next_value::<StrictLenientString>()?.0,
                                 "urls" => urls = map.next_value::<StringSeq>()?.0,
-                                "paths" => tmp = map.next_value::<PathsTmp>()?.0,
+                                "paths" => paths = map.next_value::<Paths>()?,
                                 "capabilities" => persistent_pty = map.next_value::<Capabilities>()?.0,
                                 _ => {
                                     map.next_value::<StrictIgnored>()?;
@@ -382,7 +391,8 @@ impl ServerInfo {
                             pid,
                             hostname,
                             urls,
-                            tmp,
+                            tmp: paths.tmp,
+                            home: paths.home,
                             persistent_pty,
                         })))
                     }
@@ -543,6 +553,17 @@ pub async fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay:
 /// `/api/info` itself, for a caller that wants more than health.
 pub async fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, RequestError> {
     finish_info(fetch_info(http, timeout).await)
+}
+
+/// `server`'s home folder: the one `/api/info` reports, else, from a server that predates
+/// `paths.home`, the one inferred from where it runs. Empty when neither gives one.
+pub async fn home(server: &crate::client::Server) -> Result<String, crate::wire_error::WireError> {
+    let info = server.get_json_with("/api/info", ServerInfo::parse_json_bytes).await?;
+    if let Some(home) = info.and_then(|i| i.home).filter(|h| !h.is_empty()) {
+        return Ok(home);
+    }
+    let (dir, project_dir) = server.get_json_with("/api/location", crate::project::parse_location_dirs_bytes).await?;
+    Ok([dir, project_dir].into_iter().flatten().map(|d| crate::path::infer_home(&d)).find(|h| !h.is_empty()).unwrap_or_default())
 }
 
 /// `GET <url>/api/info` with Basic auth when the endpoint has a password, streamed directly into

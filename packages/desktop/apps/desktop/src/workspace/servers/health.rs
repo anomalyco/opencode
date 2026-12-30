@@ -113,7 +113,7 @@ struct Runtime {
     aliases: FxHashMap<ServerKey, ServerKey>,
     /// What each server's `/api/info` last called its machine (`store.hostnames`).
     hostnames: FxHashMap<ServerKey, String>,
-    /// Each server's home folder, inferred from where it runs (`loadPathQuery`), for `~`.
+    /// Each server's home folder, for `~`.
     homes: FxHashMap<ServerKey, String>,
     /// Native 750 ms response deduplication cache keyed by endpoint credentials (populated only
     /// on genuine network answers so cache hits never extend TTL).
@@ -192,9 +192,8 @@ pub fn is_unauthorized(key: &ServerKey) -> bool { health::is_unauthorized(get(ke
 /// The hostname server `key` last reported.
 pub fn hostname(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.hostnames.get(h.resolve(key)).cloned()) }
 
-/// Server `key`'s home folder, as Desktop infers it from where the server runs
-/// (`inferHomeDirectory(location.directory) || inferHomeDirectory(location.project.directory)`);
-/// None until it has answered, or when it runs outside a home.
+/// Server `key`'s home folder ([`opencode_kit::servers::probe::home`]); None until it has
+/// answered, or when an older server that doesn't report it runs outside a standard home.
 pub fn home(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.homes.get(h.resolve(key)).cloned()).filter(|h| !h.is_empty()) }
 
 /// Changes whenever any server's health does.
@@ -624,13 +623,6 @@ fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn infer_home_dir(dir: Option<&str>, project_dir: Option<&str>) -> String {
-    dir.map(opencode_kit::path::infer_home)
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.unwrap_or_default()))
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
@@ -698,14 +690,14 @@ fn deliver_probe(
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn deliver_home(
     send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
-    key: ServerKey, dir: Option<String>, project_dir: Option<String>,
+    key: ServerKey, home: String,
 ) {
-    deliver(send, has_answers, wake, Answer::Home { key, home: infer_home_dir(dir.as_deref(), project_dir.as_deref()) });
+    deliver(send, has_answers, wake, Answer::Home { key, home });
 }
 
 /// On `wasm32`, runs `/api/info` through `opencode_kit::client::web::probe_info_cached` (shared
 /// single-flight + 750 ms cache with `client::web::lifecycle` resume probes, using zero JSPI
-/// fibers) and fetches `/api/location` once on first healthy answer to infer the home folder.
+/// fibers) and asks for the home folder once on first healthy answer.
 #[cfg(target_arch = "wasm32")]
 fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     if key.is_sidecar() && super::local_server_disabled() {
@@ -723,16 +715,16 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
         ).await;
         let healthy = deliver_probe(&send, &has_answers, wake.as_ref(), key.clone(), attempt, outcome);
         if ask_home && healthy
-            && let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).await
+            && let Ok(home) = opencode_kit::servers::probe::home(&server).await
         {
-            deliver_home(&send, &has_answers, wake.as_ref(), key, dir, project_dir);
+            deliver_home(&send, &has_answers, wake.as_ref(), key, home);
         }
     }));
     None
 }
 
-/// Runs `checkServerHealth` on a worker thread and fetches `/api/location` once on first healthy
-/// answer to infer the server's home folder (`loadPathQuery`).
+/// Runs `checkServerHealth` on a worker thread and asks for the server's home folder once on
+/// first healthy answer.
 #[cfg(not(target_arch = "wasm32"))]
 fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     if key.is_sidecar() && super::local_server_disabled() {
@@ -783,12 +775,10 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
             // local home directly instead of `GET /api/location`, which resolves and unarchives it.
             crate::dirs::home()
         } else {
-            let Ok((dir, project_dir)) = opencode_kit::async_task::block_on_fast(
-                outcome.server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes),
-            ) else {
+            let Ok(home) = opencode_kit::async_task::block_on_fast(opencode_kit::servers::probe::home(&outcome.server)) else {
                 return;
             };
-            infer_home_dir(dir.as_deref(), project_dir.as_deref())
+            home
         };
         deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home });
     });

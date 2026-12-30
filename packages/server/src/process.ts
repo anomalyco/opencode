@@ -161,7 +161,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     machinesFlag,
     options.app?.version ?? "unknown",
     urls,
-    Global.Path.tmp,
+    { tmp: Global.Path.tmp, home: Global.Path.home },
   )
   // Request fibers may continue inbound trace context, but must not inherit the server startup parent.
   yield* bound.http
@@ -302,7 +302,7 @@ function dispatch(
   machinesFlag: Ref.Ref<Effect.Effect<boolean>>,
   version: string,
   urls: () => ReadonlyArray<string>,
-  tmp: string,
+  paths: { readonly tmp: string; readonly home: string },
 ): App {
   const auth = ServerAuth.Config.of({ password: Option.some(password), username: "opencode" })
   return Effect.gen(function* () {
@@ -314,7 +314,7 @@ function dispatch(
     const ready = state.type === "ready" && Option.isSome(app)
     if (request.method === "GET" && url?.pathname === "/api/info" && !ready) {
       if (!(yield* authorizedRequest(request, auth))) return unauthorizedResponse(request)
-      return yield* infoResponse(status, version, urls, tmp)
+      return yield* infoResponse(status, version, urls, paths)
     }
     const ticket =
       url !== undefined &&
@@ -353,11 +353,11 @@ const infoResponse = Effect.fnUntraced(function* (
   status: Status.Interface,
   version: string,
   urls: () => ReadonlyArray<string>,
-  tmp: string,
+  paths: { readonly tmp: string; readonly home: string },
 ) {
   const state = yield* status.current
   return HttpServerResponse.jsonUnsafe(
-    { version, pid: process.pid, urls: urls(), paths: { tmp } },
+    { version, pid: process.pid, urls: urls(), paths },
     {
       status: state.type === "ready" ? 200 : state.type === "failed" ? 500 : 503,
       headers: state.type === "starting" || state.type === "stopping" ? { "retry-after": "1" } : undefined,
