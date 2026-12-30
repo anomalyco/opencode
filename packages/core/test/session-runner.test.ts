@@ -3594,6 +3594,66 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(transcript?.content)).not.toContain("keep")
   })
 
+  for (const mode of ["single text part", "prepended text part"] as const) {
+    scenario(`preserves a prepended prefix and drops recent-context when shrinking (${mode})`, function* (s) {
+      const hooks = yield* PluginHooks.Service
+      const compaction = yield* SessionCompaction.Service
+      const prefix = "SYN\n"
+      const recentCanary = "RECENT-BLOCK-CANARY"
+      const withoutRecent = "<conversation-checkpoint>\n<summary>\n## Objective\n- Initial summary\n</summary>"
+      const closing = "\n</conversation-checkpoint>"
+      const intact = `${withoutRecent}\n\n<recent-context>\n${recentCanary}\n${"r".repeat(12_000)}\n</recent-context>${closing}`
+      s.currentModel = testModel("large-history", { context: 1_000_000, output: 32_000 })
+      yield* s.llm.push(
+        TestLLM.text("Old answer", "old-answer"),
+        TestLLM.text("Recent answer", "recent-answer"),
+        TestLLM.text("## Objective\n- Initial summary", "summary-1"),
+      )
+      yield* s.runPrompt("Old question")
+      yield* s.runPrompt("Recent question")
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+
+      const checkpoint = (yield* s.context).findLast(
+        (message) => message.type === "compaction" && message.status === "completed",
+      )
+      expect(checkpoint).toBeDefined()
+
+      yield* s.llm.push(TestLLM.text("Big answer", "big-answer"))
+      yield* s.runPrompt(`Big request: ${"x".repeat(20_000)}`)
+      yield* compaction.transform((editor) => editor.configure({ buffer: 3_000, keep: 0 }))
+      s.currentModel = testModel("smaller-history", { context: 7_000, output: 1_000 })
+      yield* hooks.register("session", "compaction", (event) =>
+        Effect.sync(() => {
+          const message = event.messages.find((item) => item.id === checkpoint!.id)
+          if (!message) return
+          const content = message.content as Array<TextRequest["messages"][number]["content"][number]>
+          if (mode === "single text part") {
+            content.splice(0, content.length, TextPart.make(prefix + intact))
+            return
+          }
+          content.splice(0, content.length, TextPart.make(prefix), TextPart.make(intact))
+        }),
+      )
+      s.requests.length = 0
+      yield* s.llm.push(TestLLM.text("## Objective\n- Recovered", "summary-2"))
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+
+      const sent = s.requests.at(-1)?.messages ?? []
+      const lead = sent.find((message) => message.role === "user")
+      const transcript = sent[1]
+      expect(lead?.content).toEqual(
+        mode === "single text part"
+          ? [TextPart.make(prefix + withoutRecent + closing)]
+          : [TextPart.make(prefix), TextPart.make(withoutRecent + closing)],
+      )
+      expect(transcript?.role).toBe("user")
+      expect(JSON.stringify(transcript?.content)).toContain("older exchange omitted")
+      expect(JSON.stringify(sent)).not.toContain(recentCanary)
+    })
+  }
+
   for (const model of [
     languageModel({
       id: "gpt-5",

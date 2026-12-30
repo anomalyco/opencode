@@ -784,31 +784,37 @@ export const layer = Layer.effect(
         previous !== undefined && !SessionHistory.isNativeCompaction(previous)
           ? request.messages.find((message) => message.id === previous.id)
           : undefined
-      const recentPartIndex = checkpoint?.content.findIndex((part) => part.type === "text") ?? -1
-      const recentPart = recentPartIndex >= 0 ? checkpoint?.content[recentPartIndex] : undefined
-      const recentBlock =
-        recentPart?.type === "text"
-          ? recentPart.text.match(/\n<\/summary>(\n\n<recent-context>\n([\s\S]*?)\n<\/recent-context>)/)
-          : undefined
-      const blockStart =
-        recentBlock?.index === undefined
-          ? undefined
-          : recentBlock.index + recentBlock[0].length - recentBlock[1].length
-      const recent = recentBlock?.[2] ?? ""
+      const recentMatch = checkpoint?.content.reduce<
+        | { readonly partIndex: number; readonly start: number; readonly length: number; readonly text: string }
+        | undefined
+      >((found, part, partIndex) => {
+        if (found || part.type !== "text") return found
+        const match = part.text.match(/\n<\/summary>(\n\n<recent-context>\n([\s\S]*?)\n<\/recent-context>)/)
+        if (!match || match.index === undefined) return found
+        return {
+          partIndex,
+          start: match.index + match[0].length - match[1].length,
+          length: match[1].length,
+          text: match[2],
+        }
+      }, undefined)
+      const recent = recentMatch?.text ?? ""
       // The checkpoint came through the compaction hook in `request`. Keep its summary and other edits as-is, and
       // separate only the recent text that can be dropped to fit. If a hook changes the wrapper, keep it whole rather
       // than rebuilding the message from stored history and restoring text the hook removed.
       const lead =
-        checkpoint && recentBlock && blockStart !== undefined
+        checkpoint && recentMatch
           ? request.messages.slice(0, end).map((message) =>
               message.id === checkpoint.id
                 ? Message.make({
                     ...message,
                     content: message.content.map((part, index) =>
-                      index === recentPartIndex && part.type === "text"
+                      index === recentMatch.partIndex && part.type === "text"
                         ? {
                             ...part,
-                            text: part.text.slice(0, blockStart) + part.text.slice(blockStart + recentBlock[1].length),
+                            text:
+                              part.text.slice(0, recentMatch.start) +
+                              part.text.slice(recentMatch.start + recentMatch.length),
                           }
                         : part,
                     ),
