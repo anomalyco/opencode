@@ -88,6 +88,7 @@ function fixture(
     }
     const commands: string[][] = []
     const paths: Array<string | undefined> = []
+    const autoPins: Array<string | undefined> = []
     const manifest = path.join(modules, ...name.split("/"), "package.json")
     const updater = yield* Updater.Service.pipe(
       Effect.provide(Updater.layer),
@@ -123,6 +124,7 @@ function fixture(
               const lookup = command.command === "git" && args[0] === "--exec-path"
               if (!lookup) commands.push([command.command, ...args])
               if (!lookup) paths.push(command.options.env?.PATH?.toString())
+              if (!lookup) autoPins.push(command.options.env?.COREPACK_ENABLE_AUTO_PIN?.toString())
               const result = lookup
                 ? { stdout: Buffer.from(`${path.join(git, "mingw64", "libexec", "git-core")}\n`) }
                 : respond({ command: command.command, args })
@@ -148,7 +150,7 @@ function fixture(
     const prefix = yield* fs.realPath(root)
     // Windows keeps the npm on PATH and its default prefix.
     const prefixArgs = process.platform === "win32" ? [] : ["--prefix", prefix]
-    return { updater, commands, paths, requests, global, fs, executable, bash, prefix, prefixArgs }
+    return { updater, commands, paths, autoPins, requests, global, fs, executable, bash, prefix, prefixArgs }
   })
 }
 
@@ -457,6 +459,17 @@ it.live("method detection tolerates unavailable package managers", () =>
     )
     expect(yield* test.updater.method()).toBe("yarn")
     expect(test.commands).toHaveLength(5)
+  }),
+)
+
+it.live("package manager commands keep Corepack from pinning the current project", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture()
+    yield* test.updater.method()
+    yield* test.updater.upgrade("pnpm", "2.3.4")
+    yield* test.updater.removal("pnpm")!.run
+    expect(test.autoPins).toEqual(test.commands.map(() => "0"))
+    expect(test.autoPins).toHaveLength(7)
   }),
 )
 
