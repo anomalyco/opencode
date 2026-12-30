@@ -848,6 +848,13 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
                 ]
             }
         })],
+        vec![
+            json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "compaction", "id": "c1" } }),
+            json!({ "type": "response.output_item.added", "output_index": 0, "item": { "type": "compaction", "id": "c2" } }),
+            json!({ "type": "response.output_item.done", "output_index": 0, "item": { "type": "compaction", "id": "c1", "encrypted_content": "e" } }),
+            json!({ "type": "response.output_item.done", "output_index": 0, "item": { "type": "compaction", "encrypted_content": "e" } }),
+            json!({ "type": "response.completed", "response": { "id": "r1", "output": [] } }),
+        ],
     ];
     for events in bad_streams {
         let evs = events.clone();

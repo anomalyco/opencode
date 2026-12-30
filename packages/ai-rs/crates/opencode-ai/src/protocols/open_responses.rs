@@ -48,6 +48,25 @@ const NAME: &str = "Open Responses";
 pub const PATH: &str = "/responses";
 const DEFAULT_EFFORT: &str = "medium";
 
+/// The output slot an event's `item` resolves its id through. An
+/// `output_item.added` with its own id opens a new item, so it keeps that id
+/// even when a gateway reuses an earlier item's slot.
+pub(crate) fn item_resolution_index(
+    is_added: bool,
+    item: &Map<String, Value>,
+    output_index: Option<u64>,
+) -> Option<u64> {
+    let has_own_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if is_added && has_own_id {
+        None
+    } else {
+        output_index
+    }
+}
+
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
 #[cfg(any(
     feature = "cloudflare-ai-gateway",
@@ -1343,6 +1362,8 @@ pub struct ParserState {
     metadata_key: String,
     custom_tools: BTreeMap<String, CustomToolSpec>,
     output_items: BTreeMap<u64, String>,
+    /// The slot each item id was opened in, including ids a later item replaced there.
+    item_slots: BTreeMap<String, u64>,
     completed_compactions: BTreeSet<String>,
     #[cfg(feature = "meta")]
     pub(crate) completed_items: BTreeSet<String>,
@@ -1397,6 +1418,7 @@ impl ParserState {
             metadata_key: request.model.metadata_key().to_owned(),
             custom_tools: openai_freeform::tools(request),
             output_items: BTreeMap::new(),
+            item_slots: BTreeMap::new(),
             completed_compactions: BTreeSet::new(),
             #[cfg(feature = "meta")]
             completed_items: BTreeSet::new(),
@@ -1423,17 +1445,33 @@ impl ParserState {
         self.output_items.get(&(index as u64)).map(String::as_str)
     }
 
+    /// The id open in an output slot. A gateway can put several items in one
+    /// slot, so an id opened in that slot names its own item.
+    fn slot_item_id(&self, id: Option<&str>, output_index: Option<u64>) -> Option<&String> {
+        let output_index = output_index?;
+        if id
+            .filter(|id| !id.is_empty())
+            .and_then(|id| self.item_slots.get(id))
+            == Some(&output_index)
+        {
+            return None;
+        }
+        self.output_items.get(&output_index)
+    }
+
     #[cfg(any(feature = "alibaba", feature = "meta"))]
     pub(crate) fn normalize_event(&self, event: &mut Map<String, Value>) -> Result<()> {
         let output_index = event.get("output_index").and_then(Value::as_u64);
-        if event.get("item_id").and_then(Value::as_str).is_some()
-            && let Some(idx) = output_index
-            && let Some(mapped) = self.output_items.get(&idx)
+        if let Some(id) = event.get("item_id").and_then(Value::as_str)
+            && let Some(mapped) = self.slot_item_id(Some(id), output_index)
         {
             event.insert("item_id".into(), Value::String(mapped.clone()));
         }
+        let is_added =
+            event.get("type").and_then(Value::as_str) == Some("response.output_item.added");
         if let Some(Value::Object(item)) = event.get_mut("item") {
-            let resolved_id = self.resolve_item_id(item, output_index)?;
+            let resolved_id =
+                self.resolve_item_id(item, item_resolution_index(is_added, item, output_index))?;
             item.insert("id".into(), Value::String(resolved_id));
         }
         Ok(())
@@ -1510,8 +1548,8 @@ impl ParserState {
         item: &Map<String, Value>,
         output_index: Option<u64>,
     ) -> Result<String> {
-        if let Some(idx) = output_index
-            && let Some(existing) = self.output_items.get(&idx)
+        if let Some(existing) =
+            self.slot_item_id(item.get("id").and_then(Value::as_str), output_index)
         {
             return Ok(existing.clone());
         }
@@ -1550,9 +1588,10 @@ impl ParserState {
                 None,
             ));
         };
-        if let Some(idx) = obj.get("output_index").and_then(Value::as_u64)
-            && let Some(mapped) = self.output_items.get(&idx)
-        {
+        if let Some(mapped) = self.slot_item_id(
+            Some(raw_item_id),
+            obj.get("output_index").and_then(Value::as_u64),
+        ) {
             return Ok(Some(mapped.clone()));
         }
         Ok(Some(raw_item_id.to_owned()))
@@ -1603,10 +1642,7 @@ impl ParserState {
                 Some(trimmed.to_owned()),
             )));
         };
-        let item_id: Cow<'_, str> = match frame
-            .output_index
-            .and_then(|idx| self.output_items.get(&idx))
-        {
+        let item_id: Cow<'_, str> = match self.slot_item_id(Some(raw_item_id), frame.output_index) {
             Some(mapped) if mapped != raw_item_id => Cow::Owned(mapped.clone()),
             _ => Cow::Borrowed(raw_item_id),
         };
@@ -1750,7 +1786,8 @@ impl ParserState {
             "response.output_item.added" => {
                 if let Some(item) = obj.get("item").and_then(Value::as_object) {
                     let output_index = obj.get("output_index").and_then(Value::as_u64);
-                    let item_id = self.resolve_item_id(item, output_index)?;
+                    let item_id = self
+                        .resolve_item_id(item, item_resolution_index(true, item, output_index))?;
                     if item.get("type").and_then(Value::as_str) == Some("reasoning")
                         && !self.reasoning_items.contains_key(&item_id)
                         && !self.open_reasonings.is_empty()
@@ -1763,6 +1800,7 @@ impl ParserState {
                     }
                     if let Some(idx) = output_index {
                         self.output_items.insert(idx, item_id.clone());
+                        self.item_slots.insert(item_id.clone(), idx);
                     }
                     self.on_output_item_added(item, &item_id, &mut events);
                 }
@@ -3136,6 +3174,158 @@ mod tests {
     use crate::response::ResponseFold;
     use crate::schema::messages::AssistantMessage;
     use crate::schema::tools::ToolChoice;
+
+    #[test]
+    fn keeps_a_new_items_own_id_when_its_output_slot_is_reused() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
+        let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+        let mut fold = ResponseFold::new();
+        let call = json!({"type":"function_call","id":"fc_test","call_id":"call_test","name":"lookup","arguments":"{}"});
+        let reasoning = json!({"type":"reasoning","id":"rs_test","summary":[{"type":"summary_text","text":"Thinking"}],"encrypted_content":"opaque"});
+        let frames = [
+            json!({"type":"response.output_item.added","output_index":0,"item":call}),
+            json!({"type":"response.output_item.done","output_index":0,"item":call}),
+            json!({"type":"response.output_item.added","output_index":0,"item":reasoning}),
+            json!({"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_test","summary_index":0,"delta":"Thinking"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
+        ];
+        for frame in &frames {
+            for event in parser.step(frame, &frame.to_string()).unwrap() {
+                fold.push(event);
+            }
+        }
+        let replay = TextRequest::messages(
+            provider.try_model("model").unwrap(),
+            [Message::Assistant(fold.assistant_message())],
+        );
+        let body = encode_request_inner(&replay, &BaseAdapter, &|_| None).unwrap();
+        let input = body["input"].as_array().unwrap();
+        let replayed = input
+            .iter()
+            .find(|item| item["type"] == "reasoning")
+            .expect("reasoning item replayed");
+        assert_eq!(replayed["id"], "rs_test");
+        assert_eq!(replayed["encrypted_content"], "opaque");
+    }
+
+    #[test]
+    fn keeps_tool_calls_apart_when_they_share_an_output_slot() {
+        let call = |key: &str, arguments: &str| json!({"type":"function_call","id":format!("fc_{key}"),"call_id":format!("call_{key}"),"name":"lookup","arguments":arguments});
+        let arguments = |key: &str| json!({ "key": key }).to_string();
+        for with_done in [true, false] {
+            let provider = Provider::builder("fixture").api(api()).build().unwrap();
+            let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
+            let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+            let mut fold = ResponseFold::new();
+            let mut frames = Vec::new();
+            for key in ["a", "b"] {
+                frames.push(json!({"type":"response.output_item.added","output_index":0,"item":call(key, "")}));
+            }
+            for key in ["a", "b"] {
+                frames.push(json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":format!("fc_{key}"),"delta":arguments(key)}));
+            }
+            if with_done {
+                for key in ["a", "b"] {
+                    frames.push(json!({"type":"response.output_item.done","output_index":0,"item":call(key, &arguments(key))}));
+                }
+            }
+            frames.push(json!({"type":"response.completed","response":{"id":"resp_1","output":[call("a", &arguments("a")), call("b", &arguments("b"))]}}));
+            for frame in &frames {
+                let raw = frame.to_string();
+                let events = match parser.try_step_delta_fast(&raw) {
+                    Some(events) => events.unwrap(),
+                    None => parser.step(frame, &raw).unwrap(),
+                };
+                for event in events {
+                    fold.push(event);
+                }
+            }
+            let replay = TextRequest::messages(
+                provider.try_model("model").unwrap(),
+                [Message::Assistant(fold.assistant_message())],
+            );
+            let body = encode_request_inner(&replay, &BaseAdapter, &|_| None).unwrap();
+            let replayed: Vec<_> = body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "function_call")
+                .map(|item| {
+                    (
+                        item["id"].as_str().unwrap().to_owned(),
+                        item["call_id"].as_str().unwrap().to_owned(),
+                        item["arguments"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                replayed,
+                ["a", "b"].map(|key| (format!("fc_{key}"), format!("call_{key}"), arguments(key))),
+                "with_done={with_done}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_slot_wins_over_an_id_opened_in_another_slot() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
+        let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+        for (index, id) in [(1, "fc_1"), (3, "fc_2")] {
+            let frame = json!({"type":"response.output_item.added","output_index":index,"item":{"type":"function_call","id":id,"call_id":id,"name":"lookup","arguments":""}});
+            parser.step(&frame, &frame.to_string()).unwrap();
+        }
+        let delta = json!({"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_2"});
+        assert_eq!(
+            parser
+                .route_item_id(delta.as_object().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("fc_1")
+        );
+        // An empty id does not stay pinned after a newer item takes the slot, matching @opencode/ai.
+        for id in ["", "fc_3"] {
+            let frame = json!({"type":"response.output_item.added","output_index":5,"item":{"type":"function_call","id":id,"call_id":id,"name":"lookup","arguments":""}});
+            parser.step(&frame, &frame.to_string()).unwrap();
+        }
+        let empty =
+            json!({"type":"response.function_call_arguments.delta","output_index":5,"item_id":""});
+        assert_eq!(
+            parser
+                .route_item_id(empty.as_object().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("fc_3")
+        );
+    }
+
+    #[cfg(any(feature = "alibaba", feature = "meta"))]
+    #[test]
+    fn normalize_event_keeps_own_id_on_added_slot_reuse() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
+        let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+        parser.output_items.insert(0, "fc_test".to_owned());
+        let mut added = json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": { "type": "reasoning", "id": "rs_test" },
+        });
+        parser
+            .normalize_event(added.as_object_mut().unwrap())
+            .unwrap();
+        assert_eq!(added["item"]["id"], "rs_test");
+        let mut done = json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": { "type": "reasoning", "id": "rs_other" },
+        });
+        parser
+            .normalize_event(done.as_object_mut().unwrap())
+            .unwrap();
+        assert_eq!(done["item"]["id"], "fc_test");
+    }
 
     fn reasoning(events: &[Value], mut item: Value) -> (Vec<String>, AssistantMessage) {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();

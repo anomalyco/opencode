@@ -450,6 +450,96 @@ describe("Open Responses-compatible route", () => {
     }),
   )
 
+  it.effect("keeps a new item's own id when a gateway reuses an earlier item's output slot", () =>
+    Effect.gen(function* () {
+      const model = openaiCompatible({ apiKey: "test-key", baseURL: "https://gateway.test" }).model("gpt-5", {
+        api: "responses",
+      })
+      const call = { type: "function_call", id: "fc_test", call_id: "call_test", name: "lookup", arguments: "{}" }
+      const reasoning = {
+        type: "reasoning",
+        id: "rs_test",
+        summary: [{ type: "summary_text", text: "Thinking" }],
+        encrypted_content: "opaque",
+      }
+      const response = yield* generateResponse(ai.request({ model, prompt: "Look it up." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "response.output_item.added", output_index: 0, item: call },
+              { type: "response.output_item.done", output_index: 0, item: call },
+              { type: "response.output_item.added", output_index: 0, item: reasoning },
+              {
+                type: "response.reasoning_summary_text.delta",
+                output_index: 0,
+                item_id: "rs_test",
+                summary_index: 0,
+                delta: "Thinking",
+              },
+              { type: "response.output_item.done", output_index: 0, item: reasoning },
+              { type: "response.completed", response: { id: "resp_1" } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toContainEqual(
+        expect.objectContaining({
+          type: "reasoning",
+          native: { "openai-compatible": { itemId: "rs_test", reasoningEncryptedContent: "opaque" } },
+        }),
+      )
+    }),
+  )
+
+  for (const [name, finish] of [
+    ["overlapping", (item: object) => [{ type: "response.output_item.done", output_index: 0, item }]],
+    ["unfinished", () => []],
+  ] as const)
+    it.effect(`keeps ${name} tool calls apart when a gateway reuses one output slot`, () =>
+      Effect.gen(function* () {
+        const model = openaiCompatible({ apiKey: "test-key", baseURL: "https://gateway.test" }).model("gpt-5", {
+          api: "responses",
+        })
+        const calls = ["a", "b"].map((key) => ({
+          type: "function_call",
+          id: `fc_${key}`,
+          call_id: `call_${key}`,
+          name: "lookup",
+          arguments: JSON.stringify({ key }),
+        }))
+        const response = yield* generateResponse(ai.request({ model, prompt: "Look both up." })).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "response.created", response: { id: "resp_1" } },
+                ...calls.map((item) => ({
+                  type: "response.output_item.added",
+                  output_index: 0,
+                  item: { ...item, arguments: "" },
+                })),
+                ...calls.map((item) => ({
+                  type: "response.function_call_arguments.delta",
+                  output_index: 0,
+                  item_id: item.id,
+                  delta: item.arguments,
+                })),
+                ...calls.flatMap(finish),
+                { type: "response.completed", response: { id: "resp_1", output: calls } },
+              ),
+            ),
+          ),
+        )
+
+        expect(
+          response.toolCalls.map((call) => [call.id, call.input, call.native?.["openai-compatible"]?.itemId]),
+        ).toEqual([
+          ["call_a", { key: "a" }, "fc_a"],
+          ["call_b", { key: "b" }, "fc_b"],
+        ])
+      }),
+    )
+
   it.effect("names the GitHub Copilot content filter that blocked a response", () =>
     Effect.gen(function* () {
       const model = openaiCompatible({ apiKey: "test-key", baseURL: "https://api.githubcopilot.test" }).model("gpt-5", {
