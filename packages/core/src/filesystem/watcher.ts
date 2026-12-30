@@ -459,6 +459,10 @@ export const testLayer = Layer.effectContext(
   }),
 )
 
+// macOS opens a file by any case or Unicode form of its name, but reports changes under the name on disk. Matching loosely
+// everywhere is safe: a false match only costs a reload.
+const nameKey = (name: string) => name.normalize("NFC").toLowerCase()
+
 export const nativeLayer = Layer.effect(
   Native,
   Effect.gen(function* () {
@@ -472,8 +476,8 @@ export const nativeLayer = Layer.effect(
           return Effect.try({
             try: () =>
               watch(directory, { recursive: false }, (_event, file) => {
-                if (file && !names.has(file)) return
-                for (const name of file ? [file] : names) {
+                for (const name of names) {
+                  if (file && nameKey(name) !== nameKey(file)) continue
                   input.publish({ path: path.join(directory, name), type: "update" })
                 }
               }),

@@ -21,7 +21,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { initRepo } from "../fixture/git"
 import { location } from "../fixture/location"
-import { tmpdir } from "../fixture/tmpdir"
+import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
 
@@ -230,6 +230,34 @@ describe("Watcher lifecycle", () => {
       ),
     ),
   )
+
+  for (const [watched, onDisk] of [
+    ["AGENTS.md", "agents.md"],
+    ["caf\u00e9.md", "cafe\u0301.md"],
+  ] as const)
+    it.live(`reports ${JSON.stringify(watched)} when the file is spelled ${JSON.stringify(onDisk)}`, () =>
+      Effect.gen(function* () {
+        const tmp = yield* tmpdirScoped()
+        const native = yield* Watcher.Native
+        const events: Watcher.Update[] = []
+        yield* Effect.acquireRelease(
+          native.subscribe({
+            type: "file",
+            target: path.join(tmp.path, watched),
+            ignore: [],
+            publish: (update) => events.push(update),
+          }),
+          (subscription) => Effect.promise(() => subscription?.unsubscribe() ?? Promise.resolve()),
+        )
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, onDisk), "changed"))
+        yield* Effect.sync(() => events.length).pipe(
+          Effect.filterOrFail((count) => count > 0),
+          Effect.retry(Schedule.spaced("10 millis")),
+          Effect.timeout("1 second"),
+        )
+        expect(events.every((update) => update.path === path.join(tmp.path, watched))).toBe(true)
+      }).pipe(Effect.provide(Watcher.nativeLayer)),
+    )
 
   it.effect("interrupting a consumer interrupts a pending acquisition", () =>
     Effect.gen(function* () {
