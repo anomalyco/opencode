@@ -171,6 +171,8 @@ impl Run {
         if let Some(consumer) = self.consumer.borrow_mut().take() {
             consumer.abort();
         }
+        // A run that fails never reconciles, so print what its open step still holds.
+        self.render.flush_all();
         self.cancel_persistent_shells().await;
         result
     }
@@ -328,6 +330,8 @@ impl Run {
     // consumer interrupts every execution that starts until the tree is quiet.
     async fn cancel(&self) -> Result<(), String> {
         self.phase.set(Phase::Cancelling);
+        // Before any request: a signal's shutdown deadline can end the process while the cancellation waits.
+        self.render.flush_all();
         let admission =
             self.admission.subscribe().wait_for(|state| *state != Admission::Pending).await.map(|state| state.clone());
         if !matches!(admission, Ok(Admission::Admitted(_))) {

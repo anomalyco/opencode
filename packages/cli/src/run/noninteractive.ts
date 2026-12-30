@@ -287,6 +287,8 @@ export async function runNonInteractivePrompt(input: Input) {
   // so the consumer interrupts every execution that starts until the tree is quiet.
   const cancel = async () => {
     state.phase = "cancelling"
+    // Before any request: a signal's shutdown deadline can end the process while the cancellation waits.
+    await render.flush()
     if (!(await state.admission?.catch(() => undefined))) return
     if (!state.promoted)
       await input.client.session.inbox.cancel({ sessionID: input.sessionID, inboxID: messageID }).catch(() => {})
@@ -335,6 +337,8 @@ export async function runNonInteractivePrompt(input: Input) {
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})
+    // A run that throws never reconciles, so print what its open step still holds.
+    await render.flush()
     await stopPersistentShells()
   }
 }
@@ -556,6 +560,8 @@ function renderer(input: Input) {
   }
 
   return {
+    flush: flushAll,
+
     error: async (error: RunError) => {
       await flushAll()
       if (!emit("error", Date.now(), { error })) UI.error(error.message)

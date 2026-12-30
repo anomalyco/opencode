@@ -976,6 +976,57 @@ describe("runNonInteractivePrompt", () => {
     expect(output.exitCode).toBe(1)
   })
 
+  test("prints an open step's held output once, in order, before cancellation finishes", async () => {
+    const controller = new AbortController()
+    const closed = Promise.withResolvers<void>()
+    const written: string[] = []
+    const task = capture({
+      signal: controller.signal,
+      renderTool: async (part) => {
+        written.push(part.id)
+        process.stdout.write(`TOOL:${part.id}\n`)
+      },
+      turn: (id) => [
+        prompted(id),
+        stepStarted("msg_retried"),
+        textEnded("msg_retried", "Partial dra"),
+        retryScheduled("msg_retried"),
+        stepStarted(),
+        textEnded("msg_assistant", "Before search"),
+        ...hostedToolEvents(),
+      ],
+      wait: () => closed.promise,
+    })
+    await Bun.sleep(10)
+    expect(written).toEqual([])
+    controller.abort()
+    await Bun.sleep(10)
+    // The cancellation is still waiting for the Session to go idle.
+    expect(written).toEqual(["call_h"])
+    closed.resolve()
+    expect((await task).stdout.trim().split(/\r?\n/)).toEqual(["Before search", "TOOL:call_h"])
+  })
+
+  test("prints an open step's held text when the run throws", async () => {
+    const stdout: string[] = []
+    const write = spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout.push(String(chunk))
+      return true
+    })
+    const failed = Promise.withResolvers<void>()
+    const task = run({
+      turn: (id) => [prompted(id), stepStarted(), textEnded("msg_assistant", "Before crash")],
+      wait: () => failed.promise,
+    })
+    setTimeout(() => failed.reject(new Error("state unavailable")), 10)
+    try {
+      await expect(task).rejects.toThrow("state unavailable")
+    } finally {
+      write.mockRestore()
+    }
+    expect(stdout.join("")).toBe("Before crash\n")
+  })
+
   for (const outcome of ["failed", "interrupted"] as const) {
     test(`a final ${outcome} outcome exits 1 with one error when the live event is dropped`, async () => {
       const output = await capture({
