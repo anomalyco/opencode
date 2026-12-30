@@ -22,6 +22,8 @@ export const State = Schema.Struct({
   stalls: optional(Schema.Number),
   /** The server process that armed the goal. */
   boot: Schema.String,
+  /** The execution owner generation of `boot` when this goal was armed. */
+  ownerGeneration: optional(Schema.Number),
   updatedAt: Schema.Number,
 }).annotate({ identifier: "Goal.State" })
 

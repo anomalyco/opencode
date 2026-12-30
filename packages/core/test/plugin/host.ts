@@ -150,6 +150,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
     storage: overrides.storage ?? {
       get: () => Effect.die("unused storage.get"),
       set: () => Effect.die("unused storage.set"),
+      compareAndSet: () => Effect.die("unused storage.compareAndSet"),
       remove: () => Effect.die("unused storage.remove"),
       scan: () => Effect.die("unused storage.scan"),
     },
@@ -192,6 +193,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       list: overrides.session?.list ?? (() => Effect.die("unused session.list")),
       create: overrides.session?.create ?? (() => Effect.die("unused session.create")),
       get: overrides.session?.get ?? (() => Effect.die("unused session.get")),
+      ownerLive: overrides.session?.ownerLive ?? (() => Effect.die("unused session.ownerLive")),
       remove: overrides.session?.remove ?? (() => Effect.die("unused session.remove")),
       switchAgent: overrides.session?.switchAgent ?? (() => Effect.die("unused session.switchAgent")),
       switchModel: overrides.session?.switchModel ?? (() => Effect.die("unused session.switchModel")),

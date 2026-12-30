@@ -11,6 +11,7 @@ import { Location } from "@opencode/core/location"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
+import { ExecutionPlane } from "@opencode/core/session/execution-plane"
 import type { SessionEvent } from "@opencode/core/session/event"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tempLocationLayer } from "../fixture/location"
@@ -47,7 +48,18 @@ const step = (stepSessionID: Session.ID) =>
   ({ type: "session.step.started", data: { sessionID: stepSessionID } }) as unknown as SessionEvent.Step.Started
 
 /** Runs the goal plugin against stubbed domains: plugin storage in memory, and RPC that records what it publishes. */
-const run = Effect.fnUntraced(function* (seed?: Goal.State) {
+const run = Effect.fnUntraced(function* (
+  seed?: Goal.State,
+  options?: {
+    readonly plane?: {
+      readonly id: string
+      readonly generation: number
+      readonly managed: boolean
+      readonly heartbeatTtlMs: number
+    }
+    readonly ownerLive?: boolean
+  },
+) {
   const stored = new Map<string, Schema.Json>(seed ? [[`session:${sessionID}`, seed]] : [])
   const changed: unknown[] = []
   const handlers: { get?: (input: { sessionID: string }) => Effect.Effect<Goal.State | null> } = {}
@@ -65,6 +77,7 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
     // SAFETY: these tests drive the plugin through events and commands, not its session hooks.
     hook: (() => Effect.void) as never,
     get: (input) => Effect.sync(() => info(input.sessionID)),
+    ownerLive: () => Effect.succeed(options?.ownerLive ?? false),
     update: () => Effect.void,
     synthetic: () => Effect.void as never,
   }
@@ -74,6 +87,13 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
       storage: {
         get: (key) => Effect.sync(() => stored.get(key)),
         set: (key, value) => Effect.sync(() => void stored.set(key, value)),
+        compareAndSet: (key, expected, next) =>
+          Effect.sync(() => {
+            if (JSON.stringify(stored.get(key)) !== JSON.stringify(expected)) return false
+            if (next === undefined) stored.delete(key)
+            else stored.set(key, next)
+            return true
+          }),
         remove: (key) => Effect.sync(() => void stored.delete(key)),
         scan: (options) =>
           Effect.sync(() => ({
@@ -105,6 +125,16 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
         reload: () => Effect.die("unused command.reload"),
       },
     }),
+  ).pipe(
+    Effect.provideService(
+      ExecutionPlane.Service,
+      options?.plane ?? {
+        id: "goal-watchdog-owner",
+        generation: 1,
+        managed: true,
+        heartbeatTtlMs: 30_000,
+      },
+    ),
   )
   // Let the forked event watcher and startup sweep start.
   yield* Effect.yieldNow
@@ -155,6 +185,58 @@ describe("goal plugin waiting", () => {
         status: "paused",
         reason: "The server restarted while the goal was active",
       })
+      expect(plugin.changed).toMatchObject([
+        { sessionID, goal: { status: "paused", reason: "The server restarted while the goal was active" } },
+      ])
+    }),
+  )
+
+  it.effect("a same-ID successor pauses the previous generation's active goal", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run(
+        {
+          id: "goal-previous-generation",
+          objective: "Owned by generation one",
+          status: "active",
+          rounds: 1,
+          maxRounds: 50,
+          boot: "stable-owner",
+          ownerGeneration: 1,
+          updatedAt: 0,
+        },
+        {
+          plane: { id: "stable-owner", generation: 2, managed: true, heartbeatTtlMs: 30_000 },
+        },
+      )
+
+      expect(plugin.goal()).toMatchObject({
+        status: "paused",
+        reason: "The server restarted while the goal was active",
+      })
+    }),
+  )
+
+  it.effect("a stale same-ID generation does not arm its successor's goal timer", () =>
+    Effect.gen(function* () {
+      const plugin = yield* run(
+        {
+          id: "goal-successor-generation",
+          objective: "Owned by generation two",
+          status: "active",
+          rounds: 1,
+          maxRounds: 50,
+          boot: "stable-owner",
+          ownerGeneration: 2,
+          updatedAt: 0,
+        },
+        {
+          plane: { id: "stable-owner", generation: 1, managed: false, heartbeatTtlMs: 30_000 },
+          ownerLive: true,
+        },
+      )
+      yield* plugin.emit("session.execution.succeeded")
+      yield* TestClock.adjust(GoalPlugin.WAIT_LIMIT)
+      expect(plugin.goal()).toMatchObject({ status: "active", ownerGeneration: 2 })
     }),
   )
 

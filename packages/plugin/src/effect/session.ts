@@ -261,5 +261,6 @@ export type SessionDomain = Pick<
   | "form"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
+    readonly ownerLive: (input: { readonly ownerID: string; readonly generation: number }) => Effect.Effect<boolean>
     readonly hook: ModelHooks<SessionHooks>
   }

@@ -667,6 +667,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             : { parentID: input.parentID }),
         }),
       get: (input) => sessions.get(input.sessionID),
+      ownerLive: (input) => sessions.ownerLive(input.ownerID, input.generation),
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
@@ -819,6 +820,7 @@ export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["sto
   return {
     get: (key) => kv.get(namespace + key),
     set: (key, value) => kv.set(namespace + key, value),
+    compareAndSet: (key, expected, next, options) => kv.compareAndSet(namespace + key, expected, next, options),
     remove: (key) => kv.remove(namespace + key),
     scan: (options) =>
       kv

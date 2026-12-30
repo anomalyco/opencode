@@ -5,6 +5,7 @@ import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Database } from "./database/database.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { KVTable } from "./kv/sql.js"
+import { ExecutionProcessTable } from "./session/sql.js"
 
 export type Value = Schema.Json
 
@@ -27,6 +28,12 @@ export interface ScanResult {
 export interface Interface {
   readonly get: (key: string, options?: { onInvalid: Value }) => Effect.Effect<Value | undefined>
   readonly set: (key: string, value: Value) => Effect.Effect<void>
+  readonly compareAndSet: (
+    key: string,
+    expected: Value,
+    next: Value | undefined,
+    options?: { readonly ownerID?: string; readonly ownerGeneration?: number },
+  ) => Effect.Effect<boolean>
   readonly remove: (key: string) => Effect.Effect<void>
   readonly scan: (options: ScanOptions) => Effect.Effect<ScanResult>
 }
@@ -78,6 +85,50 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
+      compareAndSet: Effect.fn("KV.compareAndSet")(function* (key, expected, next, options) {
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              if (options?.ownerID !== undefined) {
+                const owner = yield* tx
+                  .select()
+                  .from(ExecutionProcessTable)
+                  .where(eq(ExecutionProcessTable.id, options.ownerID))
+                  .get()
+                  .pipe(Effect.orDie)
+                if (
+                  owner &&
+                  (options.ownerGeneration === undefined ||
+                    options.ownerGeneration === 0 ||
+                    owner.generation === options.ownerGeneration) &&
+                  owner.retired_at === null &&
+                  owner.heartbeat_expires_at > Date.now()
+                ) {
+                  return false
+                }
+              }
+              const current = yield* tx
+                .select({ value: KVTable.value })
+                .from(KVTable)
+                .where(eq(KVTable.key, key))
+                .get()
+                .pipe(Effect.orDie)
+              if (canonicalJson(current?.value) !== canonicalJson(expected)) return false
+              if (next === undefined) {
+                yield* tx.delete(KVTable).where(eq(KVTable.key, key)).run().pipe(Effect.orDie)
+              } else {
+                yield* tx
+                  .insert(KVTable)
+                  .values({ key, value: next })
+                  .onConflictDoUpdate({ target: KVTable.key, set: { value: next, time_updated: Date.now() } })
+                  .run()
+                  .pipe(Effect.orDie)
+              }
+              return true
+            }),
+          )
+          .pipe(Effect.orDie)
+      }),
       remove: Effect.fn("KV.remove")(function* (key) {
         yield* db.delete(KVTable).where(eq(KVTable.key, key)).run().pipe(Effect.orDie)
       }),
@@ -109,6 +160,17 @@ const layer = Layer.effect(
     })
   }),
 )
+
+function canonicalJson(value: Value | undefined): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, Value>)[key])}`)
+      .join(",")}}`
+  }
+  return JSON.stringify(value)
+}
 
 export function prefixEnd(prefix: string) {
   const points = Array.from(prefix)
