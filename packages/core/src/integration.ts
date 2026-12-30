@@ -23,6 +23,7 @@ import { Credential } from "./credential.js"
 import { State } from "./state.js"
 import { Bus } from "./bus.js"
 import { providerAccess } from "./integration/access.js"
+import { accountKey } from "./integration/account.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
@@ -568,15 +569,23 @@ const layer = Layer.effect(
             ?.implementations.get(attempt.methodID)
           const shared = implementation?.identity?.integrationID
           const integrationID = shared ?? attempt.integrationID
-          // A shared sign-in has one account: signing in again replaces it. Any sign-in replaces the accounts a refused
-          // refresh left unusable (see Credential.invalidated), and takes the name of the one it replaces.
+          const account = accountKey(integrationID, exit.value)
+          const renews = (credential: Credential.Info) =>
+            account !== undefined &&
+            credential.value.type === "oauth" &&
+            accountKey(integrationID, credential.value) === account
+          // A shared sign-in has one account: signing in again replaces it. Any sign-in replaces the saved credentials
+          // of the same account and the accounts a refused refresh left unusable (see Credential.invalidated), and
+          // takes the name of the one it replaces.
           const previous = (yield* credentials.list(integrationID)).filter(
-            (credential) => shared !== undefined || Credential.isInvalidated(credential.value),
+            (credential) => shared !== undefined || Credential.isInvalidated(credential.value) || renews(credential),
           )
           const created = yield* createCredential({
             integrationID,
             label:
               attempt.label ??
+              // Before the method's own label, so an account the user renamed keeps its name.
+              previous.findLast(renews)?.label ??
               implementation?.label?.(exit.value) ??
               previous.find((credential) => Credential.isInvalidated(credential.value))?.label,
             value: exit.value,
