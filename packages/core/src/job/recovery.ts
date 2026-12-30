@@ -19,13 +19,11 @@ const Image = Schema.Struct({
   sessionID: SessionSchema.ID,
   path: Schema.String,
   model: Schema.String,
-  callID: Schema.optionalKey(Schema.String),
 })
 const Video = Schema.Struct({
   kind: Schema.Literal("video"),
   sessionID: SessionSchema.ID,
   path: Schema.String,
-  callID: Schema.optionalKey(Schema.String),
 })
 const subagent = {
   kind: Schema.Literal("subagent"),

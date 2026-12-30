@@ -1201,7 +1201,6 @@ export type JobImage = {
   progress?: JobProgress
   path: string
   model: string
-  callID?: string
 }
 
 export type JobVideo = {
@@ -1213,7 +1212,6 @@ export type JobVideo = {
   time: JobTime
   progress?: JobProgress
   path: string
-  callID?: string
 }
 
 export type JobCodeMode = {
