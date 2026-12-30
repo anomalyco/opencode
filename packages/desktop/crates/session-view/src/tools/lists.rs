@@ -28,6 +28,12 @@ pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     let max_w = crate::style::content_w().max(0.0);
     let sides = crate::style::sides();
     let pred = move |r: [f32; 4]| map((r[2] - sides).clamp(0.0, max_w));
+    if !crate::genui::is_primary_session(s, Some(session)) {
+        let hit = opencode_ui::virtual_key::with_prefixed_key("scroll-", session, |key| {
+            rune::memo::layout_with(key, pred)
+        });
+        return (max_w, hit);
+    }
     if let Some(held_w) = crate::timeline::held_width() {
         keep_column_layout_rect(s.timeline_frame(), session);
         return (max_w, Some(pred([0.0, 0.0, held_w, 0.0])));
