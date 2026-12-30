@@ -103,6 +103,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       tools: selection.tools,
       system: transcript.system,
       messages: [...transcript.messages, ...added],
+      messageSeqs: history.messageSeqs,
       inputTokens: {
         measured: estimate.measured,
         estimated:

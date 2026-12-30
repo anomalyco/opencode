@@ -25821,6 +25821,9 @@
           },
           "model": {
             "type": "string"
+          },
+          "callID": {
+            "type": "string"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "path", "model"],
@@ -26002,6 +26005,9 @@
             "$ref": "#/components/schemas/Job.Progress"
           },
           "path": {
+            "type": "string"
+          },
+          "callID": {
             "type": "string"
           }
         },

@@ -9532,6 +9532,8 @@ pub struct JobImage {
     pub progress: Option<JobProgress>,
     pub path: String,
     pub model: String,
+    #[serde(rename = "callID", default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9547,6 +9549,8 @@ pub struct JobVideo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<JobProgress>,
     pub path: String,
+    #[serde(rename = "callID", default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -9711,6 +9715,15 @@ impl JobInfo {
         match self {
             Self::Image(value) => Some(value.path.as_str()),
             Self::Video(value) => Some(value.path.as_str()),
+            Self::Shell(_) | Self::Subagent(_) | Self::Codemode(_) | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `callID` field, of the members that have it.
+    pub fn call_id(&self) -> Option<&str> {
+        match self {
+            Self::Image(value) => value.call_id.as_deref(),
+            Self::Video(value) => value.call_id.as_deref(),
             Self::Shell(_) | Self::Subagent(_) | Self::Codemode(_) | Self::Unknown(_) => None,
         }
     }

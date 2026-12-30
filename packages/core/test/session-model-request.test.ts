@@ -434,6 +434,44 @@ describe("SessionModelRequest.boundMedia", () => {
     ])
   })
 
+  test("keeps a new batch that fits the limits until the model has seen it", () => {
+    const clip = (name: string) =>
+      Message.tool(
+        ToolResultPart.make({
+          id: name,
+          name: "read",
+          result: {
+            type: "content",
+            value: [{ type: "file", uri: "data:audio/mpeg;base64,AAAA", mime: "audio/mpeg", name }],
+          },
+        }),
+      )
+    const kept = (messages: ReturnType<typeof boundMedia>) =>
+      messages.flatMap((message) =>
+        message.content.flatMap((part) =>
+          part.type === "tool-result" && part.result.type === "content"
+            ? part.result.value.flatMap((item) => (item.type === "file" ? [item.name] : []))
+            : [],
+        ),
+      )
+    const reply = Message.assistant("next")
+    const history = [clip("a"), clip("b"), reply, clip("c"), clip("d"), clip("e")]
+
+    expect(kept(boundMedia(history))).toEqual(["c", "d", "e"])
+    // The cut holds for the next item, then moves once the kept clips pass the trigger again.
+    expect(kept(boundMedia([...history, reply, clip("f")]))).toEqual(["c", "d", "e", "f"])
+    expect(kept(boundMedia([...history, reply, clip("f"), clip("g")]))).toEqual(["f", "g"])
+    // A batch over the limit by itself is still trimmed.
+    expect(kept(boundMedia([...history, reply, ...["f", "g", "h", "i", "j"].map(clip)]))).toEqual(["i", "j"])
+  })
+
+  test("keeps new images over the byte target while they are within the trigger", () => {
+    const image = (name: string) =>
+      Message.user({ type: "media", media: Media.base64("a".repeat(9 * 1024 * 1024), "image/png"), filename: name })
+    const result = boundMedia([image("a.png"), Message.assistant("next"), image("b.png"), image("c.png")])
+    expect(result.map((message) => message.content[0]?.type)).toEqual(["text", "text", "media", "media"])
+  })
+
   test("replaces images nested in tool results", () => {
     const image = "a".repeat(13 * 1024 * 1024)
     const result = boundMedia([

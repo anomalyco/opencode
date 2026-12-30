@@ -105,6 +105,13 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     expect(measureMedia(second).bytes).toBe(100)
   })
 
+  test("totalBytes trims to the target even within a batch the model has not seen", () => {
+    const image = () => Message.user({ type: "media", media: Media.base64("a".repeat(100), "image/png") })
+    const messages = [image(), Message.assistant("next"), image(), image(), image()]
+    const result = boundMedia(messages, { totalBytes: { trigger: 399, target: 199 } })
+    expect(measureMedia(result).bytes).toBe(100)
+  })
+
   test("shares explicit request caps across the route, while keeping unnumbered halving and per-turn caps per session", () => {
     const resolved = {
       ref: { providerID: "gateway", id: "vision" },
