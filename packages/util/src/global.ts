@@ -70,6 +70,13 @@ const acquire = (input: Partial<Interface>) =>
         ),
       ),
     )
+    // macOS Spotlight indexes /private/var/folders/.../T/opencode (unlike dot-prefixed XDG dirs);
+    // mark only the default temp directory so caller-supplied dirs stay untouched.
+    if (process.platform === "darwin" && !input.tmp) {
+      yield* Effect.promise(() =>
+        fs.promises.writeFile(path.join(service.tmp, ".metadata_never_index"), "", { flag: "wx" }).catch(() => {}),
+      )
+    }
     const canonicalTmp = yield* Effect.promise(() => fs.promises.realpath(service.tmp))
     return Service.of({ ...service, tmp: input.tmp ?? canonicalTmp })
   })

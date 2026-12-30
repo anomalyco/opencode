@@ -47,6 +47,7 @@ describe("global", () => {
 
     Object.values(directories).forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
     expect(Context.get(context, Global.Service).tmp).toBe(directories.tmp)
+    expect(fs.existsSync(path.join(directories.tmp, ".metadata_never_index"))).toBe(false)
     fs.rmSync(root, { recursive: true, force: true })
   })
 
@@ -94,6 +95,9 @@ describe("global", () => {
       path.join(directories[4], "opencode"),
     ]
     created.forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
+    expect(fs.existsSync(path.join(directories[4], "opencode", ".metadata_never_index"))).toBe(
+      process.platform === "darwin",
+    )
     fs.rmSync(root, { recursive: true, force: true })
   })
 })
