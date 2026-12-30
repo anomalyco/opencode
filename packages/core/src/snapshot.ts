@@ -45,15 +45,19 @@ export interface Interface extends State.Transformable<Editor> {
   /**
    * Capture the current Location-scoped filesystem state as a content-addressed
    * tree. Returns `undefined` when snapshots are disabled, unsupported, or the
-   * best-effort capture fails.
+   * best-effort capture fails. Pass a set to collect paths skipped for size.
    */
-  readonly capture: () => Effect.Effect<ID | undefined>
+  readonly capture: (skipped?: Set<RelativePath>) => Effect.Effect<ID | undefined>
 
   /**
    * List project-relative paths changed between two captured trees without
-   * loading file contents or generating patches.
+   * loading file contents or generating patches. Paths skipped by the starting
+   * capture already existed, so undo must not treat them as additions.
    */
-  readonly files: (input: CompareInput) => Effect.Effect<readonly RelativePath[], Error>
+  readonly files: (
+    input: CompareInput,
+    skipped?: ReadonlySet<RelativePath>,
+  ) => Effect.Effect<readonly RelativePath[], Error>
 
   /**
    * Generate structured per-file diffs between two captured trees. `context`
@@ -161,7 +165,7 @@ const layer = Layer.effect(
       )
     })
 
-    const capture = Effect.fn("Snapshot.capture")(function* () {
+    const capture = Effect.fn("Snapshot.capture")(function* (skipped?: Set<RelativePath>) {
       if (!enabled() || (yield* tooBroad)) return undefined
       return yield* Effect.gen(function* () {
         const repo = yield* repository
@@ -170,6 +174,7 @@ const layer = Layer.effect(
           scopes: [yield* scope(repo.worktree)],
           ignores: repo.source,
           maximumUntrackedFileBytes: 2 * 1024 * 1024,
+          skipped,
         })
         yield* packWhenDue(repo.snapshotRepository)
         return ID.make(tree)
@@ -199,14 +204,14 @@ const layer = Layer.effect(
         .pipe(Effect.mapError((cause) => failure(operation, cause)))
     })
 
-    const files = Effect.fn("Snapshot.files")(function* (input: CompareInput) {
+    const files = Effect.fn("Snapshot.files")(function* (input: CompareInput, skipped?: ReadonlySet<RelativePath>) {
       const compared = yield* comparison("files", input)
       const changed = yield* git.tree
         .files({ repository: compared.repository, from: compared.from, to: compared.to })
         .pipe(Effect.mapError((cause) => failure("files", cause)))
       if (changed.length === 0) return []
-      const skipped = yield* ignored("files", compared.source, changed)
-      return changed.filter((file) => !skipped.has(file))
+      const excluded = yield* ignored("files", compared.source, changed)
+      return changed.filter((file) => !excluded.has(file) && !skipped?.has(file))
     })
 
     const diff = Effect.fn("Snapshot.diff")(function* (input: DiffInput) {

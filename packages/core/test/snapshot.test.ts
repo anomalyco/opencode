@@ -164,6 +164,38 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  testEffect(Layer.empty).live("undo keeps a file that shrank below the snapshot limit and removes new files", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        const existing = path.join(project, "catalog.json")
+        const added = path.join(project, "new.txt")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await initGit(project)
+          await fs.writeFile(existing, " ".repeat(2 * 1024 * 1024) + "[]")
+        })
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          const skipped = new Set<RelativePath>()
+          const before = yield* snapshot.capture(skipped)
+          const cached = new Set<RelativePath>()
+          expect(yield* snapshot.capture(cached)).toBe(before)
+          expect(cached).toEqual(skipped)
+
+          yield* Effect.promise(() => Promise.all([fs.writeFile(existing, "[]"), fs.writeFile(added, "new")]))
+          const after = yield* snapshot.capture()
+          if (!before || !after) throw new Error("capture failed")
+
+          const files = yield* snapshot.files({ from: before, to: after }, skipped)
+          yield* snapshot.restore({ files: new Map(files.map((file) => [file, before])) })
+          expect(yield* read(existing)).toBe("[]")
+          expect(yield* exists(added)).toBe(false)
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("recovers from a corrupt index and ignores a stale index lock", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
