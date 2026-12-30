@@ -669,7 +669,7 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
     if line.count > 1 {
         meta = meta.child(rune::el::text_fmt(format_args!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
     }
-    let body_color = if is_prompt { p.accent } else if line.level == LogLevel::Error { p.danger } else { p.text };
+    let body_color = if line.level == LogLevel::Error { p.danger } else { p.text };
     with_u64_key("plugin-inspector-log-", idx as u64, |k| col().key(k))
         .w_full().px(10.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.bg_base)
