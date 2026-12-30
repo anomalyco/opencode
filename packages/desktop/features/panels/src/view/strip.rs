@@ -295,21 +295,23 @@ fn bottom_hide_button_face(p: &Pal) -> El {
 }
 
 #[inline(never)]
-fn side_toggle_slot_face(in_strip: bool) -> El {
+fn side_toggle_slot_face(in_strip: bool, tray: bool) -> El {
     // Reserves space at the end of the top tab bar for the persistent floating `side-toggle` button (`size-7`).
-    // While open, this slot owns the button's Tab stop right after `+` (`opencode#65213`, `UP-131`)
-    // while `side-toggle` paints unclipped above it and draws its `focus_ring_for` keyboard ring.
+    // With the layout tray on, the toggle is hover-only. Otherwise, while open, this slot owns the
+    // button's Tab stop right after `+` (`opencode#65213`, `UP-131`) while `side-toggle` paints
+    // unclipped above it and draws its `focus_ring_for` keyboard ring.
     let slot = el().key("side-toggle-slot").size(28.0, 28.0);
-    if in_strip {
-        slot.role("button")
+    match (in_strip, tray) {
+        (false, _) => slot,
+        (true, true) => slot.no_window_drag(),
+        (true, false) => slot
+            .role("button")
             .label_static(opencode_i18n::t!("command.review.toggle"))
             .expanded(true)
             .help(opencode_i18n::t!("command.review.toggle"))
             .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
             .radius(6.0)
-            .no_focus_ring()
-    } else {
-        slot
+            .no_focus_ring(),
     }
 }
 
@@ -501,8 +503,9 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     let trailing = if pane == SessionPane::Bottom {
         Some(ops.wire_trailing(bottom_hide_button_face(p), true))
     } else if reserve_toggle {
-        let slot = side_toggle_slot_face(prep.toggle_in_strip);
-        Some(if prep.toggle_in_strip { ops.wire_trailing(slot, false) } else { slot })
+        let tray = host.layout_tray();
+        let slot = side_toggle_slot_face(prep.toggle_in_strip, tray);
+        Some(if prep.toggle_in_strip && !tray { ops.wire_trailing(slot, false) } else { slot })
     } else {
         None
     };

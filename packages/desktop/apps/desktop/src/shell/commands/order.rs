@@ -115,3 +115,6 @@ pub const TEXT_RENDERING_CYCLE: u16 = 550;
 pub const PERF_TOGGLE: u16 = 560;
 pub const FOCUS_TOGGLE: u16 = 565;
 pub const FOCUS_OVERLAY_TOGGLE: u16 = 566;
+pub const PANEL_CHAT_ONLY: u16 = 567;
+pub const PANEL_SPLIT: u16 = 568;
+pub const PANEL_FULL: u16 = 569;

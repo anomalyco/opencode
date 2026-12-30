@@ -616,6 +616,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
     let root = if root_document_active(s) { row().key("window") } else { row().key("window").role("window") }.w_full().h_full();
+    let root = crate::shell::focus_mode::watch_tray_pointer(s, root);
     let leaving_w = (!focused_pane).then(|| crate::panels::leaving_panel_w(s)).flatten();
     let allow_bar_hover = leaving_w.is_none() && !s.kernel.slots.untracked(&crate::panels::SIDE).is_side_flying();
     let mut root = root
@@ -629,13 +630,15 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         // placing it after `main-content` keeps it out of Tab order ahead of left-side header
         // controls while leaving layout, stacking, and scroll-bar hover targeting unchanged.
         .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
-            let toggle = match s.active_session_id() {
+            let btn = match s.active_session_id() {
                 Some(id) if !crate::panels::view::toggle_in_strip(s) && allow_bar_hover => {
-                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
+                    rune_kit::ScrollBar::scroll_bar_hover(toggle.el, &format!("scroll-{id}"))
                 }
-                _ => toggle,
+                _ => toggle.el,
             };
-            toggle.paint_order(1).paint_contained(main)
+            crate::shell::focus_mode::wrap_side_toggle(s, p, cx, btn, toggle.top, toggle.right, toggle.resizing)
+                .paint_order(1)
+                .paint_contained([0.0, main[1]])
         }))
         .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
     if focused_pane || leaving_w.is_some() {
