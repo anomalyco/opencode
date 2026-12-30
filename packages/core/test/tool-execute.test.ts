@@ -574,14 +574,14 @@ describe("Bun", () => {
         log.flush()
         log.write("two\\n")
         log.end()
-        return [
+        return JSON.stringify([
           await Bun.write("deep/text.txt", "text"),
           await Bun.write("bytes.bin", new Uint8Array([0xff, 0x00])),
           await Bun.write("copy.txt", Bun.file("notes.txt")),
           await failure(() => Bun.write("missing/x.txt", "x", { createPath: false })),
           await failure(() => Bun.write("mode.txt", "x", { mode: 0o755 })),
           await Bun.file("log.txt").text(),
-        ]`,
+        ])`,
       ),
     ).toEqual([
       4,
@@ -1509,3 +1509,123 @@ it.effect("execute marks interrupted sibling calls as interrupted, not error", (
     expect(batch.output.output).toContain('- slow({"name":"a"}) (interrupted; it may have partly run)')
   }),
 )
+
+describe("execute multiline output formatting", () => {
+  const run = async (value: unknown) => {
+    const result = await Effect.runPromise(
+      createCodeMode(new Map()).execute({ code: `return ${JSON.stringify(value)}` }, context),
+    )
+    expect(result.output.error).toBeUndefined()
+    return result.output.output
+  }
+
+  test("formats read text and directory results", async () => {
+    expect(await run({ type: "text", offset: 1, content: "" })).toBe("[text, 0 lines]")
+    expect(await run({ type: "text", offset: 1, content: "single" })).toBe("[text, lines 1-1]\n1: single")
+    expect(await run({ type: "text", offset: 1, content: "a\n\n" })).toBe("[text, lines 1-2]\n1: a\n2: ")
+    expect(await run({ type: "text", offset: 10, content: "alpha\nbeta\n", next: 12 })).toBe(
+      "[text, lines 10-11]\n10: alpha\n11: beta\n[Output truncated. Continue reading with offset: 12]",
+    )
+    expect(await run({ type: "directory", entries: ["a.ts", "src/"], next: 3 })).toBe(
+      "[directory, 2 entries]\na.ts\nsrc/\n[Output truncated. Continue reading with offset: 3]",
+    )
+    expect(await run({ type: "directory", entries: [] })).toBe("[directory, 0 entries]")
+  })
+
+  test("formats shell results and trims one trailing newline", async () => {
+    expect(await run({ exitCode: 0, output: "ok\n", truncated: false, wallTimeSeconds: 0.25 })).toBe(
+      "[shell exitCode=0 wallTimeSeconds=0.25]\nok",
+    )
+    expect(await run({ exitCode: 2, output: "", truncated: false, wallTimeSeconds: 1 })).toBe(
+      "[shell exitCode=2 wallTimeSeconds=1]",
+    )
+    expect(
+      await run({
+        exitCode: null,
+        signal: "SIGTERM",
+        killed: "daemon stopped",
+        output: "partial\n",
+        truncated: true,
+        fullOutputPath: "/tmp/out.log",
+        wallTimeSeconds: 3.5,
+      }),
+    ).toBe(
+      "[shell exitCode=null signal=SIGTERM killed=daemon stopped truncated=true fullOutputPath=/tmp/out.log wallTimeSeconds=3.5]\npartial",
+    )
+    expect(
+      await run({
+        shellID: "sh_123",
+        pid: 42,
+        exitCode: null,
+        output: "Command moved to the background.",
+        truncated: false,
+        fullOutputPath: "/tmp/bg.log",
+        wallTimeSeconds: 0.1,
+      }),
+    ).toBe(
+      "[shell exitCode=null shellID=sh_123 pid=42 fullOutputPath=/tmp/bg.log wallTimeSeconds=0.1]\nCommand moved to the background.",
+    )
+  })
+
+  test("formats Promise.allSettled batches and objects with rich values", async () => {
+    const settled = await Effect.runPromise(
+      createCodeMode(new Map()).execute(
+        {
+          code: [
+            "return await Promise.allSettled([",
+            '  Promise.resolve({ exitCode: 0, output: "line 1\\n", truncated: false, wallTimeSeconds: 0.1 }),',
+            '  Promise.resolve("done"),',
+            '  Promise.reject(new Error("boom")),',
+            "])",
+          ].join("\n"),
+        },
+        context,
+      ),
+    )
+    expect(settled.output.output).toBe(
+      [
+        "=== [0] fulfilled ===",
+        "[shell exitCode=0 wallTimeSeconds=0.1]",
+        "line 1",
+        "",
+        "[1] fulfilled: done",
+        "",
+        "=== [2] rejected ===",
+        "Error: boom",
+      ].join("\n"),
+    )
+
+    expect(
+      await run({
+        label: "summary",
+        diff: "-old\n+new",
+        batch: [
+          { status: "fulfilled", value: 1 },
+          { status: "rejected", reason: { name: "ToolError", message: "missing" } },
+        ],
+      }),
+    ).toBe(
+      [
+        "label: summary",
+        "=== diff ===",
+        "-old",
+        "+new",
+        "=== batch ===",
+        "[0] fulfilled: 1",
+        "",
+        "=== [1] rejected ===",
+        "ToolError: missing",
+      ].join("\n"),
+    )
+  })
+
+  test("keeps plain JSON, strings, and objects with extra keys unchanged", async () => {
+    expect(await run({ ok: true, count: 42 })).toBe('{"ok":true,"count":42}')
+    expect(await run([1, 2, 3])).toBe("[1,2,3]")
+    expect(await run([{ id: "a" }])).toBe('[{"id":"a"}]')
+    expect(await run("plain\nstring")).toBe("plain\nstring")
+    expect(await run({ exitCode: 0, output: "ok", truncated: false, wallTimeSeconds: 0.1, extra: true })).toBe(
+      '{"exitCode":0,"output":"ok","truncated":false,"wallTimeSeconds":0.1,"extra":true}',
+    )
+  })
+})

@@ -1674,10 +1674,160 @@ function callLine(call: ExecuteCall, limit: number) {
   const input = JSON.stringify(call.input ?? {})
   return `${call.tool}(${input.length > limit ? `${TextBoundary.head(input, limit)}…` : input})`
 }
-// Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
-function formatValue(value: CodeMode.DataValue) {
+const SHELL_RESULT_KEYS = new Set([
+  "shellID",
+  "exitCode",
+  "signal",
+  "killed",
+  "truncated",
+  "fullOutputPath",
+  "pid",
+  "wallTimeSeconds",
+  "output",
+])
+
+// Compact JSON for plain data saves tokens on later steps (clients pretty-print it).
+// Tool results, settled batches, and multiline strings render as unescaped multiline text.
+function formatValue(value: CodeMode.DataValue, depth = 0): string {
   if (typeof value === "string") return value
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? String(value)
+
+  if (Array.isArray(value)) {
+    if (depth > 2 || value.length === 0 || !value.some(isRichValue)) {
+      return JSON.stringify(value) ?? String(value)
+    }
+    return value
+      .map((item, index) => {
+        if (isSettled(item)) {
+          if (item.status === "rejected") {
+            return `=== [${index}] rejected ===\n${formatReason(item.reason)}`
+          }
+          const body = formatValue(item.value as CodeMode.DataValue, depth + 1)
+          return body.includes("\n") ? `=== [${index}] fulfilled ===\n${body}` : `[${index}] fulfilled: ${body}`
+        }
+        const body = formatValue(item, depth + 1)
+        return body.includes("\n") ? `=== [${index}] ===\n${body}` : `[${index}]: ${body}`
+      })
+      .join("\n\n")
+  }
+
+  const record = value as Record<string, unknown>
+  if (isSettled(record)) {
+    if (record.status === "rejected") return `[rejected] ${formatReason(record.reason)}`
+    const body = formatValue(record.value as CodeMode.DataValue, depth + 1)
+    return body.includes("\n") ? `[fulfilled]\n${body}` : `[fulfilled] ${body}`
+  }
+  if (isReadText(record)) {
+    if (record.content.length === 0) return "[text, 0 lines]"
+    const trimmed = record.content.endsWith("\n") ? record.content.slice(0, -1) : record.content
+    const lines = trimmed.split("\n")
+    const end = record.offset + lines.length - 1
+    const numbered = lines.map((line, i) => `${record.offset + i}: ${line}`)
+    const tail = record.next !== undefined ? [`[Output truncated. Continue reading with offset: ${record.next}]`] : []
+    return [`[text, lines ${record.offset}-${end}]`, ...numbered, ...tail].join("\n")
+  }
+  if (isReadDirectory(record)) {
+    const tail = record.next !== undefined ? [`[Output truncated. Continue reading with offset: ${record.next}]`] : []
+    return [`[directory, ${record.entries.length} entries]`, ...record.entries, ...tail].join("\n")
+  }
+  if (isShellResult(record)) {
+    const meta = [
+      `exitCode=${String(record.exitCode)}`,
+      ...(typeof record.signal === "string" ? [`signal=${record.signal}`] : []),
+      ...(typeof record.killed === "string" ? [`killed=${record.killed}`] : []),
+      ...(typeof record.shellID === "string" ? [`shellID=${record.shellID}`] : []),
+      ...(typeof record.pid === "number" ? [`pid=${record.pid}`] : []),
+      ...(record.truncated ? ["truncated=true"] : []),
+      ...(typeof record.fullOutputPath === "string" ? [`fullOutputPath=${record.fullOutputPath}`] : []),
+      `wallTimeSeconds=${record.wallTimeSeconds}`,
+    ]
+    const header = `[shell ${meta.join(" ")}]`
+    // Drop one trailing newline so shell blocks joined with "\n\n" do not leave extra blank lines.
+    const body = record.output.endsWith("\n") ? record.output.slice(0, -1) : record.output
+    return body.length > 0 ? `${header}\n${body}` : header
+  }
+
+  const entries = Object.entries(record)
+  if (depth <= 2 && entries.length > 0 && entries.some(([, item]) => isRichValue(item))) {
+    return entries
+      .map(([key, item]) => {
+        const body = formatValue(item as CodeMode.DataValue, depth + 1)
+        return body.includes("\n") ? `=== ${key} ===\n${body}` : `${key}: ${body}`
+      })
+      .join("\n")
+  }
   return JSON.stringify(value) ?? String(value)
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function isSettled(
+  value: unknown,
+): value is { status: "fulfilled"; value: unknown } | { status: "rejected"; reason: unknown } {
+  if (!isPlainRecord(value)) return false
+  if (Object.keys(value).length !== 2) return false
+  return (value.status === "fulfilled" && "value" in value) || (value.status === "rejected" && "reason" in value)
+}
+
+function isReadText(value: Record<string, unknown>): value is {
+  type: "text"
+  offset: number
+  content: string
+  next?: number
+} {
+  if (value.type !== "text" || typeof value.offset !== "number" || typeof value.content !== "string") return false
+  if (value.next !== undefined && typeof value.next !== "number") return false
+  return Object.keys(value).every((key) => key === "type" || key === "offset" || key === "content" || key === "next")
+}
+
+function isReadDirectory(value: Record<string, unknown>): value is {
+  type: "directory"
+  entries: string[]
+  next?: number
+} {
+  if (value.type !== "directory" || !Array.isArray(value.entries)) return false
+  if (!value.entries.every((entry) => typeof entry === "string")) return false
+  if (value.next !== undefined && typeof value.next !== "number") return false
+  return Object.keys(value).every((key) => key === "type" || key === "entries" || key === "next")
+}
+
+function isShellResult(value: Record<string, unknown>): value is {
+  exitCode: number | null
+  output: string
+  truncated: boolean
+  wallTimeSeconds: number
+  signal?: string
+  killed?: string
+  shellID?: string
+  pid?: number
+  fullOutputPath?: string
+} {
+  if (typeof value.exitCode !== "number" && value.exitCode !== null) return false
+  if (typeof value.output !== "string" || typeof value.truncated !== "boolean") return false
+  if (typeof value.wallTimeSeconds !== "number") return false
+  return Object.keys(value).every((key) => SHELL_RESULT_KEYS.has(key))
+}
+
+function isRichRecord(value: Record<string, unknown>): boolean {
+  return isSettled(value) || isReadText(value) || isReadDirectory(value) || isShellResult(value)
+}
+
+function isRichValue(value: unknown): boolean {
+  if (typeof value === "string") return value.includes("\n")
+  if (Array.isArray(value)) return value.some((item) => isPlainRecord(item) && isRichRecord(item))
+  return isPlainRecord(value) && isRichRecord(value)
+}
+
+function formatReason(reason: unknown): string {
+  if (typeof reason === "string") return reason
+  if (isPlainRecord(reason) && typeof reason.message === "string") {
+    return typeof reason.name === "string" && reason.name.length > 0
+      ? `${reason.name}: ${reason.message}`
+      : reason.message
+  }
+  return JSON.stringify(reason) ?? String(reason)
 }
 
 function outputFiles(content: ReadonlyArray<Content>): Array<typeof ExecuteFile.Type> {

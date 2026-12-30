@@ -1076,12 +1076,9 @@ describe("ShellTool", () => {
             const truncated = yield* toolOutput.truncate({ content: result.content!, metadata: result.metadata })
             expect(truncated.metadata?.truncated).toBe(true)
             const text = truncated.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-            const shell = JSON.parse(result.output.output)
-            expect(shell.truncated).toBe(true)
-            expect(shell.fullOutputPath).toEqual(expect.any(String))
-            expect(text).toStartWith(
-              `{"exitCode":3,"truncated":true,"fullOutputPath":${JSON.stringify(shell.fullOutputPath)},"wallTimeSeconds":${shell.wallTimeSeconds},"output":"`,
-            )
+            const header = result.output.output.split("\n", 1)[0]!
+            expect(header).toMatch(/^\[shell exitCode=3 truncated=true fullOutputPath=.+ wallTimeSeconds=[\d.]+\]$/)
+            expect(text).toStartWith(`${header}\n`)
           }),
         )
       }),
@@ -1099,7 +1096,7 @@ describe("ShellTool", () => {
         return yield* withSession(tmp.path, (registry) =>
           Effect.gen(function* () {
             const shortOk = yield* runScript(registry, "call-cm-short-ok", {
-              code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+              code: `return JSON.stringify(await tools.shell(${JSON.stringify({ command: helloCommand })}))`,
             })
             expect(shortOk.status).toBe("completed")
             expect(JSON.parse(shortOk.output.output)).toEqual({
@@ -1110,7 +1107,7 @@ describe("ShellTool", () => {
             })
 
             const shortFail = yield* runScript(registry, "call-cm-short-fail", {
-              code: `return await tools.shell(${JSON.stringify({ command: bodyExitCommand })})`,
+              code: `return JSON.stringify(await tools.shell(${JSON.stringify({ command: bodyExitCommand })}))`,
             })
             expect(shortFail.status).toBe("completed")
             expect(JSON.parse(shortFail.output.output)).toEqual({
@@ -1121,7 +1118,7 @@ describe("ShellTool", () => {
             })
 
             const cut = yield* runScript(registry, "call-cm-truncated", {
-              code: `return await tools.shell(${JSON.stringify({ command: cutCommand })})`,
+              code: `return JSON.stringify(await tools.shell(${JSON.stringify({ command: cutCommand })}))`,
             })
             expect(cut.status).toBe("completed")
             const parsed = JSON.parse(cut.output.output)
@@ -1275,7 +1272,7 @@ describe("ShellTool", () => {
             }),
           )
           const result = yield* runScript(registry, "call-durable-hooks", {
-            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+            code: `return JSON.stringify(await tools.shell(${JSON.stringify({ command: helloCommand })}))`,
           })
           expect(result.status).toBe("completed")
           expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0, output: "hello" })
@@ -1341,7 +1338,7 @@ describe("ShellTool", () => {
             }),
           )
           const result = yield* runScript(registry, "call-durable-bigint", {
-            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+            code: `return JSON.stringify(await tools.shell(${JSON.stringify({ command: helloCommand })}))`,
           })
           // The BigInt cannot be saved, so the decoded input stands in rather than failing after the spawn.
           expect(result.status).toBe("completed")
@@ -1714,9 +1711,7 @@ describe("ShellTool", () => {
           // The shell finished inside the script, so the script's result holds its final output.
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
           expect(payload).toMatchObject({
-            text: expect.stringMatching(
-              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}\]/,
-            ),
+            text: expect.stringMatching(/=== \[2\] ===\n\[shell exitCode=0 wallTimeSeconds=[\d.]+\]\nxxxxxx/),
             metadata: { source: "codemode", jobID, state: "completed" },
           })
           expect(timeouts).toEqual([0, 600_000, 9_000_000])
@@ -1752,9 +1747,7 @@ describe("ShellTool", () => {
           // The script got the shell's real result, not a "moved to the background" stand-in.
           const payload = (yield* Fiber.join(notice)).valueOrUndefined?.data.item.payload
           expect(payload).toMatchObject({
-            text: expect.stringMatching(
-              /\{"exitCode":0,"truncated":false,"wallTimeSeconds":[\d.]+,"output":"xxxxxx"\}/,
-            ),
+            text: expect.stringMatching(/\[shell exitCode=0 wallTimeSeconds=[\d.]+\]\nxxxxxx/),
             metadata: { source: "codemode", jobID, state: "completed" },
           })
         }),
@@ -4055,7 +4048,7 @@ describe("ShellTool persistent shells", () => {
             expect(pinned[0]!.text).toContain(ShellPersistent.wording.cleanup)
 
             const result = yield* runScript(registry, "call-persistent-codemode", {
-              code: `return await tools.shell(${JSON.stringify({ command: idleCommand, timeout: 50, persistent: true })})`,
+              code: `return JSON.stringify(await tools.shell(${JSON.stringify({ command: idleCommand, timeout: 50, persistent: true })}))`,
             })
             expect(result.status).toBe("completed")
             const parsed = JSON.parse(result.output.output)
@@ -4166,7 +4159,7 @@ describe("ShellTool persistent shells", () => {
               ["call-join-false", { command: helloCommand, persistent: false }],
             ] as const) {
               const result = yield* runScript(registry, id, {
-                code: `return await tools.shell(${JSON.stringify(input)})`,
+                code: `return JSON.stringify(await tools.shell(${JSON.stringify(input)}))`,
               })
               expect(result.status).toBe("completed")
               const output = JSON.parse(result.output.output)

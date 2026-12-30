@@ -1222,7 +1222,7 @@ describe("joined subagent work", () => {
               `const first = await w.ask("Start background")`,
               `const second = await w.ask("Follow up")`,
               `await w.close()`,
-              `return { id: w.id, first, second }`,
+              `return JSON.stringify({ id: w.id, first, second })`,
             ].join("\n"),
             {
               reviewer: [
@@ -1488,7 +1488,7 @@ describe("joined subagent work", () => {
         h.run(
           [
             `const settled = await Promise.allSettled([agent("A", { agent: "reviewerA" }), agent("B", { agent: "reviewerB" })])`,
-            `return { results: settled.map((result) => result.status === "fulfilled" ? { status: result.status, value: result.value } : { status: result.status, message: result.reason.message }) }`,
+            `return JSON.stringify({ results: settled.map((result) => result.status === "fulfilled" ? { status: result.status, value: result.value } : { status: result.status, message: result.reason.message }) })`,
           ].join("\n"),
           {
             reviewerA: [

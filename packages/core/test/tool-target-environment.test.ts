@@ -149,7 +149,7 @@ describe("Code Mode Bun", () => {
               await Bun.write("notes.txt", "two\\n")
               const second = await notes.text()
               await notes.delete()
-              return [...first, second, await notes.exists(), new Bun.Glob("notes.txt").scanSync()]`,
+              return JSON.stringify([...first, second, await notes.exists(), new Bun.Glob("notes.txt").scanSync()])`,
           },
           { sessionID, ...toolIdentity, id: Tool.CallID.make("call_bun"), progress: () => Effect.void, tool: noToolCalls },
         )

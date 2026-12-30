@@ -180,7 +180,7 @@ describe("CodeMode", () => {
         "CR\r",
         "// @input: empty <<'X'",
         "X",
-        "return { note: await tools.echo({ text: inputs.note }), crlf: inputs.crlf, empty: inputs.empty }",
+        "return JSON.stringify({ note: await tools.echo({ text: inputs.note }), crlf: inputs.crlf, empty: inputs.empty })",
       ].join("\n")
       expect(yield* run(program)).toBe(JSON.stringify({ note: body, crlf: "a\r\nb", empty: "" }))
       // Blocks work without full Code Mode too; only the description is gated.
