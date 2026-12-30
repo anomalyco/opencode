@@ -16,8 +16,9 @@ fails. A five-hour window is therefore never waited out, and the session stops w
   waits until the reset, and runs the same step again from the reloaded history.
 - **HTTP provider with a long `retry-after`.** Given a provider answers 429 with `retry-after: 18000`, When the step
   runs, Then the session waits 5 hours. Ten short retries are not spent first.
-- **OpenCode Console limit.** Given OpenCode Console refuses a request with an error envelope whose `resetsAt` is two
-  hours ahead, When the step runs, Then the session waits until that time.
+- **OpenCode Go limit.** Given OpenCode Console refuses a request with a Go limit error whose `resetsAt` is two hours
+  ahead, When the step runs, Then the session waits until that time. A workspace budget refusal that also names a reset
+  still fails at once, because a budget reset is a spending decision, not a usage window.
 - **Short throttle.** Given a provider answers 429 with `retry-after: 20`, Then the session retries as it does today.
 - **Window too far away.** Given the reset is more than seven days away, Then the step fails at once with the existing
   error message.
@@ -38,8 +39,8 @@ fails. A five-hour window is therefore never waited out, and the session stops w
   error as its error. No new public event or field is added.
 - A pause does not spend the transient retry budget. A later short throttle in the same step still gets its normal
   retries.
-- A Claude plan limit that names its reset becomes a rate-limit error that carries the wait. The wait is the reset
-  time minus the moment the refusal was observed.
+- A Claude plan limit that names its reset becomes a quota error (`AIError.QuotaExceeded`) whose `retryAfterMs` is the
+  wait: the reset time minus the moment the refusal was observed.
 - Behavior with the flag off is unchanged. No existing test changes expectation.
 
 ## Part 2: Technical
@@ -51,7 +52,8 @@ fails. A five-hour window is therefore never waited out, and the session stops w
 - `usageWindowWait(input, now)` returns the wait in milliseconds when all of these hold:
   - `pauseForUsage` is true.
   - The reason is `RateLimit` or `QuotaExceeded`.
-  - The wait is `cause.retryAfterMs`, or, when that is unset, the `resetsAt` in the error body minus `now`.
+  - The wait is `cause.retryAfterMs`, or, when that is unset, the `resetsAt` minus `now` in the body of an OpenCode Go
+    refusal (a body that names `GoUsageLimitError`).
   - The wait is greater than `RETRY_AFTER_MAX` (15 minutes).
 - A usage-window decision returns `{ attempt, delay, retry }`. `retry` is true when the wait is at most seven days and
   fewer than three pauses have happened in this step. The decision ignores the proposed `retry` flag, because waiting for
@@ -61,16 +63,17 @@ fails. A five-hour window is therefore never waited out, and the session stops w
   it from `flags.enabled("usage_limit_resume")`.
 - The wait itself reuses `SessionRunnerRetry.make().wait`, which publishes `session.retry.scheduled` and sleeps. The
   execution claim is held for the whole wait, so the existing restart recovery resumes the step.
-- Claude plan limits: `ClaudeAgentError.Failure` keeps the `resetsAt` (epoch seconds) of a rejected window.
-  `ClaudeAgentError.toStreamError` turns a limit with a reset into an `APICallError` with status 429 and a `retry-after`
-  header of the seconds left. The existing `llmError` conversion then produces a rate-limit or quota error with
-  `retryAfterMs`. Failures without a reset are unchanged.
+- Claude plan limits need no Claude-specific code. `convert-claude-stream.ts` already turns a limited refusal into an
+  `AIError.QuotaExceeded` whose `retryAfterMs` is the reset minus the observation time, and whose `body` carries the
+  rejected window. The pause reads those fields like any provider's. A limit without a reset has no `retryAfterMs`, so it
+  does not pause.
 - Flag: `usage_limit_resume` in `packages/schema/src/config/flag.ts`. It is on in local and dev builds and off in
   releases, and it is not opt-in-only.
 
 ### Constraints
 
-- The public protocol and events do not change, so `packages/client` is not regenerated.
+- No route or event changes. The flag key does change the generated API surface: the config flag list appears in
+  `packages/protocol/openapi.json` and in the TypeScript and Rust clients, so those are regenerated.
 - The non-pause path keeps `RETRY_AFTER_MAX`. Only usage-window pauses use longer waits.
 - Compaction (`packages/core/src/session/compaction.ts`) keeps its current policy call and does not pause in this slice.
 - Pause precision is the provider's precision. A `retry-after` is whole seconds, and a reset in a body is as precise as
@@ -88,12 +91,10 @@ fails. A five-hour window is therefore never waited out, and the session stops w
    - A `QuotaExceeded` with a reset pauses even though its proposed retry flag is false.
    - A reset over seven days fails at once.
    - The fourth pause in one step fails.
-   - A `resetsAt` in the body is used when no `retry-after` is present.
+   - A Go refusal's `resetsAt` is used when no `retry-after` is present, and a budget's `resetsAt` is not.
 2. Implement `usageWindowWait` and the pause branch in `model-retry.ts`, and wire `pauseForUsage` through
    `session/runner/retry.ts` and `runner/llm.ts`. Add the flag to `flag.ts`.
-3. Implement the Claude plan mapping in `claude-agent-error.ts` and `language-model/convert-claude-stream.ts`. Test
-   `toStreamError` directly with a constructed `Failure`.
-4. Run the checks listed under CI impact.
+3. Run the checks listed under CI impact.
 
 ### CI impact
 
@@ -101,7 +102,9 @@ fails. A five-hour window is therefore never waited out, and the session stops w
   from `packages/core`.
 - No GUI package changes, so `bun run lint:changed` is not required.
 - The repository's GitHub workflows need no change. No `.changeset` file is added, as AGENTS.md requires.
-- Nothing in the public protocol changes, so `bun run generate` is not run.
+- Run `bun run generate` in `packages/protocol` and `packages/client`, as AGENTS.md requires after a public protocol
+  change. The new flag key is in the generated OpenAPI document and clients, and the Rust client's API files are
+  regenerated too.
 
 ### Open items for the reviewer
 
@@ -109,3 +112,7 @@ fails. A five-hour window is therefore never waited out, and the session stops w
 - Compaction does not pause. A limit hit during compaction still fails the step.
 - OpenCode Console `resetsAt` is read with the same regex the TUI uses. A change of envelope shape would need a matching
   change here.
+- Workspace and per-model budgets are not paused for, even when their refusal names a reset. Pausing for them would be
+  a product decision of its own.
+- OpenCode Console's `FreeLimitGoActiveError` is never paused for, even when it carries a reset or a long `retry-after`,
+  because switching models fixes it, as upstream's `QuotaExceeded.isRetryable` already assumes. Covered by a test.

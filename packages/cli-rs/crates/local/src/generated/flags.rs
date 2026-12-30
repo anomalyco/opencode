@@ -23,6 +23,7 @@ pub const FLAGS: &[&str] = &[
     "sidebar_multi_select",
     "side_threads",
     "remote_gui_plugins",
+    "usage_limit_resume",
 ];
 
 /// Flags that default to on in every build, including releases.

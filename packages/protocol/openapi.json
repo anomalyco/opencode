@@ -22253,6 +22253,9 @@
               "remote_gui_plugins": {
                 "type": "boolean"
               },
+              "usage_limit_resume": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "anyOf": [
                   {

@@ -47,7 +47,8 @@ export function make(tools: readonly LanguageModelV3FunctionTool[]) {
     const parts: LanguageModelV3StreamPart[] = []
     const error = failure(message)
     // A spent plan is typed, so clients read the failure's kind and its reset from the error instead of its text.
-    // Quota failures are never retried, which matters because the wait can be days.
+    // Quota failures are not retried on their own, which matters because the wait can be days. A session turn with
+    // usage_limit_resume pauses until the reset instead.
     if (error?.limited)
       return [
         {

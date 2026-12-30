@@ -47,6 +47,8 @@ export const registry = {
     "Turn /btw into side threads: each question forks the session's current context into a thread you can follow up in, that can read, search and browse, blocks edit tools (shell follows the session's rules), can hand work to the main session, and stays listed under its session.",
   remote_gui_plugins:
     "Serve and load Psychoscript ./gui-experimental plugin bundles for remote servers and the web app. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=remote_gui_plugins or experimental.remote_gui_plugins: true.",
+  usage_limit_resume:
+    "Pause a session when a provider's usage window runs out and continue it by itself once the window resets, instead of failing after a few short retries.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

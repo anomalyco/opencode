@@ -400,6 +400,7 @@ const layer = Layer.effect(
             })),
           )
         const activeCwd = yield* cwd.current(sessionID)
+        const pauseForUsage = yield* flags.enabled("usage_limit_resume")
         const outcome = yield* steps
           .attempt({
             isLocationClosed: lifecycle.isClosed,
@@ -427,6 +428,7 @@ const layer = Layer.effect(
                 model: loaded.model.ref,
                 hook: prepared.retry,
                 retry: proposed,
+                pauseForUsage,
               }),
             recoverContinuation,
             recoverOverflow: Effect.suspend(() =>
