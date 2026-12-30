@@ -426,7 +426,7 @@ impl<'a> SpeechClient<'a> {
     ) -> Result<SpeechResponse> {
         self.client.ensure_not_disposed()?;
         crate::retry::retry_future(
-            self.client.retry_options(),
+            self.client.retry_for(&options),
             crate::retry::RetryKind::Unexecuted,
             self.client.clock().as_ref(),
             || async {
@@ -455,8 +455,9 @@ impl<'a> SpeechClient<'a> {
     ) -> Result<SpeechEventStream> {
         self.client.ensure_not_disposed()?;
         let client = self.client.clone();
+        let retry = self.client.retry_for(&options).clone();
         let stream = crate::retry::retry_stream(
-            self.client.retry_options(),
+            &retry,
             crate::retry::RetryKind::Unexecuted,
             self.client.clock().clone(),
             move || {

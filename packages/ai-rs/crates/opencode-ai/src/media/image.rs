@@ -352,7 +352,7 @@ impl<'a> ImageClient<'a> {
         match protocol.kind() {
             MediaProtocolKind::Inline => {
                 crate::retry::retry_future(
-                    self.client.retry_options(),
+                    self.client.retry_for(&run_options),
                     crate::retry::RetryKind::Unexecuted,
                     self.client.clock().as_ref(),
                     || async {
@@ -381,7 +381,7 @@ impl<'a> ImageClient<'a> {
             }
             MediaProtocolKind::Stream => {
                 crate::retry::retry_future(
-                    self.client.retry_options(),
+                    self.client.retry_for(&run_options),
                     crate::retry::RetryKind::Unexecuted,
                     self.client.clock().as_ref(),
                     || async {
@@ -438,8 +438,9 @@ impl<'a> ImageClient<'a> {
         match protocol.kind() {
             MediaProtocolKind::Stream => {
                 let client = self.client.clone();
+                let retry = self.client.retry_for(&run_options).clone();
                 let stream = crate::retry::retry_stream(
-                    self.client.retry_options(),
+                    &retry,
                     crate::retry::RetryKind::Unexecuted,
                     self.client.clock().clone(),
                     move || {
@@ -642,7 +643,7 @@ impl<'a> ImageClient<'a> {
         let path = protocol.path(&request, MediaMode::Generate);
         let model = request.model.clone();
         let started = crate::retry::retry_future(
-            self.client.retry_options(),
+            self.client.retry_for(run_options),
             crate::retry::RetryKind::Unexecuted,
             self.client.clock().as_ref(),
             || async {

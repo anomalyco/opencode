@@ -46,13 +46,14 @@ use crate::transport::{
     WebSocketOptions,
 };
 
-/// Per-call execution options (`middlewares`, `websocket`).
+/// Per-call execution options (`middlewares`, `websocket`, retry override).
 #[derive(Clone, Default)]
 pub struct RunOptions {
     /// Per-call HTTP middlewares applied inside any client-wide middlewares.
     pub middlewares: Vec<Arc<dyn HttpMiddleware>>,
     /// Optional WebSocket session routing options.
     pub websocket: Option<WebSocketOptions>,
+    pub(crate) retry: Option<RetryOptions>,
     pub(crate) continuation: Option<Arc<dyn Continuation>>,
 }
 
@@ -74,6 +75,18 @@ impl RunOptions {
         self
     }
 
+    /// Override the client's retry policy for this call.
+    pub fn retry(mut self, options: RetryOptions) -> Self {
+        self.retry = Some(options);
+        self
+    }
+
+    /// Disable automatic retries for this call, overriding the client's default.
+    pub fn no_retry(mut self) -> Self {
+        self.retry = Some(RetryOptions::disabled());
+        self
+    }
+
     #[cfg(all(test, feature = "anthropic"))]
     pub(crate) fn continuation(mut self, continuation: Arc<dyn Continuation>) -> Self {
         self.continuation = Some(continuation);
@@ -84,6 +97,9 @@ impl RunOptions {
         self.middlewares.extend(other.middlewares);
         if other.websocket.is_some() {
             self.websocket = other.websocket;
+        }
+        if other.retry.is_some() {
+            self.retry = other.retry;
         }
         if other.continuation.is_some() {
             self.continuation = other.continuation;
@@ -169,8 +185,8 @@ impl Client {
         &self.inner.clock
     }
 
-    pub(crate) fn retry_options(&self) -> &RetryOptions {
-        &self.inner.retry
+    pub(crate) fn retry_for<'a>(&'a self, run: &'a RunOptions) -> &'a RetryOptions {
+        run.retry.as_ref().unwrap_or(&self.inner.retry)
     }
 
     /// Access image generation and editing verbs on this client.
@@ -361,8 +377,9 @@ impl Client {
         options: RunOptions,
     ) -> Result<EventStream> {
         let client = self.clone();
+        let retry = self.retry_for(&options).clone();
         let stream = retry_stream(
-            self.retry_options(),
+            &retry,
             RetryKind::Standard,
             self.clock().clone(),
             move || {
@@ -404,7 +421,7 @@ impl Client {
     ) -> Result<TextResponse> {
         self.ensure_not_disposed()?;
         retry_future(
-            self.retry_options(),
+            self.retry_for(&options),
             RetryKind::Standard,
             self.clock().as_ref(),
             || {
@@ -512,7 +529,7 @@ impl Client {
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
         retry_future(
-            self.retry_options(),
+            self.retry_for(&options),
             RetryKind::Standard,
             self.clock().as_ref(),
             || compaction.compact_endpoint(&prepared, executor, &options.middlewares),
@@ -568,7 +585,7 @@ impl Client {
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
         retry_future(
-            self.retry_options(),
+            self.retry_for(&options),
             RetryKind::Standard,
             self.clock().as_ref(),
             || compaction.compact_trigger(&prepared, executor, &options.middlewares, ws),
@@ -593,9 +610,10 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::embedding::EmbeddingResponse> {
         self.ensure_not_disposed()?;
+        let retry = self.retry_for(&options).clone();
         crate::media::embedding::execute_embedding(
             self.executor()?,
-            self.retry_options(),
+            &retry,
             self.clock(),
             request,
             options,
@@ -620,9 +638,10 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::decision::DecisionResponse> {
         self.ensure_not_disposed()?;
+        let retry = self.retry_for(&options).clone();
         crate::media::decision::execute_decision(
             self.executor()?,
-            self.retry_options(),
+            &retry,
             self.clock().as_ref(),
             request,
             options,
@@ -820,6 +839,39 @@ define_request_call! {
         websocket = false;
     }
 }
+
+macro_rules! impl_call_retry {
+    ($($Name:ident),* $(,)?) => {
+        $(
+            impl<'a> $Name<'a> {
+                /// Override the client's retry policy for this call.
+                pub fn retry(mut self, options: RetryOptions) -> Self {
+                    self.options = self.options.retry(options);
+                    self
+                }
+
+                /// Disable automatic retries for this call, overriding the client's default.
+                pub fn no_retry(mut self) -> Self {
+                    self.options = self.options.no_retry();
+                    self
+                }
+            }
+        )*
+    };
+}
+
+impl_call_retry!(
+    StreamCall,
+    GenerateCall,
+    TextCall,
+    CompactCall,
+    CompactCheckpointCall,
+    LoopCall,
+);
+#[cfg(feature = "embedding")]
+impl_call_retry!(EmbedCall);
+#[cfg(feature = "decision")]
+impl_call_retry!(DecideCall);
 
 /// Sub-client for [`MediaAsset`] I/O operations returned by [`Client::media`].
 #[derive(Clone, Copy)]

@@ -576,7 +576,7 @@ impl<'a> TranscriptionClient<'a> {
                 let path = resolve_path(&resolved, protocol.as_ref(), MediaMode::Generate);
                 let executor = self.client.executor()?;
                 crate::retry::retry_future(
-                    self.client.retry_options(),
+                    self.client.retry_for(&options.run),
                     crate::retry::RetryKind::Unexecuted,
                     self.client.clock().as_ref(),
                     || async {
@@ -599,7 +599,7 @@ impl<'a> TranscriptionClient<'a> {
             }
             TranscriptionKind::Stream => {
                 crate::retry::retry_future(
-                    self.client.retry_options(),
+                    self.client.retry_for(&options.run),
                     crate::retry::RetryKind::Unexecuted,
                     self.client.clock().as_ref(),
                     || async {
@@ -720,8 +720,9 @@ impl<'a> TranscriptionClient<'a> {
             TranscriptionKind::Stream => {
                 let client = self.client.clone();
                 let run = options.run;
+                let retry = self.client.retry_for(&run).clone();
                 let stream = crate::retry::retry_stream(
-                    self.client.retry_options(),
+                    &retry,
                     crate::retry::RetryKind::Unexecuted,
                     self.client.clock().clone(),
                     move || {
@@ -999,7 +1000,7 @@ impl<'a> TranscriptionClient<'a> {
         let path = resolve_path(&prepared, protocol.as_ref(), MediaMode::Generate);
         let executor = self.client.executor()?;
         crate::retry::retry_future(
-            self.client.retry_options(),
+            self.client.retry_for(options),
             crate::retry::RetryKind::Unexecuted,
             self.client.clock().as_ref(),
             || async {

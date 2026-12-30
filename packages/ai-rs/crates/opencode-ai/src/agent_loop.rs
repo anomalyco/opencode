@@ -82,6 +82,18 @@ impl LoopOptions {
         self.run_options = self.run_options.middleware(middleware);
         self
     }
+
+    /// Override the client's retry policy for each step in the loop.
+    pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+        self.run_options = self.run_options.retry(options);
+        self
+    }
+
+    /// Disable automatic retries for each step in the loop, overriding the client's default.
+    pub fn no_retry(mut self) -> Self {
+        self.run_options = self.run_options.no_retry();
+        self
+    }
 }
 
 /// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step

@@ -506,7 +506,7 @@ impl<'a> VideoClient<'a> {
         let path = protocol.start_path(&request);
         let model = request.model.clone();
         let started = crate::retry::retry_future(
-            self.client.retry_options(),
+            self.client.retry_for(run_options),
             crate::retry::RetryKind::Unexecuted,
             self.client.clock().as_ref(),
             || async {

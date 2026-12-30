@@ -653,4 +653,60 @@ mod tests {
         .await;
         assert_eq!(calls2.load(Ordering::SeqCst), 1);
     }
+
+    #[cfg(feature = "reqwest-transport")]
+    #[tokio::test]
+    async fn per_call_retry_overrides_client_default() {
+        use std::sync::atomic::AtomicUsize;
+
+        use crate::api::Api;
+        use crate::client::Client;
+        use crate::provider::Provider;
+        use crate::schema::request::TextRequest;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = calls.clone();
+        let api = Api::custom_language("flaky", move |_| {
+            let n = calls_cb.fetch_add(1, Ordering::SeqCst) + 1;
+            Err(AiError::new(
+                AiErrorReason::RateLimit {
+                    retry_after: None,
+                    rate_limit: None,
+                },
+                format!("fail {n}"),
+            ))
+        });
+        let model = Provider::builder("flaky")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+
+        let retrying = Client::builder()
+            .clock(Arc::new(RecordingClock::default()))
+            .build()
+            .unwrap();
+        let err = retrying
+            .generate(TextRequest::prompt(model.clone(), "hi"))
+            .no_retry()
+            .await
+            .unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(err.message(), "fail 1");
+
+        calls.store(0, Ordering::SeqCst);
+        let disabled = Client::builder()
+            .clock(Arc::new(RecordingClock::default()))
+            .no_retry()
+            .build()
+            .unwrap();
+        let err = disabled
+            .generate(TextRequest::prompt(model, "hi"))
+            .retry(RetryOptions::new().max_retries(1))
+            .await
+            .unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(err.message(), "fail 2");
+    }
 }
