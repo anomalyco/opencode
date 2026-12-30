@@ -32,14 +32,18 @@ export const jsonParts = <Body>(input: TransportPrepareInput<Body>, options?: { 
       return encoded
     }
     const eager = !options?.deferBody || Auth.needsBody(input.auth)
-    const headers = yield* Auth.toEffect(input.auth)({
-      request: input.request,
-      method: "POST",
-      url,
-      body: eager ? bodyText() : "",
-      headers: Headers.fromInput({ ...input.headers?.({ request: input.request }), ...input.request.http?.headers }),
-    })
+    const headers = yield* signedHeaders(input, url, eager ? bodyText() : "")
     return { url, jsonBody: body.jsonBody, bodyText, headers }
+  })
+
+/** Request headers with auth applied for exactly `bodyText`, which a signing scheme covers. */
+export const signedHeaders = <Body>(input: TransportPrepareInput<Body>, url: string, bodyText: string) =>
+  Auth.toEffect(input.auth)({
+    request: input.request,
+    method: "POST",
+    url,
+    body: bodyText,
+    headers: Headers.fromInput({ ...input.headers?.({ request: input.request }), ...input.request.http?.headers }),
   })
 
 export const prepareJson = <Body>(input: TransportPrepareInput<Body>) =>
