@@ -1498,6 +1498,7 @@ declare module "opencode:plugin" {
       sidebar_multi_select?: boolean
       side_threads?: boolean
       remote_gui_plugins?: boolean
+      referenced_forks?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string

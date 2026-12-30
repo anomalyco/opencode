@@ -236,24 +236,38 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     yield* InstructionEntry.initialize(db, event.data.sessionID, event.data.instructionEntries, event.created)
 
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
-  // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
-  const media = yield* SessionBlob.ForkMedia
-  // An attached fork hides inherited history from the UI and copies only what the model reads now.
-  const start =
-    attached && copiedSeq !== undefined
-      ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq)
-      : undefined
-  const settledSeq =
-    copiedSeq === undefined
-      ? undefined
-      : (yield* copyMessages(db, {
-          source: byParent,
-          targetID: event.data.sessionID,
-          fromSeq: start,
-          throughSeq: copiedSeq,
-          idFor: (row) => forkedID(row.seq),
-          media,
-        })).settledSeq
+  const referenced = yield* SessionLineage.ForkReferenced
+  const settledSeq = yield* Effect.gen(function* () {
+    if (copiedSeq === undefined) return undefined
+    if (referenced) {
+      const base = yield* SessionLineage.baseAt(db, parentLineage, copiedSeq)
+      if (!base) return undefined
+      yield* SessionLineage.ensureGuard(db)
+      yield* db
+        .insert(SessionHistoryBaseTable)
+        .values({
+          session_id: event.data.sessionID,
+          base_session_id: base.baseSessionID,
+          base_seq: base.baseSeq,
+          excluded_ids: base.excluded,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      return base.baseSeq
+    }
+    // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
+    const media = yield* SessionBlob.ForkMedia
+    // An attached fork hides inherited history from the UI and copies only what the model reads now.
+    const start = attached ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq) : undefined
+    return (yield* copyMessages(db, {
+      source: byParent,
+      targetID: event.data.sessionID,
+      fromSeq: start,
+      throughSeq: copiedSeq,
+      idFor: (row) => forkedID(row.seq),
+      media,
+    })).settledSeq
+  })
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
   // Slice derived state at `settledSeq`, not `copiedSeq`, so a skipped in-flight trailing row cannot leak into the fork.
   yield* repl.fork(db, event.data.parentID, event.data.sessionID, settledSeq)

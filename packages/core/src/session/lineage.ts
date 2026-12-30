@@ -2,13 +2,36 @@ export * as SessionLineage from "./lineage.js"
 
 import { and, desc, eq, lte, notInArray, or, sql, type SQL } from "drizzle-orm"
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core"
-import { Effect } from "effect"
+import { Cause, Context, Effect } from "effect"
 import type { Database } from "../database/database.js"
+import { Flag } from "../flag.js"
+import type { Instance } from "../instance/service.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 import { SessionHistoryBaseTable, SessionMessageTable } from "./sql.js"
 
 type DatabaseService = Database.Interface["db"]
+
+/**
+ * Whether a fork's projection records a `session_history_base` edge instead of copying parent rows.
+ * `Session.fork` sets it from the parent's location; a replayed fork without it copies rows.
+ */
+export const ForkReferenced = Context.Reference<boolean>("@opencode/SessionLineage/ForkReferenced", {
+  defaultValue: () => false,
+})
+
+/** Resolves `experimental.referenced_forks` in `session`'s location, falling back to copying on lookup failure. */
+export const enabledFor = (instances: Instance.Interface, session: SessionSchema.Info): Effect.Effect<boolean> =>
+  Flag.enabled("referenced_forks").pipe(
+    instances.provide(session),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.failCause(Cause.fromReasons<never>(cause.reasons.filter(Cause.isInterruptReason)))
+        : Effect.logWarning("could not resolve experimental.referenced_forks; copying fork history", { cause }).pipe(
+            Effect.as(false),
+          ),
+    ),
+  )
 
 /** One contiguous, non-overlapping sequence range owned by a single session. */
 export interface Segment {

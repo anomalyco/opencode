@@ -34,6 +34,7 @@ import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { SessionAffinity } from "@opencode/core/session/affinity"
 import { SessionHistory } from "@opencode/core/session/history"
+import { SessionLineage } from "@opencode/core/session/lineage"
 import { SessionSearchIndex } from "@opencode/core/session/search-index"
 import { Shell } from "@opencode/schema/shell"
 import {
@@ -2149,6 +2150,44 @@ describe("SessionProjector", () => {
         yield* db.select({ session: BlobRefTable.session_id }).from(BlobRefTable).all().pipe(Effect.orDie),
       ).toEqual([{ session: childID }])
       expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toHaveLength(1)
+
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: childID })
+      expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
+      expect(yield* db.select().from(BlobV2Table).all().pipe(Effect.orDie)).toEqual([])
+    }).pipe(Effect.provide(mediaBlob)),
+  )
+
+  it.effect("keeps a blob on a referenced fork without copying refs until the parent is deleted", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const id = SessionMessage.ID.make("msg_media_ref_forked")
+      const childID = Session.ID.make("ses_media_ref_fork")
+      yield* inbox.admit({
+        id,
+        sessionID,
+        item: { type: "user", payload: { text: "fork me", files: [attachment("shot.png")] }, delivery: "steer" },
+      })
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+      yield* bus
+        .publish(SessionEvent.Forked, {
+          sessionID: childID,
+          parentID: sessionID,
+          boundary: { type: "through", messageID: id },
+        })
+        .pipe(Effect.provideService(SessionLineage.ForkReferenced, true))
+      expect(
+        yield* db.select({ session: BlobRefTable.session_id }).from(BlobRefTable).all().pipe(Effect.orDie),
+      ).toEqual([{ session: sessionID }])
+
+      yield* bus.publish(SessionEvent.Deleted, { sessionID })
+      expect(
+        yield* db.select({ session: BlobRefTable.session_id }).from(BlobRefTable).all().pipe(Effect.orDie),
+      ).toEqual([{ session: childID }])
+      const [hydrated] = yield* store.messages({ sessionID: childID, order: "asc" })
+      expect(hydrated?.type === "user" ? hydrated.files?.[0]?.name : undefined).toBe("shot.png")
 
       yield* bus.publish(SessionEvent.Deleted, { sessionID: childID })
       expect(yield* db.select().from(BlobRefTable).all().pipe(Effect.orDie)).toEqual([])
