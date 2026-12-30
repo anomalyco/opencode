@@ -1996,7 +1996,7 @@ it.effect("a swapped-in background summary lists subagents started after it was 
   }),
 )
 
-it.effect("a fork drops the subagents and background jobs its parent's checkpoint listed", () =>
+it.effect("a fork keeps the subagents and background jobs its parent's checkpoint listed for cache reuse", () =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const parent = yield* insertSession(Session.ID.make("ses_subagents_fork_parent"))
@@ -2016,7 +2016,7 @@ it.effect("a fork drops the subagents and background jobs its parent's checkpoin
     })
     const [forked] = yield* SessionStore.Service.use((store) => store.context(forkID))
     expect(forked).toMatchObject({ type: "compaction", metadata: { recent: "[User]: Kept question" } })
-    expect(forked?.metadata).not.toHaveProperty("subagents")
-    expect(forked?.metadata).not.toHaveProperty("background")
+    expect(forked?.metadata?.subagents).toEqual(checkpoint?.metadata?.subagents)
+    expect(forked?.metadata?.background).toEqual(checkpoint?.metadata?.background)
   }),
 )

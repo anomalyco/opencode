@@ -11,6 +11,7 @@ import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
+import { SessionAffinity } from "./affinity.js"
 import { SessionSide } from "./side.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
@@ -193,6 +194,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       parent_id: null,
       fork_session_id: event.data.parentID,
       fork_boundary: event.data.boundary,
+      cache_root_id: parent.cache_root_id ?? (yield* SessionAffinity.root(db, parent.id)),
       project_id: parent.project_id,
       workspace_id: parent.workspace_id,
       slug: Slug.create(),
@@ -228,7 +230,15 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   // A side thread copies only what the model reads now; older rows stay on the parent.
   const start =
     side && copiedSeq !== undefined ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq) : undefined
+  const searchIndexed =
+    copiedSeq !== undefined &&
+    (yield* db
+      .get<{
+        ok: number
+      }>(sql`SELECT 1 AS ok FROM sqlite_master WHERE type = 'trigger' AND name = 'session_search_part_insert' LIMIT 1`)
+      .pipe(Effect.orDie)) !== undefined
   let cursor = start === undefined ? -1 : start - 1
+  let settledSeq: number | undefined
   while (copiedSeq !== undefined) {
     const rows = yield* db
       .select()
@@ -262,31 +272,57 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
           // Split parents' envelopes carry no content, so only unsplit parents' inline media moves here.
           data: media ? yield* SessionBlob.externalizeRow(row.data) : row.data,
         }
-        // A fork owns neither the original session's subagents nor its background jobs, and a summary
-        // references the first message it kept, which the fork copied under a new ID.
-        if (row.type !== "compaction" || !row.data.metadata) return copy
-        const hasLists = "subagents" in row.data.metadata || "background" in row.data.metadata
-        const { subagents: _, background: ___, ...rest } = row.data.metadata
-        const keepID = rest.keepID
-        const kept = Schema.is(SessionMessage.ID)(keepID)
-          ? yield* db
-              .select({ seq: SessionMessageTable.seq })
-              .from(SessionMessageTable)
-              .where(and(eq(SessionMessageTable.session_id, event.data.parentID), eq(SessionMessageTable.id, keepID)))
-              .get()
-              .pipe(Effect.orDie)
-          : undefined
-        if (!kept && !hasLists) return copy
-        const metadata = kept ? { ...rest, keepID: forkedID(kept.seq) } : rest
-        const { metadata: __, ...data } = copy.data
+        // Keep compaction `subagents` and `background` lists intact so the rendered checkpoint stays byte-identical
+        // and reuses the parent's prompt cache; fork/side notices and tool ownership checks enforce ownership.
+        // Only rewrite `keepID` to point at the fork's copied message ID.
+        const keepID = row.type === "compaction" ? row.data.metadata?.keepID : undefined
+        if (!Schema.is(SessionMessage.ID)(keepID)) return copy
+        const kept = yield* db
+          .select({ seq: SessionMessageTable.seq })
+          .from(SessionMessageTable)
+          .where(and(eq(SessionMessageTable.session_id, event.data.parentID), eq(SessionMessageTable.id, keepID)))
+          .get()
+          .pipe(Effect.orDie)
+        if (!kept) return copy
         return {
           ...copy,
-          data: Object.keys(metadata).length > 0 ? { ...data, metadata } : data,
+          data: { ...copy.data, metadata: { ...row.data.metadata, keepID: forkedID(kept.seq) } },
         }
       }),
     )
+    const assistantRows = rows.filter((row) => row.type === "assistant")
+    const idMap = new Map(assistantRows.map((row) => [row.id, forkedID(row.seq)]))
+    const storedParts =
+      assistantRows.length === 0
+        ? []
+        : yield* Effect.forEach(DatabaseBatch.batches([...idMap.keys()], 1, 1), (ids) =>
+            db
+              .select()
+              .from(SessionPartTable)
+              .where(
+                and(eq(SessionPartTable.session_id, event.data.parentID), inArray(SessionPartTable.message_id, ids)),
+              )
+              .orderBy(asc(SessionPartTable.message_id), asc(SessionPartTable.ordinal))
+              .all()
+              .pipe(Effect.orDie),
+          ).pipe(Effect.map((batches) => batches.flat()))
+    // Defer `time.completed` until after `session_part` inserts when FTS triggers are installed, so
+    // `session_search_part_insert` does not delete and re-index the whole message once per text part.
+    const textAssistants = searchIndexed
+      ? new Set(storedParts.flatMap((part) => (part.type === "text" ? [idMap.get(part.message_id)!] : [])))
+      : undefined
+    const deferred = textAssistants && textAssistants.size > 0 ? values.filter((v) => textAssistants.has(v.id)) : []
+    const insertValues =
+      deferred.length === 0
+        ? values
+        : values.map((value) => {
+            if (!textAssistants?.has(value.id) || !("content" in value.data) || !("completed" in value.data.time))
+              return value
+            const { completed: _, ...time } = value.data.time
+            return { ...value, data: { ...value.data, time } }
+          })
     yield* Effect.forEach(
-      DatabaseBatch.insertBatches(SessionMessageTable, values),
+      DatabaseBatch.insertBatches(SessionMessageTable, insertValues),
       (batch) => db.insert(SessionMessageTable).values(batch).run().pipe(Effect.orDie),
       { discard: true },
     )
@@ -301,18 +337,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       { discard: true },
     )
 
-    const assistantRows = rows.filter((row) => row.type === "assistant")
     if (assistantRows.length > 0) {
-      const idMap = new Map(assistantRows.map((row) => [row.id, forkedID(row.seq)]))
-      const storedParts = yield* Effect.forEach(DatabaseBatch.batches([...idMap.keys()], 1, 1), (ids) =>
-        db
-          .select()
-          .from(SessionPartTable)
-          .where(and(eq(SessionPartTable.session_id, event.data.parentID), inArray(SessionPartTable.message_id, ids)))
-          .orderBy(asc(SessionPartTable.message_id), asc(SessionPartTable.ordinal))
-          .all()
-          .pipe(Effect.orDie),
-      ).pipe(Effect.map((batches) => batches.flat()))
       const partValues: Array<typeof SessionPartTable.$inferInsert> = yield* Effect.forEach(storedParts, (part) =>
         Effect.gen(function* () {
           const data = media ? SessionBlob.split(part.data) : undefined
@@ -330,6 +355,19 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
         }),
       )
       yield* insertParts(db, partValues)
+      if (deferred.length > 0) {
+        yield* Effect.forEach(
+          deferred,
+          (value) =>
+            db
+              .update(SessionMessageTable)
+              .set({ data: value.data, time_updated: value.time_updated })
+              .where(eq(SessionMessageTable.id, value.id))
+              .run()
+              .pipe(Effect.orDie),
+          { discard: true },
+        )
+      }
       // Split parents' envelopes carry no content, so the parts' refs are recorded for each forked message here.
       const partsByMessage = Map.groupBy(partValues, (part) => part.message_id)
       yield* Effect.forEach(
@@ -344,15 +382,17 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
     }
 
     cursor = rows.at(-1)!.seq
+    settledSeq = cursor
   }
   if (copiedSeq !== undefined) yield* Bus.reserveSequence(db, event.data.sessionID, copiedSeq)
-  yield* repl.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
-  if (copiedSeq !== undefined) yield* ToolState.fork(db, event.data.parentID, event.data.sessionID, copiedSeq)
+  // Slice derived state at `settledSeq`, not `copiedSeq`, so a skipped in-flight trailing row cannot leak into the fork.
+  yield* repl.fork(db, event.data.parentID, event.data.sessionID, settledSeq)
+  if (settledSeq !== undefined) yield* ToolState.fork(db, event.data.parentID, event.data.sessionID, settledSeq)
   if (event.data.instructions) {
     // The parent's state through the copied history keeps the fork's prompt identical to the parent's, so it reuses the
     // parent's prompt cache. Before the parent's last compaction that state is gone; the newest values then supersede
     // every copied notice instead.
-    const epoch = copiedSeq === undefined ? undefined : yield* InstructionState.at(db, event.data.parentID, copiedSeq)
+    const epoch = settledSeq === undefined ? undefined : yield* InstructionState.at(db, event.data.parentID, settledSeq)
     yield* epoch
       ? InstructionState.initialize(db, event.data.sessionID, epoch.epochStart, epoch.initial, epoch)
       : InstructionState.initialize(
@@ -1031,6 +1071,7 @@ function projectSession(
             project_id: event.data.projectID,
             workspace_id: event.data.location.workspaceID ?? null,
             parent_id: event.data.parentID,
+            cache_root_id: event.data.parentID ? yield* SessionAffinity.root(db, event.data.parentID) : null,
             slug: event.data.slug,
             directory: event.data.location.directory,
             path: event.data.subpath,

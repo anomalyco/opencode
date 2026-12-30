@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "31328d57-9368-4733-a5fb-37f9ae814dda",
-  "prevIds": ["84cdee43-fdf1-4e5d-a919-5e126244029f"],
+  "id": "5d896711-ce92-4a37-ba55-3aca77a56496",
+  "prevIds": ["31328d57-9368-4733-a5fb-37f9ae814dda"],
   "ddl": [
     {
       "name": "account_state",
@@ -2416,6 +2416,16 @@
     },
     {
       "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "cache_root_id",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "text",
       "notNull": true,
       "autoincrement": false,
       "default": null,
@@ -3994,6 +4004,20 @@
       "where": null,
       "origin": "manual",
       "name": "session_v2_parent_time_updated_idx",
+      "entityType": "indexes",
+      "table": "session_v2"
+    },
+    {
+      "columns": [
+        {
+          "value": "fork_session_id",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"session_v2\".\"fork_session_id\" is not null",
+      "origin": "manual",
+      "name": "session_v2_fork_session_idx",
       "entityType": "indexes",
       "table": "session_v2"
     },

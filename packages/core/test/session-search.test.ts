@@ -324,6 +324,29 @@ describe("SessionSearch", () => {
     }),
   )
 
+  it.effect("hides /btw side threads from search and listing unless targeted by sessionID", () =>
+    Effect.gen(function* () {
+      const { db, search, addSession, addMessages, buildIndex } = yield* setup
+      yield* addSession({ id: "main", title: "Main" })
+      yield* addSession({ id: "side", title: "Side question" })
+      yield* db
+        .update(SessionTable)
+        .set({ fork_session_id: ses("main"), metadata: { $opencode_experimental_side: true } })
+        .where(eq(SessionTable.id, ses("side")))
+        .run()
+        .pipe(Effect.orDie)
+      yield* addMessages("main", [user("m1", "quokka")])
+      yield* addMessages("side", [user("s1", "quokka")])
+      yield* buildIndex
+
+      expect((yield* search.search({})).items.map((item) => item.sessionID)).toEqual([ses("main")])
+      expect((yield* search.search({ query: "quokka" })).items.map((item) => item.sessionID)).toEqual([ses("main")])
+      expect(
+        (yield* search.search({ query: "quokka", sessionID: ses("side") })).items.map((item) => item.sessionID),
+      ).toEqual([ses("side")])
+    }),
+  )
+
   it.effect("matches exact directories and descendants across POSIX, Unicode, long, and Windows paths", () =>
     Effect.gen(function* () {
       const { search, addSession, buildIndex } = yield* setup

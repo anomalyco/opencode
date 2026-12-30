@@ -34,6 +34,7 @@ export const notice = `<side-thread>
 The user opened /btw: a side thread beside the conversation above, which keeps going on its own. Everything after this note belongs to the side thread only.
 - Answer the user's side questions directly and concisely. Read files, search and browse when that helps you answer well.
 - Do not change anything from here: edit, write and patch calls are blocked, you can only start the explore subagent, and you must not use the shell to change files or state either.
+- Subagents and background jobs started before this thread belong to the main conversation, not here; their results go there, and you cannot continue or cancel them.
 - When the user wants the main agent to do or know something, call the handoff tool with a short, self-contained message for it. The user approves it before it is sent.
 </side-thread>`
 

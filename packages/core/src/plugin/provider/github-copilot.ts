@@ -388,7 +388,13 @@ export const GithubCopilotPlugin = define({
             .pipe(Effect.orElseSucceed(() => undefined))
           const interaction = interactionType(evt.kind, session?.parentID !== undefined)
           evt.headers["X-Interaction-Type"] = interaction
-          evt.headers["X-Interaction-Id"] = session ? SessionAffinity.get(session) : evt.sessionID
+          evt.headers["X-Interaction-Id"] =
+            evt.headers["x-session-affinity"] ??
+            (yield* SessionAffinity.walk(
+              evt.sessionID,
+              (sessionID) => ctx.session.get({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)),
+              session,
+            ))
           if (interaction !== "conversation-agent") evt.headers["x-initiator"] = "agent"
           const route = routes.get(evt.sessionID)
           if (route?.token && route.model === evt.model.id) evt.headers["Copilot-Session-Token"] = route.token
