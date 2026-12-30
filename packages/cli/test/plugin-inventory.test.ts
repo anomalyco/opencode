@@ -69,7 +69,7 @@ test("waits for a cold Location to list its plugins before matching a target", a
       const pathname = new URL(request.url).pathname
       if (pathname === "/api/info") return Response.json({ version: OPENCODE_VERSION, pid: process.pid, urls: [] })
       // The first reads come from a Location whose plugins have not activated yet.
-      const data = request.method === "GET" && ++lists < 3 ? [] : [builtin, plugin]
+      const data = request.method === "GET" && pathname === "/api/plugin" && ++lists < 3 ? [] : [builtin, plugin]
       return Response.json({ location: { directory: root.path }, data })
     },
   })
@@ -99,6 +99,7 @@ test("waits for a cold Location to list its plugins before matching a target", a
     ),
   )
 
+  expect(lists).toBe(4)
   expect(result.items).toEqual([
     { runtime: "Server", target, name: "fixture.server", version: "1.0.0", outdated: false },
   ])
