@@ -175,6 +175,10 @@ fn finish_main_close(host: &mut dyn WindowsHost, others: bool, tx: &mut Tx) {
             tx.close_window();
             #[cfg(not(target_arch = "wasm32"))]
             {
+                // macOS close-to-tray owns the hidden window through its tray icon too.
+                if host.defer_last_close(tx) {
+                    return;
+                }
                 let id = host.window_snapshot().id.to_owned();
                 if registry::contains_open(&id) {
                     hide_window(host, tx);

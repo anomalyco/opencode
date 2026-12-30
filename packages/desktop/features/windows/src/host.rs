@@ -38,7 +38,7 @@ use super::placement::{Placement, PlacementSave};
 pub enum WindowCommand {
     /// Requests the target window to close.
     Close,
-    /// Hides the target window from the screen (macOS Dock or Windows tray).
+    /// Hides the target window from the screen (macOS Dock, or the system tray when hidden to it).
     Hide,
     /// Shows/opens a previously hidden window.
     Open,
@@ -197,7 +197,7 @@ pub trait WindowsHost {
     /// Closes session tab `id` with its strip close animation.
     fn close_tab_animated(&mut self, id: &str, tx: &mut Tx);
 
-    /// Applies platform last-window close deferral (Windows close-to-tray or background notice).
+    /// Applies last-window close deferral (close-to-tray or the background-service notice).
     #[cfg(not(target_arch = "wasm32"))]
     fn defer_last_close(&mut self, tx: &mut Tx) -> bool;
 

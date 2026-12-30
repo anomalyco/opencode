@@ -161,7 +161,7 @@ pub struct Settings {
     pub spellcheck: bool,
     /// Keep background service running after quit (`keep-running.ts`, opencode#66499); default true.
     pub keep_service_running: bool,
-    /// On Windows, hide the last window in the system tray on close.
+    /// Hide the last window in the system tray on close.
     pub close_to_tray: bool,
     /// First-quit background-service notice answered/skipped (`background-notice-machine.ts`).
     pub background_notice_shown: bool,

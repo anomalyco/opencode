@@ -508,6 +508,8 @@ impl WindowsHost for App {
 /// Scheduled `windows.persist` system body (`stage::PERSIST_FLUSH`, after `restore.persist`).
 pub(crate) fn poll_persist(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     ensure_env();
+    #[cfg(not(target_arch = "wasm32"))]
+    super::tray::sync(s);
     persist_poll_impl::poll(s, now, tx)
 }
 
@@ -557,22 +559,53 @@ impl App {
     /// Native close and File > Close Window both pass through the last-window policy.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn defer_last_close(&mut self, tx: &mut Tx) -> bool {
-        #[cfg(windows)]
-        if self.settings.close_to_tray
-            && rune::quit_reason().is_none()
-            && let Some(app) = self.app_handle()
-        {
-            // Explorer can be unavailable. Leave a taskbar button if there's no way back via the tray.
-            match super::tray::create(app) {
-                Ok(icon) if icon.host_shown() == Some(true) => {
-                    self.kernel.slots.insert(&super::tray::ICON, icon);
-                    close::hide_window(self, tx);
-                }
-                _ => tx.minimize(),
-            }
+        if self.try_close_to_tray(tx) {
             return true;
         }
-        crate::background_notice::holds_quit(self, tx)
+        #[cfg(not(target_os = "macos"))]
+        {
+            crate::background_notice::holds_quit(self, tx)
+        }
+        // On macOS closing the last window never quits the app: without close-to-tray the
+        // window hides or closes through the existing Dock-backed behavior.
+        #[cfg(target_os = "macos")]
+        {
+            false
+        }
+    }
+
+    /// Hides the last window to the system tray when `close_to_tray` is enabled. Falls back to a
+    /// minimize on Linux/Windows when no tray host can show the icon, and returns `false` on
+    /// macOS so the normal hide/close path applies.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn try_close_to_tray(&mut self, tx: &mut Tx) -> bool {
+        if !self.settings.close_to_tray || rune::quit_reason().is_some() {
+            return false;
+        }
+        let Some(app) = self.app_handle() else {
+            return false;
+        };
+        let sessions = super::tray::snapshot(self);
+        // Explorer or the desktop tray host can be unavailable. Leave a taskbar button if there
+        // is no way back via the tray (Linux resolves its host asynchronously; a late
+        // `HostChanged(false)` brings the window back).
+        match super::tray::create(app, sessions) {
+            Ok(icon) if icon.host_shown() != Some(false) => {
+                self.kernel.slots.insert(&super::tray::ICON, icon);
+                close::hide_window(self, tx);
+                return true;
+            }
+            _ => {}
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            tx.minimize();
+            true
+        }
+        #[cfg(target_os = "macos")]
+        {
+            false
+        }
     }
 
     /// ⇧⌘W and Close Window.
@@ -650,8 +683,11 @@ impl App {
     }
 
     pub(super) fn on_window_shown(&mut self, tx: Option<&mut Tx>) {
-        #[cfg(windows)]
-        self.kernel.slots.remove(&super::tray::ICON);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.kernel.slots.remove(&super::tray::ICON);
+            super::tray::released();
+        }
         if crate::plugin_host::services::app_meta::step_visibility(
             self,
             crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(false),
