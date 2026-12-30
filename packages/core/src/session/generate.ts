@@ -81,7 +81,6 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const transcript = SessionModelRequest.baseTranscript({
       agent: selection.agent.info,
       model,
-      tools: selection.tools,
       initial: history.initial,
       messages: history.messages,
       attachmentPaths,

@@ -155,18 +155,13 @@ export const replay = (input: History) => {
 export const baseTranscript = (
   input: History & {
     readonly agent: Agent.Info
-    readonly tools: Tool.Snapshot
     readonly initial: ReadonlyArray<Instructions.Rendered>
   },
 ) => {
   return {
     ...replay(input),
     system: [
-      SystemPart.make(
-        input.agent.system
-          ? input.agent.system
-          : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
-      ),
+      SystemPart.make(input.agent.system ? input.agent.system : SessionSystemPrompt.BASE_PROMPT),
       {
         ...SystemPart.make(Instructions.join(input.initial)),
         metadata: { experimental: { instructions: input.initial } },
