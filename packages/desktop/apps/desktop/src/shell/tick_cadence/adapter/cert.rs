@@ -369,6 +369,7 @@ pub(super) fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64) -> bool {
     if sl
         .try_untracked(&crate::question::QUESTION)
         .is_some_and(|d| d.confirm_armed())
+        || crate::shell::focus_mode::tray_aim_active(s)
     {
         return false;
     }

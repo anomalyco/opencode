@@ -43,6 +43,7 @@ pub struct WorktreesCoreOps {
     as_settings_host: fn(&dyn Any) -> Option<&dyn SettingsHost>,
     as_settings_host_mut: fn(&mut dyn Any) -> Option<&mut dyn SettingsHost>,
     servers_switcher: fn(&dyn Any, &Pal) -> Option<El>,
+    subtabs: fn(&Pal) -> El,
     menu_open: fn(&dyn Any, &str) -> bool,
     wire_menu_button: fn(El, String, MenuOpenCb) -> El,
     popup_open: fn(&mut dyn Any, Menu, String, &mut Tx, MenuPickCb),
@@ -104,7 +105,11 @@ pub(super) fn with_settings_host_mut(host: &mut dyn Any, f: impl FnOnce(&mut dyn
 }
 #[inline]
 pub(super) fn servers_switcher(host: &dyn Any, p: &Pal) -> Option<El> {
-    match CORE_OPS.get() { Some(core) => (core.servers_switcher)(host, p), None => None }
+    (CORE_OPS.get()?.servers_switcher)(host, p)
+}
+#[inline]
+pub(super) fn subtabs(p: &Pal) -> Option<El> {
+    Some((CORE_OPS.get()?.subtabs)(p))
 }
 #[inline]
 pub(super) fn menu_open(host: &dyn Any, anchor: &str) -> bool {
@@ -231,7 +236,10 @@ mod core_ops {
         match host.downcast_mut::<H>() { Some(s) => Some(s), None => None }
     }
     fn servers_switcher<H: SettingsHost + PopupHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> {
-        match host.downcast_ref::<H>() { Some(s) => servers::switcher(s, p), None => None }
+        host.downcast_ref::<H>().and_then(|s| servers::switcher(s, p))
+    }
+    fn subtabs<H: SettingsHost + 'static>(p: &Pal) -> El {
+        pages::subtabs::projects::<H>(p, &pages::Page::Worktrees)
     }
     fn menu_open<H: PopupHost + 'static>(host: &dyn Any, anchor: &str) -> bool {
         match host.downcast_ref::<H>() { Some(s) => <H as PopupHost>::popup(s).open_at(anchor), None => false }
@@ -256,6 +264,7 @@ mod core_ops {
             as_settings_host: as_settings_host::<H>,
             as_settings_host_mut: as_settings_host_mut::<H>,
             servers_switcher: servers_switcher::<H>,
+            subtabs: subtabs::<H>,
             menu_open: menu_open::<H>,
             wire_menu_button: wire_menu_button::<H>,
             popup_open: popup_open::<H>,

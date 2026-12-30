@@ -81,10 +81,6 @@ pub(super) fn on_native_store_loaded(host: &mut dyn PluginLifecycleHost, id: &st
         host.run_ro(R::ClearPrecompile(id));
         host.run(A::MarkLifecycleDirty);
         host.run(A::NotifyBrowserPluginChanged(id));
-    } else if !summary.trust_allows {
-        host.run(A::SetLifeAwaitingTrust(i));
-        host.run_ro(R::ClearPrecompile(id));
-        host.run(A::MarkLifecycleDirty);
     } else {
         host.run(A::EnsureEngineAndStartLoaded { index: i, tx: Some(tx) });
     }
@@ -184,11 +180,6 @@ fn start_loaded_host(host: &mut dyn PluginLifecycleVmHost, i: usize) {
         host.run(A::MarkLifecycleDirty);
         #[cfg(not(target_arch = "wasm32"))]
         host.run(A::NotifyBrowserPluginChanged(&id));
-        return;
-    }
-    if !host.plugin_summary(i).is_some_and(|s| s.trust_allows) {
-        host.run(A::SetLifeAwaitingTrust(i));
-        host.run(A::MarkLifecycleDirty);
         return;
     }
     super::super::first_screen::migrate_pairing_keep_screen_active(host.as_lifecycle(), &id);

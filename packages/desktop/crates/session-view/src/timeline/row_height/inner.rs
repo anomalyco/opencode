@@ -27,6 +27,7 @@ use crate::working::Working;
 /// Object-safe host boundary for non-generic row-height helpers in this module.
 pub(super) trait Host {
     fn timeline_frame(&self) -> Option<&'static str>;
+    fn is_primary_session(&self, session: &str) -> bool;
     fn transcript_source_id(&self) -> u64;
     fn timeline_detail(&self) -> Detail;
     fn wrap_code_blocks(&self) -> bool;
@@ -60,6 +61,9 @@ pub(super) trait Host {
 impl<S: TimelineHost> Host for S {
     fn timeline_frame(&self) -> Option<&'static str> {
         <S as TimelineHost>::timeline_frame(self)
+    }
+    fn is_primary_session(&self, session: &str) -> bool {
+        crate::genui::is_primary_session(self, Some(session))
     }
     fn transcript_source_id(&self) -> u64 {
         <S as TimelineHost>::transcript_source_id(self)
@@ -179,7 +183,12 @@ fn col_bucket(r: [f32; 4]) -> u32 {
 
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline(never)]
-pub(super) fn files_col_bucket(s: &dyn Host) -> Option<u32> {
+pub(super) fn files_col_bucket(s: &dyn Host, session: &str) -> Option<u32> {
+    if !s.is_primary_session(session) {
+        return opencode_ui::virtual_key::with_prefixed_key("scroll-", session, |key| {
+            rune::memo::layout_with(key, col_bucket)
+        });
+    }
     rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
         .or_else(|| {
@@ -204,17 +213,20 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
 }
 
 #[inline(never)]
-pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
+pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str, primary: bool) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
-    let held = rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket);
+    let held = primary.then(|| rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)).flatten();
     if held.is_some() {
         let _ = super::keep_layout_rect("timeline");
     }
-    let bucket = held
-        .or_else(|| rune::memo::layout_with("timeline", col_bucket))
-        .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket));
+    let bucket = if primary {
+        held.or_else(|| rune::memo::layout_with("timeline", col_bucket))
+            .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket))
+    } else {
+        rune::memo::layout_with(scroll_key, col_bucket)
+    };
     let mut h = DefaultHasher::new();
     (
         s.transcript_source_id(),
@@ -465,7 +477,7 @@ pub(super) fn shape(
             session_dir,
         );
         let (layout_h, col_w) = if wraps {
-            (layout.hash, files_col_bucket(s))
+            (layout.hash, files_col_bucket(s, &t.session))
         } else {
             (layout.widthless, None)
         };
