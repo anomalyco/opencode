@@ -298,7 +298,7 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
         }
     });
     let input_wrap = input_wrap_el(input, show_custom_mark, mark_shown, reduced);
-    let advance_btn = advance_button_face(p, f.last(tab), live);
+    let advance_btn = advance_button_face(p, f.last(tab), field.kind == FieldKind::External, live);
     let advance_btn = if live { s.attach_advance(advance_btn, &bound) } else { advance_btn };
     let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, advance_btn);
     if live && allow_custom {
@@ -424,10 +424,12 @@ fn key_with_ops(
             true
         }
         OptionKeyAction::Pick { index: i, is_digit } => {
-            if is_digit && !f.multi(tab) && !s.dock().allow_submit_key(&f.id, s.clock()) {
+            // A digit answers a single choice at once; a link opens on Space too.
+            let confirms = !f.multi(tab) && (is_digit || f.fields[tab].kind == FieldKind::External);
+            if confirms && !s.dock().allow_submit_key(&f.id, s.clock()) {
                 return true;
             }
-            let confirm_value = if is_digit && !f.multi(tab) {
+            let confirm_value = if confirms {
                 option_value_dock(&f, tab, i)
             } else {
                 None
@@ -443,7 +445,7 @@ fn key_with_ops(
                     modality: InputModality::Keyboard,
                 },
             );
-            if is_digit && !f.multi(tab) {
+            if confirms {
                 if let Some(value) = confirm_value {
                     ops::question_confirm_single(s, &f, std::rc::Rc::clone(bound), tab, value, tx);
                 }

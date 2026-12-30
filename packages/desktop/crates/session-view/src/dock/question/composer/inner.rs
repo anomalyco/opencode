@@ -229,8 +229,10 @@ pub(super) fn input_wrap_el(input: El, has_custom_mark: bool, mark_shown: bool, 
 }
 
 #[inline(never)]
-pub(super) fn advance_button_face(p: &Pal, last: bool, live: bool) -> El {
-    let advance_label = if last {
+pub(super) fn advance_button_face(p: &Pal, last: bool, external: bool, live: bool) -> El {
+    let advance_label = if external {
+        opencode_i18n::t!("ui.common.continue")
+    } else if last {
         opencode_i18n::t!("ui.promptInput.send")
     } else {
         opencode_i18n::t!("ui.common.next")

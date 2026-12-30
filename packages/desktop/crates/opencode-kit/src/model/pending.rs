@@ -93,6 +93,9 @@ pub enum FieldKind {
     Boolean,
     /// Any number of `options`.
     Multi,
+    /// A link to open and then confirm. Its one option answers `"true"` and has the URL as its
+    /// description.
+    External,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +118,30 @@ pub struct Field {
     pub max_items: Option<usize>,
 }
 
+impl Field {
+    fn external(key: String, title: String, description: String, url: String) -> Self {
+        Field {
+            key,
+            title,
+            description,
+            kind: FieldKind::External,
+            options: vec![FieldOption { value: "true".into(), label: String::new(), description: url }],
+            custom: false,
+            // Core rejects an answer that leaves an external field unacknowledged.
+            required: true,
+            min_items: None,
+            max_items: None,
+        }
+    }
+}
+
+/// An MCP link request says who asks in the form's title and why in `metadata.message`, not in its field.
+fn describe_external(fields: &mut [Field], title: &str, message: &str) {
+    for f in fields.iter_mut().filter(|f| f.kind == FieldKind::External && f.description.is_empty()) {
+        f.description = [title, message].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(": ");
+    }
+}
+
 /// `form.created`'s `form` or one entry of `GET /session/:id/form` / `GET /api/form`.
 pub fn parse_form(v: &Value) -> Option<Pending> {
     let event_dir = v["eventLocation"]["directory"]
@@ -134,12 +161,14 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
             .filter(|d| !d.is_empty())
             .map(str::to_owned)
     });
-    let fields = v["fields"]
+    let mut fields: Vec<Field> = v["fields"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|f| f["hidden"].as_bool() != Some(true) && f["type"] != "external")
-        .map(|f| Field {
+        .filter(|f| f["hidden"].as_bool() != Some(true))
+        .map(|f| if f["type"] == "external" {
+            Field::external(s(&f["key"]), s(&f["title"]), s(&f["description"]), s(&f["url"]))
+        } else { Field {
             key: s(&f["key"]),
             title: s(&f["title"]),
             description: s(&f["description"]),
@@ -163,8 +192,9 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
             max_items: (f["type"].as_str() == Some("multiselect"))
                 .then(|| f["maxItems"].as_u64().and_then(|n| usize::try_from(n).ok()))
                 .flatten(),
-        })
+        } })
         .collect();
+    describe_external(&mut fields, v["title"].as_str().unwrap_or(""), v["metadata"]["message"].as_str().unwrap_or(""));
     let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
     Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, kind })
 }

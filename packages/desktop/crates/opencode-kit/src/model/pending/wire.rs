@@ -275,6 +275,7 @@ strict_map!('de, FormStateStatus, FormStateStatus(None), |map| {
 #[derive(Default)]
 struct FormMeta {
     kind: Option<String>,
+    message: Option<String>,
 }
 
 strict_map!('de, FormMeta, FormMeta::default(), |map| {
@@ -282,6 +283,7 @@ strict_map!('de, FormMeta, FormMeta::default(), |map| {
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "kind" => out.kind = map.next_value::<StrictLenientString>()?.0,
+            "message" => out.message = map.next_value::<StrictLenientString>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -353,6 +355,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
     let mut key = String::new();
     let mut title = String::new();
     let mut description = String::new();
+    let mut url = String::new();
     let mut options = Vec::new();
     let mut custom = false;
     let mut required = false;
@@ -368,6 +371,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
             "description" => {
                 description = map.next_value::<StrictLenientString>()?.0.unwrap_or_default();
             }
+            "url" => url = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "options" => options = map.next_value::<StrictSeq<WireFieldOption>>()?.0,
             "custom" => custom = map.next_value::<StrictLenientBool>()?.0.unwrap_or(false),
             "required" => required = map.next_value::<StrictLenientBool>()?.0.unwrap_or(false),
@@ -383,8 +387,11 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
         }
     }
 
-    if hidden || ty.as_deref() == Some("external") {
+    if hidden {
         return Ok(WireField(None));
+    }
+    if ty.as_deref() == Some("external") {
+        return Ok(WireField(Some(Field::external(key, title, description, url))));
     }
     let is_multi = ty.as_deref() == Some("multiselect");
     let kind = match ty.as_deref().unwrap_or("") {
@@ -419,7 +426,7 @@ struct FormBody {
 }
 
 impl FormBody {
-    fn into_pending(self, event_dir: Option<String>) -> Option<Pending> {
+    fn into_pending(mut self, event_dir: Option<String>) -> Option<Pending> {
         if self.id.is_empty()
             || self
                 .state_status
@@ -433,6 +440,7 @@ impl FormBody {
                 .or(self.directory)
                 .filter(|d| !d.is_empty())
         });
+        super::describe_external(&mut self.fields, &self.title, self.meta.message.as_deref().unwrap_or(""));
         Some(Pending::Form {
             id: self.id,
             session: self.session,
