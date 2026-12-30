@@ -221,6 +221,110 @@ describe("Host.resolve", () => {
     })
   })
 
+  it("picks up changed local package.json exports and deleted files without restart", async () => {
+    const manifest = (exports: Record<string, unknown>) => JSON.stringify({ name: "opencode-local-reload", exports })
+    await using plugin = await fixture({
+      "package.json": manifest({ "./server": "./dist/a.js", "./gui-experimental": "./gui-a.cjs" }),
+      "dist/a.js": source,
+      "dist/b.js": source,
+      "gui-a.cjs": source,
+      "gui/plugin.toml": 'id = "reload-gui"\n',
+    })
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: plugin.url("dist/a.js"),
+      tui: undefined,
+      rpc: undefined,
+      gui: { format: "legacy-cjs", file: plugin.url("gui-a.cjs") },
+    })
+
+    await writeFile(
+      path.join(plugin.target.directory, "package.json"),
+      manifest({
+        ".": { types: "./dist/b.d.ts", import: "./dist/b.js", default: "./dist/b.js" },
+        "./gui-experimental": "./gui/plugin.toml",
+      }),
+    )
+    await unlink(path.join(plugin.target.directory, "dist/a.js"))
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: plugin.url("dist/b.js"),
+      tui: undefined,
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: plugin.url("gui/plugin.toml") },
+    })
+
+    await unlink(path.join(plugin.target.directory, "dist/b.js"))
+    assert.equal(Host.resolve(plugin.target).server, undefined)
+  })
+
+  it("resolves local exports added after an initial probe of an empty or partial directory", async () => {
+    await using plugin = await fixture({})
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: undefined,
+      tui: undefined,
+      rpc: undefined,
+      gui: undefined,
+    })
+
+    const dir = plugin.target.directory
+    await mkdir(path.join(dir, "server"), { recursive: true })
+    await mkdir(path.join(dir, "tui"), { recursive: true })
+    await mkdir(path.join(dir, "gui"), { recursive: true })
+    await Promise.all([
+      writeFile(
+        path.join(dir, "package.json"),
+        JSON.stringify({
+          name: "opencode-clone-race",
+          exports: {
+            ".": { types: "./dist/server/index.d.ts", import: "./server/index.ts", default: "./server/index.ts" },
+            "./tui": { types: "./dist/tui/index.d.ts", import: "./tui/index.tsx", default: "./tui/index.tsx" },
+            "./rpc": { types: "./dist/server/rpc.d.ts", import: "./server/rpc.ts", default: "./server/rpc.ts" },
+            "./gui-experimental": "./gui/plugin.toml",
+          },
+        }),
+      ),
+      writeFile(path.join(dir, "server/index.ts"), source),
+      writeFile(path.join(dir, "server/rpc.ts"), source),
+      writeFile(path.join(dir, "tui/index.tsx"), source),
+      writeFile(path.join(dir, "gui/plugin.toml"), 'id = "clone-race"\n'),
+    ])
+    assert.deepEqual(Host.resolve(plugin.target), {
+      server: plugin.url("server/index.ts"),
+      tui: plugin.url("tui/index.tsx"),
+      rpc: plugin.url("server/rpc.ts"),
+      gui: { format: "psychoscript", manifest: plugin.url("gui/plugin.toml") },
+    })
+  })
+
+  it("supports local export fallback arrays, subpath patterns, and isolates invalid local GUI targets", async () => {
+    await using plugin = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-local-patterns",
+        exports: {
+          ".": ["./missing.js", "./src/index.ts"],
+          "./*": "./src/*.ts",
+          "./gui-experimental": "./../escape/plugin.toml",
+        },
+      }),
+      "src/index.ts": source,
+      "src/rpc.ts": source,
+    })
+    const resolved = Host.resolve(plugin.target)
+    assert.equal(resolved.server, plugin.url("src/index.ts"))
+    assert.equal(resolved.rpc, plugin.url("src/rpc.ts"))
+    assert.equal(resolved.tui, undefined)
+    assert.equal(resolved.gui, undefined)
+    assert.equal(typeof resolved.guiError, "string")
+  })
+
+  it("re-resolves conventional local entrypoints after deletion without restart", async () => {
+    await using plugin = await fixture({ "server.ts": source })
+    assert.equal(Host.resolve(plugin.target).server, plugin.url("server.ts"))
+
+    await unlink(path.join(plugin.target.directory, "server.ts"))
+    await writeFile(path.join(plugin.target.directory, "index.ts"), source)
+    assert.equal(Host.resolve(plugin.target).server, plugin.url("index.ts"))
+  })
+
   it("names a plugin without a server part after its package, or its local directory", async () => {
     await using named = await fixture({ "package.json": JSON.stringify({ name: "@acme/opencode-gui" }) })
     await using unnamed = await fixture({ "tui.tsx": source })
