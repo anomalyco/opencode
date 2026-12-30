@@ -69,20 +69,20 @@ impl<H: SubagentsHost + 'static> ViewHost for H {
 /// A shell's row in the list: the shell tile, its command, and its run time in the panel's
 /// shared trailing column, which hover swaps for the Stop pill.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
-    row_of_inner::<H>(host, p, sh, time_col_w)
+pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, nesting: Option<&NestRow>, time_col_w: f32) -> El {
+    row_of_inner::<H>(host, p, sh, nesting, time_col_w)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn row_of_any<H: 'static>(host: &dyn Any, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
-    core_ops::as_host(host).map_or_else(rune::el, |h| row_of_inner::<H>(h, p, sh, time_col_w))
+pub(super) fn row_of_any<H: 'static>(host: &dyn Any, p: &Pal, sh: &Shell, nesting: Option<&NestRow>, time_col_w: f32) -> El {
+    core_ops::as_host(host).map_or_else(rune::el, |h| row_of_inner::<H>(h, p, sh, nesting, time_col_w))
 }
 
-fn row_of_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
+fn row_of_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, nesting: Option<&NestRow>, time_col_w: f32) -> El {
     let open = sh.clone();
     let key: Rc<str> = Rc::from(sh.id.as_str());
     let end_el = end_inner::<H>(host, p, &sh.id, Some(&key), Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
-    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Shell), &sh.command, None, end_el, None))
+    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Shell), &sh.command, None, end_el, nesting))
         .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| select_shell(h, open.clone(), tx)))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &key, Kind::Shell, ev, tx)))
 }

@@ -26,6 +26,8 @@ pub struct Script {
     pub id: String,
     /// The session that started it.
     pub session: String,
+    /// The `execute` call that started it (`metadata.callID` of shells it invokes).
+    pub call: String,
     /// The first non-blank line of its `execute` call's `code`, or its job id.
     pub label: String,
     pub started: i64,
@@ -171,6 +173,7 @@ pub fn owned_by<'a>(host: &'a dyn SubagentsHost, session: &'a str) -> impl Itera
 struct CachedScriptCall {
     mi: usize,
     pi: usize,
+    call_id: String,
     job_id: String,
     label: Option<String>,
 }
@@ -193,6 +196,7 @@ fn scan_script_calls(messages: &[Message], from: usize, out: &mut Vec<CachedScri
                 out.push(CachedScriptCall {
                     mi,
                     pi,
+                    call_id: t.id.to_string(),
                     job_id: job.to_owned(),
                     label: t.payload.summary().input.code_first_line().map(str::to_owned),
                 });
@@ -241,6 +245,7 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
             Some(Script {
                 id: j.id.clone(),
                 session: session.to_owned(),
+                call: call.call_id.clone(),
                 label: call.label.as_deref().map_or_else(|| j.id.clone(), str::to_owned),
                 started: j.time.started,
             })
