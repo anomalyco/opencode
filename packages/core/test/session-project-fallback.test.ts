@@ -88,6 +88,7 @@ const projectHeader = (requests: SessionModelRequest.Interface, session: Session
     })
     .pipe(Effect.map((prepared) => prepared.request.http?.headers?.["x-opencode-project"]))
 
+// Tool paths reach the resolver absolute, so on Windows `/work/repo` arrives as `C:\work\repo`. Match `path.resolve`d roots.
 const makeSpyProject = (resolver: (input: AbsolutePath, options?: Project.ResolveOptions) => Project.Resolved) => {
   const calls: Array<{ readonly input: AbsolutePath; readonly options?: Project.ResolveOptions }> = []
   const service = Project.Service.of({
@@ -341,11 +342,11 @@ describe("SessionModelRequest project header fallback", () => {
       const root = AbsolutePath.make("/home/user")
       const sessionProjectID = Project.ID.make("proj_home")
       const spy = makeSpyProject((dir) => {
-        if (dir.startsWith("/work/ref-repo")) return resolvedVcs("/work/ref-repo", "proj_ref")
-        if (dir.startsWith("/work/edit-repo")) return resolvedVcs("/work/edit-repo", "proj_edit")
-        if (dir.startsWith("/work/write-repo")) return resolvedVcs("/work/write-repo", "proj_write")
-        if (dir.startsWith("/work/patch-repo")) return resolvedVcs("/work/patch-repo", "proj_patch")
-        if (dir.startsWith("/work/shell-repo")) return resolvedVcs("/work/shell-repo", "proj_shell")
+        if (dir.startsWith(path.resolve("/work/ref-repo"))) return resolvedVcs("/work/ref-repo", "proj_ref")
+        if (dir.startsWith(path.resolve("/work/edit-repo"))) return resolvedVcs("/work/edit-repo", "proj_edit")
+        if (dir.startsWith(path.resolve("/work/write-repo"))) return resolvedVcs("/work/write-repo", "proj_write")
+        if (dir.startsWith(path.resolve("/work/patch-repo"))) return resolvedVcs("/work/patch-repo", "proj_patch")
+        if (dir.startsWith(path.resolve("/work/shell-repo"))) return resolvedVcs("/work/shell-repo", "proj_shell")
         return resolvedPlain(dir)
       })
 
@@ -504,13 +505,51 @@ describe("SessionModelRequest project header fallback", () => {
     }),
   )
 
+  it.live("skips history paths that cannot be resolved instead of failing the request", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped("oc-proj-unresolvable-")
+      const home = AbsolutePath.make(path.join(tmp.path, "home"))
+      const repo = path.join(tmp.path, "repo")
+      yield* Effect.promise(() => Promise.all([fs.mkdir(home), fs.mkdir(repo)]))
+      yield* Effect.promise(() => initRepo(repo))
+      yield* Effect.promise(() => fs.writeFile(path.join(home, "notes.txt"), "hello\n"))
+      const project = yield* Project.Service
+      const resolved = yield* project.resolve(AbsolutePath.make(repo), { persist: false })
+      const sessionProjectID = Project.ID.make(Hash.fast(`directory:${home}`))
+      const requests = yield* SessionModelRequest.Service.pipe(
+        Effect.provide(SessionModelRequest.layer),
+        Effect.provideService(Location.Service, Location.Service.of(location(Location.Ref.make({ directory: home })))),
+        Effect.provideService(SessionModelTransport.Service, transport),
+      )
+      const unresolvable = [
+        ...toolStep("glob", { path: "C:\0", pattern: "**/*.pdf" }, "c1"),
+        ...toolStep("glob", { path: "notes.txt/nested", pattern: "**/*.pdf" }, "c2"),
+        ...toolStep("shell", { command: "ls", workdir: "bad\0dir" }, "c3"),
+      ]
+
+      expect(
+        yield* projectHeader(requests, makeSession(home, sessionProjectID, "ses_unresolvable"), [
+          Message.user("find the PDFs"),
+          ...unresolvable,
+        ]),
+      ).toBe(sessionProjectID)
+      expect(
+        yield* projectHeader(requests, makeSession(home, sessionProjectID, "ses_unresolvable_repo"), [
+          Message.user("find the PDFs"),
+          ...toolStep("glob", { path: repo, pattern: "**/*.pdf" }, "c0"),
+          ...unresolvable,
+        ]),
+      ).toBe(resolved.id)
+    }),
+  )
+
   it.effect("caches directory lookups and uses an incremental per-session cursor that resets on rewind", () =>
     Effect.gen(function* () {
       const root = AbsolutePath.make("/home/user")
       const sessionProjectID = Project.ID.make("proj_home")
       const spy = makeSpyProject((dir) => {
-        if (dir.startsWith("/work/cached-repo")) return resolvedVcs("/work/cached-repo", "proj_cached")
-        if (dir.startsWith("/work/ref-repo")) return resolvedVcs("/work/ref-repo", "proj_ref")
+        if (dir.startsWith(path.resolve("/work/cached-repo"))) return resolvedVcs("/work/cached-repo", "proj_cached")
+        if (dir.startsWith(path.resolve("/work/ref-repo"))) return resolvedVcs("/work/ref-repo", "proj_ref")
         return resolvedPlain(dir)
       })
       const loc = location(Location.Ref.make({ directory: root }))

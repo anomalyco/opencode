@@ -206,9 +206,16 @@ impl List {
 
     /// Repaints after each store flush that touched the projects or the picker location.
     fn sync(&self, tui: &Tui, changes: &Changes) {
-        // A pin read meanwhile joins the list, as `sessionMap` follows the store.
+        // A pin read or side-thread lookup meanwhile updates the list, as `sessionMap` follows the store.
         let pin = !tui.config().tabs.enabled && pins::list(tui).iter().any(|id| changes.has(id, Touched::INFO));
-        if pin || changes.projects() || changes.location(&picker_location(tui)) {
+        let side = changes.sessions()
+            && tui.data.read(|store| {
+                store
+                    .sessions()
+                    .into_iter()
+                    .any(|session| store.side_parent(&session.id).is_some() && changes.has(&session.id, Touched::INFO))
+            });
+        if pin || side || changes.projects() || changes.location(&picker_location(tui)) {
             self.refresh();
         }
     }
@@ -479,7 +486,10 @@ impl List {
             let mut sessions: Vec<SessionInfo> = self
                 .sessions(store, location)
                 .into_iter()
-                .filter(|session| session.parent_id.is_none() || exact_id.as_deref() == Some(session.id.as_str()))
+                .filter(|session| {
+                    (session.parent_id.is_none() && store.side_parent(&session.id).is_none())
+                        || exact_id.as_deref() == Some(session.id.as_str())
+                })
                 .collect();
             // Pins are global, even when the current directory or page excludes them.
             let search = self.state.borrow().filter.trim().to_lowercase();
@@ -487,6 +497,7 @@ impl List {
                 let Some(pin) = store.session(id) else { continue };
                 if sessions.iter().any(|session| &session.id == id)
                     || pin.parent_id.is_some()
+                    || store.side_parent(id).is_some()
                     || pin.time.archived.is_some()
                     || !(search.is_empty() || matches(pin, &search))
                 {
@@ -564,7 +575,10 @@ fn local_sessions(
                         session.project_id == current.project.id && session.location.directory == current.directory
                     }))
         })
-        .filter(|session| query.is_empty() || (session.parent_id.is_none() && matches(session, &query)))
+        .filter(|session| {
+            query.is_empty()
+                || (session.parent_id.is_none() && store.side_parent(&session.id).is_none() && matches(session, &query))
+        })
         .cloned()
         .collect()
 }
@@ -765,9 +779,11 @@ pub mod pins {
             pinned
                 .into_iter()
                 .filter(|id| {
-                    state
-                        .session(id)
-                        .is_some_and(|session| session.parent_id.is_none() && session.time.archived.is_none())
+                    state.session(id).is_some_and(|session| {
+                        session.parent_id.is_none()
+                            && state.side_parent(id).is_none()
+                            && session.time.archived.is_none()
+                    })
                 })
                 .take(9)
                 .collect()

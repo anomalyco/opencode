@@ -2,6 +2,7 @@
 //! helpers, matching the pre-migration `packages/session-ui/src/tools/mcp-app.ts` contract.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use opencode_kit::model::{ToolPayload, ToolStatus};
@@ -96,7 +97,7 @@ impl McpAppCsp {
 /// A validated view document ready to load into a sandboxed `srcdoc` iframe.
 #[derive(Clone, Debug)]
 pub struct McpAppDocument {
-    pub html: String,
+    pub html: Arc<str>,
     pub border: bool,
     pub csp: McpAppCsp,
 }
@@ -104,7 +105,7 @@ pub struct McpAppDocument {
 impl McpAppDocument {
     #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
-        self.html.capacity() + self.csp.estimated_bytes()
+        self.html.len() + self.csp.estimated_bytes()
     }
 }
 
@@ -301,9 +302,14 @@ pub fn build_document(content: &Value, uri: &str) -> Result<Option<McpAppDocumen
         frame_domains: filter_sources(csp_obj.and_then(|c| c.get("frameDomains"))),
         base_uri_domains: filter_sources(csp_obj.and_then(|c| c.get("baseUriDomains"))),
     };
-    let border = ui.and_then(|u| u.get("prefersBorder")).and_then(Value::as_bool) != Some(false);
+    // Left out, the choice is the host's: views usually draw their own card, so a border here doubles it.
+    let border = ui.and_then(|u| u.get("prefersBorder")).and_then(Value::as_bool) == Some(true);
     let html = with_policy(&raw_html, &policy(&csp));
-    Ok(Some(McpAppDocument { html, border, csp }))
+    Ok(Some(McpAppDocument {
+        html: Arc::from(html),
+        border,
+        csp,
+    }))
 }
 
 fn filter_sources(val: Option<&Value>) -> Vec<String> {

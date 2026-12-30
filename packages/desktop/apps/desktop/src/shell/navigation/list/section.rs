@@ -20,6 +20,7 @@ use crate::view::sidebar::section_head;
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
         SectionHeading::Status(StatusBucket::NeedsYou) => t!("navigation.status.unread").to_owned(),
+        SectionHeading::Status(StatusBucket::NeedsAttention) => t!("sidebar.inbox.section.needsAttention").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
         SectionHeading::Status(StatusBucket::Idle) => t!("navigation.section.recent").to_owned(),
         SectionHeading::Date(date) => date_title(*date).to_owned(),

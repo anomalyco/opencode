@@ -124,14 +124,10 @@ function isPathAction(action: string): action is PathAction {
 }
 
 function expandHome(resource: string, home: string) {
-  if (resource === "~" || resource === "$HOME") return home
-  const relative = resource.startsWith("~/")
-    ? resource.slice(2)
-    : resource.startsWith("$HOME/") || resource.startsWith("$HOME\\")
-      ? resource.slice(6)
-      : undefined
-  if (relative !== undefined) return (path.posix.isAbsolute(home) ? path.posix : path.win32).join(home, relative)
-  return resource
+  if (resource === "$HOME") return home
+  if (resource.startsWith("$HOME/") || resource.startsWith("$HOME\\"))
+    return FSUtil.expandHome(`~/${resource.slice(6)}`, home)
+  return FSUtil.expandHome(resource, home)
 }
 
 function discover(fs: FSUtil.Interface, directory: string) {
@@ -176,13 +172,17 @@ const decode = Effect.fnUntraced(function* (
     frontmatter.disable = frontmatter.disabled ?? frontmatter.disable
     delete frontmatter.disabled
   }
+  // An empty body leaves the prompt unset, so a frontmatter-only file keeps the agent's existing prompt.
   // Native files join a legacy model + variant without sending request/permissions through migration.
   const decoded = legacy
     ? Result.map(
-        decodeLegacyAgent({ name, ...frontmatter, prompt: body }, { errors: "all" }),
+        decodeLegacyAgent({ name, ...frontmatter, ...(body ? { prompt: body } : {}) }, { errors: "all" }),
         ConfigMigrateV1.migrateAgent,
       )
-    : decodeAgent({ ...ConfigMarkdown.joinLegacyVariant(frontmatter), system: body }, { errors: "all" })
+    : decodeAgent(
+        { ...ConfigMarkdown.joinLegacyVariant(frontmatter), ...(body ? { system: body } : {}) },
+        { errors: "all" },
+      )
   if (Result.isFailure(decoded)) {
     yield* Effect.logWarning("agent file skipped", {
       filepath: file.filepath,

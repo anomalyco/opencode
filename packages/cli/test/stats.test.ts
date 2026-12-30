@@ -74,6 +74,21 @@ describe("stats rendering", () => {
     expect(output).not.toContain("activity")
   })
 
+  test("moves to the next unit when rounding reaches it", () => {
+    const output = renderStats(
+      {
+        ...stats,
+        tokens: { input: 999_949, output: 999_960, reasoning: 999_960_000, cache: { read: 999_500, write: 1_250_000 } },
+      },
+      options({ cost: true }),
+    )
+    expect(output).toContain("input               999.9k")
+    expect(output).toContain("output              1m")
+    expect(output).toContain("reasoning           1b")
+    expect(output).toContain("cache read          999.5k")
+    expect(output).toContain("cache write         1.3m")
+  })
+
   test("shows when detail tables omit rows", () => {
     const output = renderStats(
       {

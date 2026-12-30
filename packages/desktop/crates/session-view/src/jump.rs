@@ -662,8 +662,9 @@ pub(crate) const TOP_FADE_HEIGHT: f32 = 16.0;
 #[inline]
 pub fn timeline_scroll_with_top<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, top: f32) -> El {
     let edge = s.knobs().get(&crate::knobs::COMPOSER_FADE);
+    let frame = crate::genui::is_primary_session(s, Some(id)).then(|| s.timeline_frame()).flatten();
     let scroll = scroll
-        .on_far_from_bottom_if(THRESHOLD, s.timeline_frame(), far::<S>(id))
+        .on_far_from_bottom_if(THRESHOLD, frame, far::<S>(id))
         .on_at_bottom_if(at_end::<S>(id));
     let fade_top = top > 0.0 && !s.ends().recall.marks(id).has_clamped_sticky();
     let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
@@ -707,7 +708,12 @@ fn older_loading_pill(p: &Pal, sw_quiet: bool) -> Option<El> {
 /// keeping the bottom overlays separate so callers can mount [`controls_counted`] outside a
 /// cached timeline region.
 pub fn scroll_area<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, top: f32) -> El {
-    col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full().child(scroll_fade)
+    let area = if crate::genui::is_primary_session(s, Some(id)) {
+        col().key("timeline-area")
+    } else {
+        opencode_ui::virtual_key::with_prefixed_key("timeline-area-", id, |k| col().key(k))
+    };
+    area.grow(1.0).shrink().min_h(0.0).w_full().child(scroll_fade)
         .children(
             (s.loading_older(id) && !s.ends().at_end(id) && !s.ends().due(id))
                 .then(|| older_loading_pill(p, s.software_decorative_reduced()))
@@ -735,7 +741,7 @@ fn controls_counted_impl<S: TimelineHost>(s: &S, p: &Pal, id: &str, pill_count: 
         s.knobs(),
         p,
         id,
-        (pill_count, pills, quiet(s)),
+        (pill_count, pills, quiet(s), crate::genui::is_primary_session(s, Some(id))),
         &controls::ControlsHooks {
             clock: &|| s.clock(),
             is_executing: &|| s.is_session_executing(id),

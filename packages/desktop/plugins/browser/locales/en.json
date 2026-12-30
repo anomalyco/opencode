@@ -386,5 +386,7 @@
   "viewport.zoomExit": "The page is using the pane size because page zoom changed.",
   "viewport.fitFailed": "Couldn’t fit the preview. Use the pane size or try different dimensions.",
   "video.unsupportedCodec": "H.264 and HEVC videos aren't supported in the built-in browser.",
-  "video.openInFiles": "Play in Files"
+  "video.openInFiles": "Play in Files",
+  "settings.description": "Links, sound, extensions, and browsing data",
+  "settings.behavior.title": "Behavior"
 }

@@ -3,7 +3,7 @@ export * as Permission from "./permission.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import path from "node:path"
-import { Context, Deferred, Effect, Layer, Option, Schema, Scope, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
 import { Bus } from "./bus.js"
@@ -21,6 +21,7 @@ import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
+import { SessionSide } from "./session/side.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -211,6 +212,8 @@ interface Pending {
   readonly save?: readonly string[]
   readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
+  /** Its tool stopped waiting, so a failed reply must not make it pending again. */
+  over?: boolean
 }
 
 const layer = Layer.effect(
@@ -229,20 +232,55 @@ const layer = Layer.effect(
     const options = yield* evaluateOptions
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
+    /** Claimed requests whose reply is being published. If that fails they are pending again, so their IDs stay taken. */
+    const settling = new Set<ID>()
     let closed = false
+
+    const remove = (item: Pending) => pending.get(item.request.id) === item && pending.delete(item.request.id)
+
+    /** Whether the request was still pending. Only whoever takes it settles it, so its reply is published once. */
+    const claim = (item: Pending) => {
+      if (!remove(item)) return false
+      settling.add(item.request.id)
+      return true
+    }
+
+    const stop = (item: Pending) =>
+      Effect.sync(() => {
+        item.over = true
+        remove(item)
+      })
+
+    /** Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again. */
+    const announce = (item: Pending, reply: Reply) =>
+      bus
+        .publish(Permission.Event.Replied, {
+          sessionID: item.request.sessionID,
+          requestID: item.request.id,
+          reply,
+        })
+        .pipe(
+          Effect.onError(() => {
+            if (closed) return Deferred.fail(item.deferred, new CancelledError())
+            // In the same tick as the check, so `close` can't miss it.
+            if (!item.over) pending.set(item.request.id, item)
+            return Effect.void
+          }),
+          Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
+        )
 
     const close = Effect.gen(function* () {
       closed = true
-      yield* Effect.forEach(Array.from(pending.values()), (item) =>
-        bus
-          .publish(Permission.Event.Replied, {
-            sessionID: item.request.sessionID,
-            requestID: item.request.id,
-            reply: "reject",
-          })
-          .pipe(Effect.ensuring(Deferred.fail(item.deferred, new CancelledError()))),
-      )
-      pending.clear()
+      const exits = yield* Effect.forEach(Array.from(pending.values()), (item) => {
+        if (!claim(item)) return Effect.succeed(Exit.void)
+        return announce(item, "reject").pipe(
+          Effect.asVoid,
+          Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())),
+          Effect.exit,
+        )
+      })
+      const failed = exits.find(Exit.isFailure)
+      if (failed) return yield* Effect.failCause(failed.cause)
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
@@ -262,7 +300,10 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return {
+        side: !!session.fork && (yield* sessions.sideParent(sessionID)) !== undefined,
+        policy: PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? []),
+      }
     })
 
     const nested: Interface["nested"] = (call, parent) =>
@@ -300,7 +341,12 @@ const layer = Layer.effect(
       const aliases = resolved ?? (yield* resolveAliases(input, assertOptions))
       const evaluationOptions = aliases === undefined ? options : { ...options, aliases }
       const statements = ManagedPolicy.statements(yield* config.entries())
-      const base = yield* configured(input.sessionID, input.agent)
+      const configuration = yield* configured(input.sessionID, input.agent)
+      const base = configuration.policy
+      // Refused when the tool runs, not hidden from the request, so a side thread keeps the main session's tools and
+      // with them its cached prompt prefix.
+      if (configuration.side && SessionSide.refused(input.action, input.resources))
+        return { effect: "deny" as const, message: SessionSide.refusal, policy: base }
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, evaluationOptions) === "deny")
         return { effect: "deny" as const, policy: base }
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
@@ -334,10 +380,7 @@ const layer = Layer.effect(
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
         effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
-      if (
-        (effect === "ask" || input.resources.length > 0) &&
-        PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow"
-      )
+      if (PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow")
         return { effect: "allow" as const, policy: effective }
       return {
         effect: "deny" as const,
@@ -384,16 +427,15 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item = { request, agent, save, aliases, deferred }
+          const item: Pending = { request, agent, save, aliases, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
             return item
           }
-          if (pending.has(request.id)) return yield* new AlreadyExistsError({ requestID: request.id })
+          if (pending.has(request.id) || settling.has(request.id))
+            return yield* new AlreadyExistsError({ requestID: request.id })
           pending.set(request.id, item)
-          yield* bus
-            .publish(Permission.Event.Asked, request)
-            .pipe(Effect.onError(() => Effect.sync(() => pending.delete(request.id))))
+          yield* bus.publish(Permission.Event.Asked, request).pipe(Effect.onError(() => stop(item)))
           return item
         }),
       )
@@ -422,11 +464,7 @@ const layer = Layer.effect(
               // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
               // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
               Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  pending.delete(item.request.id)
-                }),
-              ),
+              Effect.ensuring(stop(item)),
             )
           }),
         )
@@ -450,63 +488,51 @@ const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
-          if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* bus.publish(Permission.Event.Replied, {
-            sessionID: existing.request.sessionID,
-            requestID: existing.request.id,
-            reply: input.reply,
-          })
+          if (!existing || !claim(existing)) return yield* new NotFoundError({ requestID: input.requestID })
+          yield* announce(existing, input.reply)
 
           if (input.reply === "reject") {
-            yield* Deferred.fail(
-              existing.deferred,
-              input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-            )
-            pending.delete(input.requestID)
-            for (const [id, item] of pending) {
+            // Feedback applies to the whole batch, so parallel asks don't end the step.
+            const declined = () =>
+              input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError()
+            yield* Deferred.fail(existing.deferred, declined())
+            // Only requests from the same message form a batch; sourceless requests are unrelated.
+            const messageID = existing.request.source?.messageID
+            if (messageID === undefined) return
+            for (const item of pending.values()) {
               if (item.request.sessionID !== existing.request.sessionID) continue
-              if (item.request.source?.messageID !== existing.request.source?.messageID) continue
-              yield* bus.publish(Permission.Event.Replied, {
-                sessionID: item.request.sessionID,
-                requestID: item.request.id,
-                reply: "reject",
-              })
-              // Feedback applies to the whole batch, so parallel asks don't end the step.
-              yield* Deferred.fail(
-                item.deferred,
-                input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError(),
-              )
-              pending.delete(id)
+              if (item.request.source?.messageID !== messageID) continue
+              if (!claim(item)) continue
+              yield* announce(item, "reject")
+              yield* Deferred.fail(item.deferred, declined())
             }
             return
           }
 
+          // The reply is out, so a failure to save it must not leave the tool waiting.
           if (input.reply === "always" && existing.request.save?.length) {
-            yield* saved.add({
-              projectID: location.project.id,
-              action: existing.request.action,
-              resources: existing.request.save,
-            })
+            yield* saved
+              .add({
+                projectID: location.project.id,
+                action: existing.request.action,
+                resources: existing.request.save,
+              })
+              .pipe(Effect.onError(() => Deferred.succeed(existing.deferred, undefined)))
           }
           yield* Deferred.succeed(existing.deferred, undefined)
-          pending.delete(input.requestID)
           if (input.reply !== "always" || !existing.request.save?.length) return
 
-          for (const [id, item] of pending) {
+          for (const item of pending.values()) {
             if (item.request.metadata?.required === true) continue
             const result = yield* evaluateInput(
               { ...item.request, save: item.save, agent: item.agent },
               undefined,
               item.aliases,
             ).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
-            if (result?.effect !== "allow") continue
-            yield* bus.publish(Permission.Event.Replied, {
-              sessionID: item.request.sessionID,
-              requestID: item.request.id,
-              reply: "always",
-            })
+            // Evaluating takes time, in which it may have been settled.
+            if (result?.effect !== "allow" || !claim(item)) continue
+            yield* announce(item, "always")
             yield* Deferred.succeed(item.deferred, undefined)
-            pending.delete(id)
           }
         }),
       ),

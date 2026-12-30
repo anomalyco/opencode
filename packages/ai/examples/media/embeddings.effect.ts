@@ -3,8 +3,8 @@ import { AI, ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 
 // #region embeddings
-export const program = ai.embedding
-  .generate({
+export const program = ai
+  .embed({
     model: openai().embedding("text-embedding-3-small"),
     values: ["I was charged twice.", "How do I reset my password?"],
     dimensions: 256,

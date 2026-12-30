@@ -9,7 +9,7 @@ mod view;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
 pub use opencode_ui::widgets::{submit_button, submit_ink, submit_surface};
-pub use view::{composer, composer_in, composer_with_region, request_dock};
+pub use view::{Embedded, composer, composer_in, composer_with_region, embedded, request_dock};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
@@ -132,6 +132,8 @@ mod ops {
         fn composer_stage_pasted_text(&mut self, text: &str) -> Option<attachments::PasteOutcome>;
         fn composer_paste_rejected(&mut self, title: &str, description: &str);
         fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool;
+        #[cfg(target_arch = "wasm32")]
+        fn composer_paste_web_files(&mut self, files: &[rune::WebFile]) -> bool;
         fn composer_path_attachments(&self) -> &[PathAttachment];
         fn composer_has_extra_payload(&self) -> bool;
         fn composer_shell_mode(&self) -> bool;
@@ -176,6 +178,10 @@ mod ops {
         }
         fn composer_paste_files(&mut self, files: &[std::path::PathBuf]) -> bool {
             <S as ComposerHost>::composer_paste_files(self, files)
+        }
+        #[cfg(target_arch = "wasm32")]
+        fn composer_paste_web_files(&mut self, files: &[rune::WebFile]) -> bool {
+            <S as ComposerHost>::composer_paste_web_files(self, files)
         }
         fn composer_path_attachments(&self) -> &[PathAttachment] {
             <S as ComposerHost>::composer_path_attachments(self)
@@ -322,8 +328,8 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
     let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
+    let target = format!("scroll-{session}");
     if !at_end {
-        let target = format!("scroll-{session}");
         s.return_to_end(session);
         if smooth_scroll {
             s.watch_glide(session, tx);
@@ -331,6 +337,10 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
         } else {
             tx.scroll_to_y(target, f32::MAX);
         }
+    } else {
+        // Selecting text at the bottom detaches bottom-following without moving the viewport off
+        // its end; re-pin it so the new prompt and reply stay in view.
+        tx.scroll_to_y(target, f32::MAX);
     }
     if !smooth {
         // An instant commit would also cancel the independent scroll glide.
@@ -518,6 +528,9 @@ pub trait ComposerHost: TimelineHost {
     fn composer_paste_rejected(&mut self, _title: &str, _description: &str) {}
     /// Files pasted from the clipboard (Finder's ⌘C); true when the host attached them.
     fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool { false }
+    /// Browser files pasted from the clipboard on web; true when the host accepted them.
+    #[cfg(target_arch = "wasm32")]
+    fn composer_paste_web_files(&mut self, _files: &[rune::WebFile]) -> bool { false }
     /// Reads the clipboard into the composer (used by the native context-menu Paste item).
     fn composer_request_paste(&mut self, tx: &mut Tx) { tx.request_paste(); }
     fn composer_pick_attachment(&mut self, _tx: &mut Tx) {}

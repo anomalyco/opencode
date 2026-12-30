@@ -1,0 +1,84 @@
+diff --git a/dist/client/bundledDevClient.mjs b/dist/client/bundledDevClient.mjs
+index 64b3b85769cfe86474829122c2a8e3a9e8608c63..daed2d3bdd259968addf621f30dfe1e717420af6 100644
+--- a/dist/client/bundledDevClient.mjs
++++ b/dist/client/bundledDevClient.mjs
+@@ -1837,6 +1837,13 @@ function injectQuery(url, queryToInject) {
+ if (typeof DevRuntime !== "undefined") {
+ 	var _ref;
+ 	class ViteDevRuntime extends DevRuntime {
++		payloadDelivered(filename) {
++			transport.send({
++				type: "custom",
++				event: "vite:bundled-dev:payload-delivered",
++				data: { filename }
++			});
++		}
+ 		createModuleHotContext(moduleId) {
+ 			const ctx = new BundledDevHMRContext(bundledDevHmrClient, moduleId);
+ 			ctx._internal = {
+diff --git a/dist/node/chunks/node.js b/dist/node/chunks/node.js
+index 761c28ddd3368b03b65cc4fd490a8a2c2b03511f..84581ff0534b1f01c8fc533d8adef07ebada5a3e 100644
+--- a/dist/node/chunks/node.js
++++ b/dist/node/chunks/node.js
+@@ -26296,7 +26296,6 @@ function memoryFilesMiddleware(server) {
+ 			const mime = lookup(filePath);
+ 			if (mime) res.setHeader("Content-Type", mime);
+ 			for (const name in headers) res.setHeader(name, headers[name]);
+-			res.on("finish", () => bundledDev.markPayloadDelivered(filePath));
+ 			return res.end(file.source);
+ 		}
+ 		next();
+@@ -26325,7 +26324,6 @@ function triggerLazyBundlingMiddleware(server) {
+ 		}
+ 		if (result == null) return next();
+ 		res.setHeader("Content-Type", "application/javascript");
+-		res.on("finish", () => bundledDev.markPayloadDelivered(result.filename));
+ 		return res.end(result.code);
+ 	};
+ }
+@@ -35074,6 +35072,9 @@ var BundledDev = class {
+ 			this.clients.setupIfNeeded(client, payload.clientId);
+ 			this.devEngine.registerClient(payload.clientId);
+ 		});
++		this.environment.hot.on("vite:bundled-dev:payload-delivered", (payload) => {
++			this.markPayloadDelivered(payload.filename);
++		});
+ 		this.environment.hot.on("vite:client:connect", (_payload, client) => {
+ 			if (this.lastBuildError) {
+ 				debug$1?.("REPLAY: replaying last build error to newly connected client");
+@@ -35206,12 +35207,11 @@ var BundledDev = class {
+ 		debug$1?.(`TRIGGER-LAZY: trigger lazy bundling for module ${moduleId} for client ${clientId}`);
+ 		const result = await this.devEngine.compileEntry(moduleId, clientId);
+ 		this.pendingPayloadFilenames.add(result.filename);
+-		return result;
++		return { filename: result.filename, code: result.code + payloadDeliveredAck(result.filename) };
+ 	}
+ 	/**
+-	* Called by the serving middlewares when the response for a payload completed.
+-	* Only delivered payloads are recorded on the server's per-client ship map, so
+-	* later chunks may omit a module only if the payload carrying it was delivered.
++	* Called after the client evaluates a payload and registers its factories.
++	* HTTP response completion alone does not mean the factories are available.
+ 	*
+ 	* Note: the payload filename is unique across all clients.
+ 	*/
+@@ -35283,7 +35283,7 @@ var BundledDev = class {
+ 			code: typeof hmrOutput.code === "string" ? "[code]" : hmrOutput.code
+ 		});
+ 		this.pendingPayloadFilenames.add(hmrOutput.filename);
+-		this.memoryFiles.set(hmrOutput.filename, { source: hmrOutput.code + "\n; export {}" });
++		this.memoryFiles.set(hmrOutput.filename, { source: hmrOutput.code + payloadDeliveredAck(hmrOutput.filename) + "\n; export {}" });
+ 		if (hmrOutput.sourcemapFilename && hmrOutput.sourcemap) this.memoryFiles.set(hmrOutput.sourcemapFilename, { source: hmrOutput.sourcemap });
+ 		client.send({
+ 			type: "bundled-dev-update",
+@@ -35326,6 +35326,10 @@ var Clients = class {
+ 		}
+ 	}
+ };
++// Backport https://github.com/vitejs/vite/pull/23373.
++function payloadDeliveredAck(filename) {
++	return `\n;__rolldown_runtime__.payloadDelivered(${JSON.stringify(filename)});`;
++}
+ function debounce(time, cb) {
+ 	let timer;
+ 	return () => {

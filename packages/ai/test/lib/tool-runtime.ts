@@ -3,7 +3,7 @@ import { Effect, Stream } from "effect"
 import { protocolStream } from "./response.js"
 import {
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   type AssistantMessage,
   type NativeMetadata,
@@ -15,7 +15,7 @@ import { type Tool, toDefinitions } from "../../src/tool.js"
 import { ToolRuntime } from "../../src/tool-runtime.js"
 
 interface RunOptions {
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly tools: ReadonlyArray<Tool>
   readonly maxSteps?: number
 }

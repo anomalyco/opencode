@@ -199,7 +199,10 @@ fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
     let flags = u8::from(s.settings_open())
         | (u8::from(s.plugins.window_blurred.get()) << 1)
         | (u8::from(s.narrow()) << 2)
-        | (u8::from(tx.window_visible()) << 3);
+        | (u8::from(tx.window_visible()) << 3)
+        | (u8::from(s.active_renderer().is_cpu()) << 4)
+        | ((rune::RenderTier::encode_opt(s.render_tier()) & 0b11) << 5)
+        | (u8::from(opencode_ui::style::permanent_cpu_canvas()) << 7);
     QuietStamp {
         cells: [
             Tracked::version(&s.route),

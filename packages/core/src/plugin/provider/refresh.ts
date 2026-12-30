@@ -1,6 +1,6 @@
 export * as ProviderRefresh from "./refresh.js"
 
-import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Scope, Semaphore, Stream } from "effect"
+import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Option, Scope, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
@@ -94,7 +94,11 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     options: Options,
   ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
   readonly reload: Effect.Effect<void>
-}): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
+}): Effect.fn.Return<
+  { readonly current: A; readonly refresh: Effect.Effect<void>; readonly settled: Effect.Effect<void> },
+  never,
+  Bus.Service | Scope.Scope
+> {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
@@ -129,11 +133,19 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       .pipe(Effect.uninterruptible)
   const refresh = load({}).pipe(Effect.flatMap(apply))
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
-  yield* FiberHandle.run(loading, refresh, { onlyIfMissing: true }).pipe(Effect.forkScoped)
+  // Yield before running so callers can finish registering transforms, while keeping the fiber visible to `settled`.
+  yield* FiberHandle.run(loading, Effect.yieldNow.pipe(Effect.andThen(refresh)), { onlyIfMissing: true })
+  const settled: Effect.Effect<void> = Effect.suspend(() => {
+    const fiber = FiberHandle.getUnsafe(loading)
+    if (Option.isNone(fiber)) return Effect.void
+    // A switch or manual refresh replaces the running fiber, so keep waiting until the handle is empty.
+    return Fiber.await(fiber.value).pipe(Effect.andThen(settled))
+  })
   return {
     get current() {
       return state.current
     },
     refresh: FiberHandle.run(loading, refresh).pipe(Effect.asVoid),
+    settled,
   }
 })

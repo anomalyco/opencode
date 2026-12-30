@@ -22,7 +22,9 @@ static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| 
         r"(?i)prompt is too long",
         r"(?i)input is too long for (?:the )?(?:requested|selected) model",
         r"(?i)too large for the model'?s configured input limit",
-        r"(?i)input tokens exceeds? the model'?s? context limit",
+        // Tencent TokenHub codes 400001/400003, which OpenCode Go passes through.
+        r"(?i-u)(?:input tokens(?:\s*\([\d,]+\))?|which) exceeds? the model'?s? context limit",
+        r"(?i-u)\bmodel context limit(?:\s+[\d,]+\s+tokens?)?\s+exceeded\b",
         r"(?i)exceeded this model context window limit",
         r"(?i)exceeds the context window",
         r"(?i)exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
@@ -83,6 +85,9 @@ static PAYLOAD_TOO_LARGE_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(||
         r"(?i)\bexceeds the body size limit\b",
         r"(?i)\brequest exceeds the maximum (?:size|number of bytes)\b",
         r"(?i)\buse a smaller request size\b",
+        // Bedrock's OpenAI Responses endpoint rejects a body over its byte cap with HTTP 400
+        // `validation_error` and exactly this message. Anchored so other "too long" errors don't match.
+        r"(?imR-u)^input is too long\.?$",
     ])
 });
 
@@ -156,10 +161,12 @@ static QUOTA_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"(?i)insufficient[-_\s]?(?:quota|balance)|quota[-_\s]?exceeded|budget exceeded|usage limit|limit exhausted|package has expired|plan does not yet include",
     )
 });
-static TOKEN_QUOTA_EXCEEDED: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile_regex(r"(?i)token_quota[-_\s]?exceeded"));
-static RATE_LIMIT_EXHAUSTED: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile_regex(r"(?i)rate[-_\s]?limit exhausted"));
+static TOKEN_QUOTA_PREFIX: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)token_$"));
+static RATE_LIMIT_PREFIX: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)rate[-_\s]?$"));
+static GOOGLE_ZERO_LIMIT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)\blimit:\s*0(?:[^0-9.]|$)"));
 static CONTENT_POLICY_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compile_regex(
         r"(?i)violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use|contains sensitive content",
@@ -183,6 +190,8 @@ const QUOTA_CODES: &[&str] = &[
     "insufficient_quota",
     "usage_not_included",
     "billing_error",
+    "contract_spend_limit_reached",
+    "enforced_spend_limit_reached",
     "gousagelimiterror",
     "budgetlimiterror",
     "freeusagelimiterror",
@@ -259,10 +268,16 @@ fn push_error_object_codes(err: &serde_json::Map<String, Value>, out: &mut Vec<S
     push_str(err.get("type"), out);
     push_str(err.get("status"), out);
     push_str(err.get("error_type"), out);
-    if let Some(details) = err.get("details").and_then(Value::as_array) {
-        for detail in details {
-            push_str(detail.as_object().and_then(|d| d.get("reason")), out);
+    match err.get("details") {
+        Some(Value::Array(details)) => {
+            for detail in details {
+                push_str(detail.as_object().and_then(|d| d.get("reason")), out);
+            }
         }
+        Some(Value::Object(details)) => {
+            push_str(details.get("error_code"), out);
+        }
+        _ => {}
     }
     if let Some(inner) = err.get("innererror").and_then(Value::as_object) {
         push_str(inner.get("code"), out);
@@ -413,19 +428,91 @@ fn is_media_limit(message: &str) -> bool {
 }
 
 fn is_quota_text(text: &str) -> bool {
-    if !QUOTA_TEXT.as_ref().is_some_and(|re| re.is_match(text)) {
+    let Some(re) = QUOTA_TEXT.as_ref() else {
         return false;
+    };
+    re.find_iter(text).any(|m| {
+        let prefix = &text[..m.start()];
+        match m.as_str().as_bytes().first().map(u8::to_ascii_lowercase) {
+            Some(b'q') => !TOKEN_QUOTA_PREFIX
+                .as_ref()
+                .is_some_and(|p| p.is_match(prefix)),
+            Some(b'l') => !RATE_LIMIT_PREFIX
+                .as_ref()
+                .is_some_and(|p| p.is_match(prefix)),
+            _ => true,
+        }
+    })
+}
+
+// Google words per-minute and per-second throttles as "Quota exceeded" with the wait in
+// `google.rpc.RetryInfo` instead of a `Retry-After` header.
+fn parse_google_error_details(body: &str) -> (bool, Option<u64>) {
+    if !body.contains("google.rpc.") {
+        return (false, None);
     }
-    if TOKEN_QUOTA_EXCEEDED
-        .as_ref()
-        .is_some_and(|re| re.is_match(text))
-        || RATE_LIMIT_EXHAUSTED
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return (false, None);
+    };
+    let Some(details) = unwrap_error_array(&value)
+        .or_else(|| value.as_object()?.get("error")?.as_object())
+        .and_then(|err| err.get("details")?.as_array())
+    else {
+        return (false, None);
+    };
+    let is_type = |d: &serde_json::Map<String, Value>, suffix: &str| {
+        d.get("@type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.ends_with(suffix))
+    };
+    let violations: Vec<_> = details
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|d| is_type(d, "google.rpc.QuotaFailure"))
+        .filter_map(|d| d.get("violations")?.as_array())
+        .flatten()
+        .filter_map(Value::as_object)
+        .collect();
+    let short_quota = !violations.is_empty()
+        && !GOOGLE_ZERO_LIMIT
             .as_ref()
-            .is_some_and(|re| re.is_match(text))
+            .is_some_and(|re| re.is_match(body))
+        && violations.iter().all(|v| {
+            let is_zero = match v.get("quotaValue") {
+                Some(Value::String(s)) => s == "0",
+                Some(Value::Number(n)) => n.as_f64() == Some(0.0),
+                _ => false,
+            };
+            !is_zero
+                && v.get("quotaId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.contains("PerMinute") || id.contains("PerSecond"))
+        });
+    let retry_after_ms = details
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|d| is_type(d, "google.rpc.RetryInfo"))
+        .and_then(|d| d.get("retryDelay")?.as_str())
+        .and_then(parse_google_duration_ms);
+    (short_quota, retry_after_ms)
+}
+
+fn parse_google_duration_ms(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let (num, scale) = if let Some(num) = trimmed.strip_suffix("ms") {
+        (num, 1.0)
+    } else {
+        (trimmed.strip_suffix('s')?, 1000.0)
+    };
+    if num.is_empty()
+        || num.starts_with('.')
+        || num.ends_with('.')
+        || !num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
     {
-        return false;
+        return None;
     }
-    true
+    let millis = num.parse::<f64>().ok()? * scale;
+    millis.is_finite().then_some(millis.max(0.0).ceil() as u64)
 }
 
 /// Parse `retry-after-ms` or `retry-after` (numeric seconds or HTTP-date) headers into milliseconds.
@@ -441,15 +528,16 @@ fn parse_retry_after_ms_at(headers: &BTreeMap<String, String>, now_epoch_ms: u64
     if let Some(raw) = headers.get("retry-after-ms")
         && let Ok(ms) = raw.trim().parse::<f64>()
         && ms.is_finite()
+        && ms >= 0.0
     {
-        return Some(ms.max(0.0).ceil() as u64);
+        return Some(ms.ceil() as u64);
     }
     if let Some(raw) = headers.get("retry-after") {
         let trimmed = raw.trim();
         if let Ok(secs) = trimmed.parse::<f64>()
             && secs.is_finite()
         {
-            return Some((secs * 1000.0).max(0.0).ceil() as u64);
+            return (secs >= 0.0).then_some((secs * 1000.0).ceil() as u64);
         }
         if let Some(target_ms) = parse_http_date_ms(trimmed) {
             return Some(target_ms.saturating_sub(now_epoch_ms));
@@ -660,7 +748,11 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
         (true, true) => String::new(),
     };
     let client_scoped = input.status.is_none_or(|s| (400..500).contains(&s));
-    let retry_after = input.retry_after_ms.map(std::time::Duration::from_millis);
+    let (google_short_quota, google_retry_after_ms) = parse_google_error_details(body);
+    let retry_after = input
+        .retry_after_ms
+        .or(google_retry_after_ms)
+        .map(std::time::Duration::from_millis);
 
     let media_status = matches!(input.status, None | Some(400) | Some(413) | Some(422));
     let reason = if media_status
@@ -701,7 +793,7 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
         AiErrorReason::ContentFilter
     } else if input.status == Some(402)
         || any_in(QUOTA_CODES)
-        || (input.status == Some(429) && is_quota_text(&text))
+        || (input.status == Some(429) && is_quota_text(&text) && !google_short_quota)
     {
         AiErrorReason::QuotaExceeded { retry_after }
     } else if matches!(input.status, Some(401) | Some(403))
@@ -809,6 +901,29 @@ mod tests {
     }
 
     #[test]
+    fn classifies_bedrock_responses_body_cap_as_payload_too_large() {
+        let err = classify(
+            Some(400),
+            r#"{"error":{"code":"validation_error","message":"Input is too long."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(err.reason(), AiErrorReason::PayloadTooLarge));
+        let overflow = classify(
+            Some(400),
+            r#"{"error":{"code":"validation_error","message":"Input is too long for the requested model."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(overflow.is_context_overflow());
+        let other = classify(
+            Some(400),
+            r#"{"error":{"code":"validation_error","message":"Input is too long for field 'name'."}}"#,
+            BTreeMap::new(),
+        );
+        assert!(!matches!(other.reason(), AiErrorReason::PayloadTooLarge));
+        assert!(!other.is_context_overflow());
+    }
+
+    #[test]
     fn classifies_quota_and_honors_x_should_retry() {
         let mut headers = BTreeMap::new();
         headers.insert("x-should-retry".into(), "false".into());
@@ -874,11 +989,36 @@ mod tests {
         assert!(AUTH_TEXT.is_some());
         assert!(RATE_LIMIT_TEXT.is_some());
         assert!(QUOTA_TEXT.is_some());
-        assert!(TOKEN_QUOTA_EXCEEDED.is_some());
-        assert!(RATE_LIMIT_EXHAUSTED.is_some());
+        assert!(TOKEN_QUOTA_PREFIX.is_some());
+        assert!(RATE_LIMIT_PREFIX.is_some());
+        assert!(GOOGLE_ZERO_LIMIT.is_some());
         assert!(CONTENT_POLICY_TEXT.is_some());
         assert!(THINKING_SIGNATURE_TEXT.is_some());
         assert!(SERVER_ERROR_TEXT.is_some());
+    }
+
+    #[test]
+    fn quota_text_exclusions_apply_per_match() {
+        assert!(!is_quota_text("token_quota_exceeded"));
+        assert!(!is_quota_text("rate limit exhausted"));
+        assert!(!is_quota_text("rate_limit exhausted"));
+        assert!(is_quota_text("token_quota_exceeded; insufficient balance"));
+        assert!(is_quota_text("rate_limit exhausted; insufficient_quota"));
+        assert!(is_quota_text("token_quota_exceeded; quota exceeded"));
+        assert!(is_quota_text("rate limit exhausted; limit exhausted"));
+    }
+
+    #[test]
+    fn tokenhub_overflow_uses_ascii_boundaries_and_digits() {
+        assert!(is_context_overflow_message(
+            "错误model context limit exceeded"
+        ));
+        assert!(!is_context_overflow_message(
+            "Input tokens (１２) exceed the model context limit"
+        ));
+        assert!(!is_context_overflow_message(
+            "model context limit １２ tokens exceeded"
+        ));
     }
 
     #[test]
@@ -939,6 +1079,45 @@ mod tests {
     }
 
     #[test]
+    fn ignores_negative_and_non_finite_retry_after_headers() {
+        let headers = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            parse_retry_after_ms_at(
+                &headers(&[("retry-after-ms", "-1"), ("retry-after", "60")]),
+                0
+            ),
+            Some(60_000)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(&headers(&[("retry-after-ms", "-1")]), 0),
+            None
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(
+                &headers(&[("retry-after-ms", "NaN"), ("retry-after", "60")]),
+                0
+            ),
+            Some(60_000)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(
+                &headers(&[("retry-after-ms", "0"), ("retry-after", "60")]),
+                0
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            parse_retry_after_ms_at(&headers(&[("retry-after", "-5")]), 0),
+            None
+        );
+    }
+
+    #[test]
     fn unwraps_array_wrapped_google_error_bodies() {
         let quota_msg = "Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model";
         let quota_body = format!(
@@ -970,6 +1149,152 @@ mod tests {
         ] {
             assert_eq!(provider_error_message(ignored), None);
             assert!(provider_codes_from_str(ignored).is_empty());
+        }
+    }
+
+    #[test]
+    fn error_classification_conformance_vectors() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Expected {
+            reason: String,
+            problem: Option<String>,
+            retryable: bool,
+            retry_after_ms: Option<u64>,
+            code: Option<String>,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vector {
+            name: String,
+            status: Option<u16>,
+            #[serde(default)]
+            headers: BTreeMap<String, String>,
+            #[serde(default)]
+            body: String,
+            message: Option<String>,
+            now_epoch_ms: Option<u64>,
+            expected: Expected,
+            #[serde(default)]
+            rust_pending: bool,
+        }
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../ai/test/fixtures/conformance/error-classification.json");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let vectors: Vec<Vector> = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+        assert!(!vectors.is_empty(), "expected conformance vectors");
+
+        for case in vectors {
+            let headers: BTreeMap<String, String> = case
+                .headers
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v))
+                .collect();
+            let message = case
+                .message
+                .or_else(|| provider_error_message(&case.body))
+                .unwrap_or_else(|| match case.status {
+                    Some(status) => format!("Provider request failed with HTTP {status}"),
+                    None => case.body.clone(),
+                });
+            let retry_after_ms = match case.now_epoch_ms {
+                Some(now) => parse_retry_after_ms_at(&headers, now),
+                None => parse_retry_after_ms(&headers),
+            };
+            let rate_limit = parse_rate_limit_details(&headers);
+            let http = case.status.map(|status| HttpContext {
+                url: "https://api.example/v1".into(),
+                status,
+                headers,
+            });
+            let err = classify_provider_failure(ProviderFailureInput {
+                message,
+                status: case.status,
+                raw_body: Some(case.body),
+                data: None,
+                http,
+                retry_after_ms,
+                rate_limit,
+            });
+
+            let (actual_reason, actual_problem) = match err.reason() {
+                AiErrorReason::RateLimit { .. } => ("RateLimit", None),
+                AiErrorReason::QuotaExceeded { .. } => ("QuotaExceeded", None),
+                AiErrorReason::ContextOverflow => ("ContextOverflow", None),
+                AiErrorReason::PayloadTooLarge => ("PayloadTooLarge", None),
+                AiErrorReason::MediaLimit => ("MediaLimit", None),
+                AiErrorReason::InvalidReasoning => ("InvalidReasoning", None),
+                AiErrorReason::InvalidRequest { .. } => ("InvalidRequest", None),
+                AiErrorReason::Authentication => ("Authentication", None),
+                AiErrorReason::ContentFilter => ("ContentFilter", None),
+                AiErrorReason::Provider { problem, .. } => (
+                    "Provider",
+                    Some(match problem {
+                        ProviderProblem::Internal => "internal",
+                        ProviderProblem::IncompleteStream => "incomplete-stream",
+                        ProviderProblem::Unknown => "unknown",
+                    }),
+                ),
+                other => panic!("unexpected reason for {:?}: {other:?}", case.name),
+            };
+            let actual_retry_after = err.retry_after().map(|d| d.as_millis() as u64);
+
+            let mut diffs = Vec::new();
+            if actual_reason != case.expected.reason {
+                diffs.push(format!(
+                    "reason: got {actual_reason:?}, expected {:?}",
+                    case.expected.reason
+                ));
+            }
+            if let Some(expected_problem) = case.expected.problem.as_deref()
+                && actual_problem != Some(expected_problem)
+            {
+                diffs.push(format!(
+                    "problem: got {actual_problem:?}, expected {:?}",
+                    Some(expected_problem)
+                ));
+            }
+            if err.is_retryable() != case.expected.retryable {
+                diffs.push(format!(
+                    "retryable: got {}, expected {}",
+                    err.is_retryable(),
+                    case.expected.retryable
+                ));
+            }
+            if actual_retry_after != case.expected.retry_after_ms {
+                diffs.push(format!(
+                    "retryAfterMs: got {actual_retry_after:?}, expected {:?}",
+                    case.expected.retry_after_ms
+                ));
+            }
+            if let Some(expected_code) = case.expected.code.as_deref()
+                && err.code() != Some(expected_code)
+            {
+                diffs.push(format!(
+                    "code: got {:?}, expected {:?}",
+                    err.code(),
+                    Some(expected_code)
+                ));
+            }
+
+            if case.rust_pending {
+                assert!(
+                    !diffs.is_empty(),
+                    "conformance case {:?} is marked rustPending but now matches — remove rustPending from error-classification.json",
+                    case.name
+                );
+            } else {
+                assert!(
+                    diffs.is_empty(),
+                    "conformance case {:?} failed:\n  {}",
+                    case.name,
+                    diffs.join("\n  ")
+                );
+            }
         }
     }
 }

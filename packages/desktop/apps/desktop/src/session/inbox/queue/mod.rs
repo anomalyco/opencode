@@ -11,6 +11,7 @@
 #![deny(unsafe_code)]
 
 mod drafts;
+mod drafts_merge;
 #[cfg(target_arch = "wasm32")]
 mod rewrite_split;
 // Keep `queue*` scenes registered without `stories` for `pgo-train-macos.sh` (`--scene queue`).
@@ -352,10 +353,10 @@ impl QueueHost for App {
     fn clear_line_comments(&mut self, session: &str) { App::clear_line_comments(self, session); }
     fn composer_holds_session(&self, session: &str) -> bool { drafts::composer_holds_session(self, session) }
     fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) { drafts::set_parked_draft(self, session, draft); }
-    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>) { drafts::merge_parked_draft(self, session, text, files, paths); }
+    fn merge_parked_draft(&mut self, session: &str, entry: opencode_ui::prompt_history::Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) { drafts::merge_parked_draft(self, session, entry, files, paths, quotes); }
     fn edit_wire(&self) -> EditWire {
         let wire = self.mention_wire();
-        EditWire { text: wire.text, display: wire.display, agents: wire.agents, skills: wire.skills, files: wire.files, attachment_mentions: wire.attachment_mentions }
+        EditWire { catalog_mentions: wire.catalog_mentions, text: wire.text, display: wire.display, agents: wire.agents, skills: wire.skills, files: wire.files, attachment_mentions: wire.attachment_mentions }
     }
     fn has_staged_revert(&self, session: &str) -> bool { self.session_untracked(session).is_some_and(opencode_kit::model::SessionInfo::has_revert) }
     fn dock_shown(&self) -> bool { App::dock_shown(self) }
@@ -444,7 +445,9 @@ impl App {
         let accepted = rune::Tracked::untracked(&self.inboxes).get(session).is_some_and(|ib| ib.accepts_list_read(owner, since));
         if accepted && let Some(items) = rows {
             if self.queue.starts.has(session) { self.promote_start(session, None, tx); }
+            let listed = rune::Tracked::untracked(&self.inboxes).get(session).map_or(since == 0, |ib| ib.accepts_listing(since));
             self.inbox_listed(session, items, since);
+            if listed { crate::stop::reconcile_inbox_snapshot(self, session); }
         }
         if let Some(ib) = self.inboxes.get_mut(session) { ib.end_list_read(owner, since); }
         crate::shell::memory_reclaim::prune_settled_inbox(self, session);

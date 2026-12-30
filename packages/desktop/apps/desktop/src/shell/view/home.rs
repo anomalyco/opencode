@@ -271,7 +271,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let show_project = selected.is_none();
     let can_create = selected.is_some() || !s.used_projects().is_empty() || s.home_folder().is_some();
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
-    let groups = s.home_groups(selected);
+    let list::Groups { days: groups, more } = s.home_groups(selected);
     let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);
     let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
@@ -326,7 +326,8 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
         // `sticky h-7 ps-1.5 md:ps-3`, the label `text-muted [font-weight:440]`.
-        let mut head = with_prefixed_key("h-", title, |k| row().key(k)).w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
+        // A list item too: `groups` is a list, which may only hold list items.
+        let mut head = with_prefixed_key("h-", title, |k| row().key(k)).role("listitem").w_full().h(28.0).pl(tier.pick(6.0, 12.0)).center_y()
             .fill(p.bg_base).sticky_top(tier.header_top()).stuck_fade(16.0, 16.0).child(text(title).font(HOME).color(p.muted));
         if n == 0 {
             // Only the first header carries `.home-session-group-header::before` and `::after`
@@ -362,6 +363,9 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         if n + 1 < count {
             list = list.child(with_prefixed_key("end-", title, |k| el().key(k)).w_full().h(23.0));
         }
+    }
+    if more {
+        list = list.child(list::load_more(p));
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
         let (first, last) = (first.into_key(), last.into_key());

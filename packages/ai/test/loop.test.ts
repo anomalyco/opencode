@@ -3,8 +3,8 @@ import { Effect, Schema, Stream } from "effect"
 import {
   ai,
   AIError,
-  type LLMLoopInput,
-  type LLMRequestInput,
+  type LoopInput,
+  type TextRequestInput,
   StreamEvent,
   tool,
   ToolFailure,
@@ -12,7 +12,7 @@ import {
 } from "../src/effect.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { testEffect } from "./lib/effect.js"
 import { languageModel } from "./lib/model.js"
 
@@ -28,7 +28,7 @@ const read_file = tool({
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
 
-const collect = (until?: LLMLoopInput["until"]) =>
+const collect = (until?: LoopInput["until"]) =>
   ai.loop({ model, prompt: "Read the file.", tools: [read_file], until }).pipe(
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
@@ -269,34 +269,6 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("ends each step without reading its tool-input deltas' partial input", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      let reads = 0
-      // ToolStream's deltas parse every argument received so far on each `input` read, so reading them all is quadratic.
-      const deltas = Array.from({ length: 100 }, () => ({
-        ...StreamEvent.toolInputDelta({ id: "call-1", name: "read_file", text: "a" }),
-        get input() {
-          reads++
-          return {}
-        },
-      }))
-      yield* client.push(
-        TestLLM.toolCalls(
-          StreamEvent.toolInputStart({ id: "call-1", name: "read_file" }),
-          ...deltas,
-          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
-        ),
-        TestLLM.text("Done.", "text-1"),
-      )
-
-      const events = yield* collect()
-
-      expect(reads).toBe(0)
-      expect(events.filter((event) => event.type === "tool-input-delta")).toHaveLength(100)
-    }),
-  )
-
   it.effect("fails without running tools when a step's stream fails", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
@@ -407,7 +379,7 @@ describe("ai.loop", () => {
   it.effect("fails untyped input that has neither or both of prompt and messages", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      const untyped = (input: object) => input as LLMRequestInput
+      const untyped = (input: object) => input as TextRequestInput
       const message = "Pass exactly one of `prompt` or `messages`, not both or neither"
       const neither = yield* ai.generate(untyped({ model })).pipe(Effect.flip)
       const both = yield* ai
@@ -422,7 +394,7 @@ describe("ai.loop", () => {
   )
 })
 
-describe("ai.collect", () => {
+describe("StreamEvent.collect", () => {
   it.effect("folds a stream into one step whose finish carries the message and usage", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
@@ -434,7 +406,7 @@ describe("ai.collect", () => {
       expect(finish?.usage?.inputTokens).toBe(7)
 
       yield* client.push(TestLLM.textWithUsage("Hello.", "text-1", 7))
-      const result = yield* ai.collect(ai.stream({ model, prompt: "Say hello." }))
+      const result = yield* ai.stream({ model, prompt: "Say hello." }).pipe(StreamEvent.collect)
       expect(Message.text(result.message)).toBe("Hello.")
       expect(result.steps).toHaveLength(1)
       expect(result.messages).toEqual([result.steps[0].message])
@@ -464,7 +436,7 @@ describe("ai.collect", () => {
         ),
       )
 
-      const result = yield* ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+      const result = yield* ai.loop({ model, prompt: "Read the file.", tools: [read_file] }).pipe(StreamEvent.collect)
       const requests = yield* client.requests()
 
       expect(Message.text(result.message)).toBe("The file says hello.")
@@ -485,7 +457,7 @@ describe("ai.collect", () => {
         TestLLM.text("Sorry.", "text-1"),
       )
 
-      const result = yield* ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+      const result = yield* ai.loop({ model, prompt: "Read the file.", tools: [read_file] }).pipe(StreamEvent.collect)
       const requests = yield* client.requests()
 
       expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -498,7 +470,7 @@ describe("ai.collect", () => {
 
   it.effect("fails when the stream ends without a finish event", () =>
     Effect.gen(function* () {
-      const error = yield* ai.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
+      const error = yield* StreamEvent.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
       expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     }),
   )

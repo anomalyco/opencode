@@ -5,10 +5,12 @@
 //! stays monochrome; only a subagent that needs you (`p.warning`) or whose latest step failed or
 //! is retrying (`p.danger`) carries a corner status dot.
 
-use std::collections::{BTreeMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ptr;
 
 use opencode_kit::model::{Message, Transcript};
-use rune::{Color, El, Transition, el, icon};
+use rune::{Color, El, Icon, Transition, el, icon};
 use serde_json::Value;
 use session_view::activity::tiles::{self, TileKind};
 use session_view::palette::Pal;
@@ -16,8 +18,8 @@ use session_view::palette::Pal;
 use crate::SubagentsHost;
 use crate::activity::Kind;
 
-const BOX: f32 = 16.0;
-const GLYPH: f32 = 14.0;
+pub(crate) const BOX: f32 = 16.0;
+pub(crate) const GLYPH: f32 = 14.0;
 const DOT: f32 = 6.0;
 const HALO: f32 = 1.5;
 const MAX_FAILED_SESSIONS: usize = 256;
@@ -264,27 +266,90 @@ fn framed(p: &Pal, glyph: El, dot: Option<Color>) -> El {
         }))
 }
 
-/// Row `kind`'s `16 pt` leading mark with active `p.icon` ink and an optional `6 pt` corner
-/// status dot whose `1.5 pt` halo matches both the popover surface and the hovered row fill.
-pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
-    let kind = match kind {
+fn tile_kind(kind: Kind) -> TileKind {
+    match kind {
         Kind::Subagent => TileKind::Subagent,
         Kind::Script => TileKind::Script,
         Kind::Image => TileKind::Image,
         Kind::Video => TileKind::Video,
         Kind::Shell => TileKind::Shell,
+    }
+}
+
+/// The glyph and square layout box of a kind's leading mark.
+pub(crate) fn kind_mark(kind: Kind) -> (&'static Icon, f32) {
+    (tiles::glyph_of(tile_kind(kind)), GLYPH)
+}
+
+/// The provider logo (or fallback kind glyph) and square layout box of a subagent row's mark.
+pub(crate) fn subagent_mark(provider_icon: Option<&'static Icon>) -> (&'static Icon, f32) {
+    match provider_icon {
+        Some(logo) => (logo, BOX),
+        None => kind_mark(Kind::Subagent),
+    }
+}
+
+thread_local! {
+    static INK_BOUNDS: RefCell<HashMap<usize, (f32, f32)>> = RefCell::new(HashMap::new());
+}
+
+fn ink_bounds(icon: &'static Icon) -> (f32, f32) {
+    let key = ptr::from_ref(icon) as usize;
+    INK_BOUNDS.with(|cache| {
+        if let Some(value) = cache.borrow().get(&key) {
+            return *value;
+        }
+        let value = measure_ink_bounds(icon);
+        cache.borrow_mut().insert(key, value);
+        value
+    })
+}
+
+fn measure_ink_bounds(icon: &'static Icon) -> (f32, f32) {
+    const PX: u32 = 128;
+    let Some(view_box) = icon.view_box() else { return (0.0, 1.0) };
+    let Ok(bytes) = rune_svg::render_icon_rgba(icon.body, view_box, PX, [255, 255, 255, 255], 1.0) else {
+        return (0.0, 1.0);
     };
-    framed(p, icon(tiles::glyph_of(kind), GLYPH).key("glyph").color(p.icon), dot)
+    let stride = PX as usize * 4;
+    let inked = |y: usize| bytes[y * stride..(y + 1) * stride].chunks_exact(4).any(|px| px[3] > 8);
+    let top = (0..PX as usize).find(|&y| inked(y));
+    let bottom = (0..PX as usize).rev().find(|&y| inked(y));
+    match (top, bottom) {
+        (Some(top), Some(bottom)) => (top as f32 / PX as f32, (bottom + 1) as f32 / PX as f32),
+        _ => (0.0, 1.0),
+    }
+}
+
+/// Vertical offset that centers `icon`'s inked bounds inside its `box_size` square.
+pub(crate) fn ink_center_offset(icon: &'static Icon, box_size: f32) -> f32 {
+    let (top, bottom) = ink_bounds(icon);
+    (0.5 - (top + bottom) * 0.5) * box_size
+}
+
+/// The bottom of `icon`'s inked bounds inside its `box_size` square, after optical centering.
+pub(crate) fn ink_bottom(icon: &'static Icon, box_size: f32) -> f32 {
+    let (_, bottom) = ink_bounds(icon);
+    (bottom * box_size + ink_center_offset(icon, box_size)).clamp(0.0, box_size)
+}
+
+/// Row `kind`'s `16 pt` leading mark with active `p.icon` ink and an optional `6 pt` corner
+/// status dot whose `1.5 pt` halo matches both the popover surface and the hovered row fill.
+pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
+    let (glyph, _) = kind_mark(kind);
+    let glyph = icon(glyph, GLYPH).key("glyph").color(p.icon).offset(0.0, ink_center_offset(glyph, GLYPH));
+    framed(p, glyph, dot)
 }
 
 /// Leading `16 pt` mark for a subagent row: its model's provider logo (`16 pt`, `p.icon`,
 /// matching `lead` and `activity-chips.tsx:373-387`, `opencode#68460`) when known, falling back to
-/// the subagent kind glyph, with an optional corner status dot overlaid above it.
-pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>) -> El {
-    match provider_icon {
-        Some(logo) => framed(p, icon(logo, BOX).key("glyph").color(p.icon), dot),
-        None => lead(p, Kind::Subagent, dot),
-    }
+/// the subagent kind glyph, with an optional corner status dot overlaid above it. Idle context
+/// rows use the muted icon ink.
+pub(crate) fn subagent_lead(p: &Pal, provider_icon: Option<&'static rune::Icon>, dot: Option<Color>, idle: bool) -> El {
+    let ink = if idle { p.icon_muted } else { p.icon };
+    let (glyph, box_size) = subagent_mark(provider_icon);
+    let glyph = icon(glyph, box_size).key("glyph").color(ink).offset(0.0, ink_center_offset(glyph, box_size));
+    framed(p, glyph, dot)
 }
 
 /// Corner dot colour for subagent `id` in the activity list: amber (`p.warning`) when it or a

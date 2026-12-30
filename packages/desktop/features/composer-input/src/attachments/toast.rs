@@ -91,15 +91,18 @@ fn card_shell(p: &Pal, content_shows: bool, rows: Vec<El>) -> El {
         .opacity(if content_shows { 1.0 } else { 0.0 })
         .opacity_motion(rune::Anim::new(rune::Curve::tween(rune_kit::toast_stack::CONTENT_FADE_SECS, rune::Easing::EASE)))
         .children(rows);
-    col()
+    let base = col()
         .role("status")
         .padding(12.0)
         .radius(8.0)
-        .fill(p.layer1)
-        .elevate(p.floating)
         .transition(Transition::none())
         .motion(Spring::NONE)
-        .child(content)
+        .child(content);
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    }
 }
 
 /// The upload toast's card, which `opencode_ui::toast::view` places in the stack; its rows hide

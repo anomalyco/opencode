@@ -271,6 +271,7 @@ pub enum SectionKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusBucket {
     NeedsYou,
+    NeedsAttention,
     Running,
     Idle,
 }

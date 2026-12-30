@@ -23,7 +23,7 @@ const REPLY_MAX: usize = 300;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DockStamp {
     route: (u64, u64), pending: (u64, u64), sessions_lineage: (u64, u64), checkout: (u64, u64),
-    settings: (u64, u64), question: (u64, u64), language: (u64, u64),
+    settings: (u64, u64), question: (u64, u64), permission_sent: (u64, u64), language: (u64, u64),
 }
 
 #[inline]
@@ -38,6 +38,7 @@ pub(super) fn current_dock_stamp(app: &App) -> DockStamp {
         checkout: cell_tv(app.checkout.tracked()),
         settings: cell_tv(&app.settings),
         question: slots.try_tracked(&crate::question::QUESTION).map_or((0, 0), cell_tv),
+        permission_sent: slots.try_tracked(&crate::permission::PERMISSION_SENT).map_or((0, 0), cell_tv),
         language: cell_tv(&app.appearance_state.language),
     }
 }

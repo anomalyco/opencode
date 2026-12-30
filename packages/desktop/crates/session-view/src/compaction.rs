@@ -530,7 +530,7 @@ fn light(p: &Pal, start: f64, poll_clock: f64, end: bool) -> El {
     let (from, to) = if end { (-SLIDE.0, -SLIDE.1) } else { SLIDE };
     let slide = LoopSpec {
         delay: loop_delay(poll_clock, start),
-        ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()).fps(COMPACTION_FPS)
+        ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()).fps(COMPACTION_FPS).essential(true)
     };
     let beam = el()
         .key("beam")
@@ -539,7 +539,7 @@ fn light(p: &Pal, start: f64, poll_clock: f64, end: bool) -> El {
         .h_full()
         .linear_gradient(if end { -FRAC_PI_2 } else { FRAC_PI_2 }, [(0.0, clear), (PEAK, peak), (1.0, clear)])
         .looping(slide);
-    el().key("light").absolute(0.0, 0.0).w_full().h_full().cycle(cycle(start, light_stops())).a11y_hidden().transition(fade_out(0.36)).child(beam)
+    el().key("light").absolute(0.0, 0.0).w_full().h_full().looping(LoopSpec::cycle(cycle(start, light_stops())).essential(true)).a11y_hidden().transition(fade_out(0.36)).child(beam)
 }
 
 /// "Compact" with its ending: "ing" rolls up and out, then "ed" rolls up into its place, in a box
@@ -582,11 +582,11 @@ fn quiet_label(p: &Pal, running: bool, open: bool, start: f64, [calm, software, 
         .child(morph(text(ing).key("running").font(UI).color(p.faint), running, -shift, out))
         .child(morph(done, !running, shift, into));
     let mut label = row().key("label").child(lit(text(stem).key("stem"))).child(ending);
-    if running && !quiet {
+    if running && !sw_quiet {
         let glint = row()
             .key("glint")
             .absolute(0.0, 0.0)
-            .cycle(cycle(start, glint_stops()))
+            .looping(LoopSpec::cycle(cycle(start, glint_stops())).essential(true))
             .a11y_hidden()
             .transition(fade_out(0.2))
             .child(text(stem).font(UI).color(p.muted))

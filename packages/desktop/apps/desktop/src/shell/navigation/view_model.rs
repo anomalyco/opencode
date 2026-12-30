@@ -338,13 +338,15 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             build_entries(body_sessions, &cmp_recent),
         )),
         GroupBy::Status => {
-            // Unread: waiting on an approval or answer, failed, or finished and not looked at yet.
+            // Unread: waiting on an approval or answer, and (unless `needs_attention_only` is on)
+            // failed or finished and not looked at yet.
             let (mut needs, mut run, mut idle) = (Vec::new(), Vec::new(), Vec::new());
             for idx in body_sessions {
                 match status_of(idx, &input.sessions[idx]) {
-                    Status::Approval | Status::Question | Status::Failed | Status::Unread => needs.push(idx),
+                    Status::Approval | Status::Question => needs.push(idx),
+                    Status::Failed | Status::Unread if !settings.needs_attention_only => needs.push(idx),
                     Status::Working => run.push(idx),
-                    Status::Idle => idle.push(idx),
+                    Status::Failed | Status::Unread | Status::Idle => idle.push(idx),
                 }
             }
             // Questions, then approvals, then failed and unread, each newest first.
@@ -358,7 +360,12 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => cmp_recent(&a, &b),
             });
-            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::NeedsYou)), flatten.flatten_roots(needs)));
+            let needs_bucket = if settings.needs_attention_only {
+                StatusBucket::NeedsAttention
+            } else {
+                StatusBucket::NeedsYou
+            };
+            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(needs_bucket)), flatten.flatten_roots(needs)));
             specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
             specs.push(Spec::sessions("status:idle", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Idle)), build_entries(idle, &cmp_recent)));
         }

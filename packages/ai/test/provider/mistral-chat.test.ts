@@ -463,14 +463,12 @@ describe("Mistral Chat", () => {
           id: "Ab12Cd34E",
           name: "lookup",
           text: '{"city":',
-          input: {},
         },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
           name: "lookup",
           text: '"Paris"}',
-          input: { city: "Paris" },
         },
         { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
@@ -613,6 +611,16 @@ describe("Mistral Chat", () => {
         { name: "first", input: { n: 1 } },
         { name: "second", input: { n: 2 } },
       ])
+    }),
+  )
+
+  it.effect("counts reasoning within completion tokens", () =>
+    Effect.gen(function* () {
+      const usage = { prompt_tokens: 7, completion_tokens: 12, completion_tokens_details: { reasoning_tokens: 9 } }
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(chunk({}, "stop", usage)))))
+      expect(response.usage).toMatchObject({ outputTokens: 12, reasoningTokens: 9, totalTokens: 19 })
     }),
   )
 

@@ -210,6 +210,9 @@ pub(super) fn dispatch_next_step(att: &SessionAttachment, app: &mut dyn BrowserR
             if let Some(txt) = &spec.text {
                 down["text"] = json!(txt);
             }
+            if !spec.commands.is_empty() {
+                down["commands"] = json!(spec.commands);
+            }
             st.steps.push_front(InputStep::SendInput { method: "Input.dispatchKeyEvent", params: up });
             st.steps.push_front(InputStep::SendInput { method: "Input.dispatchKeyEvent", params: down });
             return None;

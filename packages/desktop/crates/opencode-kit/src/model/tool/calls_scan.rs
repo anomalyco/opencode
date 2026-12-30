@@ -133,6 +133,7 @@ fn custom_summary(obj: &Map<String, Value>) -> CustomInputSummary {
 
 #[derive(Clone, Copy)]
 struct RawInputFlags {
+    shell: bool,
     edit: bool,
     write: bool,
     exec: bool,
@@ -160,6 +161,7 @@ enum RawInputField {
     SubagentType,
     SessionId,
     Background,
+    Persistent,
     Offset,
     Limit,
     Questions,
@@ -172,6 +174,7 @@ enum RawInputField {
 struct RawInputState<'de> {
     flags: RawInputFlags,
     scan: InputScanBuilder,
+    persistent: Option<bool>,
     old_str: Option<Cow<'de, str>>,
     new_str: Option<Cow<'de, str>>,
     llm_label: Option<Box<str>>,
@@ -184,6 +187,7 @@ impl<'de> RawInputState<'de> {
     fn new(raw_tool: &str) -> Self {
         Self {
             flags: RawInputFlags {
+                shell: matches!(raw_tool, "shell" | "bash"),
                 edit: matches!(raw_tool, "edit" | "multiedit"),
                 write: raw_tool == "write",
                 exec: raw_tool == "execute",
@@ -191,6 +195,7 @@ impl<'de> RawInputState<'de> {
                 question: raw_tool == "question",
             },
             scan: InputScanBuilder::empty(),
+            persistent: None,
             old_str: None,
             new_str: None,
             llm_label: None,
@@ -220,6 +225,7 @@ impl<'de> RawInputState<'de> {
             "subagent_type" => Some(RawInputField::SubagentType),
             "sessionID" => Some(RawInputField::SessionId),
             "background" => Some(RawInputField::Background),
+            "persistent" if self.flags.shell => Some(RawInputField::Persistent),
             "offset" => Some(RawInputField::Offset),
             "limit" => Some(RawInputField::Limit),
             "questions" if self.flags.question => Some(RawInputField::Questions),
@@ -283,6 +289,7 @@ impl<'de> RawInputState<'de> {
                 self.scan.f.input_session_id = atom.into_boxed_str().filter(|x| !x.is_empty());
             }
             RawInputField::Background => self.scan.input_background = atom.as_bool(),
+            RawInputField::Persistent => self.persistent = atom.as_bool(),
             RawInputField::Offset => self.scan.f.offset = atom.as_i64(),
             RawInputField::Limit => self.scan.f.limit = atom.as_i64(),
             RawInputField::Questions => self.scan.f.questions_len = atom.seq_len(),
@@ -306,6 +313,14 @@ impl<'de> RawInputState<'de> {
 
     #[inline(never)]
     fn finish(mut self) -> InputScanBuilder {
+        if self.flags.shell {
+            // `persistent: true` implies `background: true` (`packages/core/src/tool/plugin/shell.ts`).
+            self.scan.input_background = match (self.scan.input_background, self.persistent) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (None, None) => None,
+            };
+        }
         if self.flags.llm {
             self.scan.f.llm_subtitle = self.llm_label.or(self.llm_model).or(self.llm_prompt);
         }

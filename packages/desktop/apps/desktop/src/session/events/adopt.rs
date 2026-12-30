@@ -20,8 +20,17 @@ impl App {
         else {
             return false;
         };
+        let adopted_closed = if Tracked::untracked(&self.project_state.closed).is_empty() {
+            false
+        } else {
+            let mut old_ids = vec![previous];
+            if let Some(arr) = data["adopted"].as_array() {
+                old_ids.extend(arr.iter().filter_map(Value::as_str));
+            }
+            self.adopt_closed_project_ids(project, &old_ids)
+        };
         if Tracked::untracked(&self.sessions).is_empty() {
-            return false;
+            return adopted_closed;
         }
         let root = normalize(root);
         let windows = is_windows(&root);
@@ -112,7 +121,7 @@ impl App {
             self.fetch_info(id);
         }
         if moved.is_empty() {
-            return false;
+            return adopted_closed;
         }
         let project = opencode_kit::model::intern_project(project);
         for idx in moved {

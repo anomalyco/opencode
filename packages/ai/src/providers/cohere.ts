@@ -3,6 +3,7 @@ import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { Provider } from "../provider.js"
 import type { OpenString } from "../schema/index.js"
+import catalog from "./catalog/cohere.json" with { type: "json" }
 
 const COMPATIBILITY_BASE_URL = "https://api.cohere.ai/compatibility/v1"
 
@@ -13,6 +14,7 @@ export const cohere = Provider.make({
   id: "cohere",
   baseURL: CohereChat.DEFAULT_BASE_URL,
   auth: Provider.apiKey("COHERE_API_KEY"),
+  catalog,
   apis: {
     language: [
       CohereChat.api.with<CohereChat.NativeOptionsInput>({}),

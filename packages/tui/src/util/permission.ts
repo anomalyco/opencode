@@ -128,6 +128,31 @@ export function permissionPresentation(
     }
   }
 
+  if (action === "opencode_api") {
+    const req = dict(metadata.input)
+    const target = text(req.method) && text(req.url) ? `${text(req.method)} ${text(req.url)}` : resources[0] || ""
+    const directory = text(req.directory)
+    const body = text(req.body)
+    return {
+      icon: "%",
+      title: target ? `OpenCode API ${target}` : "OpenCode API",
+      lines: [
+        ...(target ? [`Request: ${target}`] : []),
+        ...(directory ? [`Directory: ${formatPath(directory)}`] : []),
+        ...(body ? [`Body: ${body}`] : []),
+      ],
+    }
+  }
+
+  if (action === "handoff") {
+    const message = text(metadata.message) || text(input.message)
+    return {
+      icon: "→",
+      title: "Send to main agent",
+      lines: message ? message.split("\n") : [],
+    }
+  }
+
   if (action === "artifact_publish") {
     return {
       icon: "↑",

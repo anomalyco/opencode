@@ -52,7 +52,15 @@ const credential = (load: Effect.Effect<Secret, CredentialError>): Credential =>
   return self
 }
 
-const auth = (apply: Definition["apply"], override?: (credential: Credential) => Definition): Definition => {
+// Tracks built-in definitions that never read `AuthInput.body` without widening `Definition`.
+// Using a WeakSet fails closed: `Auth.custom`, external objects, and spread copies are treated as needing the body.
+const bodyless = new WeakSet<Definition>()
+
+const auth = (
+  apply: Definition["apply"],
+  override?: (credential: Credential) => Definition,
+  ignoresBody = false,
+): Definition => {
   const self: Definition = {
     apply,
     ...(override === undefined ? {} : { withKey: override }),
@@ -61,24 +69,75 @@ const auth = (apply: Definition["apply"], override?: (credential: Credential) =>
       return auth(
         (input) => apply(input).pipe(Effect.flatMap((headers) => that.apply({ ...input, headers }))),
         rightKey !== undefined
-          ? (credential) => auth(apply).andThen(rightKey(credential))
+          ? (credential) => auth(apply, undefined, ignoresBody).andThen(rightKey(credential))
           : override !== undefined
             ? (credential) => override(credential).andThen(that)
             : undefined,
+        ignoresBody && bodyless.has(that),
       )
     },
     orElse: (that) =>
       auth(
         (input) => apply(input).pipe(Effect.catchTag("MissingCredentialError", () => that.apply(input))),
         override ?? that.withKey,
+        ignoresBody && bodyless.has(that),
       ),
     pipe: (f) => f(self),
   }
+  if (ignoresBody) bodyless.add(self)
   return self
 }
 
+/** Whether `definition` may read `AuthInput.body` (for example, `Auth.custom` request signing). */
+export const needsBody = (definition: Definition): boolean => !bodyless.has(definition)
+
+const CREDENTIAL_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+  "x-amz-security-token",
+])
+
+// Validate with the runtime's Fetch `Headers` so we match its exact normalization (such as trimming
+// leading/trailing HTTP whitespace) without letting Node's fetch echo a raw credential in a TypeError.
+export const validateHeaders = (
+  entries: ReadonlyArray<readonly [string, string]>,
+  isCredential: (name: string) => boolean = () => true,
+): Effect.Effect<void, AIError> =>
+  Effect.forEach(
+    entries,
+    ([name, value]) =>
+      Effect.try({
+        try: () => new globalThis.Headers([[name, value]]),
+        catch: () => {
+          const message = `Invalid header value for "${name}"`
+          return new AIError({
+            reason: isCredential(name)
+              ? new AIError.Authentication({ message })
+              : new AIError.InvalidRequest({ message }),
+          })
+        },
+      }),
+    { discard: true },
+  )
+
 export const fromCredential = (source: Credential, render: (secret: string) => Headers.Input) =>
-  auth((input) => source.load.pipe(Effect.map((secret) => Headers.setAll(input.headers, render(Secret.value(secret))))))
+  auth(
+    (input) =>
+      source.load.pipe(
+        Effect.map((secret) => {
+          const caller = Headers.fromInput(input.request.http?.headers)
+          const rendered = Headers.fromInput(render(Secret.value(secret)))
+          const next = Object.fromEntries(Object.entries(rendered).filter(([key]) => !Headers.has(caller, key)))
+          return Headers.setAll(input.headers, next)
+        }),
+      ),
+    undefined,
+    true,
+  )
 
 const secretEffect = (key: ApiKeyInput, source: string) => {
   const secret = typeof key === "string" ? Secret.make(key) : key
@@ -105,14 +164,15 @@ export const config = (name: string) =>
 
 export const effect = (load: Effect.Effect<Secret, CredentialError>) => credential(load)
 
-export const none = auth((input) => Effect.succeed(input.headers))
+export const none = auth((input) => Effect.succeed(input.headers), undefined, true)
 
-export const remove = (name: string) => auth((input) => Effect.succeed(Headers.remove(input.headers, name)))
+export const remove = (name: string) =>
+  auth((input) => Effect.succeed(Headers.remove(input.headers, name)), undefined, true)
 
 export const custom = (apply: (input: AuthInput) => Effect.Effect<Headers.Headers, AIError>) => auth(apply)
 
 export const withKey = (definition: Definition, override: (credential: Credential) => Definition): Definition =>
-  auth(definition.apply, override)
+  auth(definition.apply, override, bodyless.has(definition))
 
 const credentialInput = (source: ApiKeyInput | Credential) =>
   typeof source === "string" || source instanceof Secret ? optional(source, "value") : source
@@ -194,6 +254,11 @@ export const toAIError = (error: AuthError): AIError => {
 export const toEffect =
   (input: Definition) =>
   (authInput: AuthInput): Effect.Effect<Headers.Headers, AIError> =>
-    input.apply(authInput).pipe(Effect.mapError(toAIError))
+    validateHeaders(Object.entries(authInput.headers), (name) => CREDENTIAL_HEADERS.has(name)).pipe(
+      Effect.andThen(() => input.apply(authInput).pipe(Effect.mapError(toAIError))),
+      Effect.tap((headers) =>
+        validateHeaders(Object.entries(headers).filter(([name, value]) => authInput.headers[name] !== value)),
+      ),
+    )
 
 export * as Auth from "./auth.js"

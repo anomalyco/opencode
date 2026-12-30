@@ -147,7 +147,6 @@ pub(crate) struct Cache {
     pub docs: HashMap<String, Doc>,
     pub windows: BTreeMap<String, WindowFrame>,
     pub plugins: BTreeMap<String, bool>,
-    pub trust: BTreeMap<String, String>,
     pub outbox: OutboxCache,
     /// What each session preview and cache entry written this run holds (`updated_at` or
     /// version, and xxh3), so writing an unchanged one costs nothing.
