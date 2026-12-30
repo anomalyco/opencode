@@ -981,6 +981,7 @@ the gateway answers. Without `path`, the list is read next to the base URL, here
 | `openai` | Model IDs from an OpenAI-style list, following `has_more` and `last_id`. | The base URL's path and `/models` |
 | `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models` |
 | `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | The base URL's path without `/v1`, and `/v1/model/info` |
+| `llamacpp` | llama.cpp's running context size, input modalities, tool support and reasoning efforts. | The base URL's path and `/models` |
 
 `path` is the URL path on the base URL's host, not appended to the base URL. It can't point at another host. With
 `"baseURL": "https://gw.example.com/openai/v1"`:
@@ -1003,6 +1004,26 @@ The list refreshes every 10 minutes and when the config, key or sign-in changes,
 down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
 new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The
 `litellm`, `kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
+
+For a `llama-server`, with one model or as a router:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "llamacpp": {
+      "name": "llama.cpp",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8080/v1" },
+      "discovery": { "format": "llamacpp" },
+    },
+  },
+}
+```
+
+A router knows a model's tool support and reasoning efforts, and the context it really got, only once the model is loaded.
+OpenCode never loads a model to find out. It reads the list again each time a llama.cpp model starts answering, and
+keeps the last known values while the model is unloaded.
 
 ## LiteLLM
 

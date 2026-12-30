@@ -508,6 +508,9 @@ For another endpoint or an authenticated server, set its OpenAI-compatible URL:
 
 ### Compatible
 
+llama.cpp's `llama-server` can [list its models itself](/providers#gateway-model-discovery) with
+`"discovery": { "format": "llamacpp" }`.
+
 For another OpenAI-compatible server, define its provider package, endpoint, and at least one model:
 
 ```jsonc title="opencode.jsonc"
