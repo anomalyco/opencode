@@ -29,6 +29,13 @@ const KEY_STRENGTH = 0.72;
 const FILL_STRENGTH = 0.3;
 const BASE_COLOR = [0.76, 0.78, 0.81];
 
+// Yield to the draw loop so a long parse/render never blocks drawing for
+// longer than the host's ~250 ms watchdog ("Stopped drawing ... without
+// awaiting"). `task.wait(0)` resumes on the next frame.
+async function yieldFrame() {
+    await task.wait(0);
+}
+
 function cross(a, b) {
     return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
@@ -42,7 +49,7 @@ function rotate(v, sinYaw, cosYaw, sinPitch, cosPitch) {
 }
 
 // Z-up STL -> Y-up view, outward winding by signed volume, centered at bounding radius.
-function finish(tris) {
+async function finish(tris) {
     for (const t of tris) {
         for (const c of t.v) {
             const y = c[1];
@@ -74,7 +81,9 @@ function finish(tris) {
     }
     const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
     let radius = 0;
-    for (const t of tris) {
+    for (let ti = 0; ti < tris.length; ti++) {
+        const t = tris[ti];
+        if ((ti & 0x7ff) === 0) await yieldFrame();
         for (const c of t.v) for (let k = 0; k < 3; k++) c[k] -= center[k];
         const n = cross(
             [t.v[1][0] - t.v[0][0], t.v[1][1] - t.v[0][1], t.v[1][2] - t.v[0][2]],
@@ -87,7 +96,7 @@ function finish(tris) {
     return { tris, radius };
 }
 
-function parseBinary(bytes) {
+async function parseBinary(bytes) {
     if (bytes.length < 84) return null;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const count = view.getUint32(80, true);
@@ -95,6 +104,7 @@ function parseBinary(bytes) {
     if (count > MAX_TRIANGLES) return { error: "too-large" };
     const tris = [];
     for (let i = 0; i < count; i++) {
+        if ((i & 0x7ff) === 0) await yieldFrame();
         const off = 84 + i * 50;
         const f = (j) => view.getFloat32(off + j * 4, true);
         const v = [
@@ -105,7 +115,7 @@ function parseBinary(bytes) {
         if (!v.every((c) => c.every(Number.isFinite))) return { error: "malformed" };
         tris.push({ v, n: [0, 0, 0] });
     }
-    return { mesh: finish(tris) };
+    return { mesh: await finish(tris) };
 }
 
 // Lossy UTF-8 for vertex lines: ASCII passes through, multibyte sequences collapse to a
@@ -123,11 +133,13 @@ function decodeLossy(bytes) {
     return out;
 }
 
-function parseAscii(bytes) {
+async function parseAscii(bytes) {
     const tris = [];
     const cur = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     let filled = 0;
+    let lines = 0;
     for (const raw of decodeLossy(bytes).split("\n")) {
+        if ((++lines & 0x3ff) === 0) await yieldFrame();
         const line = raw.trim();
         if (line.slice(0, 6).toLowerCase() !== "vertex") continue;
         const nums = line.slice(6).trim().split(/\s+/);
@@ -141,11 +153,11 @@ function parseAscii(bytes) {
         if (tris.length > MAX_TRIANGLES) return { error: "too-large" };
     }
     if (tris.length === 0) return { error: "malformed" };
-    return { mesh: finish(tris) };
+    return { mesh: await finish(tris) };
 }
 
-function parse(bytes) {
-    const binary = parseBinary(bytes);
+async function parse(bytes) {
+    const binary = await parseBinary(bytes);
     if (binary) return binary;
     return parseAscii(bytes);
 }
@@ -163,7 +175,7 @@ function camera(radius, pose, w, h) {
     return { sinYaw, cosYaw, sinPitch, cosPitch, dist, fit, cx: w / 2 + pose.pan[0] * short, cy: h / 2 + pose.pan[1] * short };
 }
 
-function render(mesh, pose) {
+async function render(mesh, pose) {
     const rgba = new Uint8Array(W * H * 4);
     const cam = mesh && mesh.tris.length && camera(mesh.radius, pose, W, H);
     if (!cam) return rgba;
@@ -173,7 +185,9 @@ function render(mesh, pose) {
         const inv = 1 / (cam.dist + r[2]);
         return [r[0] * inv * cam.fit + cam.cx, -r[1] * inv * cam.fit + cam.cy, inv];
     };
-    for (const t of mesh.tris) {
+    for (let triIndex = 0; triIndex < mesh.tris.length; triIndex++) {
+        if ((triIndex & 0x3ff) === 0) await yieldFrame();
+        const t = mesh.tris[triIndex];
         const [x0, y0, z0] = corner(t.v[0]);
         const [x1, y1, z1] = corner(t.v[1]);
         const [x2, y2, z2] = corner(t.v[2]);
@@ -233,10 +247,29 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     }
 
-    function draw(entry) {
-        if (!entry.mesh) return;
+    // Renders are async (they yield), so coalesce: while one is in flight, pointer
+    // events only mark the entry dirty; the in-flight render re-runs once with the
+    // newest pose instead of queueing a stale frame per move.
+    async function draw(entry) {
+        entry.rendering = true;
         if (entry.surface == null) entry.surface = Images.CreateSurface(W, H);
-        if (entry.surface != null) Images.UpdateRgba(entry.surface, render(entry.mesh, entry.pose), W, H);
+        if (entry.surface != null && entry.mesh) {
+            Images.UpdateRgba(entry.surface, await render(entry.mesh, entry.pose), W, H);
+        }
+        entry.rendering = false;
+        if (entry.dirty) {
+            entry.dirty = false;
+            draw(entry);
+        }
+    }
+
+    function requestDraw(entry) {
+        if (!entry.mesh) return;
+        if (entry.rendering) {
+            entry.dirty = true;
+            return;
+        }
+        task.spawn(() => draw(entry));
     }
 
     function load(entry) {
@@ -251,7 +284,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 entry.status = "error";
                 entry.message = "Could not read this file.";
             } else {
-                const parsed = parse(new Uint8Array(bytes));
+                const parsed = await parse(new Uint8Array(bytes));
                 if (parsed.error) {
                     entry.status = "error";
                     entry.message = parsed.error === "too-large"
@@ -261,7 +294,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     entry.mesh = parsed.mesh;
                     entry.status = "ready";
                     entry.pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] };
-                    draw(entry);
+                    await draw(entry);
                 }
             }
             changed.Fire();
@@ -293,7 +326,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         && Math.abs(e.x - entry.lastDown.x) < 6 && Math.abs(e.y - entry.lastDown.y) < 6) {
                         entry.lastDown = null;
                         entry.pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] };
-                        draw(entry);
+                        requestDraw(entry);
                         return;
                     }
                     entry.lastDown = { at: now, x: e.x, y: e.y };
@@ -313,21 +346,21 @@ module.exports = plugin.defineWindow((ctx) => {
                         entry.pose.pan[0] += dx / short;
                         entry.pose.pan[1] += dy / short;
                     }
-                    draw(entry);
+                    requestDraw(entry);
                 },
                 onPointerUp() {
                     entry.drag = null;
-                    draw(entry);
+                    requestDraw(entry);
                 },
                 onScroll(e) {
                     if (e.dy === 0) return;
                     entry.pose.zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, entry.pose.zoom * Math.exp(-e.dy * 0.002)));
-                    draw(entry);
+                    requestDraw(entry);
                 },
                 onKeyDown(e) {
                     if (e.key === "r" || e.key === "R" || e.key === "Escape") {
                         entry.pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] };
-                        draw(entry);
+                        requestDraw(entry);
                     }
                 },
             });
