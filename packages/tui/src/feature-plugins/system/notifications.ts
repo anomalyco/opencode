@@ -75,7 +75,11 @@ export default Plugin.define({
         if (!session?.parentID && hasRunningChild(context, event.data.sessionID)) return
         ended(event.data.sessionID)
       }),
-      context.data.on("session.execution.interrupted", (event) => ended(event.data.sessionID)),
+      context.data.on("session.execution.interrupted", (event) => {
+        // An interrupt is not a finished run: keep it terminal for late events, but don't announce it as done.
+        terminal.add(event.data.sessionID)
+        errored.delete(event.data.sessionID)
+      }),
       context.data.on("session.execution.failed", (event) => {
         const sessionID = event.data.sessionID
         if (terminal.has(sessionID)) return
