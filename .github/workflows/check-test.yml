@@ -62,8 +62,18 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
-          fetch-depth: ${{ (github.event_name == 'pull_request' || inputs.packages) && 2 || 0 }}
+          # Pull requests diff against the merge's first parent; single-commit pushes diff against HEAD~1.
+          # Multi-commit pushes deepen below; manual and release-gate runs do not diff.
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && !inputs.packages && 2 || 1 }}
+
+      - name: Ensure push diff base
+        if: github.event_name == 'push' && !inputs.packages
+        run: |
+          if [[ "$TURBO_SCM_BASE" =~ ^0+$ ]]; then exit 0; fi
+          if git merge-base "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" >/dev/null 2>&1; then exit 0; fi
+          git fetch --no-tags --deepen=50 origin "$TURBO_SCM_HEAD"
+          if git merge-base "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" >/dev/null 2>&1; then exit 0; fi
+          git fetch --no-tags --unshallow origin
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -239,7 +249,17 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
+          # Only Linux push runs invoke `turbo build --affected`; Windows and release-gate builds need only HEAD.
+          fetch-depth: ${{ github.event_name == 'push' && matrix.settings.name == 'linux' && 2 || 1 }}
+
+      - name: Ensure push diff base
+        if: github.event_name == 'push' && runner.os == 'Linux'
+        run: |
+          if [[ "$TURBO_SCM_BASE" =~ ^0+$ ]]; then exit 0; fi
+          if git merge-base "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" >/dev/null 2>&1; then exit 0; fi
+          git fetch --no-tags --deepen=50 origin "$TURBO_SCM_HEAD"
+          if git merge-base "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" >/dev/null 2>&1; then exit 0; fi
+          git fetch --no-tags --unshallow origin
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
