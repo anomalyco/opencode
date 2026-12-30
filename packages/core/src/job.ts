@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { and, asc, eq, ne, or } from "drizzle-orm"
+import { and, asc, eq, ne, notInArray, or } from "drizzle-orm"
 import {
   Array,
   Cause,
@@ -325,6 +325,8 @@ export const make = Effect.gen(function* () {
   }
   const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
   const settledListeners = new Set<(info: Info) => Effect.Effect<void>>()
+  // Notification IDs whose durable row this process created or adopted. Orphan cleanup must never delete them.
+  const ownedNotifications = new Set<SessionMessage.ID>()
 
   // Clients follow listed jobs through this instead of polling the list.
   const updated = (listed: JobInfo | undefined) =>
@@ -365,6 +367,7 @@ export const make = Effect.gen(function* () {
 
   const persistBackground = Effect.fnUntraced(function* (job: Active) {
     if (!job.recovery || !job.info.notificationID) return
+    ownedNotifications.add(job.info.notificationID)
     const now = yield* Clock.currentTimeMillis
     yield* upsertBackground({
       notification_id: job.info.notificationID,
@@ -486,6 +489,8 @@ export const make = Effect.gen(function* () {
     readonly run: Effect.Effect<string, unknown>
     readonly cancel?: Effect.Effect<void>
   }) {
+    // A rehydrated row already exists; protect it from orphan cleanup before any fiber switch.
+    if (input.notificationID) ownedNotifications.add(input.notificationID)
     const done = yield* Deferred.make<Info>()
     const backgrounded = yield* Deferred.make<Info>()
     const result = yield* SynchronizedRef.modifyEffect(
@@ -501,6 +506,7 @@ export const make = Effect.gen(function* () {
         yield* Scope.addFinalizer(scope, Deferred.interrupt(done))
         const notificationID =
           input.notificationID ?? (input.background && input.recovery ? SessionMessage.ID.create() : undefined)
+        if (notificationID) ownedNotifications.add(notificationID)
         const held = input.held ? yield* Deferred.make<void>() : undefined
         const job: Active = {
           info: {
@@ -776,7 +782,9 @@ export const make = Effect.gen(function* () {
     yield* SynchronizedRef.update(state.jobs, (jobs) => {
       const next = new Map(jobs)
       for (const [id, job] of jobs) {
-        if (matchesSession(job, sessionID)) next.delete(id)
+        if (!matchesSession(job, sessionID)) continue
+        next.delete(id)
+        if (job.info.notificationID) ownedNotifications.delete(job.info.notificationID)
       }
       return next
     })
@@ -902,6 +910,7 @@ export const make = Effect.gen(function* () {
     SynchronizedRef.updateEffect(state.jobs, (jobs) =>
       Effect.gen(function* () {
         yield* db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie)
+        ownedNotifications.delete(notificationID)
         const entry = [...jobs].find(([, job]) => job.info.notificationID === notificationID)
         if (!entry) return jobs
         yield* Deferred.succeed(entry[1].acknowledged, undefined)
@@ -978,8 +987,8 @@ export const make = Effect.gen(function* () {
         time_updated: now,
       })
       // This report settles the child. A `running` row for it under another notification ID was left by an earlier
-      // process (a restart without recovery) or generation and has no live job to settle it, so it would stay
-      // listed as running forever. The new report supersedes it.
+      // process (a restart without recovery) and has no live job to settle it, so it would stay listed as running
+      // forever. Never delete a row this process owns: a newer generation may be running or settling concurrently.
       yield* db
         .delete(JobTable)
         .where(
@@ -988,6 +997,7 @@ export const make = Effect.gen(function* () {
             eq(JobTable.child_session_id, report.recovery.childSessionID),
             eq(JobTable.status, "running"),
             ne(JobTable.notification_id, report.notificationID),
+            notInArray(JobTable.notification_id, [...ownedNotifications]),
           ),
         )
         .run()
@@ -995,9 +1005,12 @@ export const make = Effect.gen(function* () {
     },
   )
 
-  const deleteBackgroundRow: Interface["deleteBackgroundRow"] = Effect.fn("Job.deleteBackgroundRow")((notificationID) =>
-    db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie, Effect.asVoid),
-  )
+  const deleteBackgroundRow: Interface["deleteBackgroundRow"] = Effect.fn("Job.deleteBackgroundRow")(function* (
+    notificationID,
+  ) {
+    yield* db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie)
+    ownedNotifications.delete(notificationID)
+  })
 
   return Service.of({
     get,
