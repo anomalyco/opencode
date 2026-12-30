@@ -48,6 +48,16 @@ impl SuggestionsHost for App {
         self.kernel.slots.get(&crate::prompt_history::PROMPTS)
     }
 
+    fn prompt_scope(&self) -> Option<String> {
+        self.active_session_id().map(str::to_owned)
+    }
+
+    fn request_older_history(&mut self, tx: &mut Tx) {
+        if let Some(id) = self.active_session_id().map(str::to_owned) {
+            self.history_request_older(&id, tx);
+        }
+    }
+
     fn shell_mode(&self) -> bool {
         self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
     }
