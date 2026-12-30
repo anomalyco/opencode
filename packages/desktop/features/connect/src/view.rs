@@ -11,10 +11,11 @@ use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, el, ico
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
 
-use opencode_kit::integration::{Connection, Integration};
+use opencode_kit::integration::{Connection, Integration, MethodKind};
 
 use crate::catalog;
 use crate::dialog::{self, BackTarget, Event, Frame};
+use crate::machine::{self as conn, Retry, Screen, Signin, State as Conn};
 use crate::ui::{self, BODY, BODY_MED, Fit};
 use crate::{AuthHost, ConnectHost, Open};
 
@@ -304,9 +305,21 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx));
     // Console's start/API-key steps and all browser sign-in steps use `DialogSize::Tall`: 480 pt
     // wide while sharing `DialogSize::Large`'s fixed top edge so the dialog doesn't jump vertically
-    // between steps. The picker and remaining provider steps stay `DialogSize::Large` (`#64882`).
+    // between steps. Keep their `Busy` and `Failed` states at `Tall` too so starting or failing
+    // sign-in doesn't jump 480 -> 680 -> 480 pt. The picker and other steps stay `Large` (`#64882`).
+    let compact_flow = open.dialog.provider.as_ref().is_some_and(|pr| {
+        if pr.id == dialog::CONSOLE {
+            return true;
+        }
+        let Some(c) = pr.step.connect() else { return false };
+        match c {
+            Conn::Failed(_, _, Retry::Poll(s) | Retry::Refresh(s)) => matches!(s, Signin::Browser { .. }),
+            _ => conn::method(c).is_some_and(|m| m.kind == MethodKind::Oauth),
+        }
+    });
     let size = match dialog::body(&open.dialog) {
         dialog::Body::ConsoleStart { .. } | dialog::Body::Browser { .. } | dialog::Body::ConsoleKey { .. } => DialogSize::Tall,
+        dialog::Body::Screen(Screen::Busy | Screen::Failed) if compact_flow => DialogSize::Tall,
         _ => DialogSize::Large,
     };
     ui::sized_modal("connect", p, size, Fit::Content, win, surface)
