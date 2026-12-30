@@ -515,7 +515,10 @@ export function make(options: ClientOptions) {
       if (response.body === null) throw new ClientError("MalformedResponse")
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
-      let buffer = ""
+      let chunks: string[] = []
+      let buffered = 0
+      let pendingCr = false
+      let trailingNl = false
       try {
         while (true) {
           let next
@@ -525,17 +528,33 @@ export function make(options: ClientOptions) {
             throw new ClientError("Transport", { cause })
           }
           if (!next.done) requestOptions?.onActivity?.()
-          buffer += decoder.decode(next.value, { stream: !next.done })
-          if (buffer.length > maxSseEventBytes) throw new ClientError("SseEventTooLarge")
-          const trailingCarriageReturn = !next.done && buffer.endsWith("\r")
-          if (trailingCarriageReturn) buffer = buffer.slice(0, -1)
-          buffer = buffer.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
-          if (trailingCarriageReturn) buffer += "\r"
-          if (next.done && buffer !== "") buffer += "\n\n"
-          let boundary = buffer.indexOf("\n\n")
-          while (boundary >= 0) {
-            const block = buffer.slice(0, boundary)
-            buffer = buffer.slice(boundary + 2)
+          let chunk = decoder.decode(next.value, { stream: !next.done })
+          if (buffered + (pendingCr ? 1 : 0) + chunk.length > maxSseEventBytes)
+            throw new ClientError("SseEventTooLarge")
+          if (pendingCr) {
+            chunk = "\r" + chunk
+            pendingCr = false
+          }
+          if (!next.done && chunk.endsWith("\r")) {
+            chunk = chunk.slice(0, -1)
+            pendingCr = true
+          }
+          if (chunk.includes("\r")) chunk = chunk.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
+          if (next.done && (buffered > 0 || chunk !== "")) chunk += "\n\n"
+          let start = 0
+          while (true) {
+            const spanned = trailingNl && chunk.startsWith("\n")
+            const boundary = spanned ? -1 : chunk.indexOf("\n\n", start)
+            if (!spanned && boundary < 0) break
+            const block = spanned
+              ? chunks.join("").slice(0, -1)
+              : chunks.length === 0
+                ? chunk.slice(start, boundary)
+                : chunks.join("") + chunk.slice(start, boundary)
+            start = spanned ? 1 : boundary + 2
+            chunks = []
+            buffered = 0
+            trailingNl = false
             const data = block
               .split("\n")
               .flatMap((line) => (line.startsWith("data:") ? [line.slice(5).trimStart()] : []))
@@ -547,7 +566,12 @@ export function make(options: ClientOptions) {
                 throw new ClientError("MalformedResponse", { cause })
               }
             }
-            boundary = buffer.indexOf("\n\n")
+          }
+          if (start < chunk.length) {
+            const rest = start === 0 ? chunk : chunk.slice(start)
+            chunks.push(rest)
+            buffered += rest.length
+            trailingNl = rest.endsWith("\n")
           }
           if (next.done) return
         }
