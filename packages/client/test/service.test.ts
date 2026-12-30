@@ -65,6 +65,28 @@ test("reuses a compatible registered service", async () => {
   expect(existing.exitCode).toBe(null)
 })
 
+test("reuses a newer compatible registered service", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("compatible")
+  await fixture.waitForFile()
+
+  const starts: EnsureReason[] = []
+  const endpoint = await run(
+    ensure({
+      file: registration,
+      version: "2.0.0",
+      command: fixture.command("record-start"),
+      onStart: (reason) => starts.push(reason),
+    }),
+  )
+
+  expect(endpoint.url).toBe((await Bun.file(registration).json()).url)
+  expect(starts).toEqual([])
+  expect(await Bun.file(registration + ".started").exists()).toBe(false)
+  expect(existing.exitCode).toBe(null)
+})
+
 test("adds configured environment variables when starting a service", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration

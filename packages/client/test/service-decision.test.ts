@@ -52,3 +52,23 @@ test("a version mismatch replaces the service, handing off terminals only when i
     pty: "clear",
   })
 })
+
+test("a newer compatible service is reused instead of replaced", () => {
+  expect(decide(service({ version: "2.7.0", state: "ready", compatible: true }), { version: "2.6.7" })).toEqual({
+    _tag: "reuse",
+  })
+  expect(decide(service({ version: "2.7.0", state: "waiting", compatible: true }), { version: "2.6.7" })).toEqual({
+    _tag: "wait",
+  })
+  expect(decide(service({ version: "2.7.0", state: "failed", compatible: true }), { version: "2.6.7" })).toEqual({
+    _tag: "fail",
+    error: new Error("Background service failed to start"),
+  })
+})
+
+test("a newer protocol-incompatible service fails instead of being replaced", () => {
+  expect(decide(service({ version: "2.7.0", state: "ready", compatible: false }), { version: "2.6.7" })).toEqual({
+    _tag: "fail",
+    error: new Error(protocolError),
+  })
+})
