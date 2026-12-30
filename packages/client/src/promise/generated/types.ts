@@ -6,7 +6,7 @@ export type ServerInfo = {
   hostname?: string | undefined
   urls: Array<string>
   paths: { tmp: string }
-  capabilities?: { persistentPty?: boolean | undefined } | undefined
+  capabilities?: { persistentPty?: boolean | undefined; commandContext?: boolean | undefined } | undefined
 }
 
 export type PairingCode = { code: string; expires_in: number }
@@ -4190,6 +4190,9 @@ export type SessionCommandInput = {
       }>
     | undefined
   readonly delivery?: ("steer" | "queue") | null | undefined
+  readonly experimental?:
+    | { readonly context?: string; readonly metadata?: { readonly [x: string]: JsonValue } }
+    | undefined
 }
 
 export type SessionCommandOutput = void

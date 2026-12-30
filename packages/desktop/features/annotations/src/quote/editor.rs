@@ -2,12 +2,14 @@
 //! `LineCommentEditor`'s compact layout, `line-comment.tsx`, `line-comment.css`): 320 wide, the
 //! quoted words over a growing field and one action button. Return saves the comment (Save, Add
 //! comment or Done), Ctrl+Return sends the prompt with it (Send, or Steer or Queue while the
-//! session works), and `@` lists files to mention. It stands where the Quote toolbar was when
+//! session works), and `@` lists files to mention. A leading `/` lists commands, and Return runs
+//! one with the quote in its default delivery. It stands where the Quote toolbar was when
 //! it replaced it, else over its card, and keeps its bottom edge as the draft grows.
 
 mod layout;
 mod search;
 mod shell;
+pub(crate) mod slash;
 
 use std::rc::Rc;
 
@@ -144,18 +146,29 @@ fn delivery(host: &dyn QuoteHost) -> &'static str {
     }
 }
 
+/// Where Return sends a runnable `/` command: the default delivery, the one `delivery` flips.
+fn primary_delivery(host: &dyn QuoteHost) -> &'static str {
+    match (host.quote_session_busy(), host.quote_follow_up()) {
+        (false, _) => opencode_i18n::t!("session.quote.send"),
+        (true, FollowUp::Queue) => opencode_i18n::t!("session.quote.queue"),
+        (true, FollowUp::Steer) => opencode_i18n::t!("session.quote.steer"),
+    }
+}
+
 /// The alternate action (`quoteComment.send`): this quote goes with this comment, on its own, as
-/// Ctrl+Return sends it (`QuoteHost::send_quote`). The editor stays, read-only, until the send's
+/// Ctrl+Return sends it (`QuoteHost::send_quote`), or plain Return runs a `/` command in the
+/// default delivery (`QuoteHost::send_comment`). The editor stays, read-only, until the send's
 /// result comes back (`send_result`), as Desktop's waits for the request: it closes once the
 /// server has the prompt or the outbox keeps it, and says so, the draft and quote kept, when
 /// it failed.
-fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
+fn send(host: &mut dyn QuoteHost, alternate: bool, tx: &mut Tx) {
     let session = host.active_session_id().or_else(|| host.quote_session()).map(str::to_owned);
     let server = host.live_server().map(|s| s.project_scope().to_owned());
     for comment::Effect::Send { attempt, key, comment } in step_comment(host, Event::SendRequested { session, server }) {
         let from = if comment.trim().is_empty() { "quote-comment" } else { "quote-comment-field" };
         set_quote_comment(host, key, comment);
-        let result = match host.send_quote(key, Some(from), tx) {
+        let sent = if alternate { host.send_quote(key, Some(from), tx) } else { host.send_comment(key, Some(from), tx) };
+        let result = match sent {
             None => Some(SendResult::Failed),
             Some(None) => Some(SendResult::Accepted),
             Some(Some(id)) => {
@@ -264,8 +277,19 @@ fn field(host: &mut dyn QuoteHost, event: FieldEvent, tx: &mut Tx) -> bool {
                     insert_mention(draft, &path, &token);
                 }
             }
-            FieldEffect::Submit { alternate: true } => send(host, tx),
-            FieldEffect::Submit { alternate: false } => save(host, tx),
+            FieldEffect::Submit { alternate } => {
+                let runnable = host.quotes().comment.draft().is_some_and(|d| host.quote_slash_runnable(&d.text));
+                if runnable {
+                    // A command that can't run now waits in the draft rather than saving as text.
+                    if host.can_send_quote() {
+                        send(host, alternate, tx);
+                    }
+                } else if alternate {
+                    send(host, true, tx);
+                } else {
+                    save(host, tx);
+                }
+            }
             FieldEffect::Cancel => close_tx(host, true, tx),
         }
     }
@@ -323,7 +347,7 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     } else {
         disarm_mention_wake(host.quotes(), tx);
     }
-    changed
+    changed | slash::poll(host, tx)
 }
 
 fn on_edit_draft(host: &mut dyn QuoteHost) -> &mut TextEdit {
@@ -339,6 +363,7 @@ fn on_input_change(host: &mut dyn QuoteHost, tx: &mut Tx) {
     step_comment(host, Event::Edited);
     let token = host.quotes().comment.draft().and_then(comment::token);
     field(host, FieldEvent::Synced { token, now: tx.clock() }, tx);
+    slash::sync(host, tx);
 }
 
 fn on_input_key(host: &mut dyn QuoteHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -347,6 +372,9 @@ fn on_input_key(host: &mut dyn QuoteHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     tx.instant();
+    if slash::key(host, key, ev.mods, tx) {
+        return true;
+    }
     let cfg = config(host);
     field(host, FieldEvent::Key { key, config: cfg }, tx)
 }
@@ -359,11 +387,23 @@ fn on_action_press(host: &mut dyn QuoteHost, tx: &mut Tx) {
 
 /// A press anywhere but on the editor (`size`, from its own corner) or on its quote's card closes
 /// an unchanged editor, whatever the press lands on; a key that moves focus doesn't (the
-/// document's `pointerdown`, `quote-comment.tsx:88-94`).
-fn on_press_anywhere(host: &mut dyn QuoteHost, size: [f32; 2], chip: Option<[f32; 4]>, at: rune::PointerEvent, tx: &mut Tx) {
+/// document's `pointerdown`, `quote-comment.tsx:88-94`), and otherwise dismisses the `/` picker.
+/// A press on that picker (`slash_rect`, in the editor's points) belongs to it.
+fn on_press_anywhere(
+    host: &mut dyn QuoteHost, size: [f32; 2], chip: Option<[f32; 4]>, slash_rect: Option<[f32; 4]>,
+    at: rune::PointerEvent, tx: &mut Tx,
+) {
     let on = |r: [f32; 4], x: f32, y: f32| x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3];
-    if !on([0.0, 0.0, size[0], size[1]], at.x, at.y) && !chip.is_some_and(|c| on(c, at.window_x, at.window_y)) && can_dismiss(host) {
+    if on([0.0, 0.0, size[0], size[1]], at.x, at.y)
+        || slash_rect.is_some_and(|r| on(r, at.x, at.y))
+        || chip.is_some_and(|c| on(c, at.window_x, at.window_y))
+    {
+        return;
+    }
+    if can_dismiss(host) {
         close_tx(host, false, tx);
+    } else {
+        slash::dismiss(host, tx);
     }
 }
 
@@ -383,10 +423,11 @@ trait QuoteEditorOps {
     fn wire_field(&self, el: El) -> El;
     fn field_scroller(&self, p: &Pal, field: El) -> El;
     fn mention_rows(&self, p: &Pal, mention: &Mention) -> Option<El>;
+    fn slash_popover(&self, p: &Pal, state: &slash::SlashState, rect: [f32; 4], spring: Spring, measured: bool) -> El;
     fn wire_action(&self, el: El) -> El;
     fn body_scroller(&self, p: &Pal, viewport: El, content: El) -> El;
     fn wire_drawn_layout(&self, el: El) -> El;
-    fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>) -> El;
+    fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>, slash_rect: Option<[f32; 4]>) -> El;
 }
 
 const _: Option<&dyn QuoteEditorOps> = None;
@@ -417,6 +458,7 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
     fn wire_field(&self, el: El) -> El {
         el.on_edit(|s: &mut H| on_edit_draft(s))
             .on_input_change(|s: &mut H, tx: &mut Tx| on_input_change(s, tx))
+            .on_input_selection(|s: &mut H, tx: &mut Tx| slash::caret_moved(s, tx))
             .on_input_key(|s: &mut H, ev, tx| on_input_key(s, ev, tx))
     }
 
@@ -426,6 +468,10 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
 
     fn mention_rows(&self, p: &Pal, mention: &Mention) -> Option<El> {
         mention_rows::<H>(p, mention, Rc::new(|s: &mut H, e: FieldEvent, tx: &mut Tx| { field(s, e, tx); }))
+    }
+
+    fn slash_popover(&self, p: &Pal, state: &slash::SlashState, rect: [f32; 4], spring: Spring, measured: bool) -> El {
+        slash::slash_popover::<H>(p, state, rect, spring, measured)
     }
 
     fn wire_action(&self, el: El) -> El {
@@ -442,9 +488,9 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
         el.on_drawn_layout_tx(|s: &mut H, _, tx: &mut Tx| on_rested(s, tx))
     }
 
-    fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>) -> El {
+    fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>, slash_rect: Option<[f32; 4]>) -> El {
         el.on_background_press(|_: &mut H| {})
-            .on_any_press(move |s: &mut H, _, at, tx: &mut Tx| on_press_anywhere(s, size, chip, at, tx))
+            .on_any_press(move |s: &mut H, _, at, tx: &mut Tx| on_press_anywhere(s, size, chip, slash_rect, at, tx))
     }
 }
 
@@ -498,9 +544,10 @@ fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El
         opencode_i18n::t!("session.quote.optionalCommentPlaceholder"), 20.0, s.spellcheck(), p,
     ));
     let input = ops.field_scroller(p, field_el);
-    let mentions = ops.mention_rows(p, &f.mention);
+    let picking = q.comment.slash().filter(|state| state.is_open());
+    let mentions = if picking.is_some() { None } else { ops.mention_rows(p, &f.mention) };
     let field_col = col().key("quote-editor-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
-    let (action_el, enabled) = action_shell(s, p, draft.text.trim().is_empty(), f.alternate, sending, key);
+    let (action_el, enabled) = action_shell(s, p, &draft.text, f.alternate, sending, key);
     let action = if enabled { ops.wire_action(action_el) } else { action_el };
     let input_row = row().key("line-comment-input").w_full().gap(12.0).items_end().min_h(20.0).child(field_col).child(action);
     let shell_col = col().key("line-comment-shell").w_full().padding(12.0).gap(10.0).child(preview).child(input_row);
@@ -524,9 +571,13 @@ fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El
     } else {
         base.fill(p.layer1).elevate(p.floating)
     };
-    let editor = ops.wire_editor_press(editor, size, chip).child(body);
+    let slash_rect = picking.and_then(|state| slash::slash_rect(state, &layout));
+    let editor = ops.wire_editor_press(editor, size, chip, slash_rect).child(body);
+    let picker = picking.zip(slash_rect).map(|(state, rect)| {
+        ops.slash_popover(p, state, rect, place::spring(s.knobs()), layout.measured)
+    });
 
     let layer = el().key("quote-comment-band").absolute(layout.band[0], layout.band[1]).unmirrored();
     let layer = if layout.place == Place::Card { layer.w_full().h_full() } else { layer.w(layout.band[2]).h(layout.band[3]).clip_rounded(0.0) };
-    Some(layer.child(editor))
+    Some(layer.child(editor).children(picker))
 }

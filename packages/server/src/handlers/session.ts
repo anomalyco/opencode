@@ -428,6 +428,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               agents: ctx.payload.agents,
               skills: ctx.payload.skills,
               delivery: ctx.payload.delivery,
+              context: ctx.payload.experimental?.context,
+              metadata: ctx.payload.experimental?.metadata,
             })
             .pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),

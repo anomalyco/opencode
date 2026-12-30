@@ -32,7 +32,7 @@ use rune::{El, KeyEvent, Tx};
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use super::{ADD_MENU, Menu};
-use super::{Close, Item, MenuEvent};
+use super::{Close, ExecOrigin, Item, MenuEvent};
 use crate::App;
 use crate::palette::Pal;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -51,7 +51,7 @@ pub(super) struct AddMenuModule {
     close_add_menu: fn(&mut App, Close, &mut Tx),
     open_menu_key: fn(&mut App, Option<Item>, &KeyEvent, &mut Tx) -> bool,
     menu: fn(&App, &Pal) -> Option<[El; 2]>,
-    send_command: fn(&mut App, Prompt, bool, &mut Tx),
+    send_command: fn(&mut App, Prompt, ExecOrigin, bool, &mut Tx) -> Option<String>,
     submit_shell: fn(&mut App, bool, &mut Tx),
     promote_created: fn(&mut App, Option<&str>, &str, &str, &mut Tx) -> bool,
     confirm_pending_exec: fn(&mut App, &str) -> bool,
@@ -201,15 +201,22 @@ pub(super) fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
     ready_module(s).and_then(|m| (m.menu)(s, p))
 }
 
-pub(super) fn send_command(s: &mut App, prompt: Prompt, alternate: bool, tx: &mut Tx) {
+pub(super) fn send_command(s: &mut App, prompt: Prompt, origin: ExecOrigin, alternate: bool, tx: &mut Tx) -> Option<String> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    (eager_module().send_command)(s, prompt, alternate, tx);
+    {
+        (eager_module().send_command)(s, prompt, origin, alternate, tx)
+    }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if let Some(m) = ready_module(s) {
-        lazy::discard_all_pending(s, Some(tx));
-        (m.send_command)(s, prompt, alternate, tx);
+        if origin != ExecOrigin::Comment {
+            lazy::discard_all_pending(s, Some(tx));
+        }
+        (m.send_command)(s, prompt, origin, alternate, tx)
+    } else if origin == ExecOrigin::Comment {
+        lazy::request_comment(s, prompt, alternate, tx)
     } else {
         lazy::request_command(s, prompt, alternate, tx);
+        None
     }
 }
 

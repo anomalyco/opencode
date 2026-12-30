@@ -456,6 +456,13 @@ pub(crate) mod lazy {
         }
     }
 
+    /// The ready `composer_input` module for a `/` picker outside the composer, requesting its
+    /// load when absent (never `attach_only_module`). `retry` also retries a failed load.
+    pub(crate) fn ensure_input_module(s: &mut App, retry: bool, tx: &mut Tx) -> Option<ComposerInputModule> {
+        request_load(s, retry, Some(tx));
+        ready_input_module(s)
+    }
+
     pub(crate) fn request_background_load(s: &mut App, tx: &mut Tx) {
         attach_split::request_load(s, false, Some(tx));
     }
@@ -484,7 +491,7 @@ pub(crate) mod lazy {
 
     /// Runs `poll_commands` while temporarily permitting `GET /api/command` on empty-directory
     /// live drafts so explicit `/` submits and picks do not skip catalog validation.
-    pub(super) fn poll_commands_for_catalog(s: &mut App, m: ComposerInputModule, tx: &mut Tx) -> bool {
+    pub(crate) fn poll_commands_for_catalog(s: &mut App, m: ComposerInputModule, tx: &mut Tx) -> bool {
         struct Reset(bool);
         impl Drop for Reset {
             fn drop(&mut self) {

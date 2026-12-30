@@ -24,9 +24,6 @@ struct MentionGroup<'a> {
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn collect_mentions(prompt: &Prompt) -> Vec<String> {
-    if prompt.command.is_some() {
-        return Vec::new();
-    }
     crate::quote::mentions(&prompt.comments)
 }
 

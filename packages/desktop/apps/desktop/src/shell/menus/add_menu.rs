@@ -18,6 +18,7 @@ mod split;
 
 use std::collections::VecDeque;
 
+pub(crate) use self::pending::ExecOrigin;
 use self::pending::PendingExec;
 
 use opencode_ui::focus::FocusExt;
@@ -210,6 +211,9 @@ impl AddMenu {
             .saturating_mul(size_of::<String>() + size_of::<Mode>() + 1);
         for key in self.parked.keys() {
             total = total.saturating_add(key.capacity());
+        }
+        for (_, exec) in &self.pending_exec {
+            total = total.saturating_add(exec.comments_bytes());
         }
         total = total
             .saturating_add(
@@ -408,21 +412,30 @@ impl App {
     }
 
     /// Runs a `/command` prompt: in the open session (steered or queued while it works, by
-    /// the server), or in a new one from a draft. Moves inline and path attachments into [`PendingExec`]
-    /// immediately on send so they never leak into subsequent prompts and restore cleanly if the
-    /// server rejects or fails the command.
-    pub fn send_command(&mut self, prompt: Prompt, alternate: bool, tx: &mut Tx) {
-        split::send_command(self, prompt, alternate, tx);
+    /// the server), or in a new one from a draft. Moves inline and path attachments, and the
+    /// quotes `prompt` carries, into [`PendingExec`] immediately on send so they never leak into
+    /// subsequent prompts and restore cleanly if the server rejects or fails the command.
+    ///
+    /// Returns the request id it went out (or waits for its split chunk) under; `None` when it
+    /// couldn't go.
+    pub(crate) fn send_command(&mut self, mut prompt: Prompt, origin: ExecOrigin, alternate: bool, tx: &mut Tx) -> Option<String> {
+        prompt.id.get_or_insert_with(opencode_kit::client::message_id);
+        split::send_command(self, prompt, origin, alternate, tx)
     }
 
-    fn send_command_impl(&mut self, mut prompt: Prompt, alternate: bool, tx: &mut Tx) {
+    fn send_command_impl(&mut self, mut prompt: Prompt, origin: ExecOrigin, alternate: bool, tx: &mut Tx) -> Option<String> {
         let req_id = prompt.id.get_or_insert_with(opencode_kit::client::message_id).clone();
         let target = crate::restore::draft_key(&self.route).unwrap_or_default();
-        let draft = crate::prompt_history::Entry::of(&self.composer);
+        let had_comments = !prompt.comments.is_empty();
+        let draft = if origin == ExecOrigin::Comment {
+            crate::prompt_history::Entry::default()
+        } else {
+            crate::prompt_history::Entry::of(&self.composer)
+        };
         match (*self.route).clone() {
             Route::Session { .. } if matches!(*self.source, Source::Fixture) => {
                 crate::status_toast::say(self, t!("rune.composer.commandsNeedServer"), t!("rune.composer.needServer.description"));
-                return;
+                return None;
             }
             Route::Session { id, .. } => {
                 if self.busy(&id) {
@@ -437,7 +450,7 @@ impl App {
                     Write::Send { session: id.clone(), prompt }
                 };
                 if !self.write(w) {
-                    return;
+                    return None;
                 }
                 if let Some(model) = switched {
                     self.composer_ext.pickers.note_switched(&id, model);
@@ -448,13 +461,13 @@ impl App {
             }
             Route::Draft(_) if self.live() => {
                 if !self.write(Write::Start { directory: self.draft_dir().to_owned(), prompt }) {
-                    return;
+                    return None;
                 }
                 *self.diag.status = t!("rune.composer.starting").into();
             }
             _ => {
                 crate::status_toast::say(self, t!("rune.composer.openSession"), "");
-                return;
+                return None;
             }
         }
         if session_view::TimelineHost::smooth_timeline(self) {
@@ -468,17 +481,26 @@ impl App {
         let sub_dir = self.composer_directory();
         let sub_mode = if alternate { "alternate" } else { "default" };
         crate::plugin_host::composer_submitted(self, sub_sid, sub_dir, sub_mode);
-        self.composer.clear();
-        let files = std::mem::take(&mut self.composer_ext.attach.files);
-        let paths = std::mem::take(&mut self.composer_ext.attach.paths);
-        if self.fixture_run.stage.is_some() {
-            if !target.is_empty() {
-                self.cancel_pending_draft_blobs(&target);
+        let server = crate::servers::runtime::active(self).clone();
+        let mut exec = PendingExec::new(server, target, draft, origin);
+        // A comment's command leaves the composer alone: replayed after its split chunk loads,
+        // the composer holds the user's own draft again.
+        if origin != ExecOrigin::Comment {
+            self.composer.clear();
+            exec.files = std::mem::take(&mut self.composer_ext.attach.files);
+            exec.paths = std::mem::take(&mut self.composer_ext.attach.paths);
+            if had_comments {
+                exec.quotes = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
+                exec.line_comments = self.take_line_comments();
             }
-        } else {
-            let server = crate::servers::runtime::active(self).clone();
-            self.push_pending_exec(req_id, PendingExec { server, target, draft, files, paths, shell: false });
+            if self.fixture_run.stage.is_some() && !exec.target.is_empty() {
+                self.cancel_pending_draft_blobs(&exec.target);
+            }
         }
+        if self.fixture_run.stage.is_none() {
+            self.push_pending_exec(req_id.clone(), exec);
+        }
+        Some(req_id)
     }
 
     /// Sends shell mode's command: now, in the open session, never queued. Holds the shell draft
@@ -521,7 +543,7 @@ impl App {
             }
             if self.fixture_run.stage.is_none() {
                 let server = crate::servers::runtime::active(self).clone();
-                self.push_pending_exec(req_id, PendingExec { server, target, draft, files: Vec::new(), paths: Vec::new(), shell: true });
+                self.push_pending_exec(req_id, PendingExec::new(server, target, draft, ExecOrigin::Shell));
             }
             self.composer.clear();
             self.exit_shell();

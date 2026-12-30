@@ -29,7 +29,7 @@ pub use machine::Origin;
 use machine::Ident;
 
 pub use bar::{bar_with, toolbar};
-pub use host::QuoteHost;
+pub use host::{QuoteHost, QuoteSlashItem};
 
 /// Update emitted by a watched selectable-text surface (timeline or rendered Markdown file).
 pub enum SelectionUpdate<'a> {
@@ -189,12 +189,13 @@ impl Quotes {
         }
         match &self.comment {
             machine::Comment::Closed => {}
-            machine::Comment::Open { draft, anchor, field, .. }
-            | machine::Comment::Failed { draft, anchor, field, .. } => {
+            machine::Comment::Open { draft, anchor, field, slash, .. }
+            | machine::Comment::Failed { draft, anchor, field, slash, .. } => {
                 total = total
                     .saturating_add(draft.text.capacity())
                     .saturating_add(anchor.as_ref().map_or(0, anchor_b))
-                    .saturating_add(mention_b(&field.mention));
+                    .saturating_add(mention_b(&field.mention))
+                    .saturating_add(slash.retained_bytes());
             }
             machine::Comment::Sending { draft, anchor, field, prompt, session, server, item, .. } => {
                 total = total

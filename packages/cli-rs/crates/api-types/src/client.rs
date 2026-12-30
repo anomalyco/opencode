@@ -301,6 +301,9 @@ pub fn session_command(input: &SessionCommandInput) -> Call<()> {
     if let Some(value) = &input.delivery {
         call.field("delivery", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -2730,6 +2733,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 agents: field(input, "agents")?,
                 skills: field(input, "skills")?,
                 delivery: field(input, "delivery")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),

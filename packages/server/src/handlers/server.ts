@@ -30,7 +30,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             hostname: hostname() || undefined,
             urls: info.urls(),
             paths: info.paths,
-            capabilities: { persistentPty: PersistentPty.available },
+            capabilities: { persistentPty: PersistentPty.available, commandContext: true },
           }
         }),
       )

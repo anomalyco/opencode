@@ -136,6 +136,9 @@ pub enum Event {
     Nudged(ServerKey),
     /// Server `key`'s event stream opened (`true`) or dropped (`false`).
     Streaming { key: ServerKey, up: bool },
+    /// Server `key`'s event stream came back, perhaps to another build on the same endpoint:
+    /// probe it now, withholding `command_context` until that probe answers.
+    Reconnected(ServerKey),
     ProbeSettled { key: ServerKey, attempt: Attempt, result: ProbeResult },
     Disposed,
 }
@@ -225,6 +228,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
         Event::RetryRequested(id) => retried(state, id),
         Event::Nudged(key) => nudged(state, &key),
         Event::Streaming { key, up } => streaming(state, key, up),
+        Event::Reconnected(key) => reconnected(state, &key),
         Event::ProbeSettled { key, attempt, result } => answered(state, key, attempt, result),
         // Stop polling and release every `retry` caller.
         Event::Disposed => {
@@ -357,6 +361,16 @@ fn nudged(state: &mut State, key: &ServerKey) -> Effects<Effect> {
     fx
 }
 
+fn reconnected(state: &mut State, key: &ServerKey) -> Effects<Effect> {
+    if let Some(Slot::Settled { result: ProbeResult::Healthy { command_context, .. }, .. }
+        | Slot::Refreshing { result: ProbeResult::Healthy { command_context, .. }, .. }) =
+        state.entries.iter_mut().find_map(|(k, s)| (k == key).then_some(s))
+    {
+        *command_context = false;
+    }
+    nudged(state, key)
+}
+
 /// A server's event stream opened or dropped: on open, stand down periodic 10 s polling once
 /// health is settled `Healthy` (only nudging an immediate probe when settled unhealthy or
 /// unauthorized with no probe already in flight); on drop, resume periodic polling and nudge an
@@ -475,6 +489,16 @@ pub fn hostname(health: Option<&Health>) -> Option<&str> {
         Some(Health::Probe(ProbeResult::Healthy { hostname, .. })) => hostname.as_deref(),
         _ => None,
     }
+}
+
+/// Whether `slot`'s latest answer confirmed `capabilities.commandContext`. False while unknown
+/// or after a failed probe.
+pub fn command_context(slot: Option<&Slot>) -> bool {
+    matches!(
+        slot,
+        Some(Slot::Settled { result: ProbeResult::Healthy { command_context: true, .. }, .. }
+            | Slot::Refreshing { result: ProbeResult::Healthy { command_context: true, .. }, .. })
+    )
 }
 
 /// Sort rank: healthy, then settling, then failed (`selectServerHealthRank`, `:176-183`).

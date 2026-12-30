@@ -274,6 +274,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
                 agents,
                 skills,
                 delivery: Some(Some(delivery)),
+                ..SessionCommandInput::default()
             };
             tui.app.spawn(
                 async move {

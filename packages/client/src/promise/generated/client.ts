@@ -2191,6 +2191,7 @@ export function make(options: ClientOptions) {
               agents: input["agents"],
               skills: input["skills"],
               delivery: input["delivery"],
+              experimental: input["experimental"],
             },
             successStatus: 204,
             declaredStatuses: [400, 401, 404, 500],

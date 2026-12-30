@@ -11,6 +11,8 @@ pub use opencode_ui::compact_comment::{
     token,
 };
 
+pub use super::editor::slash::SlashState;
+use super::editor::slash::{self, SlashEvent};
 use super::Pending;
 
 /// Where the editor stands when it replaced the Quote toolbar: the quoted text's line boxes,
@@ -53,7 +55,7 @@ pub struct Editing {
 pub enum Comment {
     #[default]
     Closed,
-    Open { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
+    Open { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field, slash: SlashState },
     /// A direct send of the draft is in flight: the field is read-only and chip toggles do
     /// nothing until the send's result comes back (`SendResult`) for `prompt`, the id it went
     /// out under. Once handed to the host, `item` holds the quote outside `Quotes::items` so
@@ -71,7 +73,7 @@ pub enum Comment {
         item: Option<Box<Pending>>,
     },
     /// The send didn't go: the draft stays, with an alert until the next edit.
-    Failed { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field },
+    Failed { key: u64, draft: TextEdit, anchor: Option<Anchor>, field: Field, slash: SlashState },
 }
 
 pub enum Event {
@@ -138,6 +140,21 @@ impl Comment {
         }
     }
 
+    /// The inline `/` picker: only an editable draft has one, so a send or close drops it.
+    pub fn slash(&self) -> Option<&SlashState> {
+        match self {
+            Comment::Open { slash, .. } | Comment::Failed { slash, .. } => Some(slash),
+            Comment::Closed | Comment::Sending { .. } => None,
+        }
+    }
+
+    pub(crate) fn slash_mut(&mut self) -> Option<&mut SlashState> {
+        match self {
+            Comment::Open { slash, .. } | Comment::Failed { slash, .. } => Some(slash),
+            Comment::Closed | Comment::Sending { .. } => None,
+        }
+    }
+
     pub fn sending(&self) -> bool {
         matches!(self, Comment::Sending { .. })
     }
@@ -199,9 +216,9 @@ impl Comment {
     fn take(&mut self) -> Option<Editing> {
         match std::mem::take(self) {
             Comment::Closed => None,
-            Comment::Open { key, draft, anchor, field }
+            Comment::Open { key, draft, anchor, field, .. }
             | Comment::Sending { key, draft, anchor, field, .. }
-            | Comment::Failed { key, draft, anchor, field } => {
+            | Comment::Failed { key, draft, anchor, field, .. } => {
                 Some(Editing { key, draft, anchor, field })
             }
         }
@@ -230,21 +247,22 @@ pub fn step(seq: &mut Seq, state: &mut Comment, event: Event) -> Effects<Effect>
         *state = if sent {
             Comment::Closed
         } else {
-            Comment::Failed { key: e.key, draft: e.draft, anchor: e.anchor, field: e.field }
+            Comment::Failed { key: e.key, draft: e.draft, anchor: e.anchor, field: e.field, slash: SlashState::Idle }
         };
         return Effects::none();
     }
     match event {
         Event::Opened { key, saved, anchor } => {
             if state.key() == Some(key) {
-                if let Comment::Open { anchor: a, .. } | Comment::Failed { anchor: a, .. } = state {
+                if let Comment::Open { anchor: a, slash: s, .. } | Comment::Failed { anchor: a, slash: s, .. } = state {
                     *a = anchor;
+                    slash::step(s, SlashEvent::Reset);
                 }
                 return Effects::none();
             }
             let mut draft = TextEdit::new(&saved);
             draft.focused = true;
-            *state = Comment::Open { key, draft, anchor, field: Field::default() };
+            *state = Comment::Open { key, draft, anchor, field: Field::default(), slash: SlashState::Idle };
             Effects::none()
         }
         Event::Closed => {
@@ -252,8 +270,10 @@ pub fn step(seq: &mut Seq, state: &mut Comment, event: Event) -> Effects<Effect>
             Effects::none()
         }
         Event::Edited => {
-            if let Some(e) = state.failed().then(|| state.take()).flatten() {
-                *state = Comment::Open { key: e.key, draft: e.draft, anchor: e.anchor, field: e.field };
+            if state.failed()
+                && let Comment::Failed { key, draft, anchor, field, slash } = std::mem::take(state)
+            {
+                *state = Comment::Open { key, draft, anchor, field, slash };
             }
             Effects::none()
         }

@@ -258,6 +258,8 @@ export interface Interface {
     agents?: PromptInput.Prompt["agents"]
     skills?: PromptInput.Prompt["skills"]
     delivery?: SessionInbox.Delivery
+    context?: string
+    metadata?: Record<string, unknown>
   }) => Effect.Effect<
     void,
     NotFoundError | Command.NotFoundError | Command.ExecutionError | FileSystem.DirectoryNotFoundError

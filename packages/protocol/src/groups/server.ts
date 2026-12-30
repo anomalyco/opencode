@@ -16,6 +16,9 @@ export const ServerInfo = Schema.Struct({
   capabilities: Schema.optional(
     Schema.Struct({
       persistentPty: Schema.optional(Schema.Boolean),
+      commandContext: Schema.optional(Schema.Boolean).annotate({
+        description: "Whether session.command accepts experimental.context and experimental.metadata.",
+      }),
     }),
   ),
 }).annotate({ identifier: "ServerInfo" })

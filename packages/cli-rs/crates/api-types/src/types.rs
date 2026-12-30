@@ -14,6 +14,8 @@ pub struct ServerInfoPaths {
 pub struct ServerInfoCapabilities {
     #[serde(rename = "persistentPty", default, skip_serializing_if = "Option::is_none")]
     pub persistent_pty: Option<bool>,
+    #[serde(rename = "commandContext", default, skip_serializing_if = "Option::is_none")]
+    pub command_context: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1068,6 +1070,14 @@ pub struct SessionInboxUser {
 /// Output of `Client::session_prompt`.
 pub type SessionPromptOutput = SessionInboxUser;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionCommandInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+}
+
 /// Input of `Client::session_command`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionCommandInput {
@@ -1078,6 +1088,7 @@ pub struct SessionCommandInput {
     pub agents: Option<Vec<PromptAgentAttachment>>,
     pub skills: Option<Vec<PromptInputSkillAttachment>>,
     pub delivery: Option<Option<SessionInboxDelivery>>,
+    pub experimental: Option<SessionCommandInputExperimental>,
 }
 
 /// Input of `Client::session_synthetic`.

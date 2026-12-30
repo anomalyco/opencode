@@ -476,6 +476,22 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             description: "The command's arguments.",
           }),
           delivery: SessionInbox.Delivery.pipe(Schema.optional),
+          experimental: Schema.Struct({
+            context: Schema.String.annotate({
+              description:
+                "Experimental: may change without compatibility guarantees. Extra text appended after command template expansion, kept out of argument parsing and shell interpolation.",
+            }).pipe(optional),
+            metadata: Schema.Record(Schema.String, Schema.Unknown)
+              .annotate({
+                description:
+                  "Experimental: may change without compatibility guarantees. Stored on the message created by the command. The model doesn't see it.",
+              })
+              .pipe(optional),
+          })
+            .annotate({
+              description: "Experimental: may change without compatibility guarantees.",
+            })
+            .pipe(optional),
         }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, CommandNotFoundError, CommandExecutionError],

@@ -26,6 +26,9 @@ pub(super) struct EditorLayout {
     pub(super) band: [f32; 4],
     pub(super) available: f32,
     pub(super) place: Place,
+    /// The card's top in `band` and its measured height.
+    pub(super) card_top: f32,
+    pub(super) card_h: f32,
     pub(super) measured: bool,
     pub(super) preview_lines: usize,
 }
@@ -76,7 +79,29 @@ pub(super) fn resolve_editor_layout(host: &dyn QuoteHost, m: &ViewMeasure) -> Ed
     }
     q.placing.set(next);
     let preview_lines = if q.comment.anchor().is_some() { 2 } else { 4 };
-    EditorLayout { width, band, available, place, measured: m.measured.is_some(), preview_lines }
+    EditorLayout {
+        width, band, available, place, card_top: top - band[1], card_h: height, measured: m.measured.is_some(), preview_lines,
+    }
+}
+
+/// Where a popover wanting `wanted` tall stands `gap` from the card: away from the quoted text
+/// while it fits there or has more room, else on the other side. Its offset from the card's top
+/// and its height, never under `floor`. None once the card has scrolled out of the band.
+pub(super) fn popover_spot(l: &EditorLayout, wanted: f32, floor: f32, gap: f32) -> Option<(f32, f32)> {
+    let (top, bottom, band_h) = (l.card_top, l.card_top + l.card_h, l.band[3]);
+    if bottom <= 0.0 || top >= band_h {
+        return None;
+    }
+    let above = (top - GAP - gap).max(0.0);
+    let below = (band_h - bottom - GAP - gap).max(0.0);
+    let prefer_above = match l.place {
+        Place::Below => false,
+        Place::Above | Place::Card | Place::Pinned => true,
+    };
+    let (room, other) = if prefer_above { (above, below) } else { (below, above) };
+    let keep = wanted <= room || room >= other;
+    let h = wanted.min(if keep { room } else { other }.max(floor));
+    Some((if prefer_above == keep { -(h + gap) } else { l.card_h + gap }, h))
 }
 
 /// Where the editor stands by its quote's text: its top and left for its opening height, and

@@ -672,6 +672,9 @@ pub fn health_retry_quiet(s: &App, tx: &mut Tx) {
 pub fn health_nudge(s: &App, key: &ServerKey, tx: &mut Tx) {
     health::nudge_host(s, key, tx);
 }
+pub fn health_reconnected(s: &App, key: &ServerKey, tx: &mut Tx) {
+    health::reconnected_host(s, key, tx);
+}
 pub fn health_streaming(s: &App, key: &ServerKey, up: bool, tx: &mut Tx) {
     health::streaming_host(s, key, up, tx);
 }
