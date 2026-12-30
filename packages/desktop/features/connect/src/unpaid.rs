@@ -531,7 +531,7 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
     };
 
     let divider = (!models.is_empty())
-        .then(|| rune::hairline(p.border_muted).key("unpaid-add-more-rule").mx(-8.0));
+        .then(|| rune::hairline(p.border).key("unpaid-add-more-rule").mx(-8.0));
 
     let add_more = col()
         .key("unpaid-add-more")
