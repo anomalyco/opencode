@@ -5,6 +5,7 @@ import { testRender } from "@opentui/solid"
 import { onMount } from "solid-js"
 import { ClientProvider, useClient } from "../../../src/context/client"
 import { useEvent } from "../../../src/context/event"
+import { createPluginContext, type Registry, type usePluginHost } from "../../../src/plugin/api"
 import { createApi, createEventStream, createFetch } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import type { LogLevel, LogSink } from "../../../src/context/log"
@@ -201,6 +202,36 @@ describe("useEvent", () => {
         ["connected", 1],
       ])
       expect(history.every((event) => Number.isFinite(event.created))).toBe(true)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("an activated plugin reads the current client after reconnect", async () => {
+    const replacementEvents = createEventStream()
+    const replacementCalls = createFetch(undefined, replacementEvents)
+    const replacement = { api: createApi(replacementCalls.fetch) }
+    const { app, events, client } = await mount(async () => replacement)
+
+    try {
+      await wait(() => client.connection.status() === "connected")
+      const original = client.api
+      const host = {
+        app: {},
+        client,
+        keymap: {},
+        shortcuts: {},
+        keymapState: {},
+        sessionTabs: {},
+      } as unknown as ReturnType<typeof usePluginHost>
+      const registry: Registry = { has: () => false, set() {}, remove() {}, active: () => true }
+      const plugin = createPluginContext({ host, id: "test", options: undefined, owned: [], registry })
+      expect(plugin.client).toBe(original)
+
+      events.disconnect()
+      await wait(() => client.api === replacement.api && client.connection.status() === "connected")
+
+      expect(plugin.client).toBe(replacement.api)
     } finally {
       app.renderer.destroy()
     }
