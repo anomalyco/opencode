@@ -979,12 +979,18 @@ describe("runNonInteractivePrompt", () => {
   test("prints an open step's held output once, in order, before cancellation finishes", async () => {
     const controller = new AbortController()
     const closed = Promise.withResolvers<void>()
+    const flushed = Promise.withResolvers<void>()
     const written: string[] = []
     const task = capture({
       signal: controller.signal,
       renderTool: async (part) => {
         written.push(part.id)
         process.stdout.write(`TOOL:${part.id}\n`)
+        flushed.resolve()
+      },
+      cancel: async () => {
+        expect(written).toEqual([])
+        controller.abort()
       },
       turn: (id) => [
         prompted(id),
@@ -994,14 +1000,12 @@ describe("runNonInteractivePrompt", () => {
         stepStarted(),
         textEnded("msg_assistant", "Before search"),
         ...hostedToolEvents(),
+        formCreated(form("frm_abort", "ses_1")),
       ],
       wait: () => closed.promise,
     })
-    await Bun.sleep(10)
-    expect(written).toEqual([])
-    controller.abort()
-    await Bun.sleep(10)
-    // The cancellation is still waiting for the Session to go idle.
+    // Flushes while cancellation is still waiting for the Session to go idle.
+    await flushed.promise
     expect(written).toEqual(["call_h"])
     closed.resolve()
     expect((await task).stdout.trim().split(/\r?\n/)).toEqual(["Before search", "TOOL:call_h"])
@@ -1015,16 +1019,21 @@ describe("runNonInteractivePrompt", () => {
     })
     const failed = Promise.withResolvers<void>()
     const task = run({
-      turn: (id) => [prompted(id), stepStarted(), textEnded("msg_assistant", "Before crash")],
+      cancel: async () => failed.reject(new Error("state unavailable")),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        textEnded("msg_assistant", "Before crash"),
+        formCreated(form("frm_fail", "ses_1")),
+      ],
       wait: () => failed.promise,
     })
-    setTimeout(() => failed.reject(new Error("state unavailable")), 10)
     try {
       await expect(task).rejects.toThrow("state unavailable")
     } finally {
       write.mockRestore()
     }
-    expect(stdout.join("")).toBe("Before crash\n")
+    expect(stdout.join("").trim()).toBe("Before crash")
   })
 
   for (const outcome of ["failed", "interrupted"] as const) {
