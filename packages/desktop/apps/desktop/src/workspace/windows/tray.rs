@@ -58,7 +58,7 @@ fn build_menu() -> Vec<TrayItem> {
         menu.push(TrayItem::submenu(t!("sidebar.project.recentSessions"), items));
     }
     menu.push(TrayItem::Separator);
-    menu.push(TrayItem::action("quit", t!("desktop.backgroundNotice.quit")));
+    menu.push(TrayItem::action("quit", t!("rune.tray.quit")));
     menu
 }
 
