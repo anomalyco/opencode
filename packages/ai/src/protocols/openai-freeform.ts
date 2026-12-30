@@ -4,7 +4,7 @@ import {
   ToolDefinition,
   type Freeform,
   type StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   type NativeMetadata,
 } from "../schema/index.js"
 import { encodeJson, flattenTools, isRecord } from "./shared.js"
@@ -149,7 +149,7 @@ const escapeRegex = (char: string) => char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&
 const escapeClass = (char: string) => char.replace(/[\\\]^\-/]/g, "\\$&")
 
 /** Custom tools in this request, including ones added mid-conversation, by flattened tool name. */
-export const tools = (request: LLMRequest): ReadonlyMap<string, Custom> => {
+export const tools = (request: TextRequest): ReadonlyMap<string, Custom> => {
   const formats = request.model.capabilities?.tools?.freeform
   const added = request.messages.flatMap((message) => toolsUpdate(message)?.add ?? [])
   return new Map(

@@ -15,6 +15,8 @@ pub mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod bridge;
 #[cfg(not(target_arch = "wasm32"))]
+mod group;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod host;
 #[cfg(not(target_arch = "wasm32"))]
 mod lifecycle;
@@ -26,6 +28,8 @@ pub mod panel;
 pub mod poll;
 #[cfg(not(target_arch = "wasm32"))]
 mod protocol;
+#[cfg(not(target_arch = "wasm32"))]
+mod reveal;
 #[cfg(not(target_arch = "wasm32"))]
 mod server;
 #[cfg(not(target_arch = "wasm32"))]

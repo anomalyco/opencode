@@ -5,7 +5,7 @@
 
 #[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
-use opencode_feature_settings::{ReduceMotion, Renderer, Settings, TextRenderer};
+use opencode_feature_settings::{HardwareGpu, ReduceMotion, Renderer, Settings, TextRenderer};
 use opencode_kit::client::Write;
 use opencode_kit::model::Transcript;
 use opencode_ui::palette::Pal;
@@ -31,6 +31,8 @@ use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
 use super::fonts::CommitMonoSource;
+#[cfg(not(target_arch = "wasm32"))]
+use super::host::PreviousExitKind;
 use super::host::{AppearanceHost, BackgroundFocusOrigin, LaunchEnv};
 #[cfg(feature = "knobs")]
 use super::knobs::{SAVED_KNOBS, SavedKnobs};
@@ -63,6 +65,10 @@ pub(super) fn launch_env() -> LaunchEnv {
         #[cfg(not(target_arch = "wasm32"))]
         data_dir: crate::dirs::data,
         #[cfg(not(target_arch = "wasm32"))]
+        logs_dir: crate::dirs::logs,
+        #[cfg(not(target_arch = "wasm32"))]
+        read_previous_exit,
+        #[cfg(not(target_arch = "wasm32"))]
         storage_on_disk: crate::storage::on_disk,
         #[cfg(not(target_arch = "wasm32"))]
         storage_boot_writes_drained: crate::storage::boot_writes_drained,
@@ -77,6 +83,33 @@ pub(super) fn launch_env() -> LaunchEnv {
         #[cfg(target_os = "linux")]
         saved_appearance_dark: || crate::windows::store::load_appearance().and_then(|a| a.dark),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_previous_exit() -> Option<(PreviousExitKind, std::time::SystemTime)> {
+    use std::io::Read as _;
+
+    use crate::launch::last_exit::{FLAG_OS_EXCEPTION, Previous, RECORD_BYTES, Reason, decode_record};
+
+    let path = crate::dirs::data()?.join("last-exit.bin");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() < RECORD_BYTES as u64 {
+        return None;
+    }
+    let modified = meta.modified().ok()?;
+    let mut buf = [0u8; RECORD_BYTES];
+    std::fs::File::open(&path).ok()?.read_exact(&mut buf).ok()?;
+    let (prev, _) = decode_record(&buf, false)?;
+    let kind = match prev {
+        Previous::Clean => PreviousExitKind::Clean,
+        Previous::Interrupted { .. } => PreviousExitKind::Interrupted,
+        Previous::Ended { reason: Reason::OutOfMemory, .. } => PreviousExitKind::OutOfMemory,
+        Previous::Ended { reason: Reason::Fatal, flags, .. } if flags == FLAG_OS_EXCEPTION => {
+            PreviousExitKind::OsException
+        }
+        Previous::Ended { .. } => PreviousExitKind::OtherFatal,
+    };
+    Some((kind, modified))
 }
 
 fn commit_mono_source() -> CommitMonoSource {
@@ -126,7 +159,7 @@ impl AppearanceHost for App {
         App::change_settings(self, edit);
     }
 
-    #[cfg(feature = "knobs")]
+    #[cfg(any(feature = "knobs", not(target_arch = "wasm32")))]
     fn persists(&self) -> bool {
         App::persists(self)
     }
@@ -340,12 +373,27 @@ impl AppearanceHost for App {
         &mut self.appearance_state.text_rendering
     }
 
+    fn hardware_gpu(&self) -> HardwareGpu {
+        App::hardware_gpu(self)
+    }
+
     fn trace_text_renderer(&self, name: &'static str) {
         crate::launch::trace::renderer(name);
     }
 
     fn announce_text_renderer(&mut self, title: String) {
         crate::status_toast::say(self, title, "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn announce_cpu_renderer_recovery(&mut self) {
+        crate::status_toast::crash_notice(
+            self,
+            opencode_i18n::t!("rune.renderer.recoveredCpu.title").to_owned(),
+            opencode_i18n::t!("rune.renderer.recoveredCpu.description").to_owned(),
+            None,
+            vec![crate::status_toast::NativeButton::OpenAppearanceSettings],
+        );
     }
 
     fn background(&self) -> &Background {
@@ -535,6 +583,15 @@ impl App {
         super::background::move_to_background_host(self, tx)
     }
 
+    /// Whether this window has settled on a hardware GPU for GPU-only text renderers (`Slug`).
+    pub(crate) fn hardware_gpu(&self) -> HardwareGpu {
+        HardwareGpu::classify(
+            self.active_renderer(),
+            self.render_tier(),
+            super::renderer::launch_cpu_only(),
+        )
+    }
+
     /// Saves Text rendering and says which it is in a toast; [`super::text_rendering::poll`]
     /// redraws with it.
     pub fn set_text_renderer(&mut self, r: TextRenderer) {
@@ -594,8 +651,26 @@ pub fn language_poll(s: &mut App, tx: &mut Tx) -> bool {
     super::language::poll_host(s, tx)
 }
 
-pub fn text_rendering_poll(s: &mut App, tx: &mut Tx) {
-    super::text_rendering::poll_host(s, tx);
+pub fn text_rendering_poll(s: &mut App, tx: &mut Tx) -> bool {
+    super::text_rendering::poll_host(s, tx)
+}
+
+/// Records the window's active renderer and settled tier from `view::app`, waking the poll loop
+/// once when a transition can change whether a saved `Slug` choice is applied or fallen back.
+pub(crate) fn text_rendering_note_renderer(
+    s: &App,
+    kind: rune::RendererKind,
+    tier: Option<rune::RenderTier>,
+) {
+    let prev = s.hardware_gpu();
+    s.set_active_renderer(kind);
+    s.set_render_tier(tier);
+    if s.hardware_gpu() != prev
+        && Tracked::untracked(&s.settings).text_renderer == TextRenderer::Slug
+        && let Some(waker) = Tracked::untracked(&s.waker).as_ref()
+    {
+        waker();
+    }
 }
 
 #[cfg(feature = "knobs")]

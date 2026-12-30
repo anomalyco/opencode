@@ -14,7 +14,7 @@ use futures_util::StreamExt;
 use crate::client::Client;
 use crate::error::{AiError, Result};
 use crate::schema::media::{MediaAsset, MediaSource, decode_base64_str, file_media_type};
-use crate::schema::options::TimeoutConfig;
+use crate::schema::options::TimeoutOptions;
 use crate::transport::{
     ExecutedResponse, HttpRequest, RedirectMode, RequestExecutor, TimedBodyStream,
 };
@@ -30,7 +30,7 @@ async fn download_url(
     executor: &RequestExecutor,
     url: &str,
     asset: &MediaAsset,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
 ) -> Result<ExecutedResponse> {
     let has_credentials =
         !asset.download_headers().is_empty() || !asset.download_middlewares().is_empty();
@@ -94,7 +94,7 @@ pub async fn bytes(client: &Client, asset: &MediaAsset) -> Result<Bytes> {
             {
                 return Ok(cached.clone());
             }
-            download_and_cache(client.executor()?, url, asset, TimeoutConfig::default()).await
+            download_and_cache(client.executor()?, url, asset, TimeoutOptions::default()).await
         }
     }
 }
@@ -138,7 +138,7 @@ pub async fn chunks(client: &Client, asset: &MediaAsset) -> Result<TimedBodyStre
             .is_some_and(|(cached_url, _)| cached_url.as_deref() == Some(url.as_str()));
         if !is_cached {
             let response =
-                download_url(client.executor()?, url, asset, TimeoutConfig::default()).await?;
+                download_url(client.executor()?, url, asset, TimeoutOptions::default()).await?;
             return Ok(response.body);
         }
     }
@@ -152,7 +152,7 @@ async fn download_and_cache(
     executor: &RequestExecutor,
     url: &str,
     asset: &MediaAsset,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
 ) -> Result<Bytes> {
     let response = download_url(executor, url, asset, timeouts).await?;
     let bytes = response.bytes().await?;
@@ -199,7 +199,7 @@ pub async fn materialize(client: &Client, asset: &MediaAsset) -> Result<MediaAss
 pub(crate) async fn materialize_with_executor(
     executor: &RequestExecutor,
     asset: &MediaAsset,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
 ) -> Result<MediaAsset> {
     match &asset.source {
         MediaSource::Bytes { .. } | MediaSource::Base64 { .. } => Ok(asset.clone()),

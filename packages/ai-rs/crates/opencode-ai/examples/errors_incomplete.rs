@@ -1,7 +1,7 @@
 //! Incomplete answers & partial text on `ai::text` — mirrors `packages/ai/examples/errors/incomplete.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{AiErrorReason, Client, FinishReason, Request, Result};
+use opencode_ai::{AiErrorReason, Client, FinishReason, Result, TextRequest};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<Option<String>> {
     // #region incomplete
@@ -9,7 +9,7 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<Option<String>
     // whose `finish` says why, and `error.partial()` holds what arrived.
     let partial = match client
         .text(
-            Request::prompt(
+            TextRequest::prompt(
                 provider.model("gpt-4.1-mini"),
                 "Write a long poem about the sea.",
             )

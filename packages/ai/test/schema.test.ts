@@ -152,12 +152,42 @@ describe("AI.Usage", () => {
 
   it.effect("sseFraming maps decoder failures to AI errors", () =>
     Effect.gen(function* () {
+      expect(Framing.MAX_SSE_EVENT_SIZE).toBe(64 * 1024 * 1024)
       const error = yield* Framing.sseFraming(
-        Stream.make(new TextEncoder().encode(`data: ${"x".repeat(10 * 1024 * 1024)}`)),
+        Stream.make(new TextEncoder().encode(`data: ${"x".repeat(16)}`)),
+        undefined,
+        false,
+        16,
       ).pipe(Stream.runCollect, Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
       expect(error.reason._tag).toBe("InvalidOutput")
+    }),
+  )
+
+  it.effect("sseFraming accepts events larger than 10 MiB", () =>
+    Effect.gen(function* () {
+      const encoder = new TextEncoder()
+      const payload = "x".repeat(10 * 1024 * 1024)
+      const frames = yield* Framing.sseFraming(
+        Stream.make(encoder.encode(`data: ${payload}`), encoder.encode("\n\n")).pipe(Stream.rechunk(1)),
+      ).pipe(Stream.runCollect)
+
+      expect(frames).toHaveLength(1)
+      expect(frames[0]?.length).toBe(payload.length)
+    }),
+  )
+
+  it.effect("sseFraming decodes split multi-byte UTF-8 and replaces invalid bytes", () =>
+    Effect.gen(function* () {
+      const frames = yield* Framing.sseFraming(
+        Stream.make(
+          new Uint8Array([0x64, 0x61, 0x74, 0x61, 0x3a, 0x20, 0xf0, 0x9f]),
+          new Uint8Array([0x8c, 0x8d, 0xff, 0x0a, 0x0a]),
+        ).pipe(Stream.rechunk(1)),
+      ).pipe(Stream.runCollect)
+
+      expect(Array.from(frames)).toEqual(["🌍\uFFFD"])
     }),
   )
 

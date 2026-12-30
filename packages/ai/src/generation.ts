@@ -62,7 +62,7 @@ export interface Started<Response> {
  * How a queued generation is polled. The Effect API takes any `Duration.Input`, where a number is milliseconds; the
  * Promise API takes milliseconds.
  */
-export interface Poll<Time = Duration.Input> {
+export interface PollOptions<Time = Duration.Input> {
   /** Between status reads; 5 seconds by default. */
   readonly interval?: Time
   /** For the whole wait; 10 minutes by default. */
@@ -70,10 +70,10 @@ export interface Poll<Time = Duration.Input> {
 }
 
 export interface AwaitOptions<Time = Duration.Input> {
-  readonly poll?: Poll<Time>
+  readonly poll?: PollOptions<Time>
 }
 
-/** `Poll` with its durations parsed and defaults applied. */
+/** `PollOptions` with its durations parsed and defaults applied. */
 export interface Polling {
   readonly interval: Duration.Duration
   readonly timeout: Duration.Duration
@@ -88,7 +88,7 @@ export const polling = (options?: AwaitOptions): Effect.Effect<Polling, AIError>
     timeout: duration("timeout", options?.poll?.timeout ?? DEFAULT_POLLING.timeout),
   })
 
-const duration = (name: keyof Poll, input: Duration.Input) =>
+const duration = (name: keyof PollOptions, input: Duration.Input) =>
   Option.match(Duration.fromInput(input), {
     onNone: () =>
       Effect.fail(

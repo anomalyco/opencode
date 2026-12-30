@@ -6,7 +6,6 @@ import {
   ai,
   AIError,
   HttpContext,
-  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -1587,6 +1586,63 @@ describe("OpenAI Responses route", () => {
       const declined = yield* continuationDriver(secondRequest, baseChannelObserve, () => undefined).create(saved)
       expect(declined.mode).toBe("full")
       expect(JSON.parse(declined.message)).toEqual(secondRequest)
+    }),
+  )
+
+  it.effect("preserves a caller-supplied previous_response_id without checkpointing", () =>
+    Effect.gen(function* () {
+      const first = { type: "message", role: "user", content: [{ type: "input_text", text: "First" }] }
+      const second = { type: "message", role: "user", content: [{ type: "input_text", text: "Second" }] }
+      const firstRequest = { type: "response.create", model: "gpt-5.4", store: false, input: [first] }
+      const saved = checkpoint(
+        yield* continuationDriver(firstRequest).observe(
+          yield* continuationDriver(firstRequest).create(undefined),
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+
+      const callerRequest = { ...firstRequest, input: [first, second], previous_response_id: "resp_caller" }
+      const caller = continuationDriver(callerRequest)
+      for (const existing of [undefined, saved]) {
+        const created = yield* caller.create(existing)
+        expect(created.mode).toBe("full")
+        expect(JSON.parse(created.message)).toEqual(callerRequest)
+      }
+
+      const created = yield* caller.create(saved)
+      const completed = yield* caller.observe(
+        created,
+        ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_2" } }),
+      )
+      expect(completed.type).toBe("completed")
+      expect(completed.type === "completed" ? completed.checkpoint : undefined).toBeUndefined()
+
+      const missing = yield* caller.observe(
+        created,
+        ProviderShared.encodeJson({
+          type: "error",
+          error: { code: "previous_response_not_found", message: "Missing response" },
+        }),
+      )
+      expect(missing).toMatchObject({ type: "provider-failure" })
+
+      // Omitted, nullish, and blank values keep normal checkpoint continuation.
+      const appended = { ...firstRequest, input: [first, second] }
+      for (const candidate of [
+        appended,
+        { ...appended, previous_response_id: undefined },
+        { ...appended, previous_response_id: null },
+        { ...appended, previous_response_id: "" },
+        { ...appended, previous_response_id: "   " },
+      ]) {
+        const next = yield* continuationDriver(candidate).create(saved)
+        expect(next.mode).toBe("incremental")
+        expect(JSON.parse(next.message)).toEqual({
+          ...firstRequest,
+          input: [second],
+          previous_response_id: "resp_1",
+        })
+      }
     }),
   )
 

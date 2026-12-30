@@ -20,7 +20,7 @@ macro_rules! define_media_await_call {
 
         impl<'a> $Name<'a> {
             /// Configure queued-job polling interval and deadline.
-            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+            pub fn poll(mut self, poll: crate::media::job::PollOptions) -> Self {
                 self.options.poll = poll;
                 self
             }
@@ -231,7 +231,7 @@ use serde_json::{Map, Value};
 #[cfg(any_media_http)]
 use crate::client::RunOptions;
 #[cfg(any_media_http)]
-use crate::error::{AiError, AiErrorReason, Result};
+use crate::error::{AiError, Result};
 #[cfg(any_media_http)]
 use crate::media::multipart::MultipartForm;
 #[cfg(any_media_http)]
@@ -243,8 +243,26 @@ use crate::secret::Secret;
 #[cfg(any_media_http)]
 use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBodyStream};
 
+#[cfg(any(
+    any_media_modality,
+    feature = "embedding",
+    feature = "decision",
+    feature = "experimental"
+))]
+pub(crate) fn merge_native_defaults(
+    model: &crate::provider::Model,
+    native: &crate::schema::options::NativeMap,
+) -> crate::schema::options::NativeMap {
+    if model.native_defaults().is_empty() {
+        return native.clone();
+    }
+    let mut merged = model.native_defaults().clone();
+    crate::schema::options::deep_merge_json(&mut merged, native.clone());
+    merged
+}
+
 /// Whether a streaming media protocol was invoked via `generate` or `stream`.
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MediaMode {
     Generate,
@@ -473,18 +491,7 @@ pub(crate) async fn execute_media_http(
     api_key: Option<&Secret>,
     run: &RunOptions,
 ) -> Result<ExecutedResponse> {
-    let base_url = model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                model.provider(),
-                model.api().name()
-            ),
-        )
-    })?;
+    let base_url = model.require_base_url()?;
 
     let merged_http = model.http().merge(request_http);
     let url = build_media_url(
@@ -502,15 +509,15 @@ pub(crate) async fn execute_media_http(
     for (k, v) in model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
     for (auth_header, auth_value) in model
         .auth()
         .resolve_async(model.provider(), api_key)
         .await?
     {
         http_request.set_header(auth_header, auth_value);
+    }
+    for (k, v) in &merged_http.headers {
+        http_request.set_header(k.clone(), v.clone());
     }
 
     match body {
@@ -519,8 +526,11 @@ pub(crate) async fn execute_media_http(
             let bytes = serde_json::to_vec(&value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
-            http_request.set_header("content-type", "application/json");
+            if !http_request.headers.contains_key("content-type") {
+                http_request.set_header("content-type", "application/json");
+            }
             http_request.body = Some(Bytes::from(bytes));
+            http_request.apply_encoding(merged_http.encoding)?;
         }
         Some(MediaBody::Binary {
             data, content_type, ..

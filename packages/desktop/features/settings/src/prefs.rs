@@ -241,10 +241,21 @@ impl crate::Settings {
         self.unified_search.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 
+    /// Experimental › Project and model mentions affects discovery only. Saved pills always resolve.
+    pub fn catalog_mentions(&self) -> bool {
+        self.catalog_mentions.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
     /// Experimental › Home folder (`homeFolder`): Home pinned in the project picker and the default
     /// for new sessions. On by default in dev builds, off in stable and beta until it graduates.
     pub fn home_folder(&self) -> bool {
         self.home_folder.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
+    /// Experimental › Full panel (`fullPanel`): the side panel fills the session row with a
+    /// floating composer. On by default in dev builds, off in stable and beta until it graduates.
+    pub fn full_panel(&self) -> bool {
+        self.full_panel.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 }
 

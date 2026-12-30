@@ -8,94 +8,17 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{
-    AiError, AiErrorReason, NetworkDelivery, NetworkPhase, NetworkRecovery, ProviderProblem,
-    Result, TransportOperation, TransportType,
+    AiError, AiErrorReason, NetworkDelivery, NetworkPhase, NetworkRecovery, Result,
+    TransportOperation, TransportType,
 };
+use crate::protocols::open_responses::{error_detail, provider_failure};
 use crate::transport::websocket::{
     ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
 };
 
 const WS_CHECKPOINT_PROTOCOL: &str = "open-responses.websocket.v1";
 const WS_CHECKPOINT_VERSION: u64 = 1;
-
-fn as_text(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-pub(crate) fn error_detail(obj: &Map<String, Value>) -> (Option<String>, Option<String>) {
-    let raw = obj
-        .get("error")
-        .filter(|v| !v.is_null())
-        .or_else(|| obj.get("response").and_then(|r| r.get("error")));
-    let nested_msg = match raw {
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Value::Object(o)) => as_text(o.get("message")),
-        _ => None,
-    };
-    let nested_code = match raw {
-        Some(Value::Object(o)) => as_text(o.get("code")),
-        _ => None,
-    };
-    let message = as_text(obj.get("message")).or(nested_msg);
-    let code = as_text(obj.get("code")).or(nested_code);
-    (message, code)
-}
-
-pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &str) -> AiError {
-    let (msg, code) = error_detail(obj);
-    let summary = match (&code, &msg) {
-        (Some(c), Some(m)) => Some(format!("{c}: {m}")),
-        (None, Some(m)) => Some(m.clone()),
-        (Some(c), None) => Some(c.clone()),
-        (None, None) => None,
-    };
-    let message = summary.clone().unwrap_or_else(|| {
-        if body.trim() == "{}" {
-            fallback.to_owned()
-        } else {
-            body.to_owned()
-        }
-    });
-    let status = obj
-        .get("status")
-        .and_then(Value::as_u64)
-        .or_else(|| obj.get("status_code").and_then(Value::as_u64))
-        .and_then(|n| u16::try_from(n).ok());
-
-    let is_bare_error = obj.get("type").and_then(Value::as_str) == Some("error")
-        && obj.get("error").is_none()
-        && obj.get("response").is_none()
-        && summary.is_none()
-        && status.is_none();
-
-    if is_bare_error {
-        return AiError::new(
-            AiErrorReason::Provider {
-                problem: ProviderProblem::Internal,
-                retry_after: None,
-            },
-            message,
-        )
-        .with_body(Some(body.to_owned()))
-        .with_code(reported_code(Some(body), None));
-    }
-
-    classify_provider_failure(ProviderFailureInput {
-        message,
-        status,
-        raw_body: Some(body.to_owned()),
-        data: None,
-        http: None,
-        retry_after_ms: None,
-        rate_limit: None,
-    })
-}
 
 /// Convert an HTTP `/responses` JSON body into a WebSocket `response.create` payload,
 /// stripping HTTP-only fields (`stream`, `stream_options`, `background`).
@@ -135,7 +58,13 @@ impl OpenResponsesContinuationDriver {
         name: &'static str,
         mut request: Map<String, Value>,
     ) -> Self {
-        request.remove("previous_response_id");
+        let caller_previous = request
+            .get("previous_response_id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !caller_previous {
+            request.remove("previous_response_id");
+        }
         Self {
             id,
             name,
@@ -266,7 +195,8 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
         self.response_id = None;
         self.terminal = false;
 
-        if let Some(cp) = checkpoint
+        if !self.request.contains_key("previous_response_id")
+            && let Some(cp) = checkpoint
             && cp.protocol == WS_CHECKPOINT_PROTOCOL
             && let Some(prev) = decode_ws_checkpoint(&cp.value)
         {
@@ -412,7 +342,9 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
         match obs {
             ChannelObservation::ProviderFailure { error } => {
                 let (_, rejection_code) = error_detail(&obj);
-                if rejection_code.as_deref() == Some("previous_response_not_found") {
+                if !self.request.contains_key("previous_response_id")
+                    && rejection_code.as_deref() == Some("previous_response_not_found")
+                {
                     return Ok(rejected_observation(error, NetworkRecovery::RetryFull));
                 }
                 if rejection_code.as_deref() == Some("websocket_connection_limit_reached") {
@@ -438,7 +370,7 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
                             item.get("type").and_then(Value::as_str) == Some("compaction_trigger")
                         })
                     });
-                if has_trigger {
+                if self.request.contains_key("previous_response_id") || has_trigger {
                     return Ok(ChannelObservation::Completed {
                         frame,
                         checkpoint: None,
@@ -801,5 +733,123 @@ mod tests {
                 "model": "gpt-5.4"
             })
         );
+    }
+
+    #[test]
+    fn preserves_caller_previous_response_id_without_checkpointing() {
+        let first = json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "First" }] });
+        let second = json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "Second" }] });
+        let first_req = json!({
+            "type": "response.create",
+            "model": "gpt-5.4",
+            "store": false,
+            "input": [first.clone()]
+        });
+        let mut d1 = OpenResponsesContinuationDriver::new(
+            "openai-responses",
+            "OpenAI Responses",
+            first_req.as_object().unwrap().clone(),
+        );
+        let c1 = d1.create(None).unwrap();
+        d1.observe(
+            &c1,
+            r#"{"type":"response.created","response":{"id":"resp_1"}}"#,
+        )
+        .unwrap();
+        let cp = match d1
+            .observe(
+                &c1,
+                r#"{"type":"response.completed","response":{"id":"resp_1"}}"#,
+            )
+            .unwrap()
+        {
+            ChannelObservation::Completed {
+                checkpoint: Some(cp),
+                ..
+            } => cp,
+            _ => panic!("expected checkpoint"),
+        };
+
+        let caller_req = json!({
+            "type": "response.create",
+            "model": "gpt-5.4",
+            "store": false,
+            "input": [first.clone(), second.clone()],
+            "previous_response_id": "resp_caller"
+        });
+        let mut caller = OpenResponsesContinuationDriver::new(
+            "openai-responses",
+            "OpenAI Responses",
+            caller_req.as_object().unwrap().clone(),
+        );
+        for existing in [None, Some(&cp)] {
+            let created = caller.create(existing).unwrap();
+            assert_eq!(created.mode, ChannelMode::Full);
+            assert_eq!(
+                serde_json::from_str::<Value>(&created.message).unwrap(),
+                caller_req
+            );
+        }
+
+        let created = caller.create(Some(&cp)).unwrap();
+        caller
+            .observe(
+                &created,
+                r#"{"type":"response.created","response":{"id":"resp_2"}}"#,
+            )
+            .unwrap();
+        assert!(matches!(
+            caller
+                .observe(
+                    &created,
+                    r#"{"type":"response.completed","response":{"id":"resp_2"}}"#,
+                )
+                .unwrap(),
+            ChannelObservation::Completed {
+                checkpoint: None,
+                ..
+            }
+        ));
+
+        let created = caller.create(Some(&cp)).unwrap();
+        assert!(matches!(
+            caller
+                .observe(
+                    &created,
+                    r#"{"type":"error","error":{"code":"previous_response_not_found","message":"Missing response"}}"#,
+                )
+                .unwrap(),
+            ChannelObservation::ProviderFailure { .. }
+        ));
+
+        // Omitted, null, and blank values keep normal checkpoint continuation.
+        for extra in [None, Some(Value::Null), Some(json!("")), Some(json!("   "))] {
+            let mut req = json!({
+                "type": "response.create",
+                "model": "gpt-5.4",
+                "store": false,
+                "input": [first.clone(), second.clone()]
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            if let Some(val) = extra {
+                req.insert("previous_response_id".into(), val);
+            }
+            let mut next =
+                OpenResponsesContinuationDriver::new("openai-responses", "OpenAI Responses", req);
+            let created = next.create(Some(&cp)).unwrap();
+            assert_eq!(created.mode, ChannelMode::Incremental);
+            assert_eq!(
+                serde_json::from_str::<Value>(&created.message).unwrap(),
+                json!({
+                    "type": "response.create",
+                    "model": "gpt-5.4",
+                    "store": false,
+                    "input": [second.clone()],
+                    "previous_response_id": "resp_1"
+                })
+            );
+        }
     }
 }

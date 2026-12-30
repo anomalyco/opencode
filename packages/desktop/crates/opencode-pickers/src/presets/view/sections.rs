@@ -99,11 +99,16 @@ fn list_section_inner(
                     let h = heading_height(index);
                     // The section bounds push the pinned heading out as the next one arrives.
                     // Keep the scroll anchor on the section's unpinned origin when starring.
+                    let heading_row = row().key("heading").sticky_top(0.0);
+                    let heading_row = if opencode_ui::glass::is_active() {
+                        heading_row
+                            .fill(rune::Color::TRANSPARENT)
+                            .stuck_shadow(rune::Shadow { inset: true, spread: 1.0e4, color: p.layer1.alpha(0.96), ..Default::default() })
+                    } else {
+                        heading_row.fill(p.layer1)
+                    };
                     let mut group = col().key(heading_key(*heading)).role("group").label(label.clone()).w_full().child(
-                        row()
-                            .key("heading")
-                            .sticky_top(0.0)
-                            .fill(p.layer1)
+                        heading_row
                             .w_full()
                             .h(h)
                             .px(8.0)

@@ -87,7 +87,7 @@ pub enum UsageCostSource {
 pub struct UsageCost {
     /// Usd.
     pub usd: f64,
-    /// Backing media source (bytes, base64, URL, or provider reference).
+    /// Whether this cost was reported by the provider or estimated.
     pub source: UsageCostSource,
 }
 
@@ -146,7 +146,7 @@ pub struct Usage {
     /// Experimental modality-specific usage meters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<ExperimentalUsage>,
-    /// Optional pricing metadata from the bundled catalog.
+    /// Total USD cost for this usage, when reported or estimated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     /// Provider-native metadata returned by or replayed to the provider.
@@ -166,7 +166,7 @@ impl Usage {
     #[cfg(feature = "embedding")]
     pub(crate) fn add(left: Option<Self>, right: Option<Self>) -> Option<Self> {
         match (left.as_ref(), right.as_ref()) {
-            (Some(_), Some(_)) => crate::loop_runner::add_usage(left.as_ref(), right.as_ref()),
+            (Some(_), Some(_)) => crate::agent_loop::add_usage(left.as_ref(), right.as_ref()),
             _ => left.or(right),
         }
     }
@@ -550,7 +550,7 @@ impl EventStream {
     /// model finishes with any reason other than [`crate::FinishReason::Stop`].
     pub async fn collect_text(self) -> Result<String> {
         let response = self.collect_response().await?;
-        if let Some(err) = crate::loop_runner::incomplete_answer_error(&response) {
+        if let Some(err) = crate::agent_loop::incomplete_answer_error(&response) {
             return Err(err);
         }
         Ok(response.message.text())
@@ -594,9 +594,9 @@ impl EventStream {
         })
     }
 
-    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::Collected`].
-    pub async fn collect_loop(self) -> Result<crate::loop_runner::Collected> {
-        crate::loop_runner::collect_stream(self).await
+    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::LoopResponse`].
+    pub async fn collect_loop(self) -> Result<crate::agent_loop::LoopResponse> {
+        crate::agent_loop::collect_stream(self).await
     }
 }
 

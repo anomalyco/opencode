@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { ai, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
@@ -768,9 +768,12 @@ for (const closed of [false, true]) {
 
   it.live(`continues a cancelled permission only after reload (location closed: ${closed})`, () =>
     Effect.gen(function* () {
-      const { exit, stops } = yield* failTools(closed, new Permission.CancelledError())
+      const { exit, stops, data } = yield* failTools(closed, new Permission.CancelledError())
       expect(stops).toEqual([])
-      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Completed", needsContinuation: true } })
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted" } } }],
+      })
+      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Reloaded" } })
       expect(Exit.hasInterrupts(exit)).toBe(true)
     }),
   )
@@ -783,7 +786,9 @@ for (const closed of [false, true]) {
       const message = closed
         ? "Interaction cancelled because the location shut down"
         : "The user dismissed this question"
-      expect(data).toMatchObject({ content: [{ state: { error: { message } } }] })
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted", message } } }],
+      })
     }),
   )
 }
@@ -799,8 +804,8 @@ it.live("a user rejection takes precedence over a sibling cancelled by reload", 
     expect(stops).toEqual(["user"])
     expect(data).toMatchObject({
       content: [
-        { state: { error: { message: expect.stringContaining("location shut down") } } },
-        { state: { error: { message: "The user declined this tool call" } } },
+        { state: { error: { type: "aborted", message: expect.stringContaining("location shut down") } } },
+        { state: { error: { type: "aborted", message: "The user declined this tool call" } } },
       ],
     })
   }),

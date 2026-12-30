@@ -285,6 +285,10 @@ impl Local {
         matches!(*route, Route::Session { .. }).then(|| Routed(route))
     }
 
+    fn is_side(&self) -> bool {
+        self.route().is_some_and(|routed| self.data.read(|state| state.side_parent(routed.id()).is_some()))
+    }
+
     /// `useUsageLimits().load`: loads the current location's limits into the store once, or again with `refresh`,
     /// keeping the loaded ones meanwhile.
     pub fn load_usage(&self, refresh: bool) {
@@ -524,6 +528,10 @@ impl Local {
     }
 
     pub fn set_agent(&self, id: &str) {
+        // A /btw side thread keeps the agent it inherited from its main session.
+        if self.is_side() {
+            return;
+        }
         if !self.agents().iter().any(|agent| agent.id.0 == id) {
             self.toasts.show(
                 ToastOptions::new(Variant::Warning, format!("Agent not found: {id}"))
@@ -788,7 +796,7 @@ impl Local {
         if !self.is_valid(model) || !self.select_model(model) {
             return;
         }
-        if recent {
+        if recent && !self.is_side() {
             self.add_recent(model);
         }
         self.notify();
@@ -876,7 +884,9 @@ impl Local {
         if !self.select_model(&next) {
             return;
         }
-        self.add_recent(&next);
+        if !self.is_side() {
+            self.add_recent(&next);
+        }
         self.notify();
     }
 
@@ -899,10 +909,12 @@ impl Local {
                 Selection { variant: model_pref::normalize_variant(value).map(str::to_owned), ..current.clone() },
             );
         }
-        let model = current.model;
-        self.state.borrow_mut().preference.variant.insert(model.key(), value.unwrap_or("default").to_owned());
-        let value = value.map(str::to_owned);
-        self.write(move |file| file.save_variant(&model, value.as_deref()));
+        if !self.is_side() {
+            let model = current.model;
+            self.state.borrow_mut().preference.variant.insert(model.key(), value.unwrap_or("default").to_owned());
+            let value = value.map(str::to_owned);
+            self.write(move |file| file.save_variant(&model, value.as_deref()));
+        }
         self.notify();
     }
 

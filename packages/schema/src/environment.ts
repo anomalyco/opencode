@@ -48,7 +48,12 @@ export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
   cause: Schema.Defect(),
   /** True when the failure came from a temporary link or transport drop rather than the target path itself. */
   transient: Schema.optionalKey(Schema.Boolean),
-}) {}
+}) {
+  override get message() {
+    if (this.cause instanceof Error) return this.cause.message
+    return this.cause === undefined || this.cause === null ? "" : String(this.cause)
+  }
+}
 
 export type FileError = NotFound | WrongKind | Failed
 

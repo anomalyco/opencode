@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -24,8 +23,9 @@ use crate::protocols::gemini::{
 };
 use crate::protocols::prepare::fold_tools;
 use crate::protocols::shared::{
-    flatten_tools, is_gemini_content_filtered, json_number_f64, subtract_tokens, sum_tokens,
-    tool_call_from_json_text, tool_file_media, tool_result_text, total_tokens, wrap_system_update,
+    OFFICE_DOCUMENT_MIME_TYPES, flatten_tools, is_gemini_content_filtered, is_http_url,
+    json_number_f64, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_file_media,
+    tool_result_text, total_tokens, wrap_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -38,9 +38,9 @@ use crate::schema::messages::{
     AssistantContentPart, Message, SystemMessage, ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    NativeMetadata, NativeOptions, TimeoutConfig, ToolSchemaSanitizer, ToolUpdateKind,
+    CachePolicy, NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer, ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
 };
@@ -51,19 +51,6 @@ pub const ADAPTER: &str = "google-interactions";
 const CONTINUATION: &str = "requires_continuation";
 // Matches Google's GenAI SDKs (Python, JS, and Go).
 const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
-
-const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.spreadsheet",
-];
 
 /// Typed provider-native options for Google Interactions. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -130,7 +117,7 @@ impl GoogleInteractionsOptions {
     }
 }
 
-impl From<GoogleInteractionsOptions> for NativeOptions {
+impl From<GoogleInteractionsOptions> for NativeMap {
     fn from(options: GoogleInteractionsOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -168,7 +155,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
         ]
     }
 
-    fn tool_update_placeable(&self, request: &Request, _index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, _index: usize) -> bool {
         request.model.capabilities().system_updates == Some(true)
     }
 
@@ -178,11 +165,11 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
             .all(|def| def.native.is_none())
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_interactions_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let http = HttpContext {
             url: request.model.base_url().unwrap_or_default().to_owned(),
             status: response.status,
@@ -246,6 +233,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                                     }
                                     pending.extend(events);
                                     if terminal {
+                                        sse.drain_in_background();
                                         phase = StreamPhase::Done;
                                     }
                                 }
@@ -280,10 +268,10 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         execute_interactions_stream(
@@ -299,10 +287,10 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 /// Execute a Google Interactions request with transparent multi-hop `requires_continuation` and
 /// network-drop checkpoint resume. Reused by Vertex Interactions.
 pub(crate) fn execute_interactions_stream(
-    request: Request,
+    request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 ) -> BoxFuture<'static, Result<EventStream>> {
     Box::pin(async move {
@@ -366,10 +354,10 @@ pub(crate) fn execute_interactions_stream(
         }
 
         struct Driver {
-            request: Request,
+            request: TextRequest,
             compiled: CompiledRequest,
             executor: RequestExecutor,
-            timeouts: TimeoutConfig,
+            timeouts: TimeoutOptions,
             call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
             sse: SseStream<crate::transport::TimedBodyStream>,
             parser: ParserState,
@@ -448,8 +436,10 @@ pub(crate) fn execute_interactions_stream(
                                 }
                                 drv.pending.extend(events);
                                 if terminal {
+                                    drv.sse.drain_in_background();
                                     drv.phase = DriverPhase::Done;
                                 } else if is_completed_event {
+                                    drv.sse.drain_in_background();
                                     // `interaction.completed` with `status == "requires_continuation"`:
                                     // mirror TS `Stream.takeUntil(e => e.event_type === "interaction.completed")`
                                     // and trigger end-of-hop continuation, draining queued `Raw` and
@@ -654,8 +644,8 @@ pub(crate) fn execute_interactions_stream(
                         ))
                     })?;
                     let mut next_http = drv.compiled.http_request.clone();
-                    next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
+                    next_http.replace_json_body(bytes, merged_http.encoding)?;
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
                     drv.request
                         .model
@@ -699,14 +689,6 @@ pub(crate) fn execute_interactions_stream(
 // =============================================================================
 // Request Body Construction
 // =============================================================================
-
-fn is_http_url(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || url
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-}
 
 pub(crate) fn lower_media_content(asset: &MediaAsset) -> Result<Value> {
     let mime = asset.media_type.as_str();
@@ -885,7 +867,7 @@ fn lower_system_input(
     (tools, Some(Value::Object(step)))
 }
 
-fn lower_messages(request: &Request) -> Result<Vec<Value>> {
+fn lower_messages(request: &TextRequest) -> Result<Vec<Value>> {
     let mut steps: Vec<Value> = Vec::new();
     let key = request.model.metadata_key();
     let native_system = request.model.capabilities().system_updates == Some(true);
@@ -1037,7 +1019,7 @@ fn append_turn_content(steps: &mut Vec<Value>, start: usize, step_type: &str, co
     steps.push(json!({ "type": step_type, "content": [content] }));
 }
 
-pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_interactions_body(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     if definitions.iter().any(|t| t.native.is_some()) {
         return Err(AiError::invalid_request(
@@ -1053,7 +1035,7 @@ pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, 
         ));
     }
 
-    let native = &request.native;
+    let native = &request.native_raw;
     let store = native
         .get("store")
         .and_then(Value::as_bool)
@@ -1134,6 +1116,10 @@ pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, 
             .collect::<Vec<_>>()
             .join("\n");
         body.insert("system_instruction".into(), Value::String(text));
+    }
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cache_control.
+    if matches!(request.cache, Some(CachePolicy::None)) && request.model.provider() == "google" {
+        body.insert("cache_control".into(), json!({ "mode": "off" }));
     }
     if let Some(tier) = service_tier {
         body.insert("service_tier".into(), Value::String(tier));
@@ -2109,7 +2095,7 @@ mod tests {
     use crate::Client;
     use crate::providers::google::Google;
     use crate::schema::events::StreamEvent;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
     use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
     struct StaticSseTransport(&'static str);
@@ -2142,7 +2128,7 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let mut req = Request::prompt(model, "hi");
+        let mut req = TextRequest::prompt(model, "hi");
         req.include_raw = true;
 
         let mut stream = client.stream(req).await.expect("open stream");
@@ -2315,7 +2301,10 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(
             matches!(
@@ -2340,8 +2329,8 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let req = Request::prompt(model, "hi")
-            .provider_options(super::GoogleInteractionsOptions::default().store(true));
+        let req = TextRequest::prompt(model, "hi")
+            .native(super::GoogleInteractionsOptions::default().store(true));
         let mut stream = client.stream(req).await.unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();
@@ -2381,7 +2370,10 @@ mod tests {
             .build()
             .unwrap();
         let model = provider.try_model("gemini-2.5-flash").unwrap();
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();
         }
@@ -2393,6 +2385,96 @@ mod tests {
                 req.headers.get("x-body-len").map(String::as_str),
                 Some(expected.as_str()),
                 "hop {i} signature mismatch"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn maps_cache_none_to_top_level_cache_control_on_google_only() {
+        use crate::schema::options::CachePolicy;
+
+        let client = Client::default();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+
+        let disabled = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert_eq!(
+            disabled.body.get("cache_control"),
+            Some(&serde_json::json!({ "mode": "off" }))
+        );
+        assert!(
+            disabled
+                .body
+                .get("generation_config")
+                .and_then(|v| v.get("cache_control"))
+                .is_none()
+        );
+
+        let follow_up = client
+            .compile_request(
+                &TextRequest::prompt(model.clone(), "next")
+                    .cache(CachePolicy::None)
+                    .native(
+                        super::GoogleInteractionsOptions::default()
+                            .previous_interaction_id("int_1"),
+                    ),
+            )
+            .unwrap();
+        assert_eq!(
+            follow_up.body.get("cache_control"),
+            Some(&serde_json::json!({ "mode": "off" }))
+        );
+
+        let auto = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Auto))
+            .unwrap();
+        assert!(!auto.body.contains_key("cache_control"));
+
+        let unset = client
+            .compile_request(&TextRequest::prompt(model, "hi"))
+            .unwrap();
+        assert!(!unset.body.contains_key("cache_control"));
+
+        let other = crate::provider::Provider::builder("opencode")
+            .base_url("https://example.test/v1beta")
+            .api(super::api())
+            .build()
+            .unwrap()
+            .try_model("gemini-3.8-flash")
+            .unwrap();
+        let other_req = client
+            .compile_request(&TextRequest::prompt(other, "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert!(!other_req.body.contains_key("cache_control"));
+
+        let hop1 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}\n\n";
+        let hop2 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n";
+        let transport = Arc::new(SequenceSseTransport::new(vec![hop1, hop2]));
+        let stream_client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let stream_model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+        let mut stream = stream_client
+            .stream(TextRequest::prompt(stream_model, "hi").cache(CachePolicy::None))
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for req in reqs.iter() {
+            let body: serde_json::Value =
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            assert_eq!(
+                body.get("cache_control"),
+                Some(&serde_json::json!({ "mode": "off" }))
             );
         }
     }

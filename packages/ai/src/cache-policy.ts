@@ -1,4 +1,4 @@
-// Apply an `LLMRequest.cache` policy by injecting `CacheHint`s onto the parts
+// Apply a `TextRequest.cache` policy by injecting `CacheHint`s onto the parts
 // the policy designates. Runs once at compile time, before the per-protocol
 // body builder, so the existing inline-hint lowering path handles the rest.
 //
@@ -10,16 +10,10 @@
 //
 // Manual `cache: CacheHint` placements on individual parts are preserved and
 // count against the model's breakpoint budget; auto only fills remaining slots.
-import {
-  CacheHint,
-  type CachePolicy,
-  type CachePolicyObject,
-  type CacheTTL,
-  type Capabilities,
-} from "./schema/options.js"
+import { CacheHint, type CachePolicy, type CacheOptions, type CacheTTL, type Capabilities } from "./schema/options.js"
 import {
   AssistantMessage,
-  type LLMRequest,
+  type TextRequest,
   type Message,
   SystemMessage,
   ToolDefinition,
@@ -31,20 +25,20 @@ import {
 import { effortUpdate } from "./effort-updates.js"
 import { toolsUpdate } from "./tool-updates.js"
 
-const AUTO: CachePolicyObject = {
+const AUTO: CacheOptions = {
   tools: true,
   system: true,
   messages: { tail: 1 },
 }
 
-const NONE: CachePolicyObject = {}
+const NONE: CacheOptions = {}
 
 // Resolution rules, given the route's automatic placements:
 //   - undefined   → "auto" — caching is on by default.
 //   - "auto"      → the automatic placements.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
 //   - object form → each key that is set replaces that placement; omitted keys keep the automatic one.
-const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): CachePolicyObject => {
+const resolve = (auto: CacheOptions, policy: CachePolicy | undefined): CacheOptions => {
   if (policy === "none") return NONE
   if (typeof policy !== "object") return auto
   return {
@@ -55,7 +49,7 @@ const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): Cach
 }
 
 /** The requested cache lifetime, for routes that send it as a request-level option instead of on markers. */
-export const requestTTL = (request: LLMRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
+export const requestTTL = (request: TextRequest) => (typeof request.cache === "object" ? request.cache.ttl : undefined)
 
 type Explicit = Exclude<Capabilities["cache"], false | undefined>["explicit"]
 
@@ -100,7 +94,11 @@ const countToolHints = (tools: ReadonlyArray<ToolEntry>): number =>
     0,
   )
 
-const markSystemBoundaries = (system: LLMRequest["system"], hint: CacheHint, budget: Budget): LLMRequest["system"] => {
+const markSystemBoundaries = (
+  system: TextRequest["system"],
+  hint: CacheHint,
+  budget: Budget,
+): TextRequest["system"] => {
   if (system.length === 0) return system
   let changed = false
   const next = system.map((part, index) => {
@@ -163,7 +161,7 @@ const cacheContentAt = <Part extends ContentPart>(content: ReadonlyArray<Part>, 
 
 const markMessages = (
   messages: ReadonlyArray<Message>,
-  strategy: Exclude<CachePolicyObject["messages"], false | undefined>,
+  strategy: Exclude<CacheOptions["messages"], false | undefined>,
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
@@ -187,7 +185,7 @@ const markMessages = (
 
 const isMarker = (message: Message) => effortUpdate(message) !== undefined || toolsUpdate(message) !== undefined
 
-const countHints = (request: LLMRequest) =>
+const countHints = (request: TextRequest) =>
   countToolHints(request.tools) +
   request.system.reduce((count, part) => count + (part.cache === undefined ? 0 : 1), 0) +
   request.messages.reduce(
@@ -200,7 +198,7 @@ const countHints = (request: LLMRequest) =>
     0,
   )
 
-export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
+export const applyCachePolicy = (request: TextRequest): TextRequest => {
   const explicit = explicitCache(request)
   const policy = selectPolicy(explicit, request.cache)
   if (!policy.tools && !policy.system && !policy.messages) return request
@@ -217,13 +215,13 @@ export const applyCachePolicy = (request: LLMRequest): LLMRequest => {
 }
 
 /** Whether the cache policy places inline markers, which then carry the requested lifetime. */
-export const placesMarkers = (request: LLMRequest) => {
+export const placesMarkers = (request: TextRequest) => {
   const policy = selectPolicy(explicitCache(request), request.cache)
   return Boolean(policy.tools || policy.system || policy.messages)
 }
 
 /** Whether the model takes inline cache markers, and where. */
-export const explicitCache = (request: LLMRequest): Explicit => {
+export const explicitCache = (request: TextRequest): Explicit => {
   const cache = request.model.capabilities?.cache
   return cache === false ? undefined : cache?.explicit
 }
@@ -231,7 +229,7 @@ export const explicitCache = (request: LLMRequest): Explicit => {
 // Models whose endpoint ignores inline markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band
 // CachedContent) take no explicit cache, so the whole pass is skipped for them. A request policy only places markers
 // on the targets the model takes.
-const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CachePolicyObject => {
+const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CacheOptions => {
   if (explicit === undefined) return NONE
   const placed = resolve(AUTO, policy)
   const targets = explicit === true ? undefined : explicit.targets

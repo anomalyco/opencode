@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::error::{
+    NetworkDelivery, NetworkPhase, NetworkRecovery, TransportOperation, TransportType,
+};
 use crate::transport::websocket::{
     ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, EXCHANGE_FRAME_BUFFER,
     WebSocketChannelDriver, WebSocketChannelExchange, to_websocket_url,
@@ -19,11 +22,10 @@ use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
     WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream, WsBoxFuture,
 };
-use crate::{
-    AiError, AiErrorReason, HttpContext, NetworkDelivery, NetworkPhase, NetworkRecovery, Timeout,
-    TransportOperation, TransportType, WebSocketEventType, WebSocketFallback, WebSocketPool,
-    WebSocketPoolSettings,
+use crate::transport::{
+    WebSocketEventType, WebSocketFallback, WebSocketPool, WebSocketPoolSettings,
 };
+use crate::{AiError, AiErrorReason, HttpContext, Timeout};
 #[cfg(feature = "websocket")]
 use bytes::Bytes;
 #[cfg(feature = "websocket")]
@@ -912,7 +914,7 @@ async fn close_code_1009_idle_data_poison_repeated_stream_failures_and_burst() {
 #[cfg(feature = "websocket")]
 #[tokio::test]
 async fn live_loopback_reuses_connection_handles_ping_pong_binary_oversized_and_rejected_upgrade() {
-    use crate::TungsteniteConnector;
+    use crate::transport::TungsteniteConnector;
     use tokio_tungstenite::tungstenite::Message as WsMsg;
     use tokio_tungstenite::tungstenite::handshake::server::{Request as HsReq, Response as HsResp};
 
@@ -2122,8 +2124,8 @@ async fn direct_executor_enforces_idle_timeout_and_delivery_phase() {
     #[cfg(feature = "openai")]
     {
         let model = crate::providers::OpenAi::from_env().model("gpt-4o");
-        let mut req = crate::Request::prompt(model, "hi");
-        req.http.timeout = Some(crate::TimeoutConfig {
+        let mut req = crate::TextRequest::prompt(model, "hi");
+        req.http.timeout = Some(crate::TimeoutOptions {
             total: None,
             headers: None,
             chunk: Some(Timeout::Duration(Duration::from_secs(12))),
@@ -2172,7 +2174,7 @@ async fn sticky_1009_fallback_transitions_before_releasing_session_lock() {
         let observed: Arc<Mutex<Option<(bool, bool)>>> = Arc::new(Mutex::new(None));
         let pool_slot_cb = pool_slot.clone();
         let observed_cb = observed.clone();
-        let on_event = move |ev: crate::WebSocketEvent| {
+        let on_event = move |ev: crate::transport::WebSocketEvent| {
             if ev.event_type == WebSocketEventType::Fallback
                 && ev.attributes.get("reason").map(String::as_str) == Some("message-too-large")
                 && let Some(pool) = pool_slot_cb
@@ -2307,7 +2309,8 @@ async fn queued_close_after_terminal_frame_emits_terminal_and_resets_stream_fail
     };
 
     let conn = DuplexMockConnector::manual();
-    let events: Arc<Mutex<Vec<crate::WebSocketEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let events: Arc<Mutex<Vec<crate::transport::WebSocketEvent>>> =
+        Arc::new(Mutex::new(Vec::new()));
     let events_cb = events.clone();
     let pool = WebSocketPool::new(
         WebSocketPoolSettings::new()

@@ -432,7 +432,7 @@ pub fn worktrees_listed(host: &mut dyn NewWorktreeHost, project: String, directo
 
 pub fn worktree_updated(host: &dyn NewWorktreeHost, project: &str) {
     list_worktrees(host, project);
-    host.send_request(Request::Projects);
+    host.send_request(Request::Projects { epoch: 0 });
 }
 
 pub fn branches_listed(

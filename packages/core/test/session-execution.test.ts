@@ -18,6 +18,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
@@ -55,6 +56,7 @@ import {
   Cause,
   Context,
   Deferred,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -293,6 +295,37 @@ describe("SessionExecution lifecycle", () => {
       expect(yield* execution.interrupt(sessionID)).toBeFalse()
       expect(yield* execution.active).not.toContain(sessionID)
       expect(yield* execution.isActive(sessionID)).toBe(false)
+    }),
+  )
+
+  it.effect("stops the background summary of an idle Session when it is interrupted", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_idle_cancel_compaction")
+      yield* seedSessions(database, [sessionID])
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const cancelled = yield* Deferred.make<Session.ID>()
+      // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+      const compaction = { cancel: (id: Session.ID) => Deferred.succeed(cancelled, id) } as unknown as
+        SessionCompaction.Interface
+      const context = yield* buildExecution(
+        scope,
+        () => Effect.void,
+        undefined,
+        undefined,
+        undefined,
+        Layer.succeed(SessionCompaction.Service, compaction),
+        // Kept built after the turn, as a Location still writing a background summary is.
+        { idleTimeToLive: "1 minute" },
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID)
+      yield* execution.awaitIdle(sessionID)
+
+      // The summary outlives the turn that started it, so the Session is idle while it still runs.
+      expect(yield* execution.interrupt(sessionID)).toBeFalse()
+      expect(yield* Deferred.await(cancelled).pipe(Effect.timeout("1 second"))).toBe(sessionID)
     }),
   )
 
@@ -2879,6 +2912,8 @@ function buildExecution(
   restart?: {
     // Defaults to full_codemode on, as the locations that save durable data run.
     readonly flagOverrides?: string
+    // How long a Location stays built after its last use. Defaults to none: it closes at once.
+    readonly idleTimeToLive?: Duration.Input
   },
 ) {
   return Effect.gen(function* () {
@@ -2923,6 +2958,7 @@ function buildExecution(
             shell ? Layer.succeed(Shell.Service, shell) : Layer.empty,
             extra ?? Layer.empty,
           ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
+        { idleTimeToLive: restart?.idleTimeToLive },
       ),
     )
     return yield* Layer.buildWithScope(

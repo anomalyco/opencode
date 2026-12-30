@@ -178,9 +178,12 @@ const duration = (value: string) =>
   })
 
 const RELATIVE = /^in\s+(.+)$/i
-const OFFSET = /\d(?:z|[+-]\d{2}:?\d{2})$/i
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|([+-])(\d{2}):?(\d{2}))?$/i
 
-/** Parses "in 10 minutes", an instant with an offset, or a wall-clock time in `zone`. */
+const invalidTime = (raw: string) =>
+  `Invalid time: ${raw}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`
+
+/** Parses "in 10 minutes", an ISO 8601 instant with an offset, or an ISO 8601 wall-clock time in `zone`. */
 const parseTime = (raw: string, zone: DateTime.TimeZone, now: number) => {
   const input = raw.trim()
   const relative = RELATIVE.exec(input)
@@ -189,8 +192,43 @@ const parseTime = (raw: string, zone: DateTime.TimeZone, now: number) => {
       delay > 0 ? Option.map(DateTime.make(now + delay), DateTime.toEpochMillis) : Option.none(),
     )
   }
+  const match = ISO_TIME.exec(input)
+  if (!match) return Option.none()
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = match[6] === undefined ? 0 : Number(match[6])
+  const millisecond = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, "0"))
+  // Build from UTC parts and check them back so parsing never depends on host TZ,
+  // engine-specific Date string rules, or silent calendar rollover (such as Feb 30).
+  const utc = DateTime.make({ year, month, day, hour, minute, second, millisecond })
+  if (Option.isNone(utc)) return Option.none()
+  const parts = DateTime.toPartsUtc(utc.value)
+  if (
+    parts.year !== year ||
+    parts.month !== month ||
+    parts.day !== day ||
+    parts.hour !== hour ||
+    parts.minute !== minute ||
+    parts.second !== second
+  ) {
+    return Option.none()
+  }
+  if (match[8] === undefined) {
+    return Option.map(
+      DateTime.makeZoned(utc.value, { timeZone: zone, adjustForTimeZone: true }),
+      DateTime.toEpochMillis,
+    )
+  }
+  if (match[9] === undefined) return Option.some(DateTime.toEpochMillis(utc.value))
+  const offsetHour = Number(match[10])
+  const offsetMinute = Number(match[11])
+  if (offsetHour > 23 || offsetMinute > 59) return Option.none()
+  const offset = (match[9] === "+" ? 1 : -1) * (offsetHour * 60 + offsetMinute) * MINUTE
   return Option.map(
-    OFFSET.test(input) ? DateTime.make(input) : DateTime.makeZoned(input, { timeZone: zone, adjustForTimeZone: true }),
+    DateTime.makeZoned(utc.value, { timeZone: offset, adjustForTimeZone: true }),
     DateTime.toEpochMillis,
   )
 }
@@ -1346,7 +1384,7 @@ const layer = Layer.effect(
       switch (trigger.type) {
         case "at": {
           const at = parseTime(trigger.at, zone, now)
-          if (Option.isNone(at)) return yield* new InvalidError({ reason: `Invalid time: ${trigger.at}` })
+          if (Option.isNone(at)) return yield* new InvalidError({ reason: invalidTime(trigger.at) })
           if (at.value <= now) return yield* new InvalidError({ reason: `Time is in the past: ${trigger.at}` })
           const stored = RELATIVE.test(trigger.at.trim())
             ? { ...trigger, at: new Date(at.value).toISOString() }
@@ -1475,13 +1513,21 @@ const layer = Layer.effect(
       if (!path.isAbsolute(directory))
         return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
       const missingDirectory = () => Effect.fail(new InvalidError({ reason: `Directory does not exist: ${directory}` }))
-      const config = yield* settings(directory).pipe(
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
-      )
-      if (!config.enabled) return yield* new DisabledError()
       const kept = previous !== undefined && sameTrigger(input.trigger, previous.schedule.trigger)
       const trigger = kept ? previous.schedule.trigger : input.trigger
       const unchanged = kept && sameAction(input.action, previous.action, owner)
+      // A paused automation whose folder is gone stays editable for metadata-only changes, matching `visible`.
+      // Changing its trigger or action, or editing an active or finished one, still requires the folder.
+      const allowMissing = unchanged && previous.schedule.lifecycle._tag === "Paused"
+      const config =
+        allowMissing && host.available && !(yield* fs.isDir(directory))
+          ? { enabled: true, timezone: undefined }
+          : yield* settings(directory).pipe(
+              Effect.catchTag("FileSystem.DirectoryNotFoundError", () =>
+                allowMissing ? Effect.succeed({ enabled: true, timezone: undefined }) : missingDirectory(),
+              ),
+            )
+      if (!config.enabled) return yield* new DisabledError()
       // A kept approval still requires a tool call to come from the session's current agent. Subagent prompts check
       // this in `subagent`; session prompts never did.
       if (unchanged && owner && invocation && (trigger.type === "event" || previous.action.type !== "prompt"))
@@ -1536,7 +1582,7 @@ const layer = Layer.effect(
           : expires === false
             ? undefined
             : yield* Option.match(parseTime(expires, zone, now), {
-                onNone: () => Effect.fail(new InvalidError({ reason: `Invalid time: ${expires}` })),
+                onNone: () => Effect.fail(new InvalidError({ reason: invalidTime(expires) })),
                 onSome: Effect.succeed,
               })
       if (AutomationLifecycle.expiresFirst(previous, { plan, expiresAt, expires }, now))

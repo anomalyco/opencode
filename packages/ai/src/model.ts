@@ -1,11 +1,11 @@
 import type { Api } from "./api.js"
 import type { AuthSource } from "./auth-source.js"
 import { isRecord } from "./utils/record.js"
-import type { DecisionModelCompatibility } from "./decision.js"
+import type { DecisionCompatibility } from "./decision.js"
 import type {
   Capabilities,
   Cost,
-  LanguageModelCompatibility,
+  Compatibility,
   Limits,
   Modalities,
   ModelID,
@@ -20,7 +20,7 @@ import type {
  * its host's connection, and what is known about it. Copy one with a spread; there is no class to construct.
  */
 export type Model<
-  K extends Api.Kind = Api.Kind,
+  K extends Api.Kind = "language",
   Options extends NativeOptions = NativeOptions,
   Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
 > = K extends Api.Kind
@@ -42,7 +42,7 @@ export interface Fields<Compact extends Api.CompactionCapability | undefined> {
     readonly api: Api.LanguageApi<string, NativeOptions, Compact> & Api.Host
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
-    readonly compatibility?: LanguageModelCompatibility
+    readonly compatibility?: Compatibility
     readonly limits?: Limits
     readonly cost?: Cost
     readonly modalities?: Modalities
@@ -53,7 +53,7 @@ export interface Fields<Compact extends Api.CompactionCapability | undefined> {
   readonly video: Deployment<"video">
   readonly decision: Deployment<"decision"> & {
     /** How the host takes media. */
-    readonly compatibility?: DecisionModelCompatibility
+    readonly compatibility?: DecisionCompatibility
   }
   readonly embedding: Deployment<"embedding">
 }

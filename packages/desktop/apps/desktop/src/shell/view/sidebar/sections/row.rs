@@ -21,7 +21,7 @@ use rune_kit::shell::TabItemStatus;
 /// The slot at a row's end, 4 pt in from it (matching `TabStrip`, `tab-nav.css:4`): a tab's
 /// mark, a folded section's, and the button that takes the mark's place under the pointer, all
 /// on one column down the list.
-pub(super) const SLOT: f32 = 20.0;
+pub(crate) const SLOT: f32 = 20.0;
 const SLOT_GAP: f32 = 2.0;
 pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;

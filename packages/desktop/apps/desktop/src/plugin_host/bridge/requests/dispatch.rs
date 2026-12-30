@@ -187,7 +187,16 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             crate::panels::session_side_mut(app, &sid).session_width = Some(chat_w);
             tx.instant();
         }
-        Request::LayoutScroll { key, offset } => services::ui::set_scroll_offset(app, plugin, key, offset),
+        Request::LayoutScroll { key, offset } => {
+            let reset_media = plugin.as_ref() == crate::plugin_host::ui::panel_scroll::PLUGIN_ID
+                && key == crate::plugin_host::ui::panel_scroll::LIST_KEY
+                && offset == 0.0
+                && rune::Tracked::untracked(&app.plugins).is_builtin_plugin(plugin);
+            services::ui::set_scroll_offset(app, plugin, key, offset);
+            if reset_media {
+                crate::plugin_host::ui::panel_scroll::reset_media_scroll(app, tx);
+            }
+        }
         Request::OpenPopover { id, anchor, point, offset, trigger, side, align, gap, data, toggle } => {
             if toggle && app.plugins.overlay.popover_open(plugin, &id) {
                 close_popover(app, tx);
@@ -346,7 +355,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         },
         Request::OpenLink { href, tool_sid, in_tool } => {
             if !in_tool && app.plugins.is_builtin_plugin(plugin) {
-                app.open_reply_link(&href, tx);
+                crate::files::split::open_reply_link(app, &href, crate::files::ops::OpenOrigin::Elsewhere, tx);
             } else {
                 let target_sid = tool_sid.unwrap_or_else(|| app.active_session_id().map(str::to_owned));
                 app.open_restricted_plugin_link(target_sid.as_deref(), &href, in_tool, tx);

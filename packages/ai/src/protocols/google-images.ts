@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
 import { ProviderShared } from "./shared.js"
@@ -22,7 +23,7 @@ export type GoogleImageOptions = {
   readonly includeThoughts?: boolean
 } & Record<string, unknown>
 
-export type Request = ImageRequest<ImageModel<GoogleImageOptions>>
+export type Request = ImageRequest<Model<"image", GoogleImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema

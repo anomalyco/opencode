@@ -14,6 +14,7 @@
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+pub mod agent_loop;
 pub mod api;
 pub(crate) mod async_tools;
 pub mod auth;
@@ -28,19 +29,16 @@ pub mod error;
 pub mod experimental;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod generation;
-pub mod loop_runner;
 pub mod media;
 pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
+pub(crate) mod reasoning;
 pub(crate) mod response;
 /// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
 pub mod secret;
-#[cfg(feature = "testing")]
-#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
-pub mod testing;
 pub mod tool;
 pub mod transport;
 
@@ -68,21 +66,7 @@ mod websocket_pool_unit_tests;
 
 /// Reusable public wire API constructors matching `@opencode/ai/apis`.
 pub mod apis {
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "anthropic",
-        feature = "anthropic-compatible",
-        feature = "azure",
-        feature = "cloudflare-ai-gateway",
-        feature = "google-vertex",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "opencode",
-        feature = "vercel-ai-gateway",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_anthropic_messages)]
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "amazon-bedrock")]
     pub use crate::protocols::bedrock_converse::api as converse;
@@ -91,54 +75,12 @@ pub mod apis {
     #[cfg(feature = "google")]
     pub use crate::protocols::gemini::api as gemini;
     #[cfg(feature = "google")]
-    pub use crate::protocols::google_interactions::api as google_interactions;
-    #[cfg(feature = "mistral")]
+    pub use crate::protocols::google_interactions::api as interactions;
+    #[cfg(any(feature = "mistral", feature = "google-vertex"))]
     pub use crate::protocols::mistral_chat::api as mistral_chat;
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "cloudflare-ai-gateway",
-        feature = "digitalocean",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai-compatible",
-        feature = "openrouter",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_open_responses)]
     pub use crate::protocols::open_responses::api as responses;
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "azure",
-        feature = "baseten",
-        feature = "cerebras",
-        feature = "cloudflare-ai-gateway",
-        feature = "cloudflare-workers-ai",
-        feature = "cohere",
-        feature = "deepinfra",
-        feature = "deepseek",
-        feature = "digitalocean",
-        feature = "fireworks",
-        feature = "google-vertex",
-        feature = "groq",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai",
-        feature = "openai-compatible",
-        feature = "opencode",
-        feature = "openrouter",
-        feature = "togetherai",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_openai_chat)]
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
@@ -151,7 +93,6 @@ pub mod apis {
 /// Top-level convenience verbs backed by a lazy default HTTP [`Client`].
 #[cfg(feature = "reqwest-transport")]
 pub mod ai {
-    use std::path::Path;
     use std::sync::LazyLock;
 
     #[cfg(feature = "decision")]
@@ -163,10 +104,8 @@ pub mod ai {
     use crate::client::{
         Client, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, StreamCall, TextCall,
     };
-    use crate::error::Result;
     use crate::schema::events::CompactionMechanism;
-    use crate::schema::media::MediaAsset;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     static DEFAULT_CLIENT: LazyLock<Client> = LazyLock::new(Client::default_http);
 
@@ -176,31 +115,26 @@ pub mod ai {
     }
 
     /// Run one model call and return its answer text; fails with `Incomplete` unless finish is `stop`.
-    pub fn text(request: Request) -> TextCall<'static> {
+    pub fn text(request: TextRequest) -> TextCall<'static> {
         DEFAULT_CLIENT.text(request)
     }
 
     /// Run one model call and fold its events into a [`crate::TextResponse`].
-    pub fn generate(request: Request) -> GenerateCall<'static> {
+    pub fn generate(request: TextRequest) -> GenerateCall<'static> {
         DEFAULT_CLIENT.generate(request)
     }
 
     /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for one model call.
-    pub fn stream(request: Request) -> StreamCall<'static> {
+    pub fn stream(request: TextRequest) -> StreamCall<'static> {
         DEFAULT_CLIENT.stream(request)
     }
 
     /// Run a multi-step agent tool loop returning a fluent [`LoopCall`].
-    pub fn agent_loop(request: Request) -> LoopCall<'static> {
+    pub fn agent_loop(request: TextRequest) -> LoopCall<'static> {
         DEFAULT_CLIENT.agent_loop(request)
     }
 
-    /// Asynchronously read a local media file into an owned `Bytes` [`MediaAsset`].
-    pub async fn file(path: impl AsRef<Path>) -> Result<MediaAsset> {
-        MediaAsset::from_file(path).await
-    }
-
-    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `write`) on the default client.
+    /// Access media asset I/O verbs (`bytes`, `base64`, `data_url`, `chunks`, `materialize`, `file`, `write`) on the default client.
     pub fn media() -> crate::client::MediaClient<'static> {
         DEFAULT_CLIENT.media()
     }
@@ -256,39 +190,25 @@ pub mod ai {
     }
 
     /// Whether `request`'s model API supports compaction through `mechanism`.
-    pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
+    pub fn can_compact(request: &TextRequest, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
     }
 
     /// Run explicit endpoint compaction (`POST /responses/compact`).
-    pub fn compact(request: Request) -> CompactCall<'static> {
+    pub fn compact(request: TextRequest) -> CompactCall<'static> {
         DEFAULT_CLIENT.compact(request)
     }
 
     /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
-    pub fn compact_checkpoint(request: Request) -> CompactCheckpointCall<'static> {
+    pub fn compact_checkpoint(request: TextRequest) -> CompactCheckpointCall<'static> {
         DEFAULT_CLIENT.compact_checkpoint(request)
     }
 }
 
-pub use api::{Api, ApiKind, ApiOverrides, CompiledRequest};
-#[cfg(feature = "decision")]
-pub use client::DecideCall;
-#[cfg(feature = "embedding")]
-pub use client::EmbedCall;
-#[cfg(feature = "experimental")]
-pub use client::ExtractCall;
-pub use client::{
-    Client, ClientBuilder, CompactCall, CompactCheckpointCall, GenerateCall, LoopCall, MediaClient,
-    RunOptions, StreamCall, TextCall,
-};
-pub use error::{
-    AiError, AiErrorReason, HttpContext, HttpRateLimitDetails, JobIncompleteState, NetworkDelivery,
-    NetworkPhase, NetworkRecovery, ProviderProblem, Result, TimeoutScope, TransportOperation,
-    TransportType,
-};
-pub use futures_core::Stream;
-pub use loop_runner::{Collected, LoopOptions, LoopState};
+pub use agent_loop::{LoopOptions, LoopResponse};
+pub use api::{Api, ApiKind};
+pub use client::{Client, ClientBuilder, MediaClient, RunOptions};
+pub use error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 #[cfg(feature = "decision")]
 pub use media::decision::{
     ChoiceOption, ChoiceProbability, ChoiceValue, DecisionAnswer, DecisionErrorReason,
@@ -304,8 +224,7 @@ pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
 };
 pub use media::job::{
-    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobProgress,
-    JobStatus, PollConfig, ProgressEvent, SystemClock,
+    AwaitOptions, Job, JobOptions, JobProgress, JobStatus, PollOptions, ProgressEvent,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{
@@ -322,67 +241,47 @@ pub use media::transcription::{
 pub use media::video::{
     VideoClient, VideoEvent, VideoEventStream, VideoFinishEvent, VideoRequest, VideoResponse,
 };
-pub use provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider, ProviderBuilder};
+pub use provider::{AuthSource, Model, Provider, ProviderBuilder};
 pub use schema::events::{
-    AudioMeter, CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
-    ExperimentalUsage, FinishEvent, ImageMeter, MediaEvent, RawEvent, ReasoningDeltaEvent,
-    ReasoningEndEvent, ReasoningStartEvent, StepFinishEvent, StepStartEvent, StreamEvent,
-    TextDeltaEvent, TextEndEvent, TextResponse, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
-    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage, UsageCost,
-    UsageCostSource, UsageFlow, VideoMeter,
+    CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
+    FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StepFinishEvent, StepStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextResponse,
+    TextStartEvent, ToolCallEvent, ToolInputDeltaEvent, ToolInputEndEvent, ToolInputErrorEvent,
+    ToolInputStartEvent, ToolResultEvent, Usage,
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::ids::{ModelId, ProviderId};
-pub use schema::media::{
-    InlineMedia, MediaAsset, MediaInfo, MediaKind, MediaSource, detect_media_type, kind_of,
-};
+pub use schema::media::{MediaAsset, MediaKind, MediaSource};
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionContent, CompactionPart, EffortPart,
     MediaPart, Message, MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart,
     ToolCallPart, ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
-pub use schema::options::{
-    AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
-    CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
-    Capabilities, ClientTls, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier,
-    CostValue, CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
-    FreeformFormat, GenerationOptions, HttpOptions, MaxTokensField, MediaInput, ModelCost,
-    ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
-    ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
-    TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
-    ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
-};
 #[cfg(feature = "decision")]
-pub use schema::provider_options::DecisionProviderOptions;
+pub use schema::native_options::DecisionNativeOptions;
 #[cfg(feature = "embedding")]
-pub use schema::provider_options::EmbeddingProviderOptions;
+pub use schema::native_options::EmbeddingNativeOptions;
 #[cfg(feature = "image")]
-pub use schema::provider_options::ImageProviderOptions;
-pub use schema::provider_options::ProviderOptions;
+pub use schema::native_options::ImageNativeOptions;
+pub use schema::native_options::NativeOptions;
 #[cfg(feature = "speech")]
-pub use schema::provider_options::SpeechProviderOptions;
+pub use schema::native_options::SpeechNativeOptions;
 #[cfg(feature = "transcription")]
-pub use schema::provider_options::TranscriptionProviderOptions;
+pub use schema::native_options::TranscriptionNativeOptions;
 #[cfg(feature = "video")]
-pub use schema::provider_options::VideoProviderOptions;
-pub use schema::request::Request;
+pub use schema::native_options::VideoNativeOptions;
+pub use schema::options::{
+    AspectRatio, CacheHint, CacheOptions, CachePolicy, Capabilities, Compatibility,
+    GenerationOptions, HttpOptions, NativeMetadata, ReasoningEffort, RequestEncoding, Resolution,
+    ServiceTier, SpeechFormat, Timeout, TimeoutOptions,
+};
+pub use schema::request::TextRequest;
 pub use schema::tools::{
     Freeform, ToolChanges, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
     ToolResultContentPart, ToolResultValue,
 };
-pub use schemars::JsonSchema;
 pub use secret::Secret;
-pub use tool::{
-    IntoRequestTool, Tool, ToolExecuteContext, ToolFailure, ToolHandler, ToolModelOutputInput,
-    TypedToolBuilder, TypedToolExecutor,
-};
+pub use tool::{Tool, ToolExecuteContext, ToolFailure};
 #[cfg(feature = "reqwest-transport")]
 pub use transport::ReqwestTransport;
-#[cfg(feature = "websocket")]
-pub use transport::TungsteniteConnector;
-pub use transport::{
-    HttpMiddleware, HttpRequest, HttpResponse, Next, RedirectMode, TimedBodyStream, Transport,
-    TransportError, WebSocketChannel, WebSocketConnector, WebSocketEvent, WebSocketEventType,
-    WebSocketFallback, WebSocketFrame, WebSocketHandshake, WebSocketHookContext, WebSocketOptions,
-    WebSocketPool, WebSocketPoolSettings, WebSocketSource, middleware_fn,
-};
+pub use transport::{HttpMiddleware, Transport, WebSocketOptions, middleware_fn};

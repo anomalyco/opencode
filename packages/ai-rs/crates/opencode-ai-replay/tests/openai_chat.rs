@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use opencode_ai::providers::{openai_compatible, opencode};
+use opencode_ai::schema::options::MaxTokensField;
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, Client, Compatibility, FinishReason, HttpOptions,
-    MaxTokensField, Message, Request, RunOptions, StreamEvent, ToolCallPart, ToolChoice,
-    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, middleware_fn,
+    AiErrorReason, AssistantContentPart, Client, Compatibility, FinishReason, HttpOptions, Message,
+    RunOptions, StreamEvent, TextRequest, ToolCallPart, ToolChoice, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, middleware_fn,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -47,7 +48,7 @@ async fn replays_togetherai_streams_text() {
             .api_key("fixture")
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
-    let req = Request::prompt(model, "Reply with exactly: Hello!")
+    let req = TextRequest::prompt(model, "Reply with exactly: Hello!")
         .system("You are concise.")
         .max_tokens(20)
         .temperature(0.0);
@@ -73,7 +74,7 @@ async fn replays_togetherai_streams_tool_call() {
             .api_key("fixture")
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
-    let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
+    let req = TextRequest::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
@@ -103,9 +104,14 @@ async fn replays_gemini_parallel_tool_signatures_two_step_loop() {
     .api_key("fixture")
     .model("gemini-3.8-flash");
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris and in Tokyo?")
-        .system("Call get_weather for every requested city in parallel, then answer in one short sentence.")
-        .tools([weather_tool()]);
+    let first_req = TextRequest::prompt(
+        model.clone(),
+        "What is the weather in Paris and in Tokyo?",
+    )
+    .system(
+        "Call get_weather for every requested city in parallel, then answer in one short sentence.",
+    )
+    .tools([weather_tool()]);
 
     let first = client.generate(first_req).await.unwrap();
     let calls = first.message.tool_calls();
@@ -145,7 +151,7 @@ async fn replays_gemini_parallel_tool_signatures_two_step_loop() {
         )));
     }
 
-    let second_req = Request::messages(model, history)
+    let second_req = TextRequest::messages(model, history)
         .system("Call get_weather for every requested city in parallel, then answer in one short sentence.")
         .tools([weather_tool()]);
 
@@ -169,7 +175,7 @@ async fn replays_opencode_answers_over_chat_completions() {
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");
@@ -192,7 +198,7 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
             .model("gpt-oss-120b");
     let res = client
         .generate(
-            Request::prompt(model, "Reply exactly with: Hello!")
+            TextRequest::prompt(model, "Reply exactly with: Hello!")
                 .system("You are concise.")
                 .max_tokens(256),
         )
@@ -214,7 +220,7 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
     .api_key("fixture")
     .model_with(
         "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        opencode_ai::ModelDefinition::default().compatibility(Compatibility {
+        opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
             max_tokens_field: Some(MaxTokensField::MaxTokens),
             ..Compatibility::default()
         }),
@@ -222,7 +228,7 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
     .unwrap();
     let res = client
         .generate(
-            Request::prompt(model, "Reply exactly with: Hello!")
+            TextRequest::prompt(model, "Reply exactly with: Hello!")
                 .system("You are concise.")
                 .max_tokens(40)
                 .temperature(0.0),
@@ -249,9 +255,9 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
         .api_key("fixture")
         .model("deepseek-v4.1-flash");
 
-    let req = Request::prompt(model, "hi")
+    let req = TextRequest::prompt(model, "hi")
         .max_tokens(100)
-        .reasoning_effort(opencode_ai::ReasoningEffort::High)
+        .reasoning(opencode_ai::ReasoningEffort::High)
         .http(HttpOptions::default().body(json!({
             "max_completion_tokens": 9999,
             "custom_overlay": { "flag": true },
@@ -276,7 +282,8 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 
     use bytes::Bytes;
     use futures_util::future::BoxFuture;
-    use opencode_ai::{HttpRequest, HttpResponse, Transport, TransportError};
+    use opencode_ai::Transport;
+    use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 
     struct LengthTransport;
     impl Transport for LengthTransport {
@@ -322,7 +329,7 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
             .api_key("fixture")
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
-    let req = Request::prompt(model, "Write a long story.")
+    let req = TextRequest::prompt(model, "Write a long story.")
         .max_tokens(10)
         .temperature(0.0);
 
@@ -344,7 +351,7 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
 }
 
 #[tokio::test]
-async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
+async fn merges_typed_chat_options_and_rejects_mismatched_native_options() {
     let client = Client::builder().build().unwrap();
     let model = opencode::OpenCode::from_env()
         .api_key("fixture")
@@ -352,9 +359,9 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
 
     let compiled = client
         .compile_request(
-            &Request::prompt(model.clone(), "hi")
-                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
-                .provider_options(
+            &TextRequest::prompt(model.clone(), "hi")
+                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(
                     opencode_ai::providers::openai::OpenAiChatOptions::new()
                         .service_tier("priority"),
                 )
@@ -369,8 +376,8 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
     // Passing Anthropic options to an OpenAI Chat model is rejected with InvalidRequest.
     let mismatch = client
         .compile_request(
-            &Request::prompt(model.clone(), "hi")
-                .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+            &TextRequest::prompt(model.clone(), "hi")
+                .native(opencode_ai::providers::anthropic::AnthropicOptions::new()),
         )
         .unwrap_err();
     assert!(matches!(
@@ -381,7 +388,7 @@ async fn merges_typed_chat_options_and_rejects_mismatched_provider_options() {
     // Non-object http.body is rejected with InvalidRequest.
     let bad_body = client
         .compile_request(
-            &Request::prompt(model, "hi").http(HttpOptions::default().body(json!([1, 2, 3]))),
+            &TextRequest::prompt(model, "hi").http(HttpOptions::default().body(json!([1, 2, 3]))),
         )
         .unwrap_err();
     assert!(matches!(
@@ -401,7 +408,7 @@ async fn stream_emits_raw_events_when_include_raw_is_enabled() {
             .api_key("fixture")
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
-    let req = Request::prompt(model, "Reply with exactly: Hello!")
+    let req = TextRequest::prompt(model, "Reply with exactly: Hello!")
         .system("You are concise.")
         .max_tokens(20)
         .temperature(0.0)
@@ -429,13 +436,13 @@ fn system_updates_capability_emits_standalone_system_message() {
         .api_key("test")
         .model("deepseek-v4.1-flash");
     let step1 = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             vec![Message::user("Before.")],
         ))
         .unwrap();
     let step2 = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             vec![
                 Message::user("Before."),
@@ -465,7 +472,7 @@ fn devstral() -> opencode_ai::Model {
 fn bridges_a_system_update_sent_as_a_user_message_after_a_tool_result() {
     let prepared =
         Client::default()
-            .compile_request(&Request::messages(
+            .compile_request(&TextRequest::messages(
                 devstral(),
                 vec![
                     Message::user("Edit AGENTS.md."),
@@ -497,7 +504,7 @@ fn bridges_a_system_update_sent_as_a_user_message_after_a_tool_result() {
 #[test]
 fn merges_consecutive_user_messages_when_the_template_needs_alternating_roles() {
     let prepared = Client::default()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             devstral(),
             vec![
                 Message::user("Before."),
@@ -521,7 +528,7 @@ fn labels_named_hoisted_tool_media_and_skips_unnamed_empty_and_pdf_attachments()
         .api_key("test")
         .model("gpt-4.1-mini");
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         vec![
             Message::assistant_parts(vec![

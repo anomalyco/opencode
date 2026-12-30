@@ -144,7 +144,7 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
     let shortcuts_ver = matches!(active_page, crate::settings::pages::Page::Shortcuts)
         .then(crate::plugin_host::contrib::epoch);
     let active_renderer = matches!(active_page, crate::settings::pages::Page::Appearance)
-        .then(|| s.active_renderer());
+        .then(|| (s.active_renderer(), s.render_tier(), s.hardware_gpu()));
     let inputs = (
         shell_region_stamp(p),
         [settings_sz.0.to_bits(), settings_sz.1.to_bits()],
@@ -162,4 +162,31 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         .map(|k| opencode_ui::scroller::gutter(k) > 0.0),
     );
     rune::region_with("settings-page", inputs, || crate::settings::render_page_lazy(s, p, settings_sz))
+}
+
+/// Key of the currently active visible main tab for `panel-body`'s `aria-labelledby`.
+pub(super) fn active_main_tab_key(s: &App) -> Option<String> {
+    if s.settings_open() || s.narrow() {
+        return None;
+    }
+    let side = s.shows_sidebar();
+    if side
+        && ((!*s.sidebar_open && !s.peek_state().open())
+            || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
+    {
+        return None;
+    }
+    if let Route::Session { server, id } = &*s.route {
+        let root = s.root_of(id);
+        if crate::tabs::pins::is_visible_pin(s, server, root) {
+            let prefix = if side { "pin-" } else { "pin-h-" };
+            return Some(format!("{prefix}{}\0{root}", server.as_str()));
+        }
+    }
+    let uid = s.current_tab_str()?;
+    if side {
+        crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
+    } else {
+        Some(format!("t-{uid}/pill"))
+    }
 }

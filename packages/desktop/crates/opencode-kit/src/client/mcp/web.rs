@@ -28,6 +28,7 @@ use super::{
     outbound_message, transition,
 };
 use crate::async_task::{BoxFuture, spawn_async};
+use crate::client::web::{is_window_online, note_window_online};
 use crate::client::{Server, encode_component};
 
 /// Hard bound on `POST /api/experimental/client-mcp/token` (headers + body) so a stalled token
@@ -76,7 +77,6 @@ impl McpControl {
     }
 }
 
-fn is_window_online(window: &web_sys::Window, loopback: bool) -> bool { loopback || window.navigator().on_line() }
 fn lifecycle_state(control: &Rc<RefCell<McpControl>>) -> State { control.borrow().state }
 fn socket_state(events: &Rc<RefCell<Events>>) -> SocketState { events.borrow().state }
 fn is_closed(shared: &Shared) -> bool { lock(&shared.state).conn.closed() }
@@ -156,9 +156,17 @@ impl PageListeners {
         let window = web_sys::window()?;
         let loopback = control.borrow().loopback;
         let (c1, c2, c3) = (Rc::clone(control), Rc::clone(control), Rc::clone(control));
+        let win_off = window.clone();
         let win_listeners = [
-            bind_listener(&window, "online", move || apply_event(&c1, Event::CameOnline)),
-            bind_listener(&window, "offline", move || if !loopback { apply_event(&c2, Event::WentOffline); }),
+            bind_listener(&window, "online", move || {
+                note_window_online();
+                apply_event(&c1, Event::CameOnline);
+            }),
+            bind_listener(&window, "offline", move || {
+                if !is_window_online(&win_off, loopback) {
+                    apply_event(&c2, Event::WentOffline);
+                }
+            }),
             bind_listener(&window, "pagehide", move || apply_event(&c3, Event::PageHide)),
         ];
         let (c, win) = (Rc::clone(control), window.clone());

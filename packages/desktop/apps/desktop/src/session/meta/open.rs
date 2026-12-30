@@ -340,10 +340,12 @@ impl App {
 
     pub(crate) fn open_mode_with_focus(&mut self, id: &str, mode: OpenMode, keep_tablist_focus: bool, tx: &mut Tx) {
         crate::start_location::cancel_pending_new_session(self);
-        crate::tabs::strip_motion::cancel_user_close(
-            self,
-            &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
-        );
+        if !self.session_list_surface() {
+            crate::tabs::strip_motion::cancel_user_close(
+                self,
+                &crate::tabs::session_uid(crate::servers::runtime::active(self), self.root_of(id)),
+            );
+        }
         let left_settings = self.settings_open();
         self.close_settings();
         let defer_page = mode == OpenMode::RapidRepeat && self.live();
@@ -443,6 +445,10 @@ impl App {
     }
 
     pub fn open_in_background(&mut self, id: &str) {
+        if self.session_list_surface() {
+            self.fetch_missing_lineage(id);
+            return;
+        }
         let root = self.root_of(id).to_owned();
         let here = crate::servers::runtime::active(self);
         if self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
@@ -530,11 +536,13 @@ impl App {
             crate::notifications::seen_if_shown(self, &root);
         }
         crate::windows::peer::touch(self);
-        let here = crate::servers::runtime::active(self);
-        if !self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
-            let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
-            self.tabs.push(Tab::session(root.clone(), title, directory));
-            self.save_tabs();
+        if !self.session_list_surface() {
+            let here = crate::servers::runtime::active(self);
+            if !self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
+                let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
+                self.tabs.push(Tab::session(root.clone(), title, directory));
+                self.save_tabs();
+            }
         }
         if let Some(pid) = self.session(&root).and_then(|s| self.project_for_session(s)).map(|p| p.id.clone()) {
             self.touch_project(&pid);
@@ -680,7 +688,7 @@ impl App {
         self.refresh_recent();
         crate::inbox_model::reset_archived(self);
         crate::reconnect::request_active(self, true);
-        crate::reconnect::request_shared(self);
+        crate::reconnect::request_shared(self, true);
         crate::start_location::cancel_pending_new_session_for_current(self);
         let need_default_dir = (crate::start_location::server_directory(self).is_none()
             || !matches!(*self.route, Route::Session { .. }))
