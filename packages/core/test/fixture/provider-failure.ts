@@ -13,6 +13,7 @@ export const httpFailure = (input: {
   ai
     .generate(
       ai.request({ model: openaiCompatible({ baseURL: input.baseURL, apiKey: "test" }).model("test"), prompt: "Hi" }),
+      { retry: false },
     )
     .pipe(
       Effect.flip,

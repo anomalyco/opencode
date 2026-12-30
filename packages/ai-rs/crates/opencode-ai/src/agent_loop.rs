@@ -803,7 +803,7 @@ pub(crate) fn drive_loop(
                 LoopPhase::StartStep(request) => {
                     match drv
                         .client
-                        .raw_stream_with(&request, drv.run_options.clone())
+                        .retrying_raw_stream((*request).clone(), drv.run_options.clone())
                         .await
                     {
                         Ok(stream) => {

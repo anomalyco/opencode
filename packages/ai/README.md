@@ -375,6 +375,26 @@ or transport's message. The reason classes are on `AIError` (`new AIError.Conten
 constructing failures of your own.
 Today `InvalidReasoning` covers one message, Anthropic's ``Invalid `signature` in `thinking` block``.
 
+### Retries
+
+Calls retry transient failures by default with `maxRetries: 2` and jittered exponential backoff (2s to 10s per gap,
+honoring `retryAfterMs` on `RateLimit` and `Provider` errors, capped at `maxDelay`, 60s by default). When retries are
+exhausted, the call fails with the last `AIError` directly. Permanent TLS certificate failures are not retryable, and
+the default predicate caps `Timeout` retries at 3.
+
+- Buffered calls (`generate`, `text`, `embed`, `compact`) retry on `error.isRetryable`.
+- `stream` and `loop` retry a step only before its first event is emitted, so streamed output is never duplicated; each
+  `loop` step gets its own budget.
+- Billed one-shot calls (`image`, `video`, `speech`, `transcription`, `decide`) retry only when the provider clearly
+  did not run the request (`RateLimit`, HTTP `503`/`529`, `x-should-retry`, or `Network` failures with
+  `delivery: "not-sent"` or `ECONNREFUSED`/`ENOTFOUND`/`EAI_AGAIN`; never `ContentFilter`). Queued media calls retry
+  only submission, never polling, and `status`/`result`/`cancel` are not retried.
+
+Pass `retry` as `boolean | RetryOptions` (`{ maxRetries?, maxDelay?, shouldRetry?, onRetry? }`) to `AI.make({ retry })`
+or per call in the second-argument options (`{ retry: false }` disables retries; `maxDelay` is milliseconds in
+`@opencode/ai` and a `Duration.Input` in `@opencode/ai/effect`). `@opencode/ai/effect` also exports
+`Retry.schedule(options?)` for composing the same backoff as an Effect `Schedule`.
+
 ### Raw provider events
 
 Set `includeRaw: true` on a request to also receive every provider frame as `{ type: "raw", data }`, in order and

@@ -15,15 +15,14 @@ use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
 use crate::cost::{body_service_tier, cost_facts_for_tier, estimate_cost};
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::job::Clock;
-#[cfg(any_queued_media)]
-use crate::media::job::SystemClock;
+use crate::media::job::{Clock, SystemClock};
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
 use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
 use crate::provider::AuthSource;
+use crate::retry::{RetryKind, RetryOptions, retry_future, retry_stream};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     StreamEvent, TextResponse, UsageCost, UsageCostSource,
@@ -97,8 +96,8 @@ struct ClientInner {
     executor: RequestExecutor,
     websocket: Option<WebSocketSource>,
     owned_websocket_pool: Option<Arc<WebSocketPool>>,
-    #[cfg(any_queued_media)]
     clock: Arc<dyn Clock>,
+    retry: RetryOptions,
     disposed: AtomicBool,
 }
 
@@ -166,9 +165,12 @@ impl Client {
         Ok(())
     }
 
-    #[cfg(any_queued_media)]
     pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
         &self.inner.clock
+    }
+
+    pub(crate) fn retry_options(&self) -> &RetryOptions {
+        &self.inner.retry
     }
 
     /// Access image generation and editing verbs on this client.
@@ -353,12 +355,33 @@ impl Client {
         }
     }
 
+    pub(crate) async fn retrying_raw_stream(
+        &self,
+        request: TextRequest,
+        options: RunOptions,
+    ) -> Result<EventStream> {
+        let client = self.clone();
+        let stream = retry_stream(
+            self.retry_options(),
+            RetryKind::Standard,
+            self.clock().clone(),
+            move || {
+                let client = client.clone();
+                let request = request.clone();
+                let options = options.clone();
+                async move { client.raw_stream_with(&request, options).await }
+            },
+        )
+        .await?;
+        Ok(EventStream::new(stream))
+    }
+
     pub(crate) async fn run_stream(
         &self,
         request: TextRequest,
         options: RunOptions,
     ) -> Result<EventStream> {
-        let raw = self.raw_stream_with(&request, options).await?;
+        let raw = self.retrying_raw_stream(request, options).await?;
         Ok(single_step_stream(raw))
     }
 
@@ -380,10 +403,22 @@ impl Client {
         options: RunOptions,
     ) -> Result<TextResponse> {
         self.ensure_not_disposed()?;
-        self.raw_stream_with(&request, options)
-            .await?
-            .collect_response()
-            .await
+        retry_future(
+            self.retry_options(),
+            RetryKind::Standard,
+            self.clock().as_ref(),
+            || {
+                let options = options.clone();
+                let request = &request;
+                async move {
+                    self.raw_stream_with(request, options)
+                        .await?
+                        .collect_response()
+                        .await
+                }
+            },
+        )
+        .await
     }
 
     /// Run one model call and return its answer text.
@@ -476,9 +511,13 @@ impl Client {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
-        compaction
-            .compact_endpoint(&prepared, executor, &options.middlewares)
-            .await
+        retry_future(
+            self.retry_options(),
+            RetryKind::Standard,
+            self.clock().as_ref(),
+            || compaction.compact_endpoint(&prepared, executor, &options.middlewares),
+        )
+        .await
     }
 
     /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
@@ -528,9 +567,13 @@ impl Client {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
-        compaction
-            .compact_trigger(&prepared, executor, &options.middlewares, ws)
-            .await
+        retry_future(
+            self.retry_options(),
+            RetryKind::Standard,
+            self.clock().as_ref(),
+            || compaction.compact_trigger(&prepared, executor, &options.middlewares, ws),
+        )
+        .await
     }
 
     /// Embed one or more values with an embedding model, splitting automatically when needed.
@@ -550,7 +593,14 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::embedding::EmbeddingResponse> {
         self.ensure_not_disposed()?;
-        crate::media::embedding::execute_embedding(self.executor()?, request, options).await
+        crate::media::embedding::execute_embedding(
+            self.executor()?,
+            self.retry_options(),
+            self.clock(),
+            request,
+            options,
+        )
+        .await
     }
 
     /// Answer typed predicate, choice, and score questions with a decision model.
@@ -570,7 +620,14 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::decision::DecisionResponse> {
         self.ensure_not_disposed()?;
-        crate::media::decision::execute_decision(self.executor()?, request, options).await
+        crate::media::decision::execute_decision(
+            self.executor()?,
+            self.retry_options(),
+            self.clock().as_ref(),
+            request,
+            options,
+        )
+        .await
     }
 
     /// Experimental: extract typed fields from text using an extraction model.
@@ -946,8 +1003,8 @@ pub struct ClientBuilder {
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
     websocket: Option<WebSocketSource>,
     websocket_pool_settings: Option<WebSocketPoolSettings>,
-    #[cfg(any_queued_media)]
     clock: Option<Arc<dyn Clock>>,
+    retry: Option<RetryOptions>,
 }
 
 impl ClientBuilder {
@@ -1000,14 +1057,19 @@ impl ClientBuilder {
 
     /// Inject a custom [`Clock`] for deterministic polling, retry backoff, and URL expiry.
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        #[cfg(any_queued_media)]
-        {
-            self.clock = Some(clock);
-        }
-        #[cfg(not(any_queued_media))]
-        {
-            let _ = (&mut self, clock);
-        }
+        self.clock = Some(clock);
+        self
+    }
+
+    /// Configure automatic retries for calls made through this client (defaults to `max_retries = 2`).
+    pub fn retry(mut self, options: RetryOptions) -> Self {
+        self.retry = Some(options);
+        self
+    }
+
+    /// Disable automatic retries for calls made through this client.
+    pub fn no_retry(mut self) -> Self {
+        self.retry = Some(RetryOptions::disabled());
         self
     }
 
@@ -1042,8 +1104,8 @@ impl ClientBuilder {
                 executor: RequestExecutor::new(transport, self.middlewares),
                 websocket,
                 owned_websocket_pool,
-                #[cfg(any_queued_media)]
                 clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+                retry: self.retry.unwrap_or_default(),
                 disposed: AtomicBool::new(false),
             }),
         })
@@ -2416,6 +2478,7 @@ mod tests {
             .unwrap();
         let client = Client::builder()
             .transport(Arc::new(OkTransport))
+            .no_retry()
             .build()
             .unwrap();
         let resp = client
@@ -2886,6 +2949,7 @@ mod tests {
 
         let client = Client::builder()
             .transport(Arc::new(OkTransport))
+            .no_retry()
             .build()
             .unwrap();
 

@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Default-on retries:** added automatic retries (`maxRetries: 2`, jittered 2s–10s backoff, `retryAfterMs` honored, `maxDelay` 60s, timeout cap of 3, pre-first-event only for streams/loops, unexecuted-only for billed one-shot calls) via `retry?: boolean | RetryOptions` on `AI.make` and per-call options in both `@opencode/ai` and `@opencode/ai/effect`, plus `Retry.schedule(options?)`, `RetryOptions`, and `RetryEvent`; marked permanent TLS certificate failures as non-retryable on `AIError.Network`.
 - **Gemini (Google provider):** mapped `cache: "none"` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
 - **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `content-filter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
