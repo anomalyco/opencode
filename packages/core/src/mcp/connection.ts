@@ -215,7 +215,7 @@ export function make(input: Input): Connection & {
         Effect.gen(function* () {
           if (Result.isFailure(result)) {
             const error = result.failure
-            if (error instanceof McpError.NeedsAuthError) {
+            if (kind === "tools" && error instanceof McpError.NeedsAuthError) {
               return yield* input.events.closed({ status: "needs_auth", error: error.message })
             }
             // A failed refresh keeps the last list, so other holders of a shared connection stay usable.
