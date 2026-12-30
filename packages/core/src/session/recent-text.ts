@@ -17,7 +17,8 @@ export type StoredPath = (ref: SessionStored.Ref) => string | undefined
 
 /**
  * One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out.
- * With `storedPath`, a user attachment stored as a blob names its read-only file, since the text drops its bytes.
+ * With `storedPath`, a user attachment stored as a blob from inline data names its read-only file, since the text
+ * drops its bytes. Attachments that came from a file URI keep the original path, as live messages show it.
  */
 export const messageToText = (message: SessionMessage.Info | SessionStored.User, storedPath?: StoredPath): string => {
   switch (message.type) {
@@ -34,7 +35,7 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User,
       const files =
         message.files?.map((file) => {
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
-          const saved = storedPath && "uri" in file ? storedPath(file.uri) : undefined
+          const saved = storedPath && "uri" in file && file.source.type === "inline" ? storedPath(file.uri) : undefined
           if (saved === undefined) return `[Attached ${file.mime}: ${name}]`
           return `[Attached ${file.mime}: ${name}, saved read-only at "${saved}"]`
         }) ?? []

@@ -41,6 +41,7 @@ import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
+import type { SessionRecentText } from "./recent-text.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -98,6 +99,11 @@ export interface Interface {
    * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
    */
   readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
+  /**
+   * Where a stored attachment's read-only file is, for summary recent text, while `media_blob` is on. Matches
+   * {@link attachmentPaths} so the runner, compaction and generate share a cacheable prefix.
+   */
+  readonly storedPath: () => Effect.Effect<SessionRecentText.StoredPath | undefined>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -352,7 +358,7 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ select, load, replay, attachmentPaths, resolveModel, selectTitle, request })
+    return Service.of({ select, load, replay, attachmentPaths, storedPath, resolveModel, selectTitle, request })
   }),
 )
 

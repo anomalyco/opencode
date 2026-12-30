@@ -76,7 +76,13 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const selection = yield* context.select(input.session.id)
     const session = selection.session
     const model = yield* context.resolveModel(session, { kind: "generate", agent: selection.agent.id })
-    const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
+    const history = yield* SessionHistory.preview(
+      database.db,
+      session.id,
+      selection.instructions,
+      model,
+      yield* context.storedPath(),
+    )
     const attachmentPaths = yield* context.attachmentPaths(history.messages)
     const transcript = SessionModelRequest.baseTranscript({
       agent: selection.agent.info,

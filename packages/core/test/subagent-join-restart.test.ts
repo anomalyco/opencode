@@ -139,6 +139,7 @@ describe("held subagent restart recovery", () => {
           load: () => Effect.die(new Error("unused")),
           replay: () => Effect.die(new Error("unused")),
           attachmentPaths: () => Effect.succeed(undefined),
+          storedPath: () => Effect.succeed(undefined),
           resolveModel: () => Effect.die(new Error("unused")),
           selectTitle: () => Effect.succeed(undefined),
           // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
