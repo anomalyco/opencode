@@ -141,21 +141,28 @@ export const settleError = (error: unknown): Tool.Error => {
   if (settlement) {
     const message = settlementMessage(settlement)
     if (error instanceof Tool.Error && error.message === message) return error
+    const metadata = error instanceof Tool.Error || error instanceof ToolFailure ? error.metadata : undefined
     return new Tool.Error({
       message,
       error: settlement,
-      ...(error instanceof Tool.Error && error.metadata !== undefined ? { metadata: error.metadata } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
     })
   }
   if (error instanceof Tool.Error) return error
+  if (error instanceof ToolFailure)
+    return new Tool.Error({
+      message: error.message,
+      ...(error.error !== undefined ? { error: error.error } : {}),
+      ...(error.metadata !== undefined ? { metadata: error.metadata } : {}),
+    })
   return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
 }
 
-// Built-ins attach their permission failure to a curated Tool.Error. Find the typed settlement through those wrappers
-// so the leaf's generic message cannot replace the policy reason or the user's correction.
+// Built-ins attach their permission failure to a curated Tool.Error or ToolFailure. Find the typed settlement through
+// those wrappers so the leaf's generic message cannot replace the policy reason or the user's correction.
 const findSettlement = (error: unknown): Permission.Error | undefined => {
   if (error instanceof Permission.BlockedError || error instanceof Permission.CorrectedError) return error
-  if (error instanceof Tool.Error) return findSettlement(error.error)
+  if (error instanceof Tool.Error || error instanceof ToolFailure) return findSettlement(error.error)
 }
 
 const settlementMessage = (error: Permission.Error) => {

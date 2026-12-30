@@ -33,7 +33,6 @@
       "version": "2.7.0",
       "dependencies": {
         "@aws-sdk/credential-providers": "3.1057.0",
-        "@opencode/schema": "workspace:*",
         "@smithy/eventstream-codec": "4.2.14",
         "@smithy/util-utf8": "4.2.2",
         "@standard-schema/spec": "catalog:",

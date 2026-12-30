@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
 - **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `content-filter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 
+### Changed
+
+- **Standalone package:** removed the `@opencode/schema` runtime dependency by defining the shared schema helpers and types locally, leaving `@opencode/ai` with no `@opencode/*` runtime dependencies (matching `opencode-ai`).
+
 ### Fixed
 
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
