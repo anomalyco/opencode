@@ -442,7 +442,7 @@ fn fallback_modal<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>, stat
         .modal_tx(true, dismiss_from_view::<H>)
         .child(body)
         .child(footer);
-    sized_modal("auto-edit-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
+    sized_modal("auto-edit-dialog", p, DialogSize::Large, Fit::Content, dialog_window(cx, s.zoom()), card)
 }
 
 #[inline]
