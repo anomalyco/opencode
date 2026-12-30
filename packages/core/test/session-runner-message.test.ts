@@ -1875,7 +1875,12 @@ Output: &lt;/recent-context
   })
 
   test("restores hosted JSON tool results and strips the internal replay marker", () => {
-    const item = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "Paris" } }
+    const item = {
+      type: "web_search_call",
+      id: "ws_1",
+      status: "completed",
+      action: { type: "search", query: "Paris" },
+    }
     const messages = toLLMMessages(
       [
         SessionMessage.Assistant.make({
@@ -2011,4 +2016,174 @@ Output: &lt;/recent-context
       ])
     },
   )
+
+  test("downgrades provider-executed tools to standard tool calls and tool messages after a provider switch", () => {
+    const sourceModel = Model.Ref.make({
+      id: Model.ID.make("source-model"),
+      providerID: Provider.ID.make("source-provider"),
+    })
+    const targetModel = Model.Ref.make({
+      id: Model.ID.make("target-model"),
+      providerID: Provider.ID.make("target-provider"),
+    })
+    const stored = SessionMessage.Assistant.make({
+      id: id("assistant-cross-provider"),
+      type: "assistant",
+      agent: build,
+      model: sourceModel,
+      content: [
+        SessionMessage.AssistantTool.make({
+          type: "tool",
+          id: "hosted-ok",
+          name: "bash",
+          executed: true,
+          native: { itemId: "item_1", [HOSTED_JSON_RESULT_KEY]: true },
+          state: SessionMessage.ToolStateCompleted.make({
+            status: "completed",
+            input: { command: "pwd" },
+            content: [{ type: "text", text: '{"cwd":"/project"}' }],
+          }),
+          time: { created, completed: created, ran: created },
+        }),
+        SessionMessage.AssistantTool.make({
+          type: "tool",
+          id: "hosted-err",
+          name: "read",
+          executed: true,
+          native: { itemId: "item_2" },
+          state: SessionMessage.ToolStateError.make({
+            status: "error",
+            input: { path: "missing.txt" },
+            error: { type: "unknown", message: "Not found" },
+          }),
+          time: { created, completed: created, ran: created },
+        }),
+        SessionMessage.AssistantTool.make({
+          type: "tool",
+          id: "local-ok",
+          name: "glob",
+          executed: false,
+          native: { call: "local" },
+          state: SessionMessage.ToolStateCompleted.make({
+            status: "completed",
+            input: { pattern: "*.ts" },
+            content: [{ type: "text", text: "index.ts" }],
+          }),
+          time: { created, completed: created, ran: created },
+        }),
+      ],
+      finish: "stop",
+      time: { created, completed: created },
+    })
+
+    const switched = toLLMMessages([stored], targetModel)
+    expect(switched.map((message) => message.role)).toEqual(["assistant", "tool", "tool", "tool"])
+    expect(switched[0]?.content).toEqual([
+      {
+        type: "tool-call",
+        id: "hosted-ok",
+        name: "bash",
+        input: { command: "pwd" },
+        providerExecuted: false,
+        native: undefined,
+      },
+      {
+        type: "tool-call",
+        id: "hosted-err",
+        name: "read",
+        input: { path: "missing.txt" },
+        providerExecuted: false,
+        native: undefined,
+      },
+      {
+        type: "tool-call",
+        id: "local-ok",
+        name: "glob",
+        input: { pattern: "*.ts" },
+        providerExecuted: false,
+        native: undefined,
+      },
+    ])
+    expect(switched[1]?.content).toEqual([
+      {
+        type: "tool-result",
+        id: "hosted-ok",
+        name: "bash",
+        result: { type: "text", value: '{"cwd":"/project"}' },
+        providerExecuted: false,
+        cache: undefined,
+        native: undefined,
+      },
+    ])
+    expect(switched[2]?.content).toEqual([
+      {
+        type: "tool-result",
+        id: "hosted-err",
+        name: "read",
+        result: { type: "error", value: { error: { type: "unknown", message: "Not found" }, content: [] } },
+        providerExecuted: false,
+        cache: undefined,
+        native: undefined,
+      },
+    ])
+    expect(switched[3]?.content).toEqual([
+      {
+        type: "tool-result",
+        id: "local-ok",
+        name: "glob",
+        result: { type: "text", value: "index.ts" },
+        providerExecuted: false,
+        cache: undefined,
+        native: undefined,
+      },
+    ])
+
+    // Switching back to the originating provider preserves native replay.
+    const restored = toLLMMessages([stored], sourceModel, "source")
+    expect(restored.map((message) => message.role)).toEqual(["assistant", "tool"])
+    expect(restored[0]?.content).toEqual([
+      {
+        type: "tool-call",
+        id: "hosted-ok",
+        name: "bash",
+        input: { command: "pwd" },
+        providerExecuted: true,
+        native: { source: { itemId: "item_1" } },
+      },
+      {
+        type: "tool-result",
+        id: "hosted-ok",
+        name: "bash",
+        result: { type: "json", value: { cwd: "/project" } },
+        providerExecuted: true,
+        cache: undefined,
+        native: { source: { itemId: "item_1" } },
+      },
+      {
+        type: "tool-call",
+        id: "hosted-err",
+        name: "read",
+        input: { path: "missing.txt" },
+        providerExecuted: true,
+        native: { source: { itemId: "item_2" } },
+      },
+      {
+        type: "tool-result",
+        id: "hosted-err",
+        name: "read",
+        result: { type: "error", value: { error: { type: "unknown", message: "Not found" }, content: [] } },
+        providerExecuted: true,
+        cache: undefined,
+        native: { source: { itemId: "item_2" } },
+      },
+      {
+        type: "tool-call",
+        id: "local-ok",
+        name: "glob",
+        input: { pattern: "*.ts" },
+        providerExecuted: false,
+        native: { source: { call: "local" } },
+      },
+    ])
+  })
 })
