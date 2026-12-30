@@ -1,7 +1,7 @@
 export * as SessionInstructions from "./instructions.js"
 
 import type { PlatformPath } from "path"
-import { Context, Effect, Layer, Option, Ref, Result, Schema } from "effect"
+import { Context, Effect, Layer, Ref, Result } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { comparablePathKey, containsDirectory, sameDirectory } from "@opencode/util/path"
@@ -16,16 +16,11 @@ import { Location } from "../location.js"
 import { SessionEvent } from "./event.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionHistory } from "./history.js"
-import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 
 // Guidance belongs in context; a file this large is not guidance, so it is skipped instead of crowding out history.
 export const MAX_BYTES = 512 * 1024
 const decoder = new TextDecoder()
-
-const InjectedMetadata = Schema.Struct({
-  instruction: Schema.Struct({ paths: Schema.Array(Schema.String) }),
-})
 
 interface Interface {
   readonly discover: (input: {
@@ -297,16 +292,7 @@ function normalizeKey(filepath: string) {
 }
 
 function previouslyInjected(db: Database.Interface["db"], sessionID: SessionSchema.ID) {
-  return Effect.gen(function* () {
-    const history = yield* SessionHistory.synthetics(db, sessionID)
-    return history
-      .filter((message): message is SessionMessage.Synthetic => message.type === "synthetic")
-      .flatMap(
-        (message) =>
-          Option.getOrUndefined(Schema.decodeUnknownOption(InjectedMetadata)(message.metadata))?.instruction.paths ??
-          [],
-      )
-  })
+  return SessionHistory.injectedInstructionPaths(db, sessionID)
 }
 
 function describePath(root: string, filepath: string, rules: PlatformPath) {
