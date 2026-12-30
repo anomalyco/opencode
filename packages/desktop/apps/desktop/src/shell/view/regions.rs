@@ -2,6 +2,7 @@
 //! main-column pinning helpers, extracted from `shell/view/mod.rs` to keep the root shell file
 //! well under the file-size cap.
 
+use super::safe_area::{Insets, ShellBleed};
 use super::*;
 
 /// The sidebar as a region: a keystroke elsewhere builds none of it. Everything it shows is
@@ -48,6 +49,34 @@ pub(super) fn pin_to_main(
     } else {
         node.pin(Some(s.sidebar_shown_w()), top, Some(0.0), Some(bottom))
     }
+}
+
+/// A plugin's server cover (`PluginServerCover`) over the page's card: its host node still spans
+/// `<main>` (the page and the side and bottom panels mounted under it), but it is sized to the
+/// card `shell`'s `surface` draws and clipped to its corners, so the window's ground, the 10 pt
+/// corners and the raised ring stay visible around it instead of a square `bg_base` slab over
+/// them (the desktop's `SessionPanelFrame`).
+pub(super) fn cover_frame(cover: El, sb: &ShellBleed, area: &Insets, chrome: WindowChrome) -> El {
+    let body = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
+        col().key("plugin-server-cover-safe").w_full().grow(1.0).pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb).child(cover)
+    } else {
+        cover
+    };
+    let card = body
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .ml(sb.panel_inset_x)
+        .mr(sb.panel_inset_x)
+        .mt((chrome.top() - chrome.main_top()).max(0.0))
+        .mb((sb.panel_mb - chrome.foot()).max(0.0));
+    let card = if sb.narrow_bleed_x {
+        card.corners([10.0, 10.0, 0.0, 0.0]).clip_corners([10.0, 10.0, 0.0, 0.0])
+    } else {
+        card.radius(10.0).clip_corners([10.0; 4])
+    };
+    col().key("plugin-server-cover-frame").transition(rune::Transition::none()).child(card)
 }
 
 /// Untracked inputs shared across top-level shell panel cached regions.
