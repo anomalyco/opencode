@@ -467,3 +467,9 @@ export function useClientMcpExperiment() {
   const config = useConfig()
   return () => config.data.experimental?.["client-mcp"] === true
 }
+
+/** Reactive accessor for the temporary "split-view" experiment. */
+export function useSplitViewExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.["split-view"] === true
+}

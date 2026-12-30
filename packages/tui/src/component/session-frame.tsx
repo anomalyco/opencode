@@ -9,10 +9,11 @@ import {
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
 import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js"
-import { useConfig } from "../config"
+import { useConfig, useSplitViewExperiment } from "../config"
 import { useData } from "../context/data"
 import { Keymap } from "../context/keymap"
 import { InteractivityProvider } from "../context/interactivity"
+import { useLocation } from "../context/location"
 import { useSessionTerminals } from "../context/session-terminals"
 import { usePromptRef } from "../context/prompt"
 import { usePanel } from "../context/panel"
@@ -20,7 +21,8 @@ import { useStorage } from "../context/storage"
 import { useDialog } from "../ui/dialog"
 import { Session } from "../routes/session"
 import { Sidebar } from "../routes/session/sidebar"
-import { clampSessionPaneWidth, SESSION_SIDEBAR_WIDTH } from "../ui/layout"
+import { FolderView } from "../routes/session/folder-view"
+import { clampSessionPaneWidth, clampFolderPaneWidth, FOLDER_PANE_DEFAULT_WIDTH, SESSION_SIDEBAR_WIDTH } from "../ui/layout"
 import { createPaneResize } from "../ui/pane-resize"
 import { PaneResizeHandle } from "../ui/pane-resize-handle"
 import { useToast } from "../ui/toast"
@@ -40,9 +42,15 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   const panels = usePanel()
   const dialog = useDialog()
   const media = useMedia()
+  const splitView = useSplitViewExperiment()
+  const location = useLocation()
   const availableWidth = () => Math.max(0, dimensions().width - props.verticalTabsWidth)
   const defaultPaneWidth = () => Math.max(1, Math.floor(panels.width() / 2))
-  const [layout, updateLayout] = useStorage().store<{ paneWidth?: number; terminalWidth?: number }>("layout", {
+  const [layout, updateLayout] = useStorage().store<{
+    paneWidth?: number
+    terminalWidth?: number
+    folderWidth?: number
+  }>("layout", {
     initial: {},
   })
   const paneResize = createPaneResize({
@@ -57,6 +65,18 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
       }).catch((error) => console.error("Failed to persist TUI layout", error))
     },
   })
+  const folderResize = createPaneResize({
+    value: () => layout.folderWidth ?? FOLDER_PANE_DEFAULT_WIDTH,
+    defaultValue: () => FOLDER_PANE_DEFAULT_WIDTH,
+    clamp: (width) => clampFolderPaneWidth(width, availableWidth()),
+    fromMouse: (event) => dimensions().width - event.x - 1,
+    contains: (event, width) => event.x >= dimensions().width - width - 1 && event.x <= dimensions().width - width,
+    onCommit: (width) => {
+      void updateLayout((draft) => {
+        draft.folderWidth = width
+      }).catch((error) => console.error("Failed to persist TUI layout", error))
+    },
+  })
   let resizeRelease = false
   const finishPaneResize = (event: MouseEvent) => {
     if (paneResize.resizing()) {
@@ -67,12 +87,19 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
       })
     }
     paneResize.onMouseUp(event)
+    folderResize.onMouseUp(event)
   }
+  const [folderOpen, setFolderOpen] = createSignal(false)
+  const folderDirectory = createMemo(() => {
+    const sessionLocation = data.session.get(props.sessionID)?.location
+    return sessionLocation?.directory ?? location.current?.directory ?? data.location.default().directory
+  })
   const [sidebarOpen, setSidebarOpen] = createSignal(false)
   const [sessionWidth, setSessionWidth] = createSignal<number>()
   const [activePane, setActivePane] = createSignal<"session" | "right">("session")
   const [restoreTerminalFocus, setRestoreTerminalFocus] = createSignal(false)
   let focusTerminal: (() => void) | undefined
+  let focusFolder: (() => void) | undefined
   let showTerminals: (() => void) | undefined
   let sessionScroll: ScrollBoxRenderable | undefined
   let sessionNode: BoxRenderable | undefined
@@ -114,6 +141,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   })
   const rightPane = createMemo(() => {
     if (activePanel()) return "panel"
+    if (folderOpen() && splitView()) return "folder"
     if (sidebarOpen() && sidebarVisible()) return "sidebar"
     if (selectedTerminal()) return "terminal"
     if (sidebarVisible()) return "sidebar"
@@ -127,8 +155,20 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
         })
         .catch(toast.error)
       setSidebarOpen(!visible)
+      if (!visible) setFolderOpen(false)
       if (!visible && activePanel()) panels.close()
       if (!visible && selectedTerminal()) void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
+    })
+  }
+  const toggleFolder = () => {
+    batch(() => {
+      const visible = rightPane() === "folder"
+      if (visible && activePane() === "right") focusSession()
+      setFolderOpen(!visible)
+      if (visible) return
+      setSidebarOpen(false)
+      if (activePanel()) panels.close()
+      if (selectedTerminal()) void sessions.selectTerminal(props.sessionID, null).catch(toast.error)
     })
   }
   const focusSession = () => {
@@ -143,6 +183,10 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     if (activePanel()) {
       // Panels with their own input (such as /btw) focus it once interactive; don't steal focus back to the container.
       if (!within(renderer.currentFocusedRenderable, panelNode)) panelNode?.focus()
+      return
+    }
+    if (rightPane() === "folder") {
+      focusFolder?.()
       return
     }
     focusTerminal?.()
@@ -168,7 +212,9 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   Keymap.createLayer(() => ({
     mode: "global",
     enabled: () =>
-      (rightPane() === "terminal" || activePanel() !== undefined) && dialog.stack.length === 0 && !media.viewer(),
+      (rightPane() === "terminal" || rightPane() === "folder" || activePanel() !== undefined) &&
+      dialog.stack.length === 0 &&
+      !media.viewer(),
     commands: [
       {
         id: "pane.focus.left",
@@ -196,6 +242,19 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
         bind: false,
         run: () => {
           toggleSidebar()
+          dialog.clear()
+        },
+      },
+      {
+        id: "session.toggle.split",
+        title: rightPane() === "folder" ? "Hide split view" : "Show split view",
+        group: "Session",
+        palette: true,
+        bind: false,
+        enabled: () => splitView(),
+        slash: { name: "split" },
+        run: () => {
+          toggleFolder()
           dialog.clear()
         },
       },
@@ -274,6 +333,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
     enabled: () => !media.viewer(),
     bindings: [
       "session.sidebar.toggle",
+      "session.toggle.split",
       ...(sessions.available() ? ["terminal.toggle", "terminal.select", "terminal.close", "session.terminal"] : []),
     ],
   }))
@@ -285,7 +345,10 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
       minHeight={0}
       flexDirection="row"
       position="relative"
-      onMouseDrag={paneResize.onMouseDrag}
+      onMouseDrag={(event) => {
+        paneResize.onMouseDrag(event)
+        folderResize.onMouseDrag(event)
+      }}
       onMouseDragEnd={finishPaneResize}
       onMouseUp={finishPaneResize}
     >
@@ -342,65 +405,95 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
           />
         </Show>
       </box>
-      <Show when={rightPane() === "terminal" || rightPane() === "panel" || (rightPane() === "sidebar" && wide())}>
+      <Show
+        when={
+          rightPane() === "terminal" ||
+          rightPane() === "panel" ||
+          rightPane() === "folder" ||
+          (rightPane() === "sidebar" && wide())
+        }
+      >
         <box
           ref={(value: BoxRenderable) => (rightNode = value)}
           flexShrink={0}
           width={
-            fullscreen() ? availableWidth() : rightPane() === "sidebar" ? SESSION_SIDEBAR_WIDTH : paneResize.size()
+            fullscreen()
+              ? availableWidth()
+              : rightPane() === "folder"
+                ? folderResize.size()
+                : rightPane() === "sidebar"
+                  ? SESSION_SIDEBAR_WIDTH
+                  : paneResize.size()
           }
           minWidth={0}
           minHeight={0}
         >
-          <Show
-            when={rightPane() === "sidebar"}
-            fallback={
-              <Show
-                keyed
-                when={activePanel()}
-                fallback={
-                  <Show keyed when={selectedTerminal()?.id}>
-                    {(ptyID) => (
-                      <TerminalPane
-                        ptyID={ptyID}
-                        resizing={paneResize.resizing()}
-                        autoFocus={restoreTerminalFocus() || sessions.shouldFocus(ptyID)}
-                        onAutoFocus={() => {
-                          sessions.clearFocus(ptyID)
-                          setRestoreTerminalFocus(false)
-                        }}
-                        onFocusRequest={(value) => (focusTerminal = value)}
-                        onDisconnect={() => setRestoreTerminalFocus(true)}
-                      />
-                    )}
-                  </Show>
-                }
-              >
-                {(item) => (
-                  <PanelHost
-                    panel={item}
-                    width={fullscreen() ? availableWidth() : paneResize.size()}
-                    focused={activePane() === "right"}
-                    onFocus={focusRightPane}
-                    onTarget={(node) => {
-                      panelNode = node
-                      if (node) {
-                        focusRightPane()
-                        return
-                      }
-                      setActivePane("session")
-                    }}
-                  />
-                )}
-              </Show>
-            }
-          >
+          <Show when={rightPane() === "folder"}>
+            <FolderView
+              directory={folderDirectory()}
+              width={folderResize.size()}
+              focused={activePane() === "right"}
+              onFocus={focusRightPane}
+              onFocusRequest={(focus) => (focusFolder = focus)}
+            />
+          </Show>
+          <Show when={rightPane() === "sidebar"}>
             <Sidebar sessionID={props.sessionID} />
+          </Show>
+          <Show when={rightPane() === "terminal" || rightPane() === "panel"}>
+            <Show
+              keyed
+              when={activePanel()}
+              fallback={
+                <Show keyed when={selectedTerminal()?.id}>
+                  {(ptyID) => (
+                    <TerminalPane
+                      ptyID={ptyID}
+                      resizing={paneResize.resizing()}
+                      autoFocus={restoreTerminalFocus() || sessions.shouldFocus(ptyID)}
+                      onAutoFocus={() => {
+                        sessions.clearFocus(ptyID)
+                        setRestoreTerminalFocus(false)
+                      }}
+                      onFocusRequest={(value) => (focusTerminal = value)}
+                      onDisconnect={() => setRestoreTerminalFocus(true)}
+                    />
+                  )}
+                </Show>
+              }
+            >
+              {(item) => (
+                <PanelHost
+                  panel={item}
+                  width={fullscreen() ? availableWidth() : paneResize.size()}
+                  focused={activePane() === "right"}
+                  onFocus={focusRightPane}
+                  onTarget={(node) => {
+                    panelNode = node
+                    if (node) {
+                      focusRightPane()
+                      return
+                    }
+                    setActivePane("session")
+                  }}
+                />
+              )}
+            </Show>
           </Show>
         </box>
       </Show>
-      <Show when={!fullscreen() && (rightPane() === "terminal" || rightPane() === "panel") && availableWidth() >= 3}>
-        <PaneResizeHandle resize={paneResize} left={availableWidth() - paneResize.size() - 1} highlight="right" />
+      <Show
+        when={
+          !fullscreen() &&
+          (rightPane() === "terminal" || rightPane() === "panel" || rightPane() === "folder") &&
+          availableWidth() >= 3
+        }
+      >
+        <PaneResizeHandle
+          resize={rightPane() === "folder" ? folderResize : paneResize}
+          left={availableWidth() - (rightPane() === "folder" ? folderResize.size() : paneResize.size()) - 1}
+          highlight="right"
+        />
       </Show>
       <Show when={rightPane() === "sidebar" && !wide()}>
         <box
