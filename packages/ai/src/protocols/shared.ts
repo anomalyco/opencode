@@ -1,4 +1,3 @@
-import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
 import { Media } from "../media.js"
@@ -17,6 +16,7 @@ import {
   type TextPart,
   type ToolCallPart,
   type ToolEntry,
+  type ToolFileContent,
   type ToolResultPart,
   Usage,
 } from "../schema/index.js"
@@ -346,7 +346,7 @@ export const mediaReference = (
  * Lift a tool-result file into a `MediaPart`. Tool files carry either a data URL, a URI, or raw base64 in
  * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
  */
-export const toolFileMedia = (item: Tool.FileContent): MediaPart =>
+export const toolFileMedia = (item: ToolFileContent): MediaPart =>
   MediaPart.make(Media.fromToolFile(item), { filename: item.name })
 
 export const toolResultText = (part: ToolResultPart) => {

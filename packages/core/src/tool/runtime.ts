@@ -136,26 +136,37 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
     return yield* settle(tool, result, context.codemode === true)
   })
 
+/** Convert a standalone `ToolFailure` from `@opencode/ai` into a canonical `Tool.Error`, leaving other values alone. */
+export const toToolError = <E>(error: E): E | Tool.Error =>
+  error instanceof ToolFailure
+    ? new Tool.Error({
+        message: error.message,
+        ...(error.error !== undefined ? { error: error.error } : {}),
+        ...(error.metadata !== undefined ? { metadata: error.metadata } : {}),
+      })
+    : error
+
 export const settleError = (error: unknown): Tool.Error => {
-  const settlement = findSettlement(error)
+  const current = toToolError(error)
+  const settlement = findSettlement(current)
   if (settlement) {
     const message = settlementMessage(settlement)
-    if (error instanceof Tool.Error && error.message === message) return error
+    if (current instanceof Tool.Error && current.message === message) return current
     return new Tool.Error({
       message,
       error: settlement,
-      ...(error instanceof Tool.Error && error.metadata !== undefined ? { metadata: error.metadata } : {}),
+      ...(current instanceof Tool.Error && current.metadata !== undefined ? { metadata: current.metadata } : {}),
     })
   }
-  if (error instanceof Tool.Error) return error
-  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+  if (current instanceof Tool.Error) return current
+  return new Tool.Error({ message: current instanceof globalThis.Error ? current.message : String(current) })
 }
 
-// Built-ins attach their permission failure to a curated Tool.Error. Find the typed settlement through those wrappers
-// so the leaf's generic message cannot replace the policy reason or the user's correction.
+// Built-ins attach their permission failure to a curated Tool.Error or ToolFailure. Find the typed settlement through
+// those wrappers so the leaf's generic message cannot replace the policy reason or the user's correction.
 const findSettlement = (error: unknown): Permission.Error | undefined => {
   if (error instanceof Permission.BlockedError || error instanceof Permission.CorrectedError) return error
-  if (error instanceof Tool.Error) return findSettlement(error.error)
+  if (error instanceof Tool.Error || error instanceof ToolFailure) return findSettlement(error.error)
 }
 
 const settlementMessage = (error: Permission.Error) => {
