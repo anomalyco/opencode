@@ -58,3 +58,79 @@ async fn an_error_ends_the_stream() {
     let (events, _) = read(vec![Ok(format!("data: {}", "x".repeat(16 * 1024 * 1024)).into_bytes())]).await;
     assert_eq!(events, [Err(Error::EventTooLarge)]);
 }
+
+/// Effect's reserved stream failure event ends the stream with `StreamFailure`: earlier events in the same chunk
+/// still arrive, later ones do not, and the encoded Cause and first failure's message are kept. A non-failure
+/// `event:` yields its payload normally.
+#[tokio::test]
+async fn a_stream_failure_event_ends_the_stream() {
+    let body = concat!(
+        "data: {\"type\":\"log.synced\",\"seq\":1}\n\n",
+        "event: message\n",
+        "data: {\"type\":\"message\"}\n\n",
+        "event: effect/http-api/stream/failure\n",
+        "data: [{\"_tag\":\"Die\",\"defect\":{\"name\":\"Error\",\"message\":\"log reader failed\"}}]\n\n",
+        "data: {\"after\":true}\n\n",
+    );
+    let (events, _) = read(vec![Ok(body.as_bytes().to_vec())]).await;
+    let cause = json!([{ "_tag": "Die", "defect": { "name": "Error", "message": "log reader failed" } }]);
+    let failure = Error::StreamFailure { cause: cause.clone(), message: Some("log reader failed".to_owned()) };
+    assert_eq!(events, [Ok(json!({ "type": "log.synced", "seq": 1 })), Ok(json!({ "type": "message" })), Err(failure)]);
+    let error = events[2].as_ref().unwrap_err();
+    assert_eq!(error.to_string(), "StreamFailure: log reader failed");
+    let api = opencode_api::error::Error::from(error.clone());
+    assert_eq!(api.reason(), "StreamFailure");
+    assert_eq!(api.to_string(), "StreamFailure: log reader failed");
+}
+
+/// The last `event:` line names the block, trimmed as the TypeScript reader trims it; the message comes from the
+/// first `Fail`, else the first `Die`, and is absent for an interruption or empty cause. Malformed JSON on the
+/// reserved event is still a malformed response.
+#[tokio::test]
+async fn a_stream_failure_event_reads_the_last_event_and_first_failure() {
+    let body = concat!(
+        "event: effect/http-api/stream/failure\n",
+        "event: message\n",
+        "data: {\"ok\":true}\n\n",
+        "event: message\n",
+        "event:  effect/http-api/stream/failure  \n",
+        "data: [{\"_tag\":\"Die\",\"defect\":\"ignored\"},{\"_tag\":\"Fail\",\"error\":\"first fail\"},{\"_tag\":\"Fail\",\"error\":\"second fail\"}]\n\n",
+    );
+    let (events, _) = read(vec![Ok(body.as_bytes().to_vec())]).await;
+    assert_eq!(
+        events,
+        [
+            Ok(json!({ "ok": true })),
+            Err(Error::StreamFailure {
+                cause: json!([
+                    { "_tag": "Die", "defect": "ignored" },
+                    { "_tag": "Fail", "error": "first fail" },
+                    { "_tag": "Fail", "error": "second fail" },
+                ]),
+                message: Some("first fail".to_owned()),
+            }),
+        ]
+    );
+
+    let body = concat!(
+        "event: effect/http-api/stream/failure\n",
+        "data: [{\"_tag\":\"Fail\",\"error\":{\"message\":\"bad\"}}]\n\n",
+    );
+    let (events, _) = read(vec![Ok(body.as_bytes().to_vec())]).await;
+    assert_eq!(
+        events,
+        [Err(Error::StreamFailure {
+            cause: json!([{ "_tag": "Fail", "error": { "message": "bad" } }]),
+            message: Some("bad".to_owned()),
+        })]
+    );
+
+    let body = concat!("event: effect/http-api/stream/failure\n", "event\n", "data: [{\"_tag\":\"Interrupt\"}]\n\n",);
+    let (events, _) = read(vec![Ok(body.as_bytes().to_vec())]).await;
+    assert_eq!(events, [Err(Error::StreamFailure { cause: json!([{ "_tag": "Interrupt" }]), message: None })]);
+    assert_eq!(events[0].as_ref().unwrap_err().to_string(), "StreamFailure");
+
+    let body = "event: effect/http-api/stream/failure\ndata: {\n\n";
+    let (events, _) = read(vec![Ok(body.as_bytes().to_vec())]).await;
+    assert!(matches!(&events[..], [Err(Error::MalformedResponse(_))]), "{events:?}");
+}

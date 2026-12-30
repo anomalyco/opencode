@@ -1,4 +1,5 @@
-//! SSE `data:` lines join with newlines; blank lines end a block. The 16 MiB buffer limit counts UTF-16 code units.
+//! SSE `data:` lines join with newlines; blank lines end a block. The last `event:` line names the block; the
+//! reserved failure event ends the stream with `StreamFailure`. The 16 MiB buffer limit counts UTF-16 code units.
 //! Every chunk, including a keepalive, signals activity.
 
 use std::collections::VecDeque;
@@ -8,9 +9,13 @@ use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use opencode_api_types::de::well_formed;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 /// The largest buffered event, as `maxSseEventBytes` in the TypeScript client.
 pub const MAX_EVENT_UNITS: usize = 16 * 1024 * 1024;
+
+/// Effect's HttpApi server ends a failed stream with this reserved event, carrying the encoded Cause.
+const STREAM_FAILURE_EVENT: &str = "effect/http-api/stream/failure";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -22,6 +27,9 @@ pub enum Error {
     MalformedResponse(String),
     #[error("SseEventTooLarge")]
     EventTooLarge,
+    /// The server ended the stream with the reserved stream failure event, carrying its encoded Cause.
+    #[error("StreamFailure{}", .message.as_deref().filter(|value| !value.is_empty()).map(|value| format!(": {value}")).unwrap_or_default())]
+    StreamFailure { cause: Value, message: Option<String> },
 }
 
 /// Buffers bytes until a complete line is available, so a UTF-8 code point split across chunks is decoded only once.
@@ -36,6 +44,8 @@ pub struct Decoder {
     data: String,
     /// Whether the open block has a `data:` line, so an empty value still adds a newline.
     has_data: bool,
+    /// The `event:` value of the open block; the last `event:` line wins, as the TypeScript reader's `findLast`.
+    event: String,
     /// Length of the open block's complete lines, newlines included, in bytes.
     block_bytes: usize,
     /// The same length in UTF-16 code units.
@@ -50,8 +60,9 @@ impl Decoder {
         Self::default()
     }
 
-    /// Adds a chunk and appends the payloads of the blocks it completes to `payloads`.
-    pub fn push(&mut self, chunk: &[u8], payloads: &mut VecDeque<String>) -> Result<(), Error> {
+    /// Adds a chunk and appends the frames of the blocks it completes to `payloads`: a payload, or the error
+    /// of a reserved stream failure event.
+    pub fn push(&mut self, chunk: &[u8], payloads: &mut VecDeque<Result<String, Error>>) -> Result<(), Error> {
         // As the TypeScript reader, check the open text plus the raw chunk before normalizing it. A UTF-16
         // unit count never exceeds the byte count, so the units are counted only when the bytes pass the limit.
         let carriage_return = usize::from(self.carriage_return);
@@ -87,7 +98,7 @@ impl Decoder {
     }
 
     /// Ends the stream: an unterminated last block still counts, as in the TypeScript reader.
-    pub fn finish(&mut self, payloads: &mut VecDeque<String>) {
+    pub fn finish(&mut self, payloads: &mut VecDeque<Result<String, Error>>) {
         if std::mem::take(&mut self.carriage_return) || !self.line.is_empty() {
             self.end_line(&[], payloads);
         }
@@ -95,7 +106,7 @@ impl Decoder {
     }
 
     /// Ends the line made of the buffered bytes and `tail`, keeping the buffer's capacity.
-    fn end_line(&mut self, tail: &[u8], payloads: &mut VecDeque<String>) {
+    fn end_line(&mut self, tail: &[u8], payloads: &mut VecDeque<Result<String, Error>>) {
         (self.line_units, self.owed) = (0, 0);
         if self.line.is_empty() {
             return self.decode_line(tail, payloads);
@@ -107,8 +118,9 @@ impl Decoder {
         self.line = line;
     }
 
-    /// Decodes a complete line: an empty one ends the block, a `data:` line adds to it.
-    fn decode_line(&mut self, line: &[u8], payloads: &mut VecDeque<String>) {
+    /// Decodes a complete line: an empty one ends the block, a `data:` line adds to it, an `event:` line
+    /// names it.
+    fn decode_line(&mut self, line: &[u8], payloads: &mut VecDeque<Result<String, Error>>) {
         let mut bytes = line;
         if !std::mem::replace(&mut self.started, true) {
             bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -125,20 +137,42 @@ impl Decoder {
             if std::mem::replace(&mut self.has_data, true) {
                 self.data.push('\n');
             }
-            // JavaScript's `trimStart`: Unicode white space without U+0085, and the BOM.
-            self.data
-                .push_str(value.trim_start_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'));
+            self.data.push_str(value.trim_start_matches(js_whitespace));
+        }
+        if let Some(value) = bytes.strip_prefix(b"event:") {
+            let value = String::from_utf8_lossy(value);
+            self.event.clear();
+            self.event.push_str(value.trim_matches(js_whitespace));
         }
     }
 
-    fn dispatch(&mut self, payloads: &mut VecDeque<String>) {
+    fn dispatch(&mut self, payloads: &mut VecDeque<Result<String, Error>>) {
         self.block_bytes = 0;
         self.block_units = 0;
         self.has_data = false;
-        if !self.data.is_empty() {
-            payloads.push_back(std::mem::take(&mut self.data));
+        let event = std::mem::take(&mut self.event);
+        if self.data.is_empty() {
+            return;
         }
+        let data = std::mem::take(&mut self.data);
+        if event != STREAM_FAILURE_EVENT {
+            payloads.push_back(Ok(data));
+            return;
+        }
+        let cause = match decode::<Value>(&data) {
+            Ok(cause) => cause,
+            Err(error) => {
+                payloads.push_back(Err(error));
+                return;
+            }
+        };
+        payloads.push_back(Err(Error::StreamFailure { message: failure_message(&cause), cause }));
     }
+}
+
+/// JavaScript's `trim` and `trimStart` white space: Unicode white space without U+0085, and the BOM.
+fn js_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 /// UTF-16 code units of UTF-8 bytes, counted per lead byte so a split code point counts once. `owed` carries the
@@ -187,6 +221,22 @@ pub fn decode<T: DeserializeOwned>(payload: &str) -> Result<T, Error> {
         .map_err(|error| Error::MalformedResponse(error.to_string()))
 }
 
+/// The first failure's message in an encoded Cause, as the TypeScript client's `streamFailure`: a `Fail`'s
+/// error, else a `Die`'s defect, with its string value or its `message` field.
+fn failure_message(cause: &Value) -> Option<String> {
+    let reasons = cause.as_array().map(Vec::as_slice).unwrap_or_default();
+    let tagged = |tag: &str| reasons.iter().find(|item| item.get("_tag").and_then(Value::as_str) == Some(tag));
+    let reason = tagged("Fail").or_else(|| tagged("Die"))?;
+    let value = match reason.get("_tag").and_then(Value::as_str) {
+        Some("Fail") => reason.get("error"),
+        _ => reason.get("defect"),
+    }?;
+    match value {
+        Value::String(message) => Some(message.clone()),
+        value => value.get("message").and_then(Value::as_str).map(str::to_owned),
+    }
+}
+
 /// [`events`] with each event's payload, its `data:` text, made an item by `item` instead of [`decode`]. The stream ends
 /// after the first error, `item`'s included.
 pub fn read<T, S, E, A, F>(body: S, activity: A, item: F) -> impl Stream<Item = Result<T, Error>> + Send
@@ -202,14 +252,17 @@ where
         activity: A,
         item: F,
         decoder: Decoder,
-        ready: VecDeque<String>,
+        ready: VecDeque<Result<String, Error>>,
         ended: bool,
     }
     let state = State { body, activity, item, decoder: Decoder::new(), ready: VecDeque::new(), ended: false };
     futures_util::stream::unfold(state, |mut state| async move {
         loop {
-            if let Some(data) = state.ready.pop_front() {
-                let item = (state.item)(data);
+            if let Some(payload) = state.ready.pop_front() {
+                let item = match payload {
+                    Ok(data) => (state.item)(data),
+                    Err(error) => Err(error),
+                };
                 if item.is_err() {
                     state.ended = true;
                     state.ready.clear();
@@ -243,7 +296,7 @@ where
 mod tests {
     use super::*;
 
-    fn push(decoder: &mut Decoder, chunk: &[u8]) -> Result<Vec<String>, Error> {
+    fn push(decoder: &mut Decoder, chunk: &[u8]) -> Result<Vec<Result<String, Error>>, Error> {
         let mut payloads = VecDeque::new();
         decoder.push(chunk, &mut payloads).map(|()| payloads.into())
     }
