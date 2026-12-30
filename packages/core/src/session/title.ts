@@ -3,6 +3,7 @@ export * as SessionTitle from "./title.js"
 import { isDeepStrictEqual } from "node:util"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
+import { Event } from "@opencode/schema/event"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -21,8 +22,8 @@ import { SessionStore } from "./store.js"
 const MAX_LENGTH = 100
 const MAX_CONTEXT_LENGTH = 8_000
 const MAX_FIRST_MESSAGE_LENGTH = 2_000
-// The title moved on while the model was naming it; the newer title wins.
-class TitleChanged extends Data.TaggedError("SessionTitle.TitleChanged") {}
+// Another event of the Session was committed first. It may be a rename, so the title is checked again.
+class SequenceChanged extends Data.TaggedError("SessionTitle.SequenceChanged") {}
 
 export interface Interface {
   /** Generates an initial title or regenerates one from bounded conversation history. */
@@ -57,12 +58,13 @@ export const layer = Layer.effect(
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
     // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
-    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    // `eventID` is the generation's own rename, which reaches the projector even when its commit is rolled back.
+    const inFlight = new Map<SessionSchema.ID, Set<{ readonly eventID: Event.ID; renamed: boolean }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
     const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
       Effect.sync(() =>
         inFlight.get(event.data.sessionID)?.forEach((watch) => {
-          watch.renamed = true
+          if (event.id !== watch.eventID) watch.renamed = true
         }),
       ),
     )
@@ -135,7 +137,7 @@ export const layer = Layer.effect(
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
       const watch = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const watch = { renamed: false }
+          const watch = { eventID: Event.ID.create(), renamed: false }
           inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
           return watch
         }),
@@ -182,19 +184,23 @@ export const layer = Layer.effect(
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
       if (!title) return
-      const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
-      const current = yield* store.get(sessionID)
-      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
-      yield* bus
-        .publish(
+      yield* Effect.gen(function* () {
+        const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
+        const current = yield* store.get(sessionID)
+        // A title that changed while the model was naming the Session wins.
+        if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
+        yield* bus.publish(
           SessionEvent.Renamed,
           {
             sessionID: session.id,
             title: truncate(title),
           },
-          { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
+          {
+            id: watch.eventID,
+            commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new SequenceChanged())),
+          },
         )
-        .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
+      }).pipe(Effect.eventually)
     }, Effect.scoped)
     return Service.of({ generate })
   }),
