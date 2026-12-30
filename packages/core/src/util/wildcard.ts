@@ -56,7 +56,8 @@ function test(compiled: Compiled, text: string) {
   if (!compiled.open || text.length === compiled.min) return text === compiled.head
   return text.charCodeAt(compiled.min) === 32 && text.startsWith(compiled.head)
 }
-function normalize(value: string, ignoreCase: boolean) {
+/** The form `match` compares, so two strings without wildcards match exactly when their normalized forms are equal. */
+export function normalize(value: string, ignoreCase = process.platform === "win32") {
   const text = value.includes("\\") ? value.replaceAll("\\", "/") : value
   return ignoreCase ? fold(text) : text
 }

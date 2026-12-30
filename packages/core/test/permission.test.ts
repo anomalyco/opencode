@@ -290,6 +290,40 @@ describe("Permission.isActionDenied", () => {
     ).toEqual([])
   })
 
+  test("answers the same once a reused policy indexes its rules", () => {
+    const filler = Array.from({ length: 20 }, (_, i) => rule(`other_${i}`, "*", "deny"))
+    const base = Permission.Policy.fromRules([
+      ...filler,
+      rule("*", "*", "deny"),
+      rule("mcp_read", "*", "allow"),
+      rule("mcp_*", "secret/*", "deny"),
+      rule("mcp_*", "*", "ask"),
+      rule("mcp_write", "*", "deny"),
+      rule("dir\\tool", "*", "allow"),
+      rule("handoff", "*", "allow"),
+      rule("hand*", "x", "allow"),
+    ])
+    const layered = Permission.Policy.override(
+      Permission.Policy.fallback(base, Permission.Policy.fromRules([...filler, rule("mcp_read", "a", "allow")])),
+      [...filler, rule("mcp_write", "b", "allow")],
+    )
+    const windows = process.platform === "win32"
+    for (let round = 0; round < 6; round++) {
+      expect(Permission.Policy.evaluate(base, "mcp_read", "a").effect).toBe("ask")
+      expect(Permission.Policy.evaluate(base, "mcp_write", "a").effect).toBe("deny")
+      expect(Permission.Policy.evaluate(base, "dir/tool", "a").effect).toBe("allow")
+      expect(Permission.Policy.evaluate(base, "handoff", "x").effect).toBe("allow")
+      expect(Permission.Policy.evaluate(base, "MCP_READ", "a").effect).toBe(windows ? "ask" : "deny")
+      expect(Permission.Policy.isActionDenied(base, "mcp_write")).toBe(true)
+      expect(Permission.Policy.isActionDenied(base, "mcp_list")).toBe(false)
+      expect(Permission.Policy.isActionDenied(base, "shell")).toBe(true)
+      expect(Permission.Policy.isActionDenied(base, "edit")).toBe(true)
+      expect(Permission.Policy.evaluate(layered, "mcp_read", "a").effect).toBe("allow")
+      expect(Permission.Policy.evaluate(layered, "mcp_write", "b").effect).toBe("allow")
+      expect(Permission.Policy.isActionDenied(layered, "mcp_write")).toBe(false)
+      expect(Permission.Policy.isActionDenied(layered, "other_1")).toBe(true)
+    }
+  })
   test("evaluates requests without resources against wildcard rules", () => {
     expect(Permission.Policy.evaluateAll(Permission.Policy.empty, "opencode_list_mcp_resources", [])).toBe("ask")
     const scoped = Permission.Policy.fromRules([{ action: "read", resource: "src/**", effect: "deny" }])
@@ -864,6 +898,30 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("still reports saved approvals when a hook denies an allowed request", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "bash", resource: "ls", effect: "allow" }])
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "bash", resources: ["pwd"] })
+      const hooks = yield* PluginHooks.Service
+      const service = yield* Permission.Service
+      const both = assertion({ action: "bash", resources: ["ls", "pwd"] })
+      expect(yield* service.allows(both)).toBe(true)
+      expect(yield* service.allows({ ...both, resources: ["ls", "pwd", "id"] })).toBe(false)
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "deny"
+        }),
+      )
+      const error = yield* service.assert(assertion({ action: "bash", resources: ["ls"] })).pipe(Effect.flip)
+      expect(error).toMatchObject({
+        rules: [
+          { action: "bash", resource: "pwd", effect: "allow" },
+          { action: "bash", resource: "ls", effect: "allow" },
+        ],
+      })
+    }),
+  )
   it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
