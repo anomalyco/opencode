@@ -57,6 +57,7 @@ sudo pacman -S opencode            # Arch Linux (Stable)
 paru -S opencode-beta              # Arch Linux (Latest from AUR)
 mise use -g opencode               # Any OS
 nix run github:anomalyco/opencode  # Nix
+winget install --id Anomaly.OpenCode -e # Windows Package Manager
 ```
 
 > [!TIP]
@@ -76,6 +77,9 @@ OpenCode is also available as a desktop application. Download it from [opencode.
 ```bash
 # macOS (Homebrew)
 brew install --cask opencode-desktop
+
+# Windows (WinGet)
+winget install --id Anomaly.OpenCode.Desktop -e
 ```
 
 To build OpenCode (Rune) from source or try `dev` desktop builds, see [`packages/desktop`](./packages/desktop).
