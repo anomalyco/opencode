@@ -270,6 +270,39 @@ const copy = (to: WholeHandle, from: Handle, mode: WriteMode) =>
     }),
   )
 
+const MAX_SYMLINK_HOPS = 40
+
+const resolveSymlinkTarget = (
+  files: Environment.Files,
+  rules: FileAccess.Target["environment"]["path"],
+  linkPath: string,
+) =>
+  Effect.gen(function* () {
+    const realpath = files.realpath
+    if (realpath === undefined) return linkPath
+    const resolved = yield* realpath(linkPath).pipe(
+      Effect.catchTag("Environment.NotFound", () => Effect.undefined),
+    )
+    if (resolved !== undefined) return resolved
+    const readlink = files.readlink
+    if (readlink === undefined) return linkPath
+    let current = linkPath
+    for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop++) {
+      const raw = yield* readlink(current).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+      if (raw === undefined) return current
+      const dir = rules.dirname(current)
+      const base = yield* realpath(dir).pipe(Effect.catchTag("Environment.NotFound", () => Effect.succeed(dir)))
+      const next = rules.resolve(base, raw)
+      const nextInfo = yield* statOption(files, next)
+      if (nextInfo?.type !== "symlink") return next
+      current = next
+    }
+    return yield* new Environment.Failed({
+      path: linkPath,
+      cause: Object.assign(new Error(`ELOOP: too many levels of symbolic links, '${linkPath}'`), { code: "ELOOP" }),
+    })
+  })
+
 const resolveDestination = (host: FileHost, target: FileAccess.Target) =>
   Effect.gen(function* () {
     const files = target.environment.files
@@ -277,11 +310,8 @@ const resolveDestination = (host: FileHost, target: FileAccess.Target) =>
     if (own?.type !== "symlink") {
       return { destination: target, targets: [target] as const, existing: own }
     }
-    const realpath = files.realpath
-    // Follow an existing destination symlink so permission checks and atomic renames act on its target.
-    const resolved = realpath
-      ? yield* realpath(target.absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)))
-      : target.absolute
+    // Follow an existing (including dangling) destination symlink so permission checks and writes act on its target.
+    const resolved = yield* resolveSymlinkTarget(files, target.environment.path, target.absolute)
     const destination =
       resolved === target.absolute ? target : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
     if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
