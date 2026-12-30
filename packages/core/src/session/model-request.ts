@@ -187,11 +187,9 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 // Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
 // APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
+// "ai-sdk" covers every AI SDK package: the adapter sends audio as a file part, and the package encodes it.
 const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "ai-sdk"])
 const VIDEO_APIS = new Set(["generate-content", "interactions"])
-// "ai-sdk" covers every AI SDK package, and each encodes audio itself. OpenAI-style ones throw on any other type, and
-// the stored audio would fail every later turn.
-const AI_SDK_AUDIO_MIMES = new Set(["audio/wav", "audio/mp3", "audio/mpeg"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -238,8 +236,6 @@ const unsupportedMedia = (
   // The model accepts the modality, but the API it is served through cannot carry it.
   if (apis !== undefined && api !== undefined && !apis.has(api))
     return `ERROR: Cannot read ${label} (the ${api} API does not support ${modality} input). Inform the user.`
-  if (api === "ai-sdk" && modality === "audio" && !AI_SDK_AUDIO_MIMES.has(mime))
-    return `ERROR: Cannot read ${label} (the ${api} API does not support ${mime} input). Inform the user.`
   // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
   if (bytes && Pdf.needsPassword(bytes))
