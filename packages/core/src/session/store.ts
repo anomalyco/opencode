@@ -401,49 +401,51 @@ const layer = Layer.effect(
                   ? sql``
                   : sql`
                       OR (
-                        (CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, ${markerPath}) END) = s.id
-                        AND (CASE WHEN json_valid(s.metadata) THEN json_type(s.metadata, ${structuredPath}) END) IN ('true', 'false')
+                        (CASE WHEN json_valid(a.metadata) THEN json_extract(a.metadata, ${markerPath}) END) = a.id
+                        AND (CASE WHEN json_valid(a.metadata) THEN json_type(a.metadata, ${structuredPath}) END) IN ('true', 'false')
                       )`
               // One JSON parameter, so a large `keep` never meets SQLite's bind-variable limit.
               const keep = JSON.stringify([...(input.keep ?? [])])
               // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
               // restart, idle or not: its script and handle died with the previous process, so nothing
-              // under it may revive it.
-              const tree = sql`
-                WITH RECURSIVE dead_tree(id) AS (
-                  SELECT s.id FROM ${SessionTable} AS s
-                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = s.id)
-                    AND ((s.parent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${SessionTable} AS p WHERE p.id = s.parent_id))
-                      ${markerRoot})
-                  UNION
-                  SELECT child.id FROM ${SessionTable} AS child JOIN dead_tree ON child.parent_id = dead_tree.id
-                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = child.id)
-                )
-              `
-              // Only Sessions with state to clear or reports owed to them count as abandoned: a
-              // long-finished agent() child is left untouched.
+              // under it may revive it. Only Sessions with state to clear or reports owed to them count
+              // as abandoned, so walk upward by primary key from those candidates instead of scanning
+              // and parsing metadata for every historical session three times.
               const rows = yield* db.all<{ id: Session.ID }>(sql`
-                ${tree}
-                SELECT s.id FROM ${SessionTable} AS s
-                WHERE s.id IN (SELECT id FROM dead_tree)
-                  AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell = 1
+                WITH RECURSIVE ancestors(root_id, id, parent_id, metadata) AS (
+                  SELECT s.id, s.id, s.parent_id, s.metadata
+                  FROM ${SessionTable} AS s
+                  WHERE (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell = 1
                     OR s.id IN (SELECT session_id FROM ${JobTable})
                     OR s.id IN (SELECT child_session_id FROM ${JobTable}))
+                    AND NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = s.id)
+                  UNION
+                  SELECT a.root_id, p.id, p.parent_id, p.metadata
+                  FROM ancestors AS a
+                  JOIN ${SessionTable} AS p ON p.id = a.parent_id
+                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = p.id)
+                )
+                SELECT DISTINCT a.root_id AS id
+                FROM ancestors AS a
+                WHERE (a.parent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${SessionTable} AS p WHERE p.id = a.parent_id))
+                  ${markerRoot}
               `)
+              const ids = rows.map((row) => row.id)
+              if (ids.length === 0) return ids
+              const dead = JSON.stringify(ids)
               yield* db.run(sql`
-                ${tree}
                 UPDATE ${SessionTable}
                 SET time_suspended = NULL, resume_attempts = 0, doorbell = 0, time_updated = time_updated
-                WHERE id IN (SELECT id FROM dead_tree)
+                WHERE id IN (SELECT value FROM json_each(${dead}))
                   AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1)
               `)
               yield* db.run(sql`
-                ${tree}
                 DELETE FROM ${JobTable}
                 WHERE status = 'running'
-                  AND (session_id IN (SELECT id FROM dead_tree) OR child_session_id IN (SELECT id FROM dead_tree))
+                  AND (session_id IN (SELECT value FROM json_each(${dead}))
+                    OR child_session_id IN (SELECT value FROM json_each(${dead})))
               `)
-              return rows.map((row) => row.id)
+              return ids
             }),
           )
           .pipe(Effect.orDie),
