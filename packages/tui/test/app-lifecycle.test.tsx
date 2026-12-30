@@ -2078,7 +2078,8 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   const frame = setup.captureCharFrame()
   expect(frame).toContain("You've used today's free messages.")
   expect(frame).not.toContain("reset at")
-  expect(frame).toContain("Upgrade to OpenCode Go → /connect · Switch model → /models")
+  expect(frame).toContain("Upgrade to OpenCode Go → opencode.ai/go")
+  expect(frame).toContain("Sign in → /connect → OpenCode · Switch model → /models")
   expect(frame).not.toContain("Error:")
   expect(frame).not.toContain("Session failed")
   // The delivered prompt (not the queued one) shows once in the transcript and once more back in the composer.
