@@ -20,7 +20,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionSearch } from "@opencode/core/session/search"
 import { SessionSearchIndex } from "@opencode/core/session/search-index"
-import { SessionHistoryBaseTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionHistoryBaseTable, SessionMessageTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/schema/shell"
@@ -351,6 +351,124 @@ describe("SessionLineage", () => {
       const s2 = (yield* store.message(msg("s2")))?.message
       expect(a1?.type === "assistant" ? a1.finish : "wrong").toBeUndefined()
       expect(s2?.type === "shell" ? s2.exit : "wrong").toBe(0)
+    }),
+  )
+
+  it.effect("writes zero copied rows when ForkReferenced is on, excludes in-flight rows, and collapses empty forks", () =>
+    Effect.gen(function* () {
+      const { db, bus, store, addSession, addRows, texts } = yield* seed
+      yield* addSession("r")
+      const shellID = Shell.ID.make("sh_inflight")
+      const runningAssistant = SessionMessage.Assistant.make({
+        id: msg("a4"),
+        type: "assistant",
+        agent: Agent.defaultID,
+        model,
+        content: [],
+        time: { created: DateTime.makeUnsafe(t0) },
+      })
+      const splitAssistant = SessionMessage.Assistant.make({
+        id: msg("a3"),
+        type: "assistant",
+        agent: Agent.defaultID,
+        model,
+        content: [],
+        time: { created: DateTime.makeUnsafe(t0), completed: DateTime.makeUnsafe(t0) },
+      })
+      yield* addRows([
+        rowOf(ses("r"), 1, user("u1", "one")),
+        rowOf(
+          ses("r"),
+          2,
+          SessionMessage.Shell.make({
+            id: msg("s2"),
+            type: "shell",
+            shellID,
+            status: "running",
+            command: "sleep 1",
+            time: { created: DateTime.makeUnsafe(t0) },
+          }),
+        ),
+        rowOf(ses("r"), 3, splitAssistant),
+        rowOf(ses("r"), 4, runningAssistant),
+      ])
+      yield* db
+        .insert(SessionPartTable)
+        .values({
+          message_id: msg("a3"),
+          session_id: ses("r"),
+          ordinal: 0,
+          type: "text",
+          call_id: null,
+          time_created: t0,
+          time_updated: t0,
+          data: { type: "text", text: "three" },
+        })
+        .run()
+
+      yield* bus
+        .publish(SessionEvent.Forked, {
+          sessionID: ses("f1"),
+          parentID: ses("r"),
+          boundary: { type: "through", messageID: msg("a4") },
+        })
+        .pipe(Effect.provideService(SessionLineage.ForkReferenced, true))
+
+      expect(yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.session_id, ses("f1"))).all()).toEqual(
+        [],
+      )
+      expect(
+        yield* db.select().from(SessionHistoryBaseTable).where(eq(SessionHistoryBaseTable.session_id, ses("f1"))).get(),
+      ).toEqual({
+        session_id: ses("f1"),
+        base_session_id: ses("r"),
+        base_seq: 3,
+        excluded_ids: [msg("s2")],
+      })
+
+      // Finishing the parent's in-flight shell later must not leak it into f1.
+      yield* bus.publish(SessionEvent.Shell.Ended, {
+        sessionID: ses("r"),
+        shell: Shell.Info.make({
+          id: shellID,
+          status: "exited",
+          command: "sleep 1",
+          cwd: "/proj",
+          shell: "/bin/sh",
+          file: "/tmp/sh_inflight.out",
+          exit: 0,
+          metadata: {},
+          time: { started: t0, completed: t0 + 1 },
+        }),
+        output: { output: "done", cursor: 4, size: 4, truncated: false },
+      })
+      expect(yield* texts("f1")).toEqual(["one", "three"])
+
+      // Forking an empty referenced fork collapses straight to root.
+      yield* bus
+        .publish(SessionEvent.Forked, {
+          sessionID: ses("f2"),
+          parentID: ses("f1"),
+          boundary: { type: "through", messageID: msg("a3") },
+        })
+        .pipe(Effect.provideService(SessionLineage.ForkReferenced, true))
+      expect(
+        yield* db.select().from(SessionHistoryBaseTable).where(eq(SessionHistoryBaseTable.session_id, ses("f2"))).get(),
+      ).toMatchObject({ base_session_id: ses("r"), base_seq: 3, excluded_ids: [msg("s2")] })
+
+      // Turning the flag back off copies the full lineage (including split ancestor parts) into a standalone fork.
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: ses("copied"),
+        parentID: ses("f1"),
+        boundary: { type: "through", messageID: msg("a3") },
+      })
+      expect(
+        yield* db.select().from(SessionHistoryBaseTable).where(eq(SessionHistoryBaseTable.session_id, ses("copied"))).get(),
+      ).toBeUndefined()
+      expect((yield* store.messages({ sessionID: ses("copied"), order: "asc" })).map((m) => m.id)).not.toContain(
+        msg("a3"),
+      )
+      expect(yield* texts("copied")).toEqual(["one", "three"])
     }),
   )
 })

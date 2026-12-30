@@ -36,6 +36,7 @@ const every = (state: Flag.State): Record<Flag.Key, Flag.State> => ({
   todo: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
   remote_gui_plugins: { enabled: false, source: "default" },
+  referenced_forks: { enabled: false, source: "default" },
 })
 
 describe("Flag.resolve", () => {
@@ -48,7 +49,7 @@ describe("Flag.resolve", () => {
     expect(Flag.resolve({ entries: [], channel })).toEqual(every({ enabled, source: "default" }))
   })
 
-  test.each(["todo", "model_speeds", "remote_gui_plugins"] as const)(
+  test.each(["todo", "model_speeds", "remote_gui_plugins", "referenced_forks"] as const)(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({

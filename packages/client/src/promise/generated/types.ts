@@ -3173,6 +3173,7 @@ export type ConfigEntry =
           sidebar_multi_select?: boolean
           side_threads?: boolean
           remote_gui_plugins?: boolean
+          referenced_forks?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }

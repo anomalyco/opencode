@@ -372,8 +372,9 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       // The projector seeds the fork from the parent's instruction state at the boundary when it can; these newest
       // values are its fallback.
-      // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
-      const media = yield* mediaBlob(parent)
+      // The parent's location, not the caller's, decides whether the fork references history or stores copied media as blobs.
+      const referenced = yield* SessionLineage.enabledFor(instances, parent)
+      const media = referenced ? false : yield* mediaBlob(parent)
       yield* bus
         .publish(
           SessionEvent.Forked,
@@ -392,7 +393,10 @@ const layer = Layer.effect(
               }
             : undefined,
         )
-        .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
+        .pipe(
+          Effect.provideService(SessionBlob.ForkMedia, media),
+          Effect.provideService(SessionLineage.ForkReferenced, referenced),
+        )
       const forked = yield* sessions.operations.get(sessionID).pipe(Effect.orDie)
       // An attached fork supplies its own notice instead of running ordinary fork hooks.
       if (input.attach) return forked

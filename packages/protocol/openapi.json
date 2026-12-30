@@ -22014,6 +22014,9 @@
               "remote_gui_plugins": {
                 "type": "boolean"
               },
+              "referenced_forks": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
