@@ -237,7 +237,7 @@ describe("location reload during a model request", () => {
               ? success
               : mode === "shell"
                 ? cancelled
-                : { type: "text", value: expect.stringContaining("location shut down") }
+                : { type: "error", value: expect.stringContaining("location shut down") }
           if (effect === "ask" && mode === "shell") {
             expect(requests[1].messages.slice(-2)).toMatchObject([
               { role: "tool", content: [{ result }] },
