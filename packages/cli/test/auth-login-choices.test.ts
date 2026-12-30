@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { EOL } from "node:os"
-import type { IntegrationInfo } from "@opencode/client"
+import { OpenCode, type IntegrationInfo } from "@opencode/client"
+import { it } from "../../core/test/lib/effect"
 import { formatConnections } from "../src/commands/handlers/auth/list"
-import { loginChoices } from "../src/commands/handlers/auth/login"
+import { connectedMessage, loginChoices } from "../src/commands/handlers/auth/login"
 import { resolveIntegration } from "../src/commands/handlers/auth/shared"
 import { matchesIntegration } from "../src/ui/integration-picker"
 
@@ -82,6 +84,29 @@ test("resolves OpenCode target aliases without overriding exact IDs or names", a
   const withCollision = [...list, integration({ id: "mcp_console", name: "console", metadata: { source: "mcp" } })]
   expect((await Effect.runPromise(resolveIntegration(withCollision, "console"))).id).toBe("mcp_console")
 })
+
+it.effect("reports a successful login and aborts a stalled account label lookup", () =>
+  Effect.gen(function* () {
+    const lookup = Promise.withResolvers<RequestInit["signal"]>()
+    const client = OpenCode.make({
+      baseUrl: "https://example.test",
+      fetch: Object.assign(
+        (_: RequestInfo | URL, init?: RequestInit) => {
+          lookup.resolve(init?.signal)
+          return new Promise<Response>(() => {})
+        },
+        { preconnect: fetch.preconnect },
+      ),
+    })
+    const login = yield* connectedMessage(client, integration({ id: "opencode", name: "OpenCode" })).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    )
+    const signal = yield* Effect.promise(() => lookup.promise)
+    yield* TestClock.adjust("1 second")
+    expect(signal?.aborted).toBe(true)
+    expect(yield* Fiber.join(login)).toBe("Connected to OpenCode")
+  }),
+)
 
 test("formats active markers and needs_auth status in auth list output", () => {
   const lines = formatConnections([
