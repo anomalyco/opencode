@@ -376,6 +376,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`fork_session_id\` text,
           \`fork_boundary\` text,
           \`cache_root_id\` text,
+          \`attached_to_session_id\` text,
+          \`attached_source\` text,
+          \`own_start_seq\` integer,
           \`slug\` text NOT NULL,
           \`directory\` text NOT NULL,
           \`path\` text,
@@ -513,6 +516,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       )
       yield* tx.run(
         `CREATE INDEX \`session_v2_fork_session_idx\` ON \`session_v2\` (\`fork_session_id\`) WHERE "session_v2"."fork_session_id" is not null;`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_v2_attached_to_idx\` ON \`session_v2\` (\`attached_to_session_id\`) WHERE "session_v2"."attached_to_session_id" is not null;`,
       )
       yield* tx.run(
         `CREATE INDEX \`session_v2_time_suspended_idx\` ON \`session_v2\` (\`time_suspended\`) WHERE "session_v2"."time_suspended" is not null;`,

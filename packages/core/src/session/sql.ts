@@ -51,6 +51,12 @@ export const SessionTable = sqliteTable(
     fork_boundary: text({ mode: "json" }).$type<Session.ForkBoundary>(),
     /** Root session ID used for provider prompt-cache routing across nested forks and subagents. */
     cache_root_id: text().$type<SessionSchema.ID>(),
+    /** Owning session when this fork is attached (hidden from default lists/search; moves and deletes with its owner). */
+    attached_to_session_id: text().$type<SessionSchema.ID>(),
+    /** Feature/plugin identifier for an attached fork (for example, "btw"). */
+    attached_source: text(),
+    /** First message sequence belonging to this fork rather than its inherited prefix. */
+    own_start_seq: integer(),
     slug: text().notNull(),
     directory: directoryColumn().notNull(),
     path: pathColumn(),
@@ -96,6 +102,9 @@ export const SessionTable = sqliteTable(
     index("session_v2_fork_session_idx")
       .on(table.fork_session_id)
       .where(sql`${table.fork_session_id} is not null`),
+    index("session_v2_attached_to_idx")
+      .on(table.attached_to_session_id)
+      .where(sql`${table.attached_to_session_id} is not null`),
     index("session_v2_time_suspended_idx")
       .on(table.time_suspended)
       .where(sql`${table.time_suspended} is not null`),

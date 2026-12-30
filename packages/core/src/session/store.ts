@@ -1,6 +1,6 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
@@ -16,6 +16,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
+import { SessionAttached } from "./attached.js"
 import { SessionSide } from "./side.js"
 import { LiveText } from "./runner/live-text.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
@@ -51,6 +52,8 @@ export type MessagesInput = {
   limit?: number
   order?: "asc" | "desc"
   type?: SessionMessage.Type
+  /** Include messages inherited from a fork parent. Defaults to false for attached forks, true otherwise. */
+  includeInherited?: boolean
   cursor?: {
     id: SessionMessage.ID
     direction: "previous" | "next"
@@ -59,6 +62,8 @@ export type MessagesInput = {
 
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
+  readonly listAttached: (sessionID: Session.ID, source?: string) => Effect.Effect<Session.Info[]>
+  readonly attachedParent: (sessionID: Session.ID, source?: string) => Effect.Effect<Session.ID | undefined>
   readonly listSides: (sessionID: Session.ID) => Effect.Effect<Session.Info[]>
   readonly sideParent: (sessionID: Session.ID) => Effect.Effect<Session.ID | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
@@ -145,12 +150,40 @@ const layer = Layer.effect(
       const direction = input.cursor?.direction ?? "next"
       const requestedOrder = input.order ?? "desc"
       const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
+      const owner =
+        input.includeInherited === true
+          ? undefined
+          : yield* db
+              .select({
+                attached: SessionTable.attached_to_session_id,
+                fork: SessionTable.fork_session_id,
+                ownStart: SessionTable.own_start_seq,
+                created: SessionTable.time_created,
+              })
+              .from(SessionTable)
+              .where(eq(SessionTable.id, input.sessionID))
+              .get()
+              .pipe(Effect.orDie)
+      // Attached forks hide inherited parent history from transcript reads by default; model context uses SessionHistory.
+      const hideInherited = input.includeInherited === false || owner?.attached != null
+      const ownFilter =
+        !hideInherited || !owner
+          ? undefined
+          : owner.ownStart !== null
+            ? gte(SessionMessageTable.seq, owner.ownStart)
+            : input.includeInherited === false && owner.fork !== null
+              ? gte(SessionMessageTable.time_created, owner.created)
+              : undefined
       const anchor = input.cursor
         ? yield* db
             .select({ seq: SessionMessageTable.seq })
             .from(SessionMessageTable)
             .where(
-              and(eq(SessionMessageTable.session_id, input.sessionID), eq(SessionMessageTable.id, input.cursor.id)),
+              and(
+                eq(SessionMessageTable.session_id, input.sessionID),
+                eq(SessionMessageTable.id, input.cursor.id),
+                ownFilter,
+              ),
             )
             .get()
             .pipe(Effect.orDie)
@@ -167,6 +200,7 @@ const layer = Layer.effect(
         .where(
           and(
             eq(SessionMessageTable.session_id, input.sessionID),
+            ownFilter,
             boundary,
             input.type === undefined ? undefined : eq(SessionMessageTable.type, input.type),
           ),
@@ -174,6 +208,32 @@ const layer = Layer.effect(
         .orderBy(order === "asc" ? asc(SessionMessageTable.seq) : desc(SessionMessageTable.seq))
       const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(Effect.orDie)
       return direction === "previous" ? rows.toReversed() : rows
+    })
+
+    const listAttached = Effect.fnUntraced(function* (sessionID: Session.ID, source?: string) {
+      const rows = yield* db
+        .select()
+        .from(SessionTable)
+        .where(SessionAttached.childrenOf(sessionID, source))
+        .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+        .all()
+        .pipe(Effect.orDie)
+      return rows.map(fromRow)
+    })
+
+    const attachedParent = Effect.fnUntraced(function* (sessionID: Session.ID, source?: string) {
+      const row = yield* db
+        .select({
+          attached_to_session_id: SessionTable.attached_to_session_id,
+          attached_source: SessionTable.attached_source,
+          fork_session_id: SessionTable.fork_session_id,
+          metadata: SessionTable.metadata,
+        })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get()
+        .pipe(Effect.orDie)
+      return row ? SessionAttached.parentOf(row, source) : undefined
     })
 
     const messageRow = (messageID: SessionMessage.ID) =>
@@ -184,44 +244,16 @@ const layer = Layer.effect(
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
         return row ? fromRow(row) : undefined
       }),
-      listSides: Effect.fnUntraced(function* (sessionID) {
-        const rows = yield* db
-          .select()
-          .from(SessionTable)
-          .where(
-            and(
-              eq(SessionTable.fork_session_id, sessionID),
-              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
-            ),
-          )
-          .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
-          .all()
-          .pipe(Effect.orDie)
-        return rows.map(fromRow)
-      }),
-      sideParent: Effect.fnUntraced(function* (sessionID) {
-        const row = yield* db
-          .select({ parent: SessionTable.fork_session_id })
-          .from(SessionTable)
-          .where(
-            and(
-              eq(SessionTable.id, sessionID),
-              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
-            ),
-          )
-          .get()
-          .pipe(Effect.orDie)
-        return row?.parent ?? undefined
-      }),
+      listAttached,
+      attachedParent,
+      listSides: (sessionID) => listAttached(sessionID, SessionSide.SOURCE),
+      sideParent: (sessionID) => attachedParent(sessionID, SessionSide.SOURCE),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         const direction = input.anchor?.direction ?? "next"
         const requestedOrder = input.order ?? "desc"
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
-        // Only forks can be side threads, so short-circuit before inspecting metadata JSON.
-        const conditions: SQL[] = [
-          sql`(${SessionTable.fork_session_id} IS NULL OR ${SessionTable.metadata} IS NULL OR json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) IS NOT 'true')`,
-        ]
+        const conditions: SQL[] = [SessionAttached.excluded]
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))

@@ -54,6 +54,7 @@ import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
 import { SessionCommand } from "./session/command.js"
+import type { SessionAttached } from "./session/attached.js"
 import { SessionSide } from "./session/side.js"
 import {
   SessionMove,
@@ -112,6 +113,8 @@ type CompactInput = Parameters<Session.Handle["compact"]>[0] & { sessionID: Sess
 type ForkInput = {
   sessionID: SessionSchema.ID
   before?: SessionMessage.ID
+  /** Experimental: attach the fork to its source session (hidden from default lists/search; cascades on move/remove). */
+  attach?: SessionAttached.Input
 }
 
 export {
@@ -159,6 +162,12 @@ export interface Interface {
     | Effect.Error<ReturnType<Interface["synthetic"]>>
     | Effect.Error<ReturnType<Interface["prompt"]>>
   >
+  /** Forks attached to this session, newest first, optionally filtered by source. */
+  readonly listAttached: (
+    sessionID: SessionSchema.ID,
+    source?: string,
+  ) => Effect.Effect<SessionSchema.Info[], NotFoundError>
+  readonly attachedParent: SessionStore.Interface["attachedParent"]
   /** The session's /btw side threads, newest first. */
   readonly listSides: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info[], NotFoundError>
   readonly sideParent: SessionStore.Interface["sideParent"]
@@ -332,7 +341,7 @@ const layer = Layer.effect(
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
-    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false) {
+    const fork = Effect.fn("Session.fork")(function* (input: ForkInput) {
       const parent = yield* sessions.operations.get(input.sessionID)
       // A staged revert hides its message and everything after it, so a full fork stops before it.
       const before = input.before ?? parent.revert?.messageID
@@ -377,12 +386,19 @@ const layer = Layer.effect(
             boundary: { type: before ? "before" : "through", messageID: boundary.id },
             ...inherited,
           },
-          side ? { metadata: { sideThread: true } } : undefined,
+          input.attach
+            ? {
+                metadata: {
+                  attachedSource: input.attach.source,
+                  ...(input.attach.source === SessionSide.SOURCE ? { sideThread: true } : {}),
+                },
+              }
+            : undefined,
         )
         .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
       const forked = yield* sessions.operations.get(sessionID).pipe(Effect.orDie)
-      // A side thread reads its own notice instead of the fork hooks' (see side.create).
-      if (side) return forked
+      // An attached fork supplies its own notice instead of running ordinary fork hooks.
+      if (input.attach) return forked
       yield* Effect.gen(function* () {
         yield* Plugin.awaitActivation
         const hooks = yield* PluginHooks.Service
@@ -458,7 +474,7 @@ const layer = Layer.effect(
       fork: (input) => fork(input),
       get: sessions.operations.get,
       createSide: Effect.fn("Session.createSide")(function* (input) {
-        const thread = yield* fork({ sessionID: input.sessionID }, true)
+        const thread = yield* fork({ sessionID: input.sessionID, attach: { source: SessionSide.SOURCE } })
         yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
         yield* result.synthetic({
           sessionID: thread.id,
@@ -470,11 +486,13 @@ const layer = Layer.effect(
         yield* result.prompt({ sessionID: thread.id, text: input.question })
         return yield* result.get(thread.id)
       }),
-      sideParent: store.sideParent,
-      listSides: Effect.fn("Session.listSides")(function* (sessionID) {
+      attachedParent: store.attachedParent,
+      listAttached: Effect.fn("Session.listAttached")(function* (sessionID, source) {
         yield* result.get(sessionID)
-        return yield* store.listSides(sessionID)
+        return yield* store.listAttached(sessionID, source)
       }),
+      sideParent: store.sideParent,
+      listSides: (sessionID) => result.listAttached(sessionID, SessionSide.SOURCE),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
@@ -487,14 +505,18 @@ const layer = Layer.effect(
         yield* execution.awaitIdle(sessionID)
         yield* jobs.cancelSession(sessionID)
         yield* transport.close(sessionID)
-        const children = [...(yield* store.list({ parentID: sessionID })), ...(yield* store.listSides(sessionID))]
+        const children = [...(yield* store.list({ parentID: sessionID })), ...(yield* store.listAttached(sessionID))]
         // Delete the parent before its children: an interrupted child settles through the report
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.
         yield* environments.clear(sessionID)
         yield* bus.publish(SessionEvent.Deleted, { sessionID })
         yield* bus.remove(sessionID)
-        yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
+        yield* Effect.forEach(
+          children,
+          (child) => result.remove(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void)),
+          { concurrency: 1, discard: true },
+        )
       }),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =

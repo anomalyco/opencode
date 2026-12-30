@@ -343,13 +343,6 @@ export function Session(props: {
   // Matches agent/shell mode identity colors: first categorical is the default agent, second is shell.
   const sideColor = createMemo(() => (theme.categorical[2] ?? theme.categorical[0])[newDesigns() ? 400 : 200])
   const sideNotice = createMemo(() => (mainSessionID() ? sideThreadNoticeIndex(messages()) : -1))
-  const copiedCount = createMemo(() => {
-    const index = sideNotice()
-    if (index <= 0) return 0
-    return messages()
-      .slice(0, index)
-      .filter((message) => message.type === "user" || message.type === "assistant").length
-  })
   const hasMoreHistory = (id: string) => sideNotice() === -1 && data.session.message.more(id)
   const backToMain = () => {
     if (props.onClose) {
@@ -2066,7 +2059,7 @@ export function Session(props: {
               }}
             </Show>
             {/* Kept outside <scrollbox>: scroll.getChildren() is indexed 1:1 with visibleRows(), and a leading <Show> inserts an anchor node. */}
-            <Show when={sideNotice() !== -1 && (copiedCount() > 0 || data.session.message.more(currentSessionID()))}>
+            <Show when={sideNotice() !== -1}>
               {(() => {
                 const divider = createMemo(() => {
                   const raw = "context from main"

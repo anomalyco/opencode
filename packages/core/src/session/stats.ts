@@ -71,6 +71,8 @@ type ToolAggregate = {
 
 const decodeUsage = Schema.decodeUnknownOption(SessionEvent.UsageRecorded.data)
 const Window = 31 * 24 * 60 * 60 * 1_000
+// Exclude messages copied from a fork parent; fall back to timestamps only for forks created before own_start_seq.
+const ownMessage = sql`(session.fork_session_id IS NULL OR (session.own_start_seq IS NOT NULL AND message.seq >= session.own_start_seq) OR (session.own_start_seq IS NULL AND message.time_created >= session.time_created))`
 
 export class InvalidRangeError extends Schema.TaggedError<InvalidRangeError>()("SessionStats.InvalidRangeError", {
   from: Schema.Finite,
@@ -93,7 +95,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
         JOIN ${SessionTable} AS session ON session.id = message.session_id
         WHERE message.type IN ('user', 'assistant')
           AND message.time_created < ${to}
-          AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+          AND ${ownMessage}
           ${project}
       `,
       )
@@ -140,7 +142,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
           WHERE message.type IN ('user', 'assistant')
             AND message.time_created >= ${range.from}
             AND message.time_created < ${range.to}
-            AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+            AND ${ownMessage}
             ${project}
         `,
         )
@@ -201,7 +203,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
               WHERE message.type = 'assistant'
                 AND message.time_created >= ${range.from}
                 AND message.time_created < ${range.to}
-                AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+                AND ${ownMessage}
                 AND part.type = 'tool'
                 ${project}
               UNION ALL
@@ -212,7 +214,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
               WHERE message.type = 'assistant'
                 AND message.time_created >= ${range.from}
                 AND message.time_created < ${range.to}
-                AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+                AND ${ownMessage}
                 AND json_array_length(message.data, '$.content') > 0
                 AND json_extract(content.value, '$.type') = 'tool'
                 ${project}
@@ -255,7 +257,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
           WHERE message.type = 'assistant'
             AND message.time_created >= ${range.from}
             AND message.time_created < ${range.to}
-            AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+            AND ${ownMessage}
             AND part.type = 'tool'
             ${project}
           UNION ALL
@@ -273,7 +275,7 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
           WHERE message.type = 'assistant'
             AND message.time_created >= ${range.from}
             AND message.time_created < ${range.to}
-            AND (session.fork_session_id IS NULL OR message.time_created >= session.time_created)
+            AND ${ownMessage}
             AND json_array_length(message.data, '$.content') > 0
             AND json_extract(content.value, '$.type') = 'tool'
             ${project}

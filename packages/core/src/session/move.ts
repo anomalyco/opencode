@@ -172,7 +172,7 @@ const layer = Layer.effect(
         yield* execution.poke(input.sessionID)
         const children = [
           ...(yield* store.list({ directory: session.location.directory, parentID: session.id })),
-          ...(yield* store.listSides(session.id)).filter(
+          ...(yield* store.listAttached(session.id)).filter(
             (side) => side.location.directory === session.location.directory,
           ),
         ]
