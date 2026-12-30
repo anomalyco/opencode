@@ -13,8 +13,8 @@ use browser_policy::preview::{
 use cef::rc::Rc as _;
 use cef::{
     Browser, Callback, CefString, Frame, ImplFrame, ImplRequest, ImplRequestContext,
-    ImplResourceRequestHandler, Request, ResourceRequestHandler, Response, ReturnValue,
-    WrapResourceRequestHandler, wrap_resource_request_handler,
+    ImplResourceRequestHandler, Request, ResourceRequestHandler, ResourceType, Response,
+    ReturnValue, WrapResourceRequestHandler, wrap_resource_request_handler,
 };
 
 use super::handler::PreviewSchemeHandlerFactory;
@@ -68,10 +68,14 @@ pub fn handle_resource_request(
 ) -> Option<ResourceRequestHandler> {
     let initiator = request_initiator.map(CefString::to_string);
     let trimmed = initiator.as_deref().map(str::trim);
-    let is_main_nav = is_navigation != 0 && frame.is_some_and(|f| f.is_main() == 1);
-    // CEF serializes an empty/browser-initiated navigation origin as `"null"` in `request_initiator`.
-    // Only a main-frame navigation accepts an empty/`"null"` initiator; ALL subresources, workers,
-    // and subframes MUST carry the exact `oc-preview://<grant_host>` initiator (`T5`/`T6`).
+    let is_main_nav = frame.is_some_and(|f| f.is_main() == 1)
+        && (is_navigation != 0
+            || request.as_deref().is_some_and(|r| r.resource_type() == ResourceType::MAIN_FRAME));
+    // CEF serializes an empty/browser-initiated navigation origin as `"null"` in `request_initiator`,
+    // and CEF 158 passes `is_navigation == 0` to `GetResourceRequestHandler` on browser reloads
+    // (`TT_RELOAD`, `RT_MAIN_FRAME`). Only a main-frame navigation accepts an empty/`"null"`
+    // initiator; ALL subresources, workers, and subframes MUST carry the exact
+    // `oc-preview://<grant_host>` initiator (`T5`/`T6`).
     let browser_initiated = is_main_nav && matches!(trimmed, None | Some("") | Some("null"));
     let initiator_ok =
         grant.is_ready() && (browser_initiated || preview_initiator_allowed(trimmed, &grant.grant_host));

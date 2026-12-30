@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 78
+revision 79
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -110,7 +110,7 @@ bb4694f308b410aa4e683b354bb14238774a6d51 apps/browser-engine/src/notification_ga
 d5c00d956fe83dd35b5aba554eac7cacb5ff725a apps/browser-engine/src/passkeys.rs
 6ffc96f48ed50ee2f4ceecbf5459ce3b766c719f apps/browser-engine/src/permissions.rs
 099eec0b52ac352426f9ff8e684931836bf49b26 apps/browser-engine/src/popup_paint.rs
-0cebdcf546aa45f2054616253815d5b5ba9f232e apps/browser-engine/src/preview/context.rs
+3ff07a93be4b23fd3188d35716b3dfe6096a3825 apps/browser-engine/src/preview/context.rs
 227b655e8950063edff287779e2c2ce8b5101a93 apps/browser-engine/src/preview/handle_path.rs
 37271dfc19056184812949597c21bba74b2d3841 apps/browser-engine/src/preview/handler.rs
 18c00599a7bd64ed01b57205d4bffcb6f79346fb apps/browser-engine/src/preview/io_pool.rs
