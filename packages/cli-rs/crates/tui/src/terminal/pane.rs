@@ -40,7 +40,8 @@ pub struct Pane {
     failure: Text,
     /// The embedded terminal until the connection fails or closes.
     view: RefCell<Option<TerminalView>>,
-    shown: TerminalView,
+    /// The embedded terminal on screen, until a failure takes its place and frees its scrollback.
+    shown: RefCell<Option<TerminalView>>,
     socket: RefCell<Option<mpsc::Sender<Vec<u8>>>>,
     state: RefCell<State>,
     disposed: Cell<bool>,
@@ -78,7 +79,7 @@ impl Pane {
             root,
             failure,
             view: RefCell::new(Some(view.clone())),
-            shown: view,
+            shown: RefCell::new(Some(view.clone())),
             socket: RefCell::default(),
             state: RefCell::new(State { terminal_size: Some(Size { cols: 80, rows: 24 }), ..State::default() }),
             disposed: Cell::new(false),
@@ -87,7 +88,7 @@ impl Pane {
             tui: tui.weak(),
         });
         pane.apply_theme();
-        pane.wire();
+        pane.wire(&view);
         tui.terminals.attach_writer(pty, Rc::new(bind!(pane, |pane, data: &[u8]| pane.send_input(data.to_vec()))));
         pane.connect(tui);
         pane
@@ -102,7 +103,9 @@ impl Pane {
         let background = page.background.raised.base;
         self.root.bg(background);
         self.failure.fg(page.text.feedback.error.base);
-        self.shown.transparent_background(background.a == 0);
+        if let Some(shown) = self.shown.borrow().as_ref() {
+            shown.transparent_background(background.a == 0);
+        }
         *self.theme.borrow_mut() = super::palette::osc(&page, tui.theme.borrow().mode(), background);
         self.apply_theme();
     }
@@ -143,16 +146,16 @@ impl Pane {
         }
     }
 
-    fn wire(self: &Rc<Self>) {
-        self.shown.on_data(bind!(self, |pane, _, data, source| if let TerminalData::Input = source {
+    fn wire(self: &Rc<Self>, view: &TerminalView) {
+        view.on_data(bind!(self, |pane, _, data, source| if let TerminalData::Input = source {
             pane.send_input(data.to_vec());
         }));
-        self.shown.on_terminal_resize(bind!(self, |pane, _, cols, rows| {
+        view.on_terminal_resize(bind!(self, |pane, _, cols, rows| {
             pane.state.borrow_mut().terminal_size = Some(Size { cols, rows });
             pane.resume();
             pane.process();
         }));
-        self.shown.on_focus(bind!(self, |pane, _, focused| {
+        view.on_focus(bind!(self, |pane, _, focused| {
             if focused && let Some(tui) = pane.tui.upgrade() {
                 crate::frame::right_focused(&tui);
             }
@@ -439,7 +442,10 @@ impl Pane {
     }
 
     fn fail(&self, message: &str) {
-        self.shown.visible(false);
+        self.view.borrow_mut().take();
+        if let Some(shown) = self.shown.borrow_mut().take() {
+            shown.detach();
+        }
         self.failure.set_text(message);
         self.failure.visible(true);
         if let Some(tui) = self.tui.upgrade() {

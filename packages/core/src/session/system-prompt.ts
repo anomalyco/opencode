@@ -2,6 +2,18 @@ export * as SessionSystemPrompt from "./system-prompt.js"
 
 import PROMPT from "./runner/prompt/system.txt"
 
+export const PARALLEL_TOOLS_LINE =
+  "- Run independent tool calls in parallel. They run at the same time, so they can't depend on each other."
+
+export const CODEMODE_PARALLEL_LINE = [
+  "- Call `# Code Mode` entries only inside `execute` as `await tools.<name>(input)`; direct calls fail.",
+  "- Never run a single-call `execute` script when you already know another call you need. Combine independent calls in one `Promise.allSettled` (all tool calls run concurrently; one failure won't cancel the rest), and put all ready edits plus their check command in the same script. Do not make speculative extra calls, and do not emit parallel `execute` calls in one turn:",
+  "  ```js",
+  "  const [a, b] = await Promise.allSettled([readOneThing(), searchAnother()])",
+  "  return [a, b]",
+  "  ```",
+].join("\n")
+
 export function make(tools: string[]) {
   return render(PROMPT, tools)
 }

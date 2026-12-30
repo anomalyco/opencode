@@ -31,6 +31,11 @@ export const FreeformFormat = Schema.Literals(Freeform.members.map((member) => m
 export const CallID = Schema.String.pipe(Schema.brand("Tool.CallID"))
 export type CallID = typeof CallID.Type
 
+export class RegistrationError extends Schema.TaggedError<RegistrationError>()("Tool.RegistrationError", {
+  name: Schema.String,
+  message: Schema.String,
+}) {}
+
 export interface Context {
   readonly sessionID: Session.ID
   readonly agent: Agent.ID
@@ -173,6 +178,7 @@ export type Idempotent<
 /**
  * The phases of a durable tool call. `start` begins the work and returns JSON data holding everything `wait` and
  * `cancel` need, even in a fresh process; `wait` settles it; `cancel` stops it when the call is really aborted.
+ * That data is saved in Code Mode snapshots: any change must bump `RUN_STATE_FORMAT` (packages/core/src/codemode/tool.ts).
  */
 export interface DurableOptions<
   Input = any,

@@ -138,17 +138,7 @@ const buildLayer = (options: {
             ),
           ]
         : []),
-      WorkspaceDriver.node.replace(
-        Layer.succeed(
-          WorkspaceDriver.RegistryService,
-          WorkspaceDriver.RegistryService.of({
-            get: (provider) =>
-              provider === "fake"
-                ? Effect.succeed(options.driver)
-                : Effect.fail(new WorkspaceDriver.ProviderNotFound({ provider })),
-          }),
-        ),
-      ),
+      WorkspaceDriver.node.replace(WorkspaceDriver.registryNode({ fake: options.driver })),
     ],
   )
 

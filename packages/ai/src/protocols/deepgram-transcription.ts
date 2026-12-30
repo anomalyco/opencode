@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
-import { TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
+import { TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
 import { SpeakerTurns } from "./utils/speaker-turns.js"
@@ -30,7 +31,7 @@ export type DeepgramTranscriptionOptions = {
   readonly tag?: string | ReadonlyArray<string>
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<DeepgramTranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", DeepgramTranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema
@@ -156,7 +157,7 @@ const decodeResponse = Effect.fn("DeepgramTranscription.decodeResponse")(functio
     language: channel?.detected_language?.toLowerCase(),
     durationSeconds: duration,
     usage: duration === undefined ? undefined : new Usage({ audio: { input: { seconds: duration } } }),
-    providerMetadata: requestID === undefined ? undefined : { deepgram: { requestId: requestID } },
+    native: requestID === undefined ? undefined : { deepgram: { requestId: requestID } },
   })
 })
 

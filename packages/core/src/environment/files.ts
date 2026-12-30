@@ -1,34 +1,18 @@
-import { Effect, Option, Schema, Stream } from "effect"
+import {
+  type DirEntry,
+  Failed,
+  type FileError,
+  type FileInfo,
+  FileType,
+  NotFound,
+  WrongKind,
+} from "@opencode/schema/environment"
+import { Effect, Option, Stream } from "effect"
 
-export const FileType = Schema.Literals(["file", "directory", "symlink", "other"])
-export type FileType = typeof FileType.Type
+export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
-export interface FileInfo {
-  readonly type: FileType
-  readonly size: number
-  readonly mtimeMs: number
-}
-
-export interface DirEntry {
-  readonly name: string
-  readonly type: FileType
-}
-
-export class NotFound extends Schema.TaggedError<NotFound>()("Environment.NotFound", {
-  path: Schema.String,
-}) {}
-
-export class WrongKind extends Schema.TaggedError<WrongKind>()("Environment.WrongKind", {
-  path: Schema.String,
-  actual: FileType,
-}) {}
-
-export class Failed extends Schema.TaggedError<Failed>()("Environment.Failed", {
-  path: Schema.String,
-  cause: Schema.Defect(),
-  /** True when the failure came from a temporary link or transport drop rather than the target path itself. */
-  transient: Schema.optionalKey(Schema.Boolean),
-}) {}
+export const isValidReadRange = (range: { readonly offset: number; readonly length: number }) =>
+  Number.isSafeInteger(range.offset) && range.offset >= 0 && Number.isSafeInteger(range.length) && range.length >= 0
 
 export interface FilesImpl {
   /**
@@ -103,14 +87,15 @@ const REMOTE_CHUNK_BYTES = 4 * 1024 * 1024
 
 export const paginate = <E>(
   options: StreamOptions | undefined,
-  chunkBytes: number,
+  chunkBytes: number | (() => number),
   read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
 ): Stream.Stream<Uint8Array, E> => {
   const start = Math.max(0, options?.offset ?? 0)
   const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
   if (end <= start) return Stream.empty
   return Stream.paginate(start, (offset) => {
-    const length = Math.min(chunkBytes, end - offset)
+    const size = typeof chunkBytes === "function" ? chunkBytes() : chunkBytes
+    const length = Math.min(size, end - offset)
     return Effect.map(read(offset, length), (bytes) => {
       const next = offset + bytes.length
       const done = bytes.length < length || next >= end
@@ -127,44 +112,48 @@ const READS_AHEAD = 3
  * go out after one round trip instead of sharing the link with the reads behind it. Each next read doubles up to
  * `REMOTE_CHUNK_BYTES`, with up to `READS_AHEAD` in flight at once, emitted in order, so the link stays busy without
  * reading further ahead of a slow consumer. Ends at the first short read; reads still in flight then are interrupted.
- * With `inFlight`, reads are halved until `READS_AHEAD` of them fit in that many bytes.
+ * With `inFlight`, reads are halved until `READS_AHEAD` of them fit in that many bytes. When `chunkBytes` is
+ * provided, each generated read is also capped dynamically (for example if a direct link fails over to a relay).
  */
 export const readAhead = <E>(
   options: StreamOptions | undefined,
   read: (offset: number, length: number) => Effect.Effect<Uint8Array, E>,
   inFlight = Infinity,
-): Stream.Stream<Uint8Array, E> => {
-  const start = Math.max(0, options?.offset ?? 0)
-  const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
-  if (end <= start) return Stream.empty
-  let largest = REMOTE_CHUNK_BYTES
-  while (largest > 1 && largest * READS_AHEAD > inFlight) largest /= 2
-  const first = Math.min(FIRST_CHUNK_BYTES, largest, end - start)
-  const rest = function* () {
-    let offset = start + first
-    let size = Math.min(FIRST_CHUNK_BYTES * 2, largest)
-    while (offset < end) {
-      const length = Math.min(size, end - offset)
-      yield { offset, length }
-      offset += length
-      size = Math.min(size * 2, largest)
+  chunkBytes: number | (() => number) = REMOTE_CHUNK_BYTES,
+): Stream.Stream<Uint8Array, E> =>
+  Stream.suspend(() => {
+    const start = Math.max(0, options?.offset ?? 0)
+    const end = options?.bytesToRead === undefined ? Infinity : start + Math.max(0, options.bytesToRead)
+    if (end <= start) return Stream.empty
+    let largest = REMOTE_CHUNK_BYTES
+    while (largest > 1 && largest * READS_AHEAD > inFlight) largest /= 2
+    const cap = () => Math.min(largest, typeof chunkBytes === "function" ? chunkBytes() : chunkBytes)
+    const first = Math.min(FIRST_CHUNK_BYTES, cap(), end - start)
+    const rest = function* () {
+      let offset = start + first
+      let size = Math.min(FIRST_CHUNK_BYTES * 2, largest)
+      while (offset < end) {
+        const length = Math.min(size, cap(), end - offset)
+        yield { offset, length }
+        offset += length
+        size = Math.min(size * 2, largest)
+      }
     }
-  }
-  const reads = (ranges: Iterable<{ offset: number; length: number }>, concurrency: number) =>
-    Stream.fromIterable(ranges, { chunkSize: 1 }).pipe(
-      Stream.mapEffect(
-        (range) =>
-          Effect.map(read(range.offset, range.length), (bytes) => ({ bytes, short: bytes.length < range.length })),
-        { concurrency },
-      ),
+    const reads = (ranges: Iterable<{ offset: number; length: number }>, concurrency: number) =>
+      Stream.fromIterable(ranges, { chunkSize: 1 }).pipe(
+        Stream.mapEffect(
+          (range) =>
+            Effect.map(read(range.offset, range.length), (bytes) => ({ bytes, short: bytes.length < range.length })),
+          { concurrency },
+        ),
+      )
+    return reads([{ offset: start, length: first }], 1).pipe(
+      Stream.concat(reads(rest(), READS_AHEAD)),
+      Stream.takeUntil((chunk) => chunk.short),
+      Stream.map((chunk) => chunk.bytes),
+      Stream.filter((bytes) => bytes.length > 0),
     )
-  return reads([{ offset: start, length: first }], 1).pipe(
-    Stream.concat(reads(rest(), READS_AHEAD)),
-    Stream.takeUntil((chunk) => chunk.short),
-    Stream.map((chunk) => chunk.bytes),
-    Stream.filter((bytes) => bytes.length > 0),
-  )
-}
+  })
 
 /** Streams a file using the backend's native handle stream when available, or chunked `read` pagination otherwise. */
 export const stream = (

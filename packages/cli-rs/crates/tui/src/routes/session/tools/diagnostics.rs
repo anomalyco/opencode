@@ -1,8 +1,9 @@
 //! LSP error rows for file writes and edits.
 
-use opencode_ui::theme::Paints;
+use indexmap::IndexMap;
+use opencode_tui_ui::theme::Paints;
 use opentui::prelude::*;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::routes::session::messages::list::Context;
 
@@ -27,7 +28,7 @@ pub fn parse(diagnostics: Option<&Value>, path: &str) -> Vec<Diagnostic> {
                 .and_then(Value::as_object)
                 .and_then(|range| range.get("start"))
                 .and_then(Value::as_object)?;
-            let finite = |key: &str| start.get(key).and_then(opencode_ui::tool_info::finite_number);
+            let finite = |key: &str| start.get(key).and_then(opencode_tui_ui::tool_info::finite_number);
             let message = item.get("message").and_then(Value::as_str)?;
             let error = item.get("severity").and_then(Value::as_f64) == Some(1.0);
             if !error || message.is_empty() {
@@ -40,7 +41,7 @@ pub fn parse(diagnostics: Option<&Value>, path: &str) -> Vec<Diagnostic> {
 }
 
 /// The errors as lines of error text, or `None` when there are none; `paints` restyles them.
-pub fn view(cx: &Context<'_>, metadata: &Map<String, Value>, path: &str, paints: &Paints) -> Option<View> {
+pub fn view(cx: &Context<'_>, metadata: &IndexMap<String, Value>, path: &str, paints: &Paints) -> Option<View> {
     let errors = parse(metadata.get("diagnostics"), path);
     if errors.is_empty() {
         return None;

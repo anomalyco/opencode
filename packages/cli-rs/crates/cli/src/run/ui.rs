@@ -22,7 +22,7 @@ pub fn empty() {
 }
 
 pub fn error(message: &str) {
-    let message = opencode_ui::terminal_text(message);
+    let message = opencode_tui_ui::terminal_text(message);
     let message = message.strip_prefix("Error: ").unwrap_or(&message);
     println(&[&format!("{TEXT_DANGER_BOLD}Error: {TEXT_NORMAL}{message}")]);
 }

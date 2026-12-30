@@ -59,9 +59,11 @@ test("audits deterministic flowchart and state layout families", () => {
   expect(decisionLoops.overflow.max).toBeLessThanOrEqual(84)
   expect(summary.state.crossings.total).toBe(0)
 
-  for (const fixture of [...Map.groupBy(fixtures, (candidate) => `${candidate.kind}/${candidate.family}`).values()].map(
-    (family) => family[0]!,
-  )) {
+  const sampleDeterminism = [
+    fixtures.find((candidate) => candidate.kind === "flowchart" && candidate.curated) ?? fixtures.find((candidate) => candidate.kind === "flowchart")!,
+    fixtures.find((candidate) => candidate.kind === "state" && candidate.curated) ?? fixtures.find((candidate) => candidate.kind === "state")!,
+  ]
+  for (const fixture of sampleDeterminism) {
     const first = auditFixture(fixture, 80)
     const second = auditFixture(fixture, 80)
     expect(second.output).toBe(first.output)

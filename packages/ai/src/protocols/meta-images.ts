@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
@@ -34,7 +35,7 @@ export type ImageOptions = {
   readonly [key: string]: unknown
 }
 
-export type Request = ImageRequest<ImageModel<ImageOptions>>
+export type Request = ImageRequest<Model<"image", ImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Request body and response schemas
@@ -134,9 +135,9 @@ const decodeResponse = Effect.fn("MetaImages.decodeResponse")(function* (
             inputTokens: decoded.usage.input_tokens,
             outputTokens: decoded.usage.output_tokens,
             totalTokens: decoded.usage.total_tokens,
-            providerMetadata: { meta: decoded.usage },
+            native: { meta: decoded.usage },
           }),
-    providerMetadata: { meta: { outputFormat: format } },
+    native: { meta: { outputFormat: format } },
   })
 })
 

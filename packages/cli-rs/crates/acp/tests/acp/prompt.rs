@@ -100,7 +100,7 @@ async fn streams_an_admitted_turn_and_resolves_with_usage_after_its_terminal_eve
         vec![
             reasoning_delta(session, "msg_assistant", "think-1", 0),
             reasoning_delta(session, "msg_assistant", " continued", 0),
-            text_delta(session, "msg_assistant", "hello", 1),
+            text_delta(session, "msg_assistant", "hello", 0),
             reasoning_delta(session, "msg_assistant", "think-2", 1),
             tool_started(session, "call_ok", "shell"),
             tool_called(session, "call_ok", json!({ "command": "printf done", "workdir": "sub" })),
@@ -428,6 +428,48 @@ async fn reports_the_cost_of_a_session_and_its_subagents() {
 async fn maps_failures_to_acp_errors() {
     type Failure = fn(&str) -> Value;
     let rows: Vec<(&str, Failure, Value)> = vec![
+        (
+            "an execution quota failure",
+            |session| {
+                failed(
+                    session,
+                    json!({
+                        "type": "provider.quota",
+                        "message": "Weekly limit reached",
+                        "status": 429,
+                        "retryAfterMs": 3_600_000,
+                    }),
+                )
+            },
+            json!({
+                "code": -32003,
+                "message": "Weekly limit reached",
+                "data": {
+                    "service": "session",
+                    "errorName": "provider.quota",
+                    "status": 429,
+                    "retryAfterMs": 3_600_000,
+                },
+            }),
+        ),
+        (
+            "a step quota failure",
+            |session| {
+                durable_event(
+                    "session.step.failed",
+                    json!({
+                        "sessionID": session,
+                        "assistantMessageID": "msg_quota",
+                        "error": { "type": "provider.quota", "message": "Monthly limit reached", "status": 429 },
+                    }),
+                )
+            },
+            json!({
+                "code": -32003,
+                "message": "Monthly limit reached",
+                "data": { "service": "session", "errorName": "provider.quota", "status": 429 },
+            }),
+        ),
         (
             "an execution auth failure",
             |session| failed(session, json!({ "type": "provider.auth", "message": "missing key" })),
@@ -805,6 +847,17 @@ async fn reports_full_file_diffs_for_a_completed_edit_and_patch() {
         ] }),
     );
     assert_matches(&completed("call_snippet"), &json!({ "content": [text("edited")] }));
+}
+
+#[tokio::test]
+async fn streams_a_later_wake_after_cancelling_without_child_or_shell() {
+    let acp = start_session(held(), json!({})).await;
+    let prompt = tokio::spawn(acp.begin_prompt("hold"));
+    admitted(&acp).await;
+    acp.notify("session/cancel", json!({ "sessionId": acp.session_id }));
+    assert_eq!(prompt.await.unwrap().unwrap()["stopReason"], "cancelled");
+    acp.server.send(&turn(&acp.session_id, "msg_w", vec![text_delta(&acp.session_id, "msg_r", "after cancel", 0)]));
+    acp.wait_for_update("wake", |u| u["update"]["content"]["text"] == "after cancel").await;
 }
 
 #[tokio::test]

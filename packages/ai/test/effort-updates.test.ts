@@ -1,6 +1,7 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, LanguageModel, Message, ToolCallPart } from "../src/effect.js"
+import { ai, Message, ToolCallPart } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest, prepareTransport } from "../src/route/client.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
@@ -14,14 +15,15 @@ import { OpenAI } from "../src/providers/openai.js"
 import { OpenRouter } from "../src/providers/openrouter.js"
 import { XAI } from "../src/providers/xai.js"
 import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
-import { OpenAICompatibleResponses } from "../src/protocols/openai-compatible-responses.js"
+import { OpenResponses } from "../src/protocols/open-responses.js"
 import { applyEffortUpdates } from "../src/effort-updates.js"
 import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
 const anthropic = (id: string, updates?: boolean) =>
-  LanguageModel.make({
+  languageModel({
     id,
     provider: "anthropic",
     api: AnthropicMessages.api.with({
@@ -32,7 +34,7 @@ const anthropic = (id: string, updates?: boolean) =>
   })
 
 const openai = (id: string, updates?: boolean) =>
-  LanguageModel.make({
+  languageModel({
     id,
     provider: "openai",
     api: OpenAIResponses.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
@@ -62,7 +64,7 @@ describe("applyEffortUpdates", () => {
 
   it.effect("compiles markers away for protocols without per-message effort", () =>
     Effect.gen(function* () {
-      const model = LanguageModel.make({
+      const model = languageModel({
         id: "gemini-3.5-flash",
         provider: "google",
         api: Gemini.api.with({
@@ -144,6 +146,59 @@ describe("Anthropic Messages effort updates", () => {
     }),
   )
 
+  it.effect("resets effort to the model default, preferring capabilities.reasoning.default", () =>
+    Effect.gen(function* () {
+      for (const [id, expected] of [
+        ["claude-opus-5", "high"],
+        ["claude-opus-5-5", "medium"],
+        ["claude-opus-5-6", "medium"],
+        ["claude-sonnet-5-5", "high"],
+        ["claude-sonnet-5-6", "medium"],
+        ["claude-haiku-5-5", "medium"],
+        ["claude-fable-5-2", "high"],
+      ] as const) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model: anthropic(id),
+            messages: [
+              Message.user("One."),
+              Message.effort({ effort: "low" }),
+              Message.user("Two."),
+              Message.effort({ previous: "low" }),
+              Message.user("Three."),
+            ],
+            cache: "none",
+          }),
+        )
+        expect(systemMessages(prepared.body)).toEqual([
+          { role: "system", content: [], output_config: { effort: "low" } },
+          { role: "system", content: [], output_config: { effort: expected } },
+        ])
+      }
+
+      const overridden = yield* compileRequest(
+        ai.request({
+          model: {
+            ...anthropic("claude-opus-5-6"),
+            capabilities: { reasoning: { updates: true, default: { type: "effort", value: "high" } } },
+          },
+          messages: [
+            Message.user("One."),
+            Message.effort({ effort: "low" }),
+            Message.user("Two."),
+            Message.effort({ previous: "low" }),
+            Message.user("Three."),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(systemMessages(overridden.body)).toEqual([
+        { role: "system", content: [], output_config: { effort: "low" } },
+        { role: "system", content: [], output_config: { effort: "high" } },
+      ])
+    }),
+  )
+
   it.effect("requests the mid-conversation output config beta only when markers are sent", () =>
     Effect.gen(function* () {
       for (const [model, expected] of [
@@ -157,7 +212,7 @@ describe("Anthropic Messages effort updates", () => {
           http: { headers: { "anthropic-beta": "existing-beta" } },
         })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
+        const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
         const betas = prepared.request.headers["anthropic-beta"]!.split(",")
         expect(betas).toContain("existing-beta")
         expect(betas.includes("mid-conversation-output-config-2026-07-01")).toBe(expected)
@@ -592,10 +647,10 @@ describe("OpenAI Responses effort updates", () => {
 
 describe("Open Responses effort updates", () => {
   const compatible = (updates?: boolean) =>
-    LanguageModel.make({
+    languageModel({
       id: "gpt-6.2-sol",
       provider: "github-copilot",
-      api: OpenAICompatibleResponses.api.with({
+      api: OpenResponses.api.with({
         baseURL: "https://api.githubcopilot.test",
         auth: Auth.bearer("test"),
       }),
@@ -659,7 +714,7 @@ describe("APIs built on the Anthropic Messages and Open Responses formats", () =
   for (const base of wrapped) {
     const label = `${base.provider}/${base.api.name}`
     const model = (updates?: boolean) =>
-      LanguageModel.make({
+      languageModel({
         id: "test-model",
         provider: base.provider,
         api: base.api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),

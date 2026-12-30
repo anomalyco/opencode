@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { ai, type VideoStatus } from "../../src/effect.js"
+import { ai, type JobStatus } from "../../src/effect.js"
 import { XAI } from "../../src/providers/xai.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
 
 const model = XAI.xai({
   apiKey: process.env.XAI_API_KEY ?? "fixture",
-}).model("grok-imagine-video-1.5", { api: "xai-video" })
+}).video("grok-imagine-video-1.5", { api: "xai-video" })
 
 const recorded = recordedTests({
   prefix: "xai-video",
@@ -28,7 +28,7 @@ describe("xAI Video recorded", () => {
           resolution: "480p",
           duration: 2,
         })
-        const observed: Array<VideoStatus> = []
+        const observed: Array<JobStatus> = []
         yield* ai.video.status(model, job.id).pipe(
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({
@@ -47,8 +47,8 @@ describe("xAI Video recorded", () => {
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].source.type).toBe("url")
         expect(response.videos[0].info?.durationSeconds).toBe(2)
-        expect(response.usage).toEqual({ cost: 0.16 })
-        expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
+        expect(response.usage).toEqual({ cost: { usd: 0.16, source: "provider" } })
+        expect((yield* ai.media.bytes(response.videos[0])).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },
   )

@@ -12,6 +12,7 @@ import {
 } from "../src/routes/session/find"
 import type { SessionRow } from "../src/routes/session/rows"
 import { createAppFixture } from "./fixture/app"
+import { waitForHighlightedFrame } from "./fixture/frame"
 import { directory, json } from "./fixture/tui-client"
 
 const chunk = (text: string): TextChunk => ({ __isChunk: true, text })
@@ -185,8 +186,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
       type: "assistant",
       agent: "build",
       model,
-      finish: "stop",
-      time: { created: 4, completed: 5 },
+      time: { created: 4 },
       content: [{ type: "text", text: "```typescript\nconst x = 1\n```\n\nWe use typescript, **foo**bar." }],
     },
     {
@@ -194,7 +194,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
       type: "compaction",
       status: "completed",
       reason: "manual",
-      summary: "The haystack was summarized.",
+      summary: "The haystack was summarized, **foo**bar.",
       time: { created: 6 },
     },
     ...filler,
@@ -204,7 +204,11 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     width: 100,
     height: 30,
     args: { sessionID },
-    config: { animations: false, tabs: { mode: "off" }, experimental: { "session-find": true } },
+    config: {
+      animations: false,
+      tabs: { mode: "off" },
+      experimental: { "session-find": true, compaction_fold: true },
+    },
     fetch: async (url) => {
       if (url.pathname === `/api/session/${sessionID}`)
         return json({
@@ -231,7 +235,7 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     },
   })
   await app.ready
-  await app.waitForFrame((frame) => frame.includes("Last needle here") && frame.includes("Demo Model"))
+  await waitForHighlightedFrame(app, (frame) => frame.includes("Last needle here") && frame.includes("Demo Model"))
   expect(app.captureCharFrame()).not.toContain("Where is the needle?")
 
   // Each line's spans, with neighbours on the same background joined: bold splits a painted match.
@@ -277,8 +281,10 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
   )
   await app.mockInput.typeText("needle")
   // The first match is the oldest, so the transcript scrolls up to it.
-  await app.waitForFrame((frame) => frame.includes("Find · 1 of 5") && frame.includes("Where is the needle?"))
-  await app.waitFor(() => painted().length === 4)
+  await waitForHighlightedFrame(
+    app,
+    (frame) => frame.includes("Find · 1 of 5") && frame.includes("Where is the needle?") && painted().length === 4,
+  )
   expect(painted()).toEqual(["needle", "Needle", "needle", "needle"])
   await app.waitFor(() => currentOn().length === 1)
   expect(currentOn()).toEqual(["Where is the needle?"])
@@ -328,16 +334,24 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
     type: "session.text.delta",
     data: { sessionID, assistantMessageID: "message-01a", ordinal: 0, delta: "\n\n```sh\necho typescript\n```" },
   })
-  await app.waitForFrame((frame) => frame.includes("Find · 1 of 2"))
-  await app.waitFor(() => painted("typescript").length === 2)
+  await waitForHighlightedFrame(
+    app,
+    (frame) => frame.includes("Find · 1 of 2") && painted("typescript").length === 2,
+  )
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))
+  // A folded summary counts what it would show, and opens only while it holds the current match.
   await search("foobar")
-  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 2") && frame.includes("+ Compaction · 1 match"))
   await app.waitFor(() => currentOn("foobar")[0] === "We use typescript, foobar.")
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Find · 2 of 2") && frame.includes("− Compaction ─"))
+  await app.waitFor(() => painted("foobar").length === 2)
+  app.mockInput.pressEnter()
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 2") && frame.includes("+ Compaction · 1 match"))
   app.mockInput.pressEscape()
   await app.waitForFrame((frame) => frame.includes("Demo Model"))
   await search("haystack")
   await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
-  await app.waitFor(() => currentOn("haystack")[0] === "The haystack was summarized.")
+  await app.waitFor(() => currentOn("haystack")[0] === "The haystack was summarized, foobar.")
 })

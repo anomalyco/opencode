@@ -75,6 +75,7 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "session.tab.reopen",
     "session.timeline",
     "session.find",
+    "session.media.view",
     "session.fork",
     "session.rename",
     "session.delete",
@@ -94,6 +95,7 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "session.child.next",
     "session.child.previous",
     "session.parent",
+    "session.side.back",
     "session.pin.toggle",
     "session.quick_switch.1",
     "session.quick_switch.2",
@@ -131,8 +133,6 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "agent.cycle.reverse",
     "variant.cycle",
     "variant.list",
-    "speed.cycle",
-    "speed.list",
     "session.page.up",
     "session.page.down",
     "session.line.up",
@@ -253,6 +253,9 @@ pub const KEYBIND_NAMES: &[&str] = &[
     "which-key.page.down",
     "which-key.home",
     "which-key.end",
+    "media.pip.toggle",
+    "media.pip.expand",
+    "media.pip.close",
 ];
 
 /// Keybind names of the V1 `tui.json`, in definition order.

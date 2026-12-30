@@ -4,8 +4,8 @@ import {
   ToolDefinition,
   type Freeform,
   type StreamEvent,
-  type LLMRequest,
-  type ProviderMetadata,
+  type TextRequest,
+  type NativeMetadata,
 } from "../schema/index.js"
 import { encodeJson, flattenTools, isRecord } from "./shared.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -149,7 +149,7 @@ const escapeRegex = (char: string) => char.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&
 const escapeClass = (char: string) => char.replace(/[\\\]^\-/]/g, "\\$&")
 
 /** Custom tools in this request, including ones added mid-conversation, by flattened tool name. */
-export const tools = (request: LLMRequest): ReadonlyMap<string, Custom> => {
+export const tools = (request: TextRequest): ReadonlyMap<string, Custom> => {
   const formats = request.model.capabilities?.tools?.freeform
   const added = request.messages.flatMap((message) => toolsUpdate(message)?.add ?? [])
   return new Map(
@@ -267,9 +267,9 @@ const settle = (
   return {
     ...tool,
     input: parsed.input,
-    providerMetadata: {
-      ...tool.providerMetadata,
-      [metadataKey]: { ...tool.providerMetadata?.[metadataKey], header: parsed.header },
+    native: {
+      ...tool.native,
+      [metadataKey]: { ...tool.native?.[metadataKey], header: parsed.header },
     },
   }
 }
@@ -281,7 +281,7 @@ export const metadata = (itemId: string, custom: boolean) => (custom ? { itemId,
  * Whether a replayed call keeps its item id: only when it goes out as the type it arrived as, since OpenAI item ids
  * name their type (`fc_`, `ctc_`). The `call_id` always survives.
  */
-export const keepsItemID = (providerMetadata: ProviderMetadata | undefined, key: string, custom: boolean) =>
-  (providerMetadata?.[key]?.custom === true) === custom
+export const keepsItemID = (native: NativeMetadata | undefined, key: string, custom: boolean) =>
+  (native?.[key]?.custom === true) === custom
 
 export * as OpenAIFreeform from "./openai-freeform.js"

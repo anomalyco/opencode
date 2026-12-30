@@ -63,6 +63,17 @@ export const settle = Effect.fnUntraced(function* <E>(builds: readonly Effect.Ef
   yield* Effect.logInfo("location services reloaded", { count: builds.length })
 })
 
+/** Stable key for equivalent placements after canonicalization. */
+export function key(ref: Location.Ref) {
+  const normalized = canonical(ref)
+  return `${normalized.directory}\0${normalized.workspaceID ?? ""}`
+}
+
+/** Whether two refs name the same canonical Location. */
+export function equal(left: Location.Ref, right: Location.Ref) {
+  return key(left) === key(right)
+}
+
 /** Normalize equivalent placements before they become resource-cache keys. */
 export function canonical(ref: Location.Ref) {
   // Workspace refs can hold remote POSIX paths even on a Windows host.

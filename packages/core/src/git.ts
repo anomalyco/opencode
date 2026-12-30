@@ -2,7 +2,7 @@ export * as Git from "./git.js"
 
 import os from "os"
 import path from "path"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schedule, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, PlatformError, Schedule, Schema } from "effect"
 import { ChildProcess } from "effect/process"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -175,6 +175,7 @@ export interface Interface {
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      maxTotalPatchBytes?: number
     }) => Effect.Effect<readonly FileDiff.Info[], OperationError>
     readonly restore: (input: {
       repository: Repository
@@ -187,7 +188,10 @@ export interface Interface {
      * reachable or not. Returns without work below the thresholds; safe to run
      * concurrently with captures and with other processes.
      */
-    readonly pack: (repository: Repository) => Effect.Effect<void, OperationError>
+    readonly pack: (
+      repository: Repository,
+      options?: { readonly looseObjectLimit?: number; readonly packCountLimit?: number },
+    ) => Effect.Effect<void, OperationError>
   }
 }
 
@@ -397,10 +401,8 @@ const layer = Layer.effect(
     ) =>
       proc
         .run(
-          ChildProcess.make(gitExecutable(), repositoryArgs(repository, args), {
-            cwd: repository.worktree,
+          spawnGit(repository.worktree, repositoryArgs(repository, args), {
             env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
-            extendEnv: true,
           }),
           { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
         )
@@ -952,6 +954,7 @@ const layer = Layer.effect(
       from: TreeID
       to: TreeID
     }) {
+      if (input.from === input.to) return []
       // Undo needs both paths of a rename, not only its destination.
       return nuls(
         (yield* repositoryOperation("list_files", input.repository, [
@@ -971,11 +974,12 @@ const layer = Layer.effect(
       to: TreeID
       context?: number
       paths?: readonly RelativePath[]
+      maxTotalPatchBytes?: number
     }) {
-      if (input.paths?.length === 0) return []
+      if (input.from === input.to || input.paths?.length === 0) return []
       const groups = input.paths ? pathGroups(input.paths) : [undefined]
       const diffs: FileDiff.Info[] = []
-      let patchBudget = VcsPatch.MAX_TOTAL_PATCH_BYTES
+      let patchBudget = input.maxTotalPatchBytes ?? VcsPatch.MAX_TOTAL_PATCH_BYTES
       for (const paths of groups) {
         const group = yield* diffGroup({ ...input, paths }, patchBudget)
         diffs.push(...group.diffs)
@@ -989,6 +993,9 @@ const layer = Layer.effect(
       patchBudget: number,
     ) {
       const args = ["--no-renames", input.from, input.to, "--", ...(input.paths ?? [])]
+      // Trees hold raw bytes, so a file Git rewrote from CRLF to LF would count every line as changed. The name list
+      // stays exact: undo restores the files it names, including those where only line endings changed.
+      const content = ["--ignore-cr-at-eol", ...args]
       // Patch headers have no -z form: unquoted paths keep chunksByFile matching non-ASCII names.
       const [names, numbers, patch] = yield* Effect.all(
         [
@@ -999,7 +1006,7 @@ const layer = Layer.effect(
             "-z",
             ...args,
           ]),
-          repositoryOperation("diff", input.repository, ["--literal-pathspecs", "diff", "--numstat", "-z", ...args]),
+          repositoryOperation("diff", input.repository, ["--literal-pathspecs", "diff", "--numstat", "-z", ...content]),
           patchBudget > 0
             ? repositoryOperation(
                 "diff",
@@ -1011,7 +1018,7 @@ const layer = Layer.effect(
                   "diff",
                   "--no-ext-diff",
                   `--unified=${input.context ?? 3}`,
-                  ...args,
+                  ...content,
                 ],
                 { maxOutputBytes: patchBudget },
               )
@@ -1080,6 +1087,9 @@ const layer = Layer.effect(
 
     const removePath = (repository: Repository, file: RelativePath) =>
       fs.remove(path.join(repository.worktree, file), { recursive: true, force: true }).pipe(
+        // `force` only ignores ENOENT. ENOTDIR means an ancestor is now a file (a restored file that had become a
+        // directory), so the path is already gone.
+        Effect.catchIf(isNotDirectory, () => Effect.void),
         Effect.mapError(
           (cause) =>
             new OperationError({
@@ -1145,7 +1155,11 @@ const layer = Layer.effect(
                 { discard: true },
               )
             const groups = new Map<TreeID, RelativePath[]>()
-            input.files.forEach((tree, file) => groups.set(tree, [...(groups.get(tree) ?? []), file]))
+            input.files.forEach((tree, file) => {
+              const list = groups.get(tree)
+              if (list) return void list.push(file)
+              groups.set(tree, [file])
+            })
             const plan = yield* Effect.forEach(groups, ([tree, files]) =>
               pathsInTree(input.repository, tree, files).pipe(
                 Effect.map((present) => ({
@@ -1188,13 +1202,16 @@ const layer = Layer.effect(
      * the combined packs. Nothing is pruned, and objects are never delegated to the
      * source repository through alternates.
      */
-    const packObjects = Effect.fn("Git.objects.pack")(function* (repository: Repository) {
+    const packObjects = Effect.fn("Git.objects.pack")(function* (
+      repository: Repository,
+      options?: { readonly looseObjectLimit?: number; readonly packCountLimit?: number },
+    ) {
       const objects = path.join(repository.gitDirectory, "objects")
       const packDirectory = path.join(objects, "pack")
       const loose = yield* looseObjects(objects)
       const packs = yield* localPacks(packDirectory)
-      const combinePacks = packs.length >= packCountLimit
-      if (loose.length < looseObjectLimit && !combinePacks) return
+      const combinePacks = packs.length >= (options?.packCountLimit ?? packCountLimit)
+      if (loose.length < (options?.looseObjectLimit ?? looseObjectLimit) && !combinePacks) return
       yield* withPackLock(
         repository,
         Effect.gen(function* () {
@@ -1289,12 +1306,13 @@ const layer = Layer.effect(
     // Packs with a .keep marker or a promisor file belong to someone else's policy and are left alone.
     const localPacks = Effect.fnUntraced(function* (directory: string) {
       const entries = new Set(yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [])))
-      return [...entries]
-        .filter((entry) => entry.startsWith("pack-") && entry.endsWith(".pack"))
-        .map((entry) => entry.slice(0, -".pack".length))
-        .filter(
-          (pack) => entries.has(`${pack}.idx`) && !entries.has(`${pack}.keep`) && !entries.has(`${pack}.promisor`),
-        )
+      return [...entries].flatMap((entry) => {
+        if (!entry.startsWith("pack-") || !entry.endsWith(".pack")) return []
+        const pack = entry.slice(0, -".pack".length)
+        return entries.has(`${pack}.idx`) && !entries.has(`${pack}.keep`) && !entries.has(`${pack}.promisor`)
+          ? [pack]
+          : []
+      })
     })
 
     const packIndex = Effect.fnUntraced(function* (repository: Repository, file: string) {
@@ -1372,7 +1390,7 @@ const layer = Layer.effect(
       cwd = repository.worktree,
     ) {
       const result = yield* proc
-        .run(ChildProcess.make(gitExecutable(), args, { cwd, extendEnv: true, stdin: "ignore" }))
+        .run(spawnGit(cwd, args, { stdin: "ignore" }))
         .pipe(
           Effect.mapError(
             (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
@@ -1484,15 +1502,22 @@ function run(cwd: string, proc: AppProcess.Interface, args: string[]) {
   return execute(cwd, proc, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
 }
 
+function spawnGit(
+  cwd: string,
+  args: string[],
+  options?: { readonly env?: Record<string, string>; readonly stdin?: "ignore" },
+) {
+  return ChildProcess.make(gitExecutable(), args, {
+    cwd,
+    ...(options?.env === undefined ? {} : { env: options.env }),
+    extendEnv: true,
+    ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+  })
+}
+
 function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
   return proc
-    .run(
-      ChildProcess.make(gitExecutable(), args, {
-        cwd,
-        extendEnv: true,
-        stdin: "ignore",
-      }),
-    )
+    .run(spawnGit(cwd, args, { stdin: "ignore" }))
     .pipe(
       Effect.map(
         (result) =>
@@ -1503,6 +1528,11 @@ function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
           }) satisfies Result,
       ),
     )
+}
+
+function isNotDirectory(error: PlatformError.PlatformError) {
+  const cause = error.reason.cause
+  return cause !== null && typeof cause === "object" && "code" in cause && cause.code === "ENOTDIR"
 }
 
 /** Split NUL-terminated git output into its records. */

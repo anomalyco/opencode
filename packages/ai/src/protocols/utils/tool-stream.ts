@@ -1,10 +1,14 @@
-import { Effect, Option } from "effect"
-import { AIError, StreamEvent, type ProviderMetadata, type ToolCall, type ToolInputError } from "../../schema/index.js"
+import { Effect } from "effect"
+import {
+  AIError,
+  StreamEvent,
+  type NativeMetadata,
+  type ToolCallEvent,
+  type ToolInputErrorEvent,
+} from "../../schema/index.js"
 import { eventError, parseToolInput, type ToolAccumulator } from "../shared.js"
-import { parse } from "./partial-json.js"
 
 type StreamKey = string | number
-const parsePartialInput = Option.liftThrowable(parse)
 
 /**
  * One pending streamed tool call. Providers emit the tool identity and JSON
@@ -13,7 +17,7 @@ const parsePartialInput = Option.liftThrowable(parse)
  */
 export interface PendingTool extends ToolAccumulator {
   readonly providerExecuted?: boolean
-  readonly providerMetadata?: ProviderMetadata
+  readonly native?: NativeMetadata
 }
 
 /**
@@ -57,37 +61,29 @@ const inputStart = (tool: PendingTool) =>
     name: tool.name,
     namespace: tool.namespace,
     providerExecuted: tool.providerExecuted ? true : undefined,
-    providerMetadata: tool.providerMetadata,
+    native: tool.native,
   })
 
-const inputDelta = (tool: PendingTool, text: string): StreamEvent => {
-  const raw = tool.input
-  let parsed: unknown
-  return {
-    ...StreamEvent.toolInputDelta({
-      id: tool.id,
-      name: tool.name,
-      namespace: tool.namespace,
-      text,
-    }),
-    get input() {
-      return (parsed ??= Option.getOrElse(parsePartialInput(raw), () => ({})))
-    },
-  }
-}
+const inputDelta = (tool: PendingTool, text: string): StreamEvent =>
+  StreamEvent.toolInputDelta({
+    id: tool.id,
+    name: tool.name,
+    namespace: tool.namespace,
+    text,
+  })
 
 const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
   const raw = inputOverride ?? tool.input
   return parseToolInput(route, tool.name, raw).pipe(
     Effect.map(
-      (input): ToolCall =>
+      (input): ToolCallEvent =>
         StreamEvent.toolCall({
           id: tool.id,
           name: tool.name,
           namespace: tool.namespace,
           input,
           providerExecuted: tool.providerExecuted ? true : undefined,
-          providerMetadata: tool.providerMetadata,
+          native: tool.native,
         }),
     ),
     Effect.catch((error) =>
@@ -98,12 +94,12 @@ const toolCall = (route: string, tool: PendingTool, inputOverride?: string) => {
   )
 }
 
-const finishEvents = (tool: PendingTool, event: ToolCall | ToolInputError): ReadonlyArray<StreamEvent> => [
+const finishEvents = (tool: PendingTool, event: ToolCallEvent | ToolInputErrorEvent): ReadonlyArray<StreamEvent> => [
   StreamEvent.toolInputEnd({
     id: tool.id,
     name: tool.name,
     namespace: tool.namespace,
-    providerMetadata: tool.providerMetadata,
+    native: tool.native,
   }),
   event,
 ]
@@ -153,7 +149,7 @@ export const appendOrStart = <K extends StreamKey>(
     readonly id?: string
     readonly name?: string
     readonly text: string
-    readonly providerMetadata?: ProviderMetadata
+    readonly native?: NativeMetadata
   },
   missingToolMessage: string,
 ): AppendOutcome<K> | AIError => {
@@ -168,7 +164,7 @@ export const appendOrStart = <K extends StreamKey>(
     namespace: current?.namespace,
     input: `${current?.input ?? ""}${delta.text}`,
     providerExecuted: current?.providerExecuted,
-    providerMetadata: current?.providerMetadata ?? delta.providerMetadata,
+    native: current?.native ?? delta.native,
   }
   if (current && delta.text.length === 0 && current.id === id && current.name === name)
     return { tools, tool: current, events: [] }
@@ -198,6 +194,13 @@ export const appendExisting = <K extends StreamKey>(
   text: string,
   missingToolMessage: string,
 ): AppendOutcome<K> | AIError => append(tools, key, text) ?? eventError(route, missingToolMessage)
+
+/**
+ * Remove one pending tool call without parsing its input or emitting end/call
+ * events (for example when Anthropic marks `content_block_stop` as `incomplete`).
+ */
+export const discard = <K extends StreamKey>(tools: State<K>, key: K): State<K> =>
+  tools[key] === undefined ? tools : withoutTool(tools, key)
 
 /**
  * Finalize one pending tool call: parse the accumulated raw JSON, remove it

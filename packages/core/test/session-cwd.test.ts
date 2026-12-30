@@ -77,6 +77,10 @@ const state = testEffect(
       Project.node.replace(globalProjectNode),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
+      // Virtual directories have nothing to check on disk.
+      Environments.node.replace(
+        Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+      ),
     ],
   ),
 )

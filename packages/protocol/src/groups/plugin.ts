@@ -33,9 +33,27 @@ export const PluginGroup = HttpApiGroup.make("server.plugin")
       .annotateMerge(
         OpenApi.annotations({
           identifier: "plugin.gui",
-          summary: "Read plugin GUI bundle",
+          summary: "Read plugin GUI manifest",
           description:
-            "Read an active plugin's prebuilt CommonJS `./gui-experimental` bundle. Desktop app windows run its default export; the desktop app's main process runs its `main` export. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
+            "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("plugin.gui.bundle", "/api/experimental/plugin/:pluginID/gui/bundle", {
+      params: { pluginID: Plugin.ID },
+      query: LocationQuery,
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [InvalidRequestError, PluginNotFoundError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.plugin.gui.bundle",
+          summary: "Download plugin GUI bundle",
+          description:
+            "Download the kept GUI files of an active plugin's Psychoscript `./gui-experimental` folder as a POSIX ustar tar archive (`application/x-tar`) when `remote_gui_plugins` is enabled, skipping non-GUI files, dotfiles, `node_modules`, `target`, and escaping symlinks. Supports `ETag` and `If-None-Match` (`304 Not Modified`). Experimental: may change without compatibility guarantees.",
+          transform: (operation) => ({ ...operation, tags: ["experimental"] }),
         }),
       ),
   )

@@ -1,15 +1,17 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import { $ } from "bun"
-import { expect } from "bun:test"
-import { Effect } from "effect"
+import { expect, test } from "bun:test"
+import { Effect, Scope } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
-import { it } from "../../core/test/lib/effect"
 import { startServer } from "./fixture/server"
 import { OpenCode } from "@opencode/client"
 import { initRepo } from "../../core/test/fixture/git"
 
-it.live("list and refresh read saved inventory even when its checkout is missing, without booting a location", () =>
+const live = <A, E>(name: string, body: () => Effect.Effect<A, E, Scope.Scope>, timeout?: number) =>
+  test.concurrent(name, () => Effect.runPromise(Effect.scoped(body())), timeout)
+
+live("list and refresh read saved inventory even when its checkout is missing, without booting a location", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-list-")))
     const directory = path.join(tmp.path, "repo")
@@ -42,7 +44,7 @@ it.live("list and refresh read saved inventory even when its checkout is missing
   }),
 )
 
-it.live("refresh discovers both clones while list alone never discovers external worktrees", () =>
+live("refresh discovers both clones while list alone never discovers external worktrees", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-clones-")))
     const first = path.join(tmp.path, "first")
@@ -86,7 +88,7 @@ it.live("refresh discovers both clones while list alone never discovers external
   }),
 )
 
-it.live("remove loads canonical strategies and enforces project ownership", () =>
+live("remove loads canonical strategies and enforces project ownership", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-remove-")))
     const directory = path.join(tmp.path, "repo")
@@ -117,63 +119,7 @@ it.live("remove loads canonical strategies and enforces project ownership", () =
   }),
 )
 
-it.live(
-  "lists, creates, and removes worktrees by project ID",
-  () =>
-    Effect.gen(function* () {
-      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-endpoint-")))
-      const project = path.join(tmp.path, "project")
-      const destination = path.join(tmp.path, "worktrees")
-      yield* Effect.promise(() => fs.mkdir(project, { recursive: true }))
-      yield* Effect.promise(() => $`git init`.cwd(project).quiet())
-      yield* Effect.promise(() => $`git config user.email test@opencode.test`.cwd(project).quiet())
-      yield* Effect.promise(() => $`git config user.name Test`.cwd(project).quiet())
-      yield* Effect.promise(() => $`git commit --allow-empty -m root`.cwd(project).quiet())
-      const server = yield* startServer(path.join(tmp.path, "config"))
-      const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
-      const session = yield* Effect.promise(() => api.session.create({ location: { directory: project } }))
-      const url = new URL("/api/worktree", server.base)
-      url.searchParams.set("projectID", session.projectID)
-
-      const initial = yield* Effect.promise(() =>
-        fetch(url, { headers: server.headers }).then((response) => response.json()),
-      )
-      expect(initial).toEqual([{ directory: project }])
-
-      const created = yield* Effect.promise(() =>
-        fetch(url, {
-          method: "POST",
-          headers: { ...server.headers, "content-type": "application/json" },
-          body: JSON.stringify({ projectID: session.projectID, directory: destination, name: "api" }),
-        }).then((response) => response.json()),
-      )
-      expect(created).toEqual({ directory: path.join(destination, "api") })
-
-      const listed = yield* Effect.promise(() =>
-        fetch(url, { headers: server.headers }).then((response) => response.json()),
-      )
-      expect(listed).toContainEqual({
-        directory: path.join(destination, "api"),
-        strategy: "git",
-      })
-
-      const removed = yield* Effect.promise(() =>
-        fetch(url, {
-          method: "DELETE",
-          headers: { ...server.headers, "content-type": "application/json" },
-          body: JSON.stringify({
-            projectID: session.projectID,
-            directory: path.join(destination, "api"),
-            force: false,
-          }),
-        }),
-      )
-      expect(removed.status).toBe(204)
-    }),
-  30_000,
-)
-
-it.live(
+live(
   "uses project configuration independently of default location headers",
   () =>
     Effect.gen(function* () {
@@ -209,7 +155,7 @@ it.live(
   30_000,
 )
 
-it.live(
+live(
   "uses canonical plugins for shared clones and recorded strategy removal",
   () =>
     Effect.gen(function* () {
@@ -291,7 +237,7 @@ it.live(
   30_000,
 )
 
-it.live(
+live(
   "canonical plugin setup can create using registrations made so far",
   () =>
     Effect.gen(function* () {

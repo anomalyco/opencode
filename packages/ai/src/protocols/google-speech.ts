@@ -1,8 +1,9 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -28,7 +29,7 @@ export type GoogleSpeechOptions = {
   }
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<GoogleSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", GoogleSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema
@@ -103,8 +104,8 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
   )
   const next: State = { ...GeminiGenerateContent.track(state, chunk), mimeType: state.mimeType ?? audio[0]?.mimeType }
   const events = audio.flatMap((part) => SpeechStream.delta(next, part.data)[1])
-  const withheld = next.chunks.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
-  if (withheld !== undefined) return yield* withheld
+  const stopped = GeminiGenerateContent.stopped(route.name, chunk, frame, "")
+  if (stopped !== undefined) return yield* stopped
   return [next, events] as const
 })
 
@@ -122,7 +123,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   return SpeechStream.finish(route, state, {
     ...output,
     usage: GeminiGenerateContent.usage(state.usage),
-    providerMetadata: GeminiGenerateContent.providerMetadata(state),
+    native: GeminiGenerateContent.nativeMetadata(state),
     detail: `finish reason: ${state.finishReason}`,
   })
 }

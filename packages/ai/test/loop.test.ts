@@ -3,22 +3,21 @@ import { Effect, Schema, Stream } from "effect"
 import {
   ai,
   AIError,
-  LanguageModel,
-  type LLMLoopInput,
-  type LLMRequestInput,
+  type LoopInput,
+  type TextRequestInput,
   StreamEvent,
-  ProviderInternalError,
   tool,
   ToolFailure,
   Message,
 } from "../src/effect.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { testEffect } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
-const it = testEffect(TestLLM.testLayer())
+const model = languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
+const it = testEffect(TestLLM.layer())
 
 const read_file = tool({
   name: "read_file",
@@ -29,7 +28,7 @@ const read_file = tool({
     path === "missing.txt" ? new ToolFailure({ message: `No such file: ${path}` }) : Effect.succeed("hello"),
 })
 
-const collect = (until?: LLMLoopInput["until"]) =>
+const collect = (until?: LoopInput["until"]) =>
   ai.loop({ model, prompt: "Read the file.", tools: [read_file], until }).pipe(
     Stream.runCollect,
     Effect.map((events) => Array.from(events)),
@@ -78,7 +77,7 @@ describe("ai.loop", () => {
         TestLLM.complete(
           {
             reason: "tool-calls",
-            usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: 0.5 },
+            usage: { inputTokens: 10, outputTokens: 4, contextTokens: 10, cost: { usd: 0.5, source: "provider" } },
           },
           StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
@@ -97,7 +96,12 @@ describe("ai.loop", () => {
       expect(finishes).toHaveLength(1)
       expect(events.at(-1)).toBe(finishes[0])
       expect(finishes[0].reason).toBe("stop")
-      expect(finishes[0].usage).toMatchObject({ inputTokens: 30, outputTokens: 10, contextTokens: 20, cost: 0.5 })
+      expect(finishes[0].usage).toMatchObject({
+        inputTokens: 30,
+        outputTokens: 10,
+        contextTokens: 20,
+        cost: { usd: 0.5, source: "provider" },
+      })
     }),
   )
 
@@ -125,16 +129,9 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("runs Promise tools, validating output and projecting toModelOutput", () =>
+  it.effect("runs Promise tools, projects toModelOutput and fails on a value that breaks the output schema", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.toolCalls(
-          StreamEvent.toolCall({ id: "call-1", name: "add", input: { a: 2, b: 3 } }),
-          StreamEvent.toolCall({ id: "call-2", name: "add", input: { a: -1, b: 0 } }),
-        ),
-        TestLLM.text("Done.", "text-1"),
-      )
       const add = PromiseAPI.tool({
         name: "add",
         description: "Add two numbers.",
@@ -143,15 +140,20 @@ describe("ai.loop", () => {
         execute: async ({ a, b }) => (a < 0 ? "negative" : a + b) as number,
         toModelOutput: ({ output }) => [{ type: "text", text: `sum=${output}` }],
       })
+      yield* client.push(TestLLM.toolCall("call-1", "add", { a: 2, b: 3 }), TestLLM.text("Done.", "text-1"))
 
       const events = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect)
-
       expect(Array.from(events).filter((event) => event.type === "tool-result")).toEqual([
         expect.objectContaining({ id: "call-1", result: { type: "text", value: "sum=5" } }),
-        expect.objectContaining({
-          result: { type: "error", value: expect.stringContaining("invalid value for its output schema") },
-        }),
       ])
+
+      yield* client.push(TestLLM.toolCall("call-2", "add", { a: -1, b: 0 }), TestLLM.text("Done.", "text-2"))
+      const error = yield* ai.loop({ model, prompt: "Add.", tools: [add] }).pipe(Stream.runCollect, Effect.flip)
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(error.message).toContain("Tool add returned a value that doesn't match its output schema")
+      expect(error.isRetryable).toBe(false)
+      // The broken value never reaches the model.
+      expect(yield* client.requests()).toHaveLength(3)
     }),
   )
 
@@ -222,6 +224,26 @@ describe("ai.loop", () => {
     }),
   )
 
+  ;(["content-filter", "unknown"] as const).forEach((reason) => {
+    it.effect(`stops at ${reason} without running the step's tool calls`, () =>
+      Effect.gen(function* () {
+        const client = yield* TestLLM.Test
+        yield* client.push(
+          TestLLM.complete(
+            { reason },
+            StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
+          ),
+        )
+
+        const events = yield* collect()
+
+        expect(yield* client.requests()).toHaveLength(1)
+        expect(events.filter((event) => event.type === "tool-result")).toHaveLength(0)
+        expect(events.at(-1)).toEqual(expect.objectContaining({ type: "finish", reason }))
+      }),
+    )
+  })
+
   it.effect("forces the caller's toolChoice on the first step only", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
@@ -247,62 +269,12 @@ describe("ai.loop", () => {
     }),
   )
 
-  it.effect("keeps the answer tool forced on every step with schema", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.toolCall("call-1", "read_file", { path: "a.txt" }),
-        TestLLM.toolCall("call-2", "generate_object", { text: "hello" }),
-      )
-
-      yield* ai
-        .loop({
-          model,
-          prompt: "Read the file.",
-          tools: [read_file],
-          toolChoice: { type: "tool", name: "read_file" },
-          schema: Schema.Struct({ text: Schema.String }),
-        })
-        .pipe(Stream.runDrain)
-
-      expect((yield* client.requests()).map((request) => request.toolChoice?.type)).toEqual(["required", "required"])
-    }),
-  )
-
-  it.effect("ends each step without reading its tool-input deltas' partial input", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      let reads = 0
-      // ToolStream's deltas parse every argument received so far on each `input` read, so reading them all is quadratic.
-      const deltas = Array.from({ length: 100 }, () => ({
-        ...StreamEvent.toolInputDelta({ id: "call-1", name: "read_file", text: "a" }),
-        get input() {
-          reads++
-          return {}
-        },
-      }))
-      yield* client.push(
-        TestLLM.toolCalls(
-          StreamEvent.toolInputStart({ id: "call-1", name: "read_file" }),
-          ...deltas,
-          StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
-        ),
-        TestLLM.text("Done.", "text-1"),
-      )
-
-      const events = yield* collect()
-
-      expect(reads).toBe(0)
-      expect(events.filter((event) => event.type === "tool-input-delta")).toHaveLength(100)
-    }),
-  )
-
   it.effect("fails without running tools when a step's stream fails", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
       yield* client.push(
         TestLLM.failAfter(
-          new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) }),
+          new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) }),
           StreamEvent.stepStart({ index: 0 }),
           StreamEvent.toolCall({ id: "call-1", name: "read_file", input: { path: "a.txt" } }),
         ),
@@ -312,7 +284,7 @@ describe("ai.loop", () => {
 
       expect(yield* client.requests()).toHaveLength(1)
       expect(error.reason.message).toBe("Overloaded")
-      expect(error.partial && Message.toolCalls(error.partial.message).map((call) => call.id)).toEqual(["call-1"])
+      expect(error.partial).toEqual({ text: "" })
     }),
   )
 
@@ -341,8 +313,65 @@ describe("ai.loop", () => {
         .pipe(Stream.runDrain, Effect.flip)
       const generate = yield* ai.generate({ model, prompt: "Hi.", tools: [read_file, copy] }).pipe(Effect.flip)
 
+      const requestError = (() => {
+        try {
+          ai.request({ model, prompt: "Hi.", tools: [read_file, copy] })
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      const nestedError = (() => {
+        try {
+          ai.request({
+            model,
+            prompt: "Hi.",
+            tools: [
+              {
+                type: "namespace",
+                name: "crm",
+                description: "CRM tools",
+                tools: [
+                  { name: "lookup", description: "first", inputSchema: {} },
+                  { name: "lookup", description: "second", inputSchema: {} },
+                ],
+              },
+            ],
+          })
+          return undefined
+        } catch (error) {
+          return error
+        }
+      })()
+      // A top-level tool and a namespace may still share a name.
+      expect(
+        ai.request({
+          model,
+          prompt: "Hi.",
+          tools: [
+            { name: "crm", description: "Top-level CRM tool", inputSchema: {} },
+            {
+              type: "namespace",
+              name: "crm",
+              description: "CRM tools",
+              tools: [{ name: "lookup", description: "lookup", inputSchema: {} }],
+            },
+          ],
+        }).tools,
+      ).toHaveLength(2)
+
       expect(loop.reason).toMatchObject({ _tag: "InvalidRequest", message: "Duplicate tool name: read_file" })
       expect(generate.reason).toMatchObject({ _tag: "InvalidRequest", message: "Duplicate tool name: read_file" })
+      expect(requestError).toBeInstanceOf(AIError)
+      expect((requestError as AIError).reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "Duplicate tool name: read_file",
+      })
+      expect(nestedError).toBeInstanceOf(AIError)
+      expect((nestedError as AIError).reason).toMatchObject({
+        _tag: "InvalidRequest",
+        message: "Duplicate tool name: crm.lookup",
+      })
       expect(yield* client.requests()).toHaveLength(0)
     }),
   )
@@ -350,7 +379,7 @@ describe("ai.loop", () => {
   it.effect("fails untyped input that has neither or both of prompt and messages", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      const untyped = (input: object) => input as LLMRequestInput
+      const untyped = (input: object) => input as TextRequestInput
       const message = "Pass exactly one of `prompt` or `messages`, not both or neither"
       const neither = yield* ai.generate(untyped({ model })).pipe(Effect.flip)
       const both = yield* ai
@@ -365,7 +394,7 @@ describe("ai.loop", () => {
   )
 })
 
-describe("ai.collect", () => {
+describe("StreamEvent.collect", () => {
   it.effect("folds a stream into one step whose finish carries the message and usage", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
@@ -377,7 +406,7 @@ describe("ai.collect", () => {
       expect(finish?.usage?.inputTokens).toBe(7)
 
       yield* client.push(TestLLM.textWithUsage("Hello.", "text-1", 7))
-      const result = yield* ai.collect(ai.stream({ model, prompt: "Say hello." }))
+      const result = yield* ai.stream({ model, prompt: "Say hello." }).pipe(StreamEvent.collect)
       expect(Message.text(result.message)).toBe("Hello.")
       expect(result.steps).toHaveLength(1)
       expect(result.messages).toEqual([result.steps[0].message])
@@ -407,7 +436,7 @@ describe("ai.collect", () => {
         ),
       )
 
-      const result = yield* ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+      const result = yield* ai.loop({ model, prompt: "Read the file.", tools: [read_file] }).pipe(StreamEvent.collect)
       const requests = yield* client.requests()
 
       expect(Message.text(result.message)).toBe("The file says hello.")
@@ -428,7 +457,7 @@ describe("ai.collect", () => {
         TestLLM.text("Sorry.", "text-1"),
       )
 
-      const result = yield* ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+      const result = yield* ai.loop({ model, prompt: "Read the file.", tools: [read_file] }).pipe(StreamEvent.collect)
       const requests = yield* client.requests()
 
       expect(result.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -439,24 +468,81 @@ describe("ai.collect", () => {
     }),
   )
 
-  it.effect("carries the decoded object when the stream has a schema", () =>
+  it.effect("fails when the stream ends without a finish event", () =>
+    Effect.gen(function* () {
+      const error = yield* StreamEvent.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
+    }),
+  )
+})
+
+describe("ai.text", () => {
+  it.effect("returns the answer alone", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test
-      yield* client.push(TestLLM.toolCall("call-1", "generate_object", { path: "a.txt" }))
+      yield* client.push(TestLLM.text("Hello.", "text-1"))
 
-      const result = yield* ai.collect(
-        ai.stream({ model, prompt: "Pick a file.", schema: Schema.Struct({ path: Schema.String }) }),
-      )
-
-      const path: string = result.object.path
-      expect(path).toBe("a.txt")
+      expect(yield* ai.text({ model, prompt: "Say hello." })).toBe("Hello.")
     }),
   )
 
-  it.effect("fails when the stream ends without a finish event", () =>
+  it.effect("rejects built requests and tools at runtime without sending", () =>
     Effect.gen(function* () {
-      const error = yield* ai.collect(Stream.make(StreamEvent.stepStart({ index: 0 }))).pipe(Effect.flip)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      const client = yield* TestLLM.Test
+      const built = ai.request({ model, prompt: "Say hello." })
+      const withTools = ai.request({ model, prompt: "Say hello.", tools: [read_file] })
+
+      const cases = [
+        // @ts-expect-error Built requests are rejected at compile time and runtime.
+        ai.text(built),
+        // @ts-expect-error Built requests with tools are rejected at compile time and runtime.
+        ai.text(withTools),
+        // @ts-expect-error Spread built requests keep `tools` and are rejected at compile time and runtime.
+        ai.text({ ...built, messages: built.messages }),
+        // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", tools: [] }),
+        // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+        ai.text({ model, prompt: "Say hello.", toolChoice: "auto" }),
+        ai.text({ model, messages: [Message.tools({ add: [read_file] }), Message.user("Say hello.")] }),
+        ai.text({ model, messages: [Message.make(Message.tools({ add: [read_file] })), Message.user("Say hello.")] }),
+      ]
+      for (const call of cases) {
+        const error = yield* call.pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+        expect(error.message).toContain("ai.generate")
+      }
+      expect(yield* client.requests()).toHaveLength(0)
+    }),
+  )
+
+  it.effect("returns only a complete answer, even an empty one, and fails on any other stop", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      const text = (value: string) => [
+        StreamEvent.textStart({ id: "text-1" }),
+        StreamEvent.textDelta({ id: "text-1", text: value }),
+        StreamEvent.textEnd({ id: "text-1" }),
+      ]
+      for (const answer of ["Hello", ""]) {
+        yield* client.push(TestLLM.complete({ reason: "stop" }, ...(answer === "" ? [] : text(answer))))
+        expect(yield* ai.text({ model, prompt: "Say hello." })).toBe(answer)
+      }
+      const finishes = [
+        { reason: "length", raw: "max_tokens" },
+        { reason: "content-filter", raw: "content_filter" },
+        { reason: "content-filter", raw: "refusal" },
+        { reason: "tool-calls", raw: "tool_calls" },
+        { reason: "error", raw: "ERROR" },
+        { reason: "unknown", raw: "PAUSED" },
+      ] as const
+      for (const finish of finishes) {
+        yield* client.push(TestLLM.complete(finish, ...text("Hel")))
+        const error = yield* ai.text({ model, prompt: "Say hello." }).pipe(Effect.flip)
+        expect(error.reason).toMatchObject({ _tag: "Incomplete", finish })
+        expect(error.partial?.text).toBe("Hel")
+        expect(error.isRetryable).toBe(false)
+        if (finish.raw === "refusal") expect(error.message).toBe("The model refused")
+      }
     }),
   )
 })

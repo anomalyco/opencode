@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "在 OpenCode Models 或 Go 上通过单个 WebSocket 运行 OpenAI Responses 轮次，用 previous_response_id 延续对话，并中断正在运行的响应。"
+---
+
+Responses WebSocket 会为一段对话保持一条连接打开，而不是每轮都发送新的 HTTP 请求。每个轮次都是一个普通的 Responses 请求，因此模型路由、协议转换、计费和用量都与 [OpenAI Responses](/console/api/inference#openai-responses) 端点一致。连接关闭后，对话上下文不会被保存。
+
+在自己的客户端中，可将它与 [OpenCode Models](/console/models) 的付费模型或 [Go](/console/go) 订阅一起使用。免费对话模型只能在 OpenCode 内使用。
+
+## 端点
+
+| 模型            | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+两个端点接受相同的帧和请求头。Go 模型要使用 Go 的 URL。Go 模型 ID 请参阅 [Go 端点](/console/go#endpoints)。
+
+全量帧会省略 `previous_response_id` 或把它设为 `null`，并开启新的上下文。连接上的第一帧必须是全量帧，而全量帧需要 `model`。增量帧包含 `previous_response_id`，延续该连接上最后一个已完成的响应。两者都是 `response.create` 帧。
+
+## 认证
+
+以 bearer 令牌的形式发送[个人 API 密钥](/console/api#personal-api-keys)或[服务账号密钥](/console/api#service-accounts)，并为该对话附加一个稳定的会话 ID。
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+网关用会话 ID 让该对话的路由和提示词缓存亲和性保持稳定。它不是对话上下文。即使复用会话 ID，新连接也会从没有检查点的状态开始。要延续对话，请重新连接，并发送包含之前输入的全量帧。
+
+握手会检查这两个请求头是否存在。缺少密钥会返回 HTTP `401`，缺少会话会返回 `400`，没有可用容量会返回 `503`。密钥存在但无效时会通过握手，随后它的第一个轮次会返回状态为 `401` 的 `error` 事件并关闭连接。
+
+## 连接并发送一个轮次
+
+安装 `ws`，把示例保存为 `example.mjs`，并用你的 API 密钥运行它。这是一个一次性示例：发送一个轮次，并在该轮次结束时关闭 socket。
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+要在同一条连接上继续，请参阅下一节。
+
+<Callout>
+  浏览器的 `WebSocket` 无法设置 `Authorization` 或 `x-opencode-session`。请使用带 `ws` 的
+  Node、Bun，或能设置握手请求头的其他客户端。
+</Callout>
+
+模型轮次是 `response.create` 帧。在 `type` 之外带上 Responses 请求字段，例如 `model`、`input`、`instructions` 和 `tools`。`response.interrupt` 是唯一的另一种帧类型。
+
+每条 Responses 消息都是流中的一个 JSON 事件。`response.created` 携带响应 ID，`response.output_text.delta` 携带文本，`response.completed` 携带最终响应以及用量和费用。一个轮次以终止事件结束，并且不会发送 `[DONE]`。
+
+该 socket 始终流式传输，也不存储对话，因此 `stream`、`store`、`background` 和 `stream_options` 不会改变它的行为。
+
+`response.completed` 上的 `usage` 与 HTTP 响应具有相同的费用字段。请参阅[费用](/console/api/inference#cost)。
+
+## 继续对话
+
+在上一个响应完成后发送一个增量帧。它的输入会追加到连接的检查点，该检查点保存之前的输入和已完成的响应输出。在上面的示例里，从 `response.completed` 处理函数中删除 `socket.close()`，并用刚收到的 ID 发送下一个轮次。
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` 必须指向这条连接上最后一个已完成的响应。该 ID 是 `response.created` 或 `response.completed` 中的 `response.id`，例如 `resp_ws_...`。
+
+- 不带 `previous_response_id` 的全量帧会开启新的上下文。如果全量轮次失败，之前的检查点仍然可用。
+- 增量帧不能更改模型。它会返回 `previous_response_not_found`，`param` 设为 `model`，并保持连接打开。
+- 其他字段从检查点继承。`client_metadata` 按轮次单独处理，从不继承。只发送有变化的内容。`text` 或 `reasoning` 这类嵌套对象会整体替换，因此要发送完整的对象。要清空工具，请发送 `"tools": []`。
+- 过期的 ID、来自其他连接的 ID，或来自其他响应的 ID 都会返回 `previous_response_not_found`，并保持连接打开。请发送全量帧重新开始。
+- 新 socket 从不接受 `previous_response_id`。请用全量帧开始。
+- 只有已完成的响应才会成为下一个检查点。失败和被中断的轮次会让之前的检查点保持原样。
+
+## 中断响应
+
+在响应运行期间发送 `response.interrupt` 帧。使用 `response.created` 中的 `response.id`。
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+对于已经发出 `response.created` 且尚未到达终止事件的响应，第一次中断会收到 `response.interrupt.accepted`，随后收到 `response.incomplete`，其中 `incomplete_details.reason` 为 `interrupted`。重复中断以及终止事件之后的中断只会收到 `response.interrupt.accepted`。在 `response.created` 之前，accepted 事件可能携带 `"response_id": null`。
+
+中断会停止交付并结算该轮次，但不保证上游立即取消。
+
+如果省略 `response_id`，该帧会指向正在进行的响应。有轮次正在进行时，不同的 `response_id` 会返回 `previous_response_not_found` 并保持连接打开。没有轮次进行时，该帧会被接受，但不会启动新的轮次。
+
+## 保持连接存活
+
+在一个轮次中，如果 25 秒内没有其他事件，服务器会发送 `{"type":"keepalive"}`。请忽略它。它没有 `sequence_number`，也不会改变响应或其用量。
+
+发送下一个轮次之前，请等待 `response.completed`、`response.failed` 或 `response.incomplete`。在该终止事件之前发送的帧会收到 code 为 `response_in_progress` 的 `error` 事件，并且不会被排队。
+
+| 限制               | 取值    |
+| ------------------ | ------- |
+| 首帧               | 30 秒   |
+| 空闲连接           | 3 分钟  |
+| 保活               | 25 秒   |
+| 每条连接的上下文   | 32 MiB  |
+| 每个轮次的输出     | 8 MiB   |
+| 最大的入站帧       | 32 MiB  |
+| 终止事件后等待的帧 | 256 KiB |
+
+终止事件之后，网关可能仍在完成该轮次。下一帧会等待一个槽位，且不得超过 256 KiB。超过 256 KiB 但不超过 32 MiB 的帧会收到 `websocket_connection_limit_reached`，并且不会被排队。请稍等片刻后重新发送，或用全量帧重新连接。超过 32 MiB 的帧会以 code `1009` 关闭。没有轮次在收尾时，32 MiB 的入站上限仍然有效。
+
+空闲连接会以 code `1000` 关闭。关闭 socket 会丢弃其上下文。既没有 `GET /responses/{id}` 路由，也没有可恢复的已存对话。
+
+## 错误
+
+连接级错误是一个 `error` 事件，带有 `code`、`message`、`param`、`status`，以及一个嵌套的 `error` 对象，其中包含相同的 `code`、`message` 和 `param`。例如，在响应运行期间发送的帧会返回下面这个事件。
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+流开始之后发生提供商失败时，会产生 `response.failed`。
+
+| 发生了什么                        | 你会得到什么                                                                |
+| --------------------------------- | --------------------------------------------------------------------------- |
+| 连接时缺少密钥                    | HTTP `401`                                                                  |
+| 连接时缺少会话                    | HTTP `400`                                                                  |
+| 连接时没有可用容量                | HTTP `503`                                                                  |
+| 密钥无效                          | 状态为 `401` 的 `error` 事件，然后关闭                                      |
+| 提供商返回 `401` 或 `403`         | 带有该状态的 `error` 事件，然后关闭                                         |
+| 在终止事件之前发送帧              | code 为 `response_in_progress` 的 `error`                                   |
+| `previous_response_id` 过期或错误 | code 为 `previous_response_not_found` 的 `error`                            |
+| 在增量帧中更改模型                | `previous_response_not_found`，`param` 设为 `model`                         |
+| 无效的 JSON 或帧类型              | `error`，然后以 `1008` 关闭                                                 |
+| 30 秒内没有首帧                   | code 为 `websocket_connection_limit_reached` 的 `error`，然后以 `1008` 关闭 |
+| 超过 32 MiB 的帧                  | 以 `1009` 关闭                                                              |
+| 上下文或输出超出预算              | 以 `1009` 关闭                                                              |
+| 共享容量耗尽                      | 以 `1009` 关闭                                                              |
+| 空闲 3 分钟                       | 以 `1000` 关闭                                                              |
+| 提供商在流中途失败                | `response.failed`                                                           |
+
+连接共享推理网关的容量。连接时的 `503` 或轮次中途的 `1009` 可能来自这份共享容量，即使本条连接仍低于它自己的上限。
+
+其他在流开始之前的拒绝会保留连接及其之前的检查点。失败或被中断的轮次不会提交输出。

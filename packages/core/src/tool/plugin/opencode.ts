@@ -53,12 +53,13 @@ export const ModelsInput = Schema.Struct({
   provider: Schema.optionalKey(Schema.String).annotate({
     description: "Provider ID or name to filter by. Try your own provider first.",
   }),
-  type: Schema.optionalKey(Schema.Literals(["chat", "image", "video"])).annotate({
+  type: Schema.optionalKey(Schema.Literals(["chat", "image", "video", "decision"])).annotate({
     description: [
       'Which kind of model to list. Defaults to "chat".',
       '"chat": a language model (LLM). Powers sessions, agents and subagents, and can call tools.',
       '"image": generates or edits images from a prompt. It can\'t chat or call tools.',
       '"video": generates videos from a prompt. It can\'t chat or call tools.',
+      '"decision": a classifier that answers questions with probabilities, for the classify tool. It can\'t chat or call tools.',
     ].join("\n"),
   }),
   all: Schema.optionalKey(Schema.Boolean).annotate({
@@ -129,18 +130,24 @@ export const Plugin = {
           input: RenameInput,
           output: RenameOutput,
           options: { namespace: "opencode.session", codemode: true },
-          execute: (input, context) => {
-            const sessionID = input.sessionID ?? context.sessionID
-            const title = input.title.trim()
-            if (!title) return Effect.fail(new ToolFailure({ message: "Session title must not be empty" }))
-            return ctx.session.update({ sessionID, title }).pipe(
-              Effect.as({
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const sessionID = input.sessionID ?? context.sessionID
+              const title = input.title.trim()
+              if (!title) return yield* new ToolFailure({ message: "Session title must not be empty" })
+              yield* permission.assert({
+                action: "opencode_session_rename",
+                resources: [sessionID],
+                save: ["*"],
+                metadata: { input: { sessionID, title } },
+                ...Permission.invocation(context),
+              })
+              yield* ctx.session.update({ sessionID, title })
+              return {
                 output: { sessionID, title },
                 content: `Renamed session ${sessionID} to ${title}.`,
-              }),
-              Effect.mapError((error) => new ToolFailure({ message: `Unable to rename session ${sessionID}`, error })),
-            )
-          },
+              }
+            }).pipe(Effect.mapError(toolFailure(`Unable to rename session ${input.sessionID ?? context.sessionID}`))),
         })
         // Worktrees and directory-based session moves require the server's local host filesystem,
         // so non-local environments (workspace sandboxes and bare runtimes) never register them.
@@ -173,6 +180,13 @@ export const Plugin = {
                   : []
                 if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
                   yield* access.authorizeExternal([target], context)
+                yield* permission.assert({
+                  action: "opencode_session_move",
+                  resources: [directory],
+                  save: ["*"],
+                  metadata: { input: { sessionID, directory } },
+                  ...Permission.invocation(context),
+                })
                 yield* ctx.session.move({
                   sessionID,
                   directory,
@@ -189,14 +203,23 @@ export const Plugin = {
             description: "Create a named worktree. Returns its directory.",
             input: WorktreeCreateInput,
             output: Worktree.Info,
-            options: { namespace: "opencode", codemode: { pinned: true } },
-            execute: (input) =>
-              ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name }).pipe(
-                Effect.map((output) => ({ output, content: `Created worktree in ${output.directory}.` })),
-                Effect.mapError(
-                  (error) => new ToolFailure({ message: `Unable to create worktree ${input.name}`, error }),
-                ),
-              ),
+            options: { namespace: "opencode", codemode: { pinned: true }, permission: "edit" },
+            execute: (input, context) =>
+              Effect.gen(function* () {
+                // Creating a worktree writes files, so it requires the same approval as editing them.
+                const target = yield* access.resolve({ path: ctx.location.project.directory, kind: "directory" })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
+                const output = yield* ctx.worktree.create({ projectID: ctx.location.project.id, name: input.name })
+                return { output, content: `Created worktree in ${output.directory}.` }
+              }).pipe(Effect.mapError(toolFailure(`Unable to create worktree ${input.name}`))),
           })
           draft.add({
             name: "worktree_list",
@@ -204,11 +227,14 @@ export const Plugin = {
             input: Schema.Struct({}),
             output: Schema.Struct({ worktrees: Worktree.List }),
             options: { namespace: "opencode", codemode: { pinned: true, idempotent: true } },
-            execute: () =>
-              ctx.worktree.list({ projectID: ctx.location.project.id }).pipe(
+            execute: () => {
+              const projectID = ctx.location.project.id
+              return ctx.worktree.refresh({ projectID }).pipe(
+                Effect.flatMap(() => ctx.worktree.list({ projectID })),
                 Effect.map((worktrees) => ({ output: { worktrees } })),
                 Effect.mapError((error) => new ToolFailure({ message: "Unable to list worktrees", error })),
-              ),
+              )
+            },
           })
           draft.add({
             name: "worktree_remove",
@@ -221,12 +247,15 @@ export const Plugin = {
               Effect.gen(function* () {
                 // Removing a worktree deletes files, so it requires the same approval as editing them.
                 const target = yield* access.resolve({ path: input.directory, kind: "directory" })
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 yield* ctx.worktree
                   .remove({
                     projectID: ctx.location.project.id,

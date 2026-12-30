@@ -275,7 +275,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Agent.Info`](/api#schema-Agent.Info)。
+スキーマ：[`Agent.Info`](/build/api#schema-Agent.Info)。
 
 ```ts
 interface AgentEditor {
@@ -350,7 +350,7 @@ yield* ctx.provider.transform((editor) => {
 })
 ```
 
-スキーマ：[`Provider.Info`](/api#schema-Provider.Info)、[`Model.Info`](/api#schema-Model.Info)。
+スキーマ：[`Provider.Info`](/build/api#schema-Provider.Info)、[`Model.Info`](/build/api#schema-Model.Info)。
 
 ```ts
 interface ProviderRecord {
@@ -426,7 +426,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Model.Info`](/api#schema-Model.Info)。
+スキーマ：[`Model.Info`](/build/api#schema-Model.Info)。
 
 ```ts
 interface ModelEditor {
@@ -487,7 +487,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Command.Info`](/api#schema-Command.Info)、[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery)。
+スキーマ：[`Command.Info`](/build/api#schema-Command.Info)、[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)。
 
 ```ts
 interface CommandInvocation {
@@ -583,7 +583,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Integration.Info`](/api#schema-Integration.Info)、[`Integration.Method`](/api#schema-Integration.Method)、[`Connection.Info`](/api#schema-Connection.Info)、[`Form.Answer`](/api#schema-Form.Answer)。
+スキーマ：[`Integration.Info`](/build/api#schema-Integration.Info)、[`Integration.Method`](/build/api#schema-Integration.Method)、[`Connection.Info`](/build/api#schema-Connection.Info)、[`Form.Answer`](/build/api#schema-Form.Answer)。
 
 ```ts
 type IntegrationOAuthAuthorization = {
@@ -666,7 +666,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Mcp.Server`](/api#schema-Mcp.Server)、[`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded)、[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded)。
+スキーマ：[`Mcp.Server`](/build/api#schema-Mcp.Server)、[`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded)、[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)。
 
 ```ts
 interface MCPEditor {
@@ -710,7 +710,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Plugin.Info`](/api#schema-Plugin.Info)、[`Plugin.Source`](/api#schema-Plugin.Source)。
+スキーマ：[`Plugin.Info`](/build/api#schema-Plugin.Info)、[`Plugin.Source`](/build/api#schema-Plugin.Source)。
 
 ```ts
 interface PluginApi<E = never> {
@@ -751,7 +751,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Reference.Info`](/api#schema-Reference.Info)、[`Reference.LocalSource`](/api#schema-Reference.LocalSource)、[`Reference.GitSource`](/api#schema-Reference.GitSource)。
+スキーマ：[`Reference.Info`](/build/api#schema-Reference.Info)、[`Reference.LocalSource`](/build/api#schema-Reference.LocalSource)、[`Reference.GitSource`](/build/api#schema-Reference.GitSource)。
 
 ```ts
 interface ReferenceEditor {
@@ -851,7 +851,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Session.Info`](/api#schema-Session.Info)、[`Model.Ref`](/api#schema-Model.Ref)、[`Session.Inbox.User`](/api#schema-Session.Inbox.User)、[`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic)、[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info)。
+スキーマ：[`Session.Info`](/build/api#schema-Session.Info)、[`Model.Ref`](/build/api#schema-Model.Ref)、[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User)、[`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic)、[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)。
 
 ```ts
 type SessionDomain = Pick<
@@ -911,7 +911,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`Skill.Info`](/api#schema-Skill.Info)。
+スキーマ：[`Skill.Info`](/build/api#schema-Skill.Info)。
 
 ```ts
 interface SkillEditor {
@@ -1021,7 +1021,7 @@ yield* ctx.tool.transform((editor) => {
 
 各モデルリクエストはツールのスナップショットを取得します。再読み込みと破棄は将来のスナップショットに影響し、既存のリクエストがすでに取得した定義やエグゼキューターには影響しません。可変のプラグインデータをクローズオーバーするエグゼキューターはそのデータを引き続き参照するため、その定義に紐付けたい値は transform の内部で取り込んでください。
 
-スキーマ：[`Tool.Content`](/api#schema-Tool.Content)、[`Tool.TextContent`](/api#schema-Tool.TextContent)、[`Tool.FileContent`](/api#schema-Tool.FileContent)。
+スキーマ：[`Tool.Content`](/build/api#schema-Tool.Content)、[`Tool.TextContent`](/build/api#schema-Tool.TextContent)、[`Tool.FileContent`](/build/api#schema-Tool.FileContent)。
 
 ```ts
 interface ToolEditor {
@@ -1082,7 +1082,7 @@ effect: (ctx) =>
 
 プロバイダーは任意で `init(scope)` を実装し、`scope.worktree` にリポジトリを作成できます。初期化は検出されたリポジトリの種類ではなく、ID（デフォルトは Git）でプロバイダーを選択します。location にまだリポジトリがない場合でも、`init` を持つプロバイダーを登録してください。OpenCode は呼び出す前にディレクトリが存在しリポジトリがないことを確認し、その後プロジェクトを再検出します。新しいリポジトリ形式には、このコールバックとは別に検出のサポートが必要です。
 
-スキーマ：[`Vcs.Info`](/api#schema-Vcs.Info)、[`Vcs.FileStatus`](/api#schema-Vcs.FileStatus)、[`FileDiff.Info`](/api#schema-FileDiff.Info)。
+スキーマ：[`Vcs.Info`](/build/api#schema-Vcs.Info)、[`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus)、[`FileDiff.Info`](/build/api#schema-FileDiff.Info)。
 
 ```ts
 interface VcsEditor {
@@ -1138,7 +1138,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`WebSearch.Provider`](/api#schema-WebSearch.Provider)、[`WebSearch.Result`](/api#schema-WebSearch.Result)。
+スキーマ：[`WebSearch.Provider`](/build/api#schema-WebSearch.Provider)、[`WebSearch.Result`](/build/api#schema-WebSearch.Result)。
 
 ```ts
 interface WebSearchDefinition {
@@ -1190,7 +1190,7 @@ effect: (ctx) =>
   }),
 ```
 
-スキーマ：[`V2EventEncoded`](/api#schema-V2EventEncoded)。
+スキーマ：[`V2EventEncoded`](/build/api#schema-V2EventEncoded)。
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

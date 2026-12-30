@@ -91,7 +91,7 @@ export function comparisonCard(
   data: HomePageData,
   catalogLabs: readonly string[],
 ): ShareDraft | undefined {
-  const [first, second] = data.leaderboard.weekly
+  const [first, second] = data.comparisonModels
   if (!first || !second) return undefined
   const pair = [first, second]
   const latest = data.users.daily.at(-2) ?? data.users.daily.at(-1)

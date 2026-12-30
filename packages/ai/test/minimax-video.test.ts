@@ -9,7 +9,7 @@ const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
 const minimax = MiniMax.minimax({ apiKey: "test", baseURL: "https://minimax.test" })
-const h3 = minimax.model("MiniMax-H3-Lite", { api: "minimax-video" })
+const h3 = minimax.video("MiniMax-H3-Lite", { api: "minimax-video" })
 const id = "task_1"
 
 const task = (fields: Record<string, unknown>) => ({ task: { id: "task_1", model: "MiniMax-H3-Lite", ...fields } })
@@ -144,7 +144,7 @@ describe("MiniMax Video / H3 start", () => {
     Effect.gen(function* () {
       const requests = yield* sent(
         ["https://api.minimax.cn/v1", "https://api.minimax.cn/v1/", "https://api.minimax.cn/"].map((baseURL) => ({
-          model: MiniMax.minimax({ apiKey: "test", baseURL }).model("MiniMax-H3", { api: "minimax-video" }),
+          model: MiniMax.minimax({ apiKey: "test", baseURL }).video("MiniMax-H3", { api: "minimax-video" }),
         })),
       )
       expect(requests.map((request) => request.url)).toEqual(
@@ -176,12 +176,12 @@ describe("MiniMax Video / H3 start", () => {
 // ---------------------------------------------------------------------------
 
 describe("MiniMax Video / H3 status, result and cancel", () => {
-  it.effect("reads statuses from a JSON round-tripped token and keeps unknown ones running", () =>
+  it.effect("reads statuses from a JSON round-tripped token", () =>
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const raw: unknown = id
       const statuses = yield* Effect.forEach(
-        ["queued", "running", "succeeded", "failed", "cancelled", "warming_up", "constructor"],
+        ["queued", "running", "succeeded", "failed", "cancelled", "expired"],
         (status) =>
           ai.video
             .status(h3, raw)
@@ -195,10 +195,9 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
         { status: "running" },
         { status: "running" },
         { status: "completed" },
-        { status: "error", reason: "failed" },
-        { status: "error", reason: "cancelled" },
-        { status: "running" },
-        { status: "running" },
+        expect.objectContaining({ status: "failed" }),
+        { status: "cancelled" },
+        { status: "expired" },
       ])
       expect(calls[0].url).toBe("https://minimax.test/v2/query/video_generation/task_1")
     }),
@@ -214,7 +213,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
       })
       expect(response.videos[0].info).toEqual({ durationSeconds: 4 })
       expect(response.usage).toEqual({ video: { output: { seconds: 4 } } })
-      expect(response.providerMetadata).toEqual({
+      expect(response.native).toEqual({
         minimax: {
           taskId: "task_1",
           model: "MiniMax-H3-Lite",
@@ -236,23 +235,24 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
   it.effect("fails a result read before the task finishes", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.result(h3, id).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("InvalidRequest")
+      expect(error.reason._tag).toBe("JobIncomplete")
       expect(error.message).toContain("has not finished")
     }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, task({ status: "running" })))))),
   )
 
   for (const terminal of [
     {
+      // Also how the OpenCode gateway stores a poll MiniMax refused with a 422: the status code in `code`.
       body: task({
         status: "failed",
         error: { code: "1026", message: "video description contains sensitive content" },
       }),
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "MiniMax Video generation failed (1026): video description contains sensitive content",
     },
     {
       body: task({ status: "failed", error: { code: "1027", message: "output contains sensitive content" } }),
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "MiniMax Video generation failed (1027): output contains sensitive content",
     },
     {
@@ -267,17 +267,17 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
     },
     {
       body: task({ status: "failed", error: { code: "constructor", message: "future" } }),
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "MiniMax Video generation failed (constructor): future",
     },
     {
       body: task({ status: "cancelled" }),
-      tag: "InvalidRequest",
-      message: "MiniMax Video task task_1 was cancelled",
+      tag: "JobIncomplete",
+      message: "MiniMax Video generation task_1 was cancelled",
     },
     {
       body: task({ status: "succeeded" }),
-      tag: "InvalidProviderOutput",
+      tag: "InvalidOutput",
       message: "MiniMax Video completed without a video URL",
     },
   ]) {

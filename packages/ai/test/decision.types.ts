@@ -1,6 +1,5 @@
 import { Effect } from "effect"
-import { ai, AI, DecisionModel, type DecisionRequestInput } from "../src/effect.js"
-import type { DecisionModelRoute } from "../src/internal.js"
+import { ai, AI, type Model, type DecisionRequestInput } from "../src/effect.js"
 import { Baseten } from "../src/providers/baseten.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { OpenCode } from "../src/providers/opencode.js"
@@ -12,17 +11,17 @@ type Success<T> = T extends Effect.Effect<infer A, infer _E, infer _R> ? A : nev
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
 
-const request = ai.decision.request({
-  model: TypeSafeAI.typesafeAI({ apiKey: "test" }).model("jev-latest", { api: "system-one" }),
+const request = {
+  model: TypeSafeAI.typesafeAI({ apiKey: "test" }).decision("jev-latest", { api: "system-one" }),
   input: { ticket: "refund" },
   questions: [
     { name: "topic", type: "choice", instructions: "Which team?", choices: [{ value: "billing" }, { value: true }] },
     { name: "severity", type: "score", instructions: "How severe?", levels: [{ label: "Low" }, { label: "High" }] },
     { name: "refund", type: "predicate", instructions: "Refund?" },
   ],
-})
+} as const satisfies DecisionRequestInput
 
-const result = ai.decision.generate(request)
+const result = ai.decide(request)
 type Answers = Success<typeof result>["answers"]
 type Topic = Exclude<Answers[0], { readonly type: "error" }>
 type Choice = Assert<Equal<Topic["choice"], "billing" | true>>
@@ -32,15 +31,15 @@ void (true satisfies Choice)
 void (true satisfies Name)
 void (true satisfies ClientRequirements)
 
-// A built request is a plain object: pass it back to `generate` as is, or edit it with a spread.
-const generated = ai.decision.generate(request)
+// A request input is a plain object: pass it to `decide` as is, or edit it with a spread.
+const generated = ai.decide(request)
 type GeneratedAnswers = Assert<Equal<Success<typeof generated>["answers"], Answers>>
 void (true satisfies GeneratedAnswers)
-ai.decision.generate({ ...request, input: [{ type: "text", text: "Charged twice" }] })
+ai.decide({ ...request, input: [{ type: "text", text: "Charged twice" }] })
 
 Effect.gen(function* () {
-  const response = yield* ai.decision.generate({
-    model: OpenCode.opencode().model("jev-1.13", { api: "system-one" }),
+  const response = yield* ai.decide({
+    model: OpenCode.opencode().decision("jev-1.13", { api: "system-one" }),
     input: [{ type: "text", text: "hello" }],
     questions: [{ name: "greeting", type: "predicate", instructions: "Greeting?" }],
   })
@@ -53,15 +52,14 @@ Effect.gen(function* () {
   response.answers[1]
 })
 ;({
-  model: OpenCode.opencode().model("jev-1.13", { api: "system-one" }),
+  model: OpenCode.opencode().decision("jev-1.13", { api: "system-one" }),
   // @ts-expect-error Input is a JSON object or a list of parts, not a plain string.
   input: "hello",
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
 }) satisfies DecisionRequestInput
 
-declare const route: DecisionModelRoute<{ readonly temperature?: number }>
-const custom = DecisionModel.make({ id: "custom", provider: "custom", route })
-ai.decision.generate({
+declare const custom: Model<"decision", { readonly temperature?: number }>
+ai.decide({
   model: custom,
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
@@ -75,13 +73,13 @@ ai.decision.generate({
   native: { temperature: "high" },
 }) satisfies DecisionRequestInput<typeof custom>
 
-ai.decision.generate({
-  model: OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" }),
+ai.decide({
+  model: OpenAI.openai().decision("gpt-6-luna", { api: "openai-decisions" }),
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   native: { promptCacheKey: "support-v1", safetyIdentifier: "user-1" },
 })
-const openai = OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" })
+const openai = OpenAI.openai().decision("gpt-6-luna", { api: "openai-decisions" })
 ;({
   model: openai,
   input: { text: "hello" },
@@ -90,13 +88,13 @@ const openai = OpenAI.openai().model("gpt-6-luna", { api: "openai-decisions" })
   native: { safetyIdentifier: 1 },
 }) satisfies DecisionRequestInput<typeof openai>
 
-ai.decision.generate({
-  model: OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "system-one" }),
+ai.decide({
+  model: OpenRouter.openrouter().decision("typesafe/jev-1.13", { api: "system-one" }),
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   native: { provider: { zdr: true }, session_id: "session-1", user: "user-1" },
 })
-const openrouter = OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "system-one" })
+const openrouter = OpenRouter.openrouter().decision("typesafe/jev-1.13", { api: "system-one" })
 ;({
   model: openrouter,
   input: { text: "hello" },
@@ -105,13 +103,13 @@ const openrouter = OpenRouter.openrouter().model("typesafe/jev-1.13", { api: "sy
   native: { session_id: 1 },
 }) satisfies DecisionRequestInput<typeof openrouter>
 
-ai.decision.generate({
-  model: Baseten.baseten().model("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" }),
+ai.decide({
+  model: Baseten.baseten().decision("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" }),
   input: { text: "hello" },
   questions: [{ name: "ok", type: "predicate", instructions: "OK?" }],
   native: { max_len: 512 },
 })
-const baseten = Baseten.baseten().model("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" })
+const baseten = Baseten.baseten().decision("decision-models/baseten-elephant-9b-latest", { api: "baseten-system-one" })
 ;({
   model: baseten,
   input: { text: "hello" },

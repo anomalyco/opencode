@@ -1,5 +1,6 @@
 import { Agent } from "@opencode/schema/agent"
 import { VideoID } from "@opencode/schema/generate"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { Tool } from "@opencode/schema/tool"
 import { Schema } from "effect"
 import { Environment } from "../environment/index.js"
@@ -11,17 +12,20 @@ const Shell = Schema.Struct({
   sessionID: SessionSchema.ID,
   shellID: Schema.String,
   command: Schema.String,
+  ...ShellPersistent.fields,
 })
 const Image = Schema.Struct({
   kind: Schema.Literal("image"),
   sessionID: SessionSchema.ID,
   path: Schema.String,
   model: Schema.String,
+  callID: Schema.optionalKey(Schema.String),
 })
 const Video = Schema.Struct({
   kind: Schema.Literal("video"),
   sessionID: SessionSchema.ID,
   path: Schema.String,
+  callID: Schema.optionalKey(Schema.String),
 })
 const subagent = {
   kind: Schema.Literal("subagent"),
@@ -62,6 +66,8 @@ export const RecoverySchema = Schema.Union([
     ...subagent,
     parentSessionID: SessionSchema.ID,
     outstanding: Schema.optionalKey(Schema.Array(OutstandingItem)),
+    /** Report cursor: only turns after this sequence belong to a held subagent's next report. */
+    afterSeq: Schema.optionalKey(Schema.Number),
   }),
 ])
 

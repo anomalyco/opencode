@@ -1,9 +1,10 @@
+import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message } from "../../src/effect.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAI } from "../../src/providers/openai.js"
-import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatible } from "../../src/providers/openai-compatible.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
@@ -12,11 +13,11 @@ import { generateResponse } from "../lib/response.js"
 
 for (const model of [
   OpenAI.openai({ apiKey: "test-key" }).model("example-model"),
-  openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-    "example-model",
-  ),
+  openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model", {
+    api: "responses",
+  }),
 ]) {
-  describe(`${model.api.protocol.id} message replay`, () => {
+  describe(`${internal(model.api).protocol.id} message replay`, () => {
     const key = model.api.metadataKey ?? "openresponses"
 
     it.effect("marks assistant text completed regardless of stored status", () =>
@@ -28,17 +29,17 @@ for (const model of [
               ...[undefined, "in_progress", "incomplete", "completed"].map((status, index) =>
                 Message.make({
                   role: "assistant",
-                  providerMetadata: { [key]: { status } },
+                  native: { [key]: { status } },
                   content: [
                     {
                       type: "text",
                       text: `Saved ${index}`,
-                      providerMetadata: { [key]: { itemId: `msg_${index}`, phase: "commentary", status } },
+                      native: { [key]: { itemId: `msg_${index}`, phase: "commentary", status } },
                     },
                     {
                       type: "text",
                       text: `Final ${index}`,
-                      providerMetadata: { [key]: { itemId: `msg_final_${index}`, phase: "final_answer", status } },
+                      native: { [key]: { itemId: `msg_final_${index}`, phase: "final_answer", status } },
                     },
                   ],
                 }),
@@ -46,7 +47,7 @@ for (const model of [
               Message.make({
                 role: "user",
                 content: [{ type: "text", text: "Continue" }],
-                providerMetadata: { [key]: { status: "incomplete" } },
+                native: { [key]: { status: "incomplete" } },
               }),
             ],
           }),
@@ -124,28 +125,28 @@ for (const model of [
 }
 
 describe("Responses replay of commentary after a tool call in the same turn", () => {
-  const compatible = openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
+  const compatible = openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" })
   const call = (key: string, id: string, input: Record<string, unknown>) => ({
     type: "tool-call" as const,
     id,
     name: "execute",
     input,
-    providerMetadata: { [key]: { itemId: `fc_${id}` } },
+    native: { [key]: { itemId: `fc_${id}` } },
   })
   const commentary = (key: string, id: string, text: string) => ({
     type: "text" as const,
     text,
-    providerMetadata: { [key]: { itemId: id, phase: "commentary" } },
+    native: { [key]: { itemId: id, phase: "commentary" } },
   })
 
   for (const [model, keepsPhase] of [
     [Meta.meta({ apiKey: "test-key" }).model("muse-ember-1.0", { api: "responses" }), false],
     [OpenAI.openai({ apiKey: "test-key" }).model("muse-ember-1.0"), false],
-    [compatible.model("meta/muse-spark-1.3"), false],
+    [compatible.model("meta/muse-spark-1.3", { api: "responses" }), false],
     [OpenAI.openai({ apiKey: "test-key" }).model("gpt-6.1"), true],
-    [compatible.model("example-model"), true],
+    [compatible.model("example-model", { api: "responses" }), true],
   ] as const) {
-    it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${model.api.protocol.id} ${model.id}`, () =>
+    it.effect(`${keepsPhase ? "keeps" : "drops"} the phase for ${internal(model.api).protocol.id} ${model.id}`, () =>
       Effect.gen(function* () {
         const key = model.api.metadataKey ?? "openresponses"
         const prepared = yield* compileRequest(
@@ -181,7 +182,14 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
             status: "completed",
             content: [{ type: "output_text", text: "Reading the schematic." }],
           },
-          { type: "function_call", id: "fc_call_a", call_id: "call_a", name: "execute", arguments: "{}" },
+          {
+            type: "function_call",
+            id: "fc_call_a",
+            call_id: "call_a",
+            name: "execute",
+            arguments: "{}",
+            status: "completed",
+          },
           {
             type: "message",
             role: "assistant",
@@ -190,7 +198,14 @@ describe("Responses replay of commentary after a tool call in the same turn", ()
             status: "completed",
             content: [{ type: "output_text", text: "Checking the fillet." }],
           },
-          { type: "function_call", id: "fc_call_b", call_id: "call_b", name: "execute", arguments: '{"code":"1"}' },
+          {
+            type: "function_call",
+            id: "fc_call_b",
+            call_id: "call_b",
+            name: "execute",
+            arguments: '{"code":"1"}',
+            status: "completed",
+          },
           { type: "function_call_output", call_id: "call_a", output: "Bad input" },
           { type: "function_call_output", call_id: "call_b", output: "1" },
         ])

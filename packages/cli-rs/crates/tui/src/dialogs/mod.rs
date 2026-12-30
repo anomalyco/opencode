@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod automations;
 pub mod debug;
 pub mod error_details;
 pub mod execute;
@@ -25,7 +26,6 @@ pub mod session_list;
 pub mod settings;
 pub mod shell_output;
 pub mod skill;
-pub mod speed;
 pub mod stash;
 pub mod status;
 pub mod theme_list;
@@ -39,7 +39,7 @@ pub mod worktree_name;
 pub mod worktrees;
 
 use opencode_local::cli_config::Info;
-use opencode_ui::scroll;
+use opencode_tui_ui::scroll;
 
 /// TS `getScrollAcceleration(config)`: `scroll.acceleration` first, then `scroll.speed`, else 3 rows a step.
 pub fn scroll_config(info: &Info) -> scroll::Config {

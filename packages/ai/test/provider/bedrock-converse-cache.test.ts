@@ -1,13 +1,30 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, LanguageModel, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, CacheHint, Media, Message, ToolCallPart } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
 
 const bedrock = AmazonBedrock.amazonBedrock({ apiKey: "fixture" })
 
 describe("Bedrock Converse cache policy", () => {
+  test("advertises explicit caching only for supported Claude models", () => {
+    expect(
+      AmazonBedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0", { apiKey: "fixture" }).capabilities?.cache,
+    ).toMatchObject({
+      explicit: true,
+    })
+    for (const id of [
+      "meta.llama3-3-70b-instruct-v1:0",
+      "amazon.nova-lite-v1:0",
+      "anthropic.claude-3-haiku-20240307-v1:0",
+    ]) {
+      const cache = AmazonBedrock.model(id, { apiKey: "fixture" }).capabilities?.cache
+      expect(cache === false ? undefined : cache?.explicit).toBeUndefined()
+    }
+  })
+
   for (const id of [
     "deepseek.r1-v1:0",
     "meta.llama3-3-70b-instruct-v1:0",
@@ -63,7 +80,7 @@ describe("Bedrock Converse cache policy", () => {
                 role: "assistant",
                 content: [{ text: "Answer" }, { toolUse: { name: "lookup" } }],
               },
-              { role: "user", content: [{ toolResult: { content: [{ json: "Result" }] } }] },
+              { role: "user", content: [{ toolResult: { content: [{ text: "Result" }] } }] },
             ],
           })
         }),
@@ -123,12 +140,15 @@ describe("Bedrock Converse cache policy", () => {
 
   for (const ttlRequest of [undefined, "1h"] as const) {
     it.effect(
-      `emits checkpoints for an opaque ARN declaring the Anthropic cache format (TTL: ${ttlRequest ?? "default"})`,
+      `emits checkpoints for an opaque ARN declaring Anthropic's cache markers (TTL: ${ttlRequest ?? "default"})`,
       () =>
         Effect.gen(function* () {
           const prepared = yield* compileRequest(
             ai.request({
-              model: LanguageModel.update(bedrock.model(arn), { compatibility: { cacheFormat: "anthropic" } }),
+              model: languageModel({
+                ...bedrock.model(arn),
+                capabilities: { cache: { explicit: { targets: ["tools", "system", "messages"] } } },
+              }),
               system: [
                 { type: "text", text: "Agent" },
                 { type: "text", text: "Project" },
@@ -155,11 +175,14 @@ describe("Bedrock Converse cache policy", () => {
   }
 
   for (const id of [arn, "amazon.nova-lite-v1:0"]) {
-    it.effect(`ignores the Alibaba cache format for ${id}`, () =>
+    it.effect(`ignores Qwen's cache markers for ${id}`, () =>
       Effect.gen(function* () {
         const prepared = yield* compileRequest(
           ai.request({
-            model: LanguageModel.update(bedrock.model(id), { compatibility: { cacheFormat: "alibaba" } }),
+            model: languageModel({
+              ...bedrock.model(id),
+              capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
+            }),
             system: "System prefix",
             prompt: "Question",
           }),
@@ -169,4 +192,39 @@ describe("Bedrock Converse cache policy", () => {
       }),
     )
   }
+
+  it.effect("emits a cachePoint after media and tool-call parts", () =>
+    Effect.gen(function* () {
+      const model = bedrock.model("anthropic.claude-sonnet-4-5-20250929-v1:0")
+      const mediaOnly = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [Message.user([{ type: "media", media: Media.base64("AAECAw==", "image/png") }])],
+        }),
+      )
+      expect(mediaOnly.body).toMatchObject({
+        messages: [{ role: "user", content: [{ image: { format: "png" } }, { cachePoint: { type: "default" } }] }],
+      })
+
+      const assistantTool = yield* compileRequest(
+        ai.request({
+          model,
+          cache: { tools: false, system: false, messages: "latest-assistant" },
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+          messages: [
+            Message.user("Question"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+        }),
+      )
+      expect(assistantTool.body).toMatchObject({
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ toolUse: { name: "lookup" } }, { cachePoint: { type: "default" } }] },
+          { role: "user" },
+        ],
+      })
+    }),
+  )
 })

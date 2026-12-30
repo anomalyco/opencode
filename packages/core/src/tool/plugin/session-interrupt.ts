@@ -3,8 +3,8 @@ export * as SessionInterruptTool from "./session-interrupt.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
-import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
+import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { toolFailure } from "../runtime.js"
 
@@ -17,7 +17,7 @@ export const Plugin = {
   effect: Effect.fn("SessionInterruptTool.Plugin")(function* (ctx: Context) {
     const sessions = yield* Session.Service
     const jobs = yield* Job.Service
-    const flags = yield* Flag.Service
+    const permission = yield* Permission.Service
 
     // Cancelled jobs send no completion notice, so nothing wakes these sessions again. They're cancelled before the
     // interrupt, so none finishes in between, and after it, for any the last step started.
@@ -32,7 +32,6 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
         editor.add({
           name: "interrupt",
           description: "Interrupt a session, and stop its background commands and subagents too.",
@@ -49,6 +48,13 @@ export const Plugin = {
                   return yield* new ToolFailure({ message: "A session can't interrupt itself or a session above it" })
                 id = (yield* sessions.get(id)).parentID
               }
+              yield* permission.assert({
+                action: "opencode_session_interrupt",
+                resources: [input.sessionID],
+                save: ["*"],
+                metadata: { input: { sessionID: input.sessionID } },
+                ...Permission.invocation(context),
+              })
               yield* stop(input.sessionID)
               return { output: `Interrupted session ${input.sessionID}.` }
             }).pipe(Effect.mapError(toolFailure(`Unable to interrupt session ${input.sessionID}`))),

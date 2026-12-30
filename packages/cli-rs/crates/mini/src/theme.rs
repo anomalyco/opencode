@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use opencode_ui::theme::{
+use opencode_tui_ui::theme::{
     Catalog, TerminalColors, Theme as UiTheme, ThemeMode, discover, generate_system, terminal_mode,
 };
 use opentui::style::Intent;
@@ -188,7 +188,7 @@ fn map(theme: &UiTheme, indexed: &[(u8, Color)], system: bool) -> RunTheme {
             categorical.push(color);
         }
     }
-    let mut syntax = Arc::unwrap_or_clone(opencode_ui::code::syntax_theme(theme));
+    let mut syntax = Arc::unwrap_or_clone(opencode_tui_ui::code::syntax_theme(theme));
     let names: Vec<String> = syntax.names().map(str::to_owned).collect();
     for name in names {
         if let Some(mut style) = syntax.get(&name) {
@@ -197,7 +197,7 @@ fn map(theme: &UiTheme, indexed: &[(u8, Color)], system: bool) -> RunTheme {
             syntax.set(name, style);
         }
     }
-    let markdown = opencode_ui::markdown::colors(theme);
+    let markdown = opencode_tui_ui::markdown::colors(theme);
     RunTheme {
         background: terminal_default(theme.background.base),
         footer: FooterTheme {

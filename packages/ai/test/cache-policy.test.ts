@@ -1,11 +1,21 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, CompactionPart, LanguageModel, Message, ProviderID, ToolCallPart } from "../src/effect.js"
+import {
+  ai,
+  CacheHint,
+  CompactionPart,
+  type Model,
+  Message,
+  ProviderID,
+  ToolCallPart,
+  ToolDefinition,
+} from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { Alibaba } from "../src/providers/alibaba.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
+import { Azure } from "../src/providers/azure.js"
 import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
 import { DigitalOcean } from "../src/providers/digitalocean.js"
 import { GoogleVertex } from "../src/providers/google-vertex.js"
@@ -18,8 +28,9 @@ import * as Gemini from "../src/protocols/gemini.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { applyCachePolicy } from "../src/cache-policy.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const anthropicModel = LanguageModel.make({
+const anthropicModel = languageModel({
   id: "claude-sonnet-4-5",
   provider: "anthropic",
   api: AnthropicMessages.api.with({
@@ -32,13 +43,13 @@ const bedrockModel = AmazonBedrock.amazonBedrock({
   credentials: { region: "us-east-1", accessKeyId: "fixture", secretAccessKey: "fixture" },
 }).model("anthropic.claude-3-5-sonnet-20241022-v2:0")
 
-const openaiModel = LanguageModel.make({
+const openaiModel = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
 })
 
-const geminiModel = LanguageModel.make({
+const geminiModel = languageModel({
   id: "gemini-2.5-flash",
   provider: "google",
   api: Gemini.api.with({
@@ -198,7 +209,7 @@ describe("applyCachePolicy", () => {
       const alibaba = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" })
       for (const modelID of ["kimi-k3", "glm-5.2", "deepseek-v4-flash-0731", "MiniMax-M2.5"]) {
         const prepared = yield* compileRequest(
-          ai.request({ model: alibaba.model(modelID), system: "You are concise.", prompt: "hi" }),
+          ai.request({ model: alibaba.model(modelID, {}), system: "You are concise.", prompt: "hi" }),
         )
 
         expect(JSON.stringify(prepared.body)).not.toContain("cache_control")
@@ -231,6 +242,10 @@ describe("applyCachePolicy", () => {
     [
       "alibaba-messages",
       Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "test" }).model("qwen3.8-max", { api: "messages" }),
+    ],
+    [
+      "azure-messages",
+      Azure.azure({ resourceName: "fixture", apiKey: "test" }).model("claude-haiku-4-5", { api: "messages" }),
     ],
     [
       "cloudflare-ai-gateway-messages",
@@ -384,7 +399,7 @@ describe("applyCachePolicy", () => {
     ],
   ] as const
 
-  const placementRequest = (model: LanguageModel, cache: (typeof placementCases)[number][1]) =>
+  const placementRequest = (model: Model, cache: (typeof placementCases)[number][1]) =>
     ai.request({
       model,
       system: [
@@ -448,20 +463,21 @@ describe("applyCachePolicy", () => {
         inputSchema: { type: "object" },
         cache: manual,
       })
-      const prepared = yield* compileRequest(
-        ai.request({
-          model: anthropicModel,
-          prompt: "Hello",
-          tools: [
-            duplicate("first"),
-            duplicate("second"),
-            duplicate("third"),
-            duplicate("fourth"),
-            { name: "lookup", description: "final", inputSchema: { type: "object" } },
-          ],
-          cache: { tools: true },
-        }),
-      )
+      const request = ai.request({
+        model: anthropicModel,
+        prompt: "Hello",
+        cache: { tools: true },
+      })
+      const prepared = yield* compileRequest({
+        ...request,
+        tools: [
+          ToolDefinition.make(duplicate("first")),
+          ToolDefinition.make(duplicate("second")),
+          ToolDefinition.make(duplicate("third")),
+          ToolDefinition.make(duplicate("fourth")),
+          ToolDefinition.make({ name: "lookup", description: "final", inputSchema: { type: "object" } }),
+        ],
+      })
 
       expect(prepared.body.tools).toEqual([
         expect.objectContaining({ name: "lookup", description: "final", cache_control: { type: "ephemeral" } }),

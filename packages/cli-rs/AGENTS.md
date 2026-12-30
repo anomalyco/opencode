@@ -27,7 +27,7 @@ CI has no `opencode` binary, so a few tests that need one skip. Before merging, 
   `PATH`. Then the TypeScript interop tests fail instead of skipping.
 - `bun run parity:machines`
 
-Each of `opencode-tui` and `opencode-ui` has one integration test binary, `tests/all/main.rs`, with one module per
+Each of `opencode-tui` and `opencode-tui-ui` has one integration test binary, `tests/all/main.rs`, with one module per
 area. Add tests as a module there, not as a new `tests/*.rs`. The package has no `test` script on purpose, because
 CI would run the slow parity machines through turbo; run them with `bun run parity:machines`.
 

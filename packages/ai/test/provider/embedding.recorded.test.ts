@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, Media, type EmbeddingModel, type EmbeddingOptions } from "../../src/effect.js"
+import { ai, Media, type Model, type EmbeddingOptions } from "../../src/effect.js"
 import { Cohere } from "../../src/providers/cohere.js"
 import { Google } from "../../src/providers/google.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
@@ -46,7 +46,7 @@ const googleProvider = Google.google({ apiKey: process.env.GOOGLE_GENERATIVE_AI_
 describe("Embedding recorded", () => {
   openai.effect("embeds text with requested dimensions", () =>
     assertEmbedding(
-      OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).model("text-embedding-3-small", {
+      OpenAI.openai({ apiKey: process.env.OPENAI_API_KEY ?? "fixture" }).embedding("text-embedding-3-small", {
         api: "openai-embeddings",
       }),
     ),
@@ -54,14 +54,14 @@ describe("Embedding recorded", () => {
 
   cohere.effect("embeds text through the compatibility API", () =>
     assertEmbedding(
-      Cohere.cohere({ apiKey: process.env.COHERE_API_KEY ?? "fixture" }).model("embed-v4.0", {
+      Cohere.cohere({ apiKey: process.env.COHERE_API_KEY ?? "fixture" }).embedding("embed-v4.0", {
         api: "openai-embeddings",
       }),
     ),
   )
 
   google.effect("embeds text through batchEmbedContents", () =>
-    assertEmbedding(googleProvider.model("gemini-embedding-2", { api: "google-embed-content" })),
+    assertEmbedding(googleProvider.embedding("gemini-embedding-2", { api: "google-embed-content" })),
   )
 
   google.effect("embeds an image and text into one vector each", () =>
@@ -72,8 +72,8 @@ describe("Embedding recorded", () => {
         ),
         "image/jpeg",
       )
-      const response = yield* ai.embedding.generate({
-        model: googleProvider.model("gemini-embedding-2", { api: "google-embed-content" }),
+      const response = yield* ai.embed({
+        model: googleProvider.embedding("gemini-embedding-2", { api: "google-embed-content" }),
         values: [image, "A small square image."],
         dimensions: 128,
       })
@@ -86,9 +86,9 @@ describe("Embedding recorded", () => {
 
   google.effect("maps inputType to a task type for gemini-embedding-001", () =>
     Effect.gen(function* () {
-      const model = googleProvider.model("gemini-embedding-001", { api: "google-embed-content" })
-      const query = yield* ai.embedding.generate({ model, values: [values[0]], dimensions: 64, inputType: "query" })
-      const document = yield* ai.embedding.generate({
+      const model = googleProvider.embedding("gemini-embedding-001", { api: "google-embed-content" })
+      const query = yield* ai.embed({ model, values: [values[0]], dimensions: 64, inputType: "query" })
+      const document = yield* ai.embed({
         model,
         values: [values[0]],
         dimensions: 64,
@@ -102,17 +102,17 @@ describe("Embedding recorded", () => {
 
 describe("Google Vertex embedding recorded", () => {
   vertex.effect("embeds text through :predict", () =>
-    assertEmbedding(vertexProvider.model("text-embedding-005", { api: "google-vertex-predict-embeddings" })),
+    assertEmbedding(vertexProvider.embedding("text-embedding-005", { api: "google-vertex-predict-embeddings" })),
   )
 
   vertex.effect("embeds gemini-embedding-001 one text per :predict request", () =>
-    assertEmbedding(vertexProvider.model("gemini-embedding-001", { api: "google-vertex-predict-embeddings" })),
+    assertEmbedding(vertexProvider.embedding("gemini-embedding-001", { api: "google-vertex-predict-embeddings" })),
   )
 })
 
-const assertEmbedding = <Options extends EmbeddingOptions>(model: EmbeddingModel<Options>) =>
+const assertEmbedding = <Options extends EmbeddingOptions>(model: Model<"embedding", Options>) =>
   Effect.gen(function* () {
-    const response = yield* ai.embedding.generate({ model, values, dimensions: 256, inputType: "document" })
+    const response = yield* ai.embed({ model, values, dimensions: 256, inputType: "document" })
     expect(response.embeddings).toHaveLength(2)
     for (const vector of response.embeddings) expect(vector).toHaveLength(256)
     expect(response.embeddings[0]).not.toEqual(response.embeddings[1])

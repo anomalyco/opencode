@@ -5,7 +5,7 @@ use opencode_api::generated::{
 use opencode_plugin::abi::{self, Host, RequestId};
 
 use super::Diffs;
-use super::viewer::{Base, File, Load, Mode, Preview, Viewer, is_image};
+use super::viewer::{Base, File, Load, Mode, Preview, Viewer};
 use crate::plugins::fetch::{data, fetch_of};
 
 const VCS_DIFF_CONTEXT_LINES: i64 = 12;
@@ -105,17 +105,18 @@ impl Viewer {
             }
         };
         self.reset(host);
-        // `DiffViewerImage`: each image card reads its working-tree bytes once per file list.
-        let images: Vec<String> = match self.mode {
-            Mode::Committed => Vec::new(),
-            _ => self
-                .files()
-                .iter()
-                .filter(|file| is_image(&file.file) && file.status != super::tree::Status::Deleted)
-                .map(|file| file.file.clone())
-                .collect(),
-        };
-        for file in images {
+        self.preview_shown(host, diffs);
+    }
+
+    /// `DiffViewerImage`: each image card near the view ([`Diffs::shown`]) reads its working-tree bytes once per file
+    /// list, as it comes near, not every image of the diff at once.
+    pub fn preview_shown(&mut self, host: &dyn Host, diffs: &Diffs) {
+        let shown = diffs.shown.borrow().clone();
+        for file in shown {
+            let known = self.files().iter().any(|entry| entry.file == file && self.previewed(entry));
+            if !known || self.previews.contains_key(&file) {
+                continue;
+            }
             self.previews.insert(file.clone(), Preview::Loading);
             let input = FileReadInput { location: self.location_query(), path: file.clone() };
             let call = Client::file_read_call(&input).expect("the read input encodes");

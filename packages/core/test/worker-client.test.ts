@@ -12,6 +12,7 @@ import { Link } from "@opencode/core/machine/link"
 import { FromWorker, type Hello, Instance, ToWorker } from "@opencode/core/machine/wire"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceProvider } from "@opencode/core/workspace/provider"
 import { makeWorker } from "./fixture/machine-worker"
 import { it } from "./lib/effect"
 
@@ -142,6 +143,38 @@ describe("EnvironmentDriver.lazy", () => {
       })
       const closedErr = yield* Environment.makeFiles(closedDriver).stat("/x").pipe(Effect.flip)
       expect(closedErr._tag === "Environment.Failed" && closedErr.transient).toBe(true)
+
+      const wrappedClosedDriver = EnvironmentDriver.lazy(
+        Effect.fail(new WorkspaceProvider.Error({ message: "closed", cause: new Link.Closed() })),
+        {
+          module: "TestDriver",
+          spawnDescription: "wrapped closed",
+        },
+      )
+      const wrappedClosedErr = yield* Environment.makeFiles(wrappedClosedDriver).stat("/x").pipe(Effect.flip)
+      expect(wrappedClosedErr._tag === "Environment.Failed" && wrappedClosedErr.transient).toBe(true)
+
+      const transientFailedDriver = EnvironmentDriver.lazy(
+        Effect.fail(new Environment.Failed({ path: "/x", cause: new Error("drop"), transient: true })),
+        {
+          module: "TestDriver",
+          spawnDescription: "transient failed",
+        },
+      )
+      const transientFailedErr = yield* Environment.makeFiles(transientFailedDriver).stat("/x").pipe(Effect.flip)
+      expect(transientFailedErr._tag === "Environment.Failed" && transientFailedErr.transient).toBe(true)
+
+      const nonTransientProviderDriver = EnvironmentDriver.lazy(
+        Effect.fail(new WorkspaceProvider.Error({ message: "permanent", cause: new Error("bad") })),
+        {
+          module: "TestDriver",
+          spawnDescription: "permanent",
+        },
+      )
+      const nonTransientErr = yield* Environment.makeFiles(nonTransientProviderDriver).stat("/x").pipe(Effect.flip)
+      expect(nonTransientErr._tag).toBe("Environment.Failed")
+      expect(nonTransientErr._tag === "Environment.Failed" && nonTransientErr.transient).toBeUndefined()
+
       const spawnErr = yield* failing.spawner.spawn(ChildProcess.make("echo", ["hi"])).pipe(Effect.flip)
       expect(spawnErr._tag).toBe("PlatformError")
       expect(spawnErr.message).toContain("failed to connect")
@@ -210,6 +243,43 @@ describe("WorkerClient.dial", () => {
       )
       return homeResult
     })
+
+  it.effect("accepts an explicit hostIdentity signer without Identity.Service in context", () =>
+    Effect.gen(function* () {
+      const homeKey = newKey()
+      const workerKey = newKey()
+      const pair = yield* makeCarrierPair
+      const hostIdentity: Identity.Signer = {
+        publicKey: () => Effect.succeed(homeKey.publicKey),
+        sign: (bytes) => Effect.succeed(homeKey.sign(bytes)),
+      }
+      const worker = yield* makeWorker({
+        connect: (connection) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const linked = yield* Link.connect(pair.worker, { home: homeKey.publicKey, identity: workerKey })
+              linked.send(connection.hello)
+              yield* Effect.forkScoped(
+                Stream.runForEach(connection.messages, (msg) => Effect.sync(() => linked.send(msg))),
+              )
+              yield* Stream.runForEach(linked.messages, (msg) => Effect.sync(() => connection.send(msg as ToWorker)))
+            }),
+          ).pipe(Effect.ignore),
+      })
+      yield* worker.restore
+      // Compile-time proof: passing hostIdentity requires only Scope, never Identity.Service.
+      const dialed: Effect.Effect<Environment.Driver, Link.Refused, Scope.Scope> = WorkerClient.dial(id, pair.home, {
+        peerKey: workerKey.publicKey,
+        hostIdentity,
+      })
+      const driver = yield* dialed
+      const files = Environment.makeFiles(driver)
+      yield* files.write("/hello.txt", text("signed"))
+      const read = yield* files.read("/hello.txt")
+      expect(utf8.decode(read.bytes)).toBe("signed")
+      yield* pair.hangUp
+    }),
+  )
 
   it.effect("authenticates a pinned worker key, runs files and commands, and closes with its scope", () =>
     Effect.gen(function* () {

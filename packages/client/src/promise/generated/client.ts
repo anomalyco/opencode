@@ -18,6 +18,8 @@ import type {
   PluginCheckOutput,
   PluginUpdateInput,
   PluginUpdateOutput,
+  ExperimentalPluginGuiBundleInput,
+  ExperimentalPluginGuiBundleOutput,
   SessionListInput,
   SessionListOutput,
   SessionCreateInput,
@@ -91,10 +93,22 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionSideCreateInput,
+  ExperimentalSessionSideCreateOutput,
+  ExperimentalSessionSideListInput,
+  ExperimentalSessionSideListOutput,
+  ExperimentalSessionSideMetadataInput,
+  ExperimentalSessionSideMetadataOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionContextUsageInput,
+  ExperimentalSessionContextUsageOutput,
+  ExperimentalSessionContextRawInput,
+  ExperimentalSessionContextRawOutput,
+  ExperimentalSessionAssetInput,
+  ExperimentalSessionAssetOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -113,6 +127,10 @@ import type {
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
+  ExperimentalGenerateSpeechInput,
+  ExperimentalGenerateSpeechOutput,
+  ExperimentalGenerateTranscriptionInput,
+  ExperimentalGenerateTranscriptionOutput,
   ExperimentalGenerateVideoCreateInput,
   ExperimentalGenerateVideoCreateOutput,
   ExperimentalGenerateVideoGetInput,
@@ -162,6 +180,10 @@ import type {
   ExperimentalMcpConnectOutput,
   ExperimentalMcpDisconnectInput,
   ExperimentalMcpDisconnectOutput,
+  ExperimentalMcpAppResourceInput,
+  ExperimentalMcpAppResourceOutput,
+  ExperimentalMcpAppCallInput,
+  ExperimentalMcpAppCallOutput,
   ExperimentalMcpClientTokenInput,
   ExperimentalMcpClientTokenOutput,
   CredentialListOutput,
@@ -268,6 +290,8 @@ import type {
   ExperimentalAutomationListOutput,
   ExperimentalAutomationGetInput,
   ExperimentalAutomationGetOutput,
+  ExperimentalAutomationUpdateInput,
+  ExperimentalAutomationUpdateOutput,
   ExperimentalAutomationPauseInput,
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
@@ -545,7 +569,7 @@ export function make(options: ClientOptions) {
         ),
       pair: (requestOptions?: RequestOptions) =>
         request<ServerPairOutput>(
-          { method: "POST", path: `/api/pair`, successStatus: 200, declaredStatuses: [400, 401], empty: false },
+          { method: "POST", path: `/api/pair`, successStatus: 200, declaredStatuses: [400, 401, 403], empty: false },
           requestOptions,
         ),
       connect: (input: ServerConnectInput, requestOptions?: RequestOptions) =>
@@ -554,7 +578,7 @@ export function make(options: ClientOptions) {
             method: "GET",
             path: `/auth/connect/${encodeURIComponent(input.code)}`,
             successStatus: 200,
-            declaredStatuses: [400, 401],
+            declaredStatuses: [400, 401, 403],
             empty: false,
           },
           requestOptions,
@@ -662,6 +686,1335 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+    },
+    experimental: {
+      plugin: {
+        gui: {
+          bundle: (input: ExperimentalPluginGuiBundleInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalPluginGuiBundleOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/plugin/${encodeURIComponent(input.pluginID)}/gui/bundle`,
+                query: { location: input["location"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+                binary: true,
+              },
+              requestOptions,
+            ),
+        },
+      },
+      session: {
+        stats: (input?: ExperimentalSessionStatsInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionStatsOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/stats`,
+              query: {
+                from: input?.["from"],
+                to: input?.["to"],
+                project: input?.["project"],
+                timezone: input?.["timezone"],
+                tools: input?.["tools"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        import: (input: ExperimentalSessionImportInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionImportOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/import`,
+              body: { info: input["info"], messages: input["messages"], location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        export: (input: ExperimentalSessionExportInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionExportOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/export`,
+              query: { sanitize: input["sanitize"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        side: {
+          create: (input: ExperimentalSessionSideCreateInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalSessionSideCreateOutput }>(
+              {
+                method: "POST",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/side`,
+                body: { question: input["question"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          list: (input: ExperimentalSessionSideListInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalSessionSideListOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/side`,
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          metadata: (input: ExperimentalSessionSideMetadataInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalSessionSideMetadataOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/side/metadata`,
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
+        skill: (input: ExperimentalSessionSkillInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionSkillOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/skill`,
+              body: { id: input["id"], resume: input["resume"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 409, 502],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        wait: (input: ExperimentalSessionWaitInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionWaitOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/wait`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        contextUsage: (input: ExperimentalSessionContextUsageInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextUsageOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/usage`,
+              query: { topItems: input["topItems"], includeText: input["includeText"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        contextRaw: (input: ExperimentalSessionContextRawInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalSessionContextRawOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/context/raw`,
+              query: { includePrompt: input["includePrompt"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        asset: (input: ExperimentalSessionAssetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionAssetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/asset`,
+              query: {
+                type: input["type"],
+                order: input["order"],
+                counts: input["counts"],
+                source: input["source"],
+                messageID: input["messageID"],
+                distinct: input["distinct"],
+                limit: input["limit"],
+                cursor: input["cursor"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 500, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        instructions: {
+          entry: {
+            list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>
+              request<{ readonly data: ExperimentalSessionInstructionsEntryListOutput }>(
+                {
+                  method: "GET",
+                  path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries`,
+                  successStatus: 200,
+                  declaredStatuses: [400, 401, 404],
+                  empty: false,
+                },
+                requestOptions,
+              ).then((value) => value.data),
+            put: (input: ExperimentalSessionInstructionsEntryPutInput, requestOptions?: RequestOptions) =>
+              request<ExperimentalSessionInstructionsEntryPutOutput>(
+                {
+                  method: "PUT",
+                  path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}`,
+                  body: { value: input["value"] },
+                  successStatus: 204,
+                  declaredStatuses: [400, 401, 404, 413],
+                  empty: true,
+                },
+                requestOptions,
+              ),
+            remove: (input: ExperimentalSessionInstructionsEntryRemoveInput, requestOptions?: RequestOptions) =>
+              request<ExperimentalSessionInstructionsEntryRemoveOutput>(
+                {
+                  method: "DELETE",
+                  path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}`,
+                  successStatus: 204,
+                  declaredStatuses: [400, 401, 404],
+                  empty: true,
+                },
+                requestOptions,
+              ),
+          },
+        },
+        log: (
+          input: ExperimentalSessionLogInput,
+          requestOptions?: RequestOptions,
+        ): AsyncIterable<ExperimentalSessionLogOutput> =>
+          sse<ExperimentalSessionLogOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/log`,
+              query: { after: input["after"], follow: input["follow"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      generate: {
+        text: (input: ExperimentalGenerateTextInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalGenerateTextOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/text`,
+              body: { prompt: input["prompt"], model: input["model"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        image: (input: ExperimentalGenerateImageInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalGenerateImageOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/image`,
+              body: {
+                model: input["model"],
+                prompt: input["prompt"],
+                images: input["images"],
+                n: input["n"],
+                aspect: input["aspect"],
+                resolution: input["resolution"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        speech: (input: ExperimentalGenerateSpeechInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalGenerateSpeechOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/speech`,
+              body: {
+                model: input["model"],
+                text: input["text"],
+                voice: input["voice"],
+                format: input["format"],
+                speed: input["speed"],
+                language: input["language"],
+                instructions: input["instructions"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+        transcription: (input: ExperimentalGenerateTranscriptionInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalGenerateTranscriptionOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/transcription`,
+              body: {
+                model: input["model"],
+                audio: input["audio"],
+                images: input["images"],
+                language: input["language"],
+                prompt: input["prompt"],
+                timestamps: input["timestamps"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        video: {
+          create: (input: ExperimentalGenerateVideoCreateInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalGenerateVideoCreateOutput }>(
+              {
+                method: "POST",
+                path: `/api/experimental/generate/video`,
+                body: {
+                  model: input["model"],
+                  prompt: input["prompt"],
+                  start: input["start"],
+                  end: input["end"],
+                  references: input["references"],
+                  duration: input["duration"],
+                  aspect: input["aspect"],
+                  resolution: input["resolution"],
+                  sound: input["sound"],
+                },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 422, 502, 503],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          get: (input: ExperimentalGenerateVideoGetInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalGenerateVideoGetOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/generate/video/${encodeURIComponent(input.id)}`,
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
+        decisions: (input: ExperimentalGenerateDecisionsInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalGenerateDecisionsOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/decisions`,
+              body: { model: input["model"], input: input["input"], questions: input["questions"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
+      voice: {
+        models: (requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalVoiceModelsOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/voice/models`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        session: (input: ExperimentalVoiceSessionInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalVoiceSessionOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/voice/session`,
+              body: { model: input["model"], session: input["session"], transport: input["transport"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
+      integration: {
+        wellknown: {
+          add: (input: ExperimentalIntegrationWellknownAddInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalIntegrationWellknownAddOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/integration/wellknown`,
+                query: { location: input["location"] },
+                body: { url: input["url"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 404],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
+      },
+      mcp: {
+        add: (input: ExperimentalMcpAddInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMcpAddOutput>(
+            {
+              method: "PUT",
+              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}`,
+              query: { location: input["location"] },
+              body: { config: input["config"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        remove: (input: ExperimentalMcpRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMcpRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        connect: (input: ExperimentalMcpConnectInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMcpConnectOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/connect`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        disconnect: (input: ExperimentalMcpDisconnectInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMcpDisconnectOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/disconnect`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        app: {
+          resource: (input: ExperimentalMcpAppResourceInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMcpAppResourceOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/app/resource`,
+                query: { location: input["location"] },
+                body: { sessionID: input["sessionID"], uri: input["uri"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          call: (input: ExperimentalMcpAppCallInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMcpAppCallOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/app/call`,
+                query: { location: input["location"] },
+                body: { sessionID: input["sessionID"], name: input["name"], arguments: input["arguments"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+        client: {
+          token: (input: ExperimentalMcpClientTokenInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMcpClientTokenOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/client-mcp/token`,
+                query: { location: input["location"], name: input["name"] },
+                headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+      },
+      file: {
+        write: (input: ExperimentalFileWriteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalFileWriteOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/fs/write`,
+              query: { location: input["location"], path: input["path"] },
+              body: input["payload"],
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+              binaryBody: true,
+            },
+            requestOptions,
+          ),
+        watch: (input: ExperimentalFileWatchInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalFileWatchOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/fs/watch`,
+              query: { location: input["location"] },
+              body: { path: input["path"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        unwatch: (input: ExperimentalFileUnwatchInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalFileUnwatchOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/fs/watch`,
+              query: { location: input["location"] },
+              body: { path: input["path"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      skill: {
+        file: (input: ExperimentalSkillFileInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSkillFileOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/skill/${encodeURIComponent(input.skillID)}/file/${encodePath(input.path)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 502],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+      },
+      persistentPty: {
+        read: (input: ExperimentalPersistentPtyReadInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtyReadOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal/read`,
+              query: { lines: input["lines"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        list: (input: ExperimentalPersistentPtyListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtyListOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        create: (input: ExperimentalPersistentPtyCreateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtyCreateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal`,
+              body: {
+                command: input["command"],
+                args: input["args"],
+                cwd: input["cwd"],
+                title: input["title"],
+                env: input["env"],
+                size: input["size"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        shutdown: (requestOptions?: RequestOptions) =>
+          request<ExperimentalPersistentPtyShutdownOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/persistent-pty/shutdown`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        handoff: (requestOptions?: RequestOptions) =>
+          request<ExperimentalPersistentPtyHandoffOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/persistent-pty/handoff`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        get: (input: ExperimentalPersistentPtyGetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtyGetOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        update: (input: ExperimentalPersistentPtyUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtyUpdateOutput }>(
+            {
+              method: "PUT",
+              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}`,
+              body: { attachmentID: input["attachmentID"], size: input["size"], title: input["title"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 501, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        snapshot: (input: ExperimentalPersistentPtySnapshotInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtySnapshotOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/snapshot`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        remove: (input: ExperimentalPersistentPtyRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalPersistentPtyRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        connectToken: (input: ExperimentalPersistentPtyConnectTokenInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPersistentPtyConnectTokenOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/connect-token`,
+              headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+      },
+      media: {
+        get: (input: ExperimentalMediaGetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMediaGetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/media/${encodeURIComponent(input.hash)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+      },
+      blob: {
+        list: (input?: ExperimentalBlobListInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalBlobListOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/blob`,
+              query: {
+                sessionID: input?.["sessionID"],
+                mime: input?.["mime"],
+                limit: input?.["limit"],
+                cursor: input?.["cursor"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        create: (input: ExperimentalBlobCreateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalBlobCreateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/blob`,
+              query: { name: input["name"], sessionID: input["sessionID"] },
+              body: input["payload"],
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+              binaryBody: true,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        get: (input: ExperimentalBlobGetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalBlobGetOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        content: (input: ExperimentalBlobContentInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalBlobContentOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}/content`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+        update: (input: ExperimentalBlobUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalBlobUpdateOutput }>(
+            {
+              method: "PATCH",
+              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}`,
+              body: { name: input["name"], metadata: input["metadata"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        remove: (input: ExperimentalBlobRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalBlobRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 409],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      browser: {
+        tunnel: (requestOptions?: RequestOptions) =>
+          request<ExperimentalBrowserTunnelOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/browser/tunnel`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      automation: {
+        create: (input: ExperimentalAutomationCreateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationCreateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/automation`,
+              body: {
+                sessionID: input["sessionID"],
+                directory: input["directory"],
+                name: input["name"],
+                trigger: input["trigger"],
+                action: input["action"],
+                expires: input["expires"],
+                timeout: input["timeout"],
+                state: input["state"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        list: (input?: ExperimentalAutomationListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationListOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/automation`,
+              query: { sessionID: input?.["sessionID"], directory: input?.["directory"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        get: (input: ExperimentalAutomationGetInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationGetOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        update: (input: ExperimentalAutomationUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationUpdateOutput }>(
+            {
+              method: "PATCH",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
+              body: {
+                name: input["name"],
+                trigger: input["trigger"],
+                action: input["action"],
+                expires: input["expires"],
+                timeout: input["timeout"],
+                state: input["state"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        pause: (input: ExperimentalAutomationPauseInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationPauseOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/pause`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        resume: (input: ExperimentalAutomationResumeInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationResumeOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/resume`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        run: (input: ExperimentalAutomationRunInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalAutomationRunOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/run`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        delete: (input: ExperimentalAutomationDeleteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalAutomationDeleteOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      artifacts: {
+        providers: (input?: ExperimentalArtifactsProvidersInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsProvidersOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/providers`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        list: (input?: ExperimentalArtifactsListInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsListOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts`,
+              query: { location: input?.["location"], sessionID: input?.["sessionID"], provider: input?.["provider"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        create: (input: ExperimentalArtifactsCreateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsCreateOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/artifacts`,
+              query: { location: input["location"] },
+              body: {
+                title: input["title"],
+                files: input["files"],
+                entry: input["entry"],
+                provider: input["provider"],
+                visibility: input["visibility"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        get: (input: ExperimentalArtifactsGetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsGetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        update: (input: ExperimentalArtifactsUpdateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsUpdateOutput>(
+            {
+              method: "PATCH",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}`,
+              query: { location: input["location"] },
+              body: {
+                title: input["title"],
+                files: input["files"],
+                entry: input["entry"],
+                sessionID: input["sessionID"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        delete: (input: ExperimentalArtifactsDeleteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsDeleteOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        view: (input: ExperimentalArtifactsViewInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalArtifactsViewOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view/${encodePath(input.path)}`,
+              query: { location: input["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+      },
+      job: {
+        list: (input?: ExperimentalJobListInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalJobListOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/job`,
+              query: {
+                sessionID: input?.["sessionID"],
+                kind: input?.["kind"],
+                status: input?.["status"],
+                descendants: input?.["descendants"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        cancel: (input: ExperimentalJobCancelInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalJobCancelOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/job/${encodeURIComponent(input.id)}/cancel`,
+              query: { quiet: input["quiet"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      machine: {
+        list: (requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalMachineListOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/machine`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        add: (input: ExperimentalMachineAddInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalMachineAddOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/machine`,
+              body: { name: input["name"], reach: input["reach"], replace: input["replace"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        remove: (input: ExperimentalMachineRemoveInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMachineRemoveOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/machine/${encodeURIComponent(input.name)}`,
+              successStatus: 204,
+              declaredStatuses: [400, 401, 403, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        update: (input: ExperimentalMachineUpdateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalMachineUpdateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/machine/${encodeURIComponent(input.name)}/update`,
+              body: { version: input["version"], mode: input["mode"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        file: {
+          ticket: (input: ExperimentalMachineFileTicketInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalMachineFileTicketOutput }>(
+              {
+                method: "POST",
+                path: `/api/experimental/machine/file/ticket`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          read: (input: ExperimentalMachineFileReadInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalMachineFileReadOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/machine/file/read`,
+                query: { path: input["path"], ticket: input["ticket"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 409, 503],
+                empty: false,
+                binary: true,
+              },
+              requestOptions,
+            ),
+          list: (input: ExperimentalMachineFileListInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalMachineFileListOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/machine/file/list`,
+                query: { path: input["path"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 409, 503],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
+      },
+      push: {
+        get: (requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPushGetOutput }>(
+            {
+              method: "GET",
+              path: `/api/experimental/push`,
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        device: {
+          register: (input: ExperimentalPushDeviceRegisterInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalPushDeviceRegisterOutput }>(
+              {
+                method: "PUT",
+                path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}`,
+                body: {
+                  callbackURL: input["callbackURL"],
+                  expiresAt: input["expiresAt"],
+                  publicKey: input["publicKey"],
+                  platform: input["platform"],
+                  name: input["name"],
+                  settings: input["settings"],
+                },
+                successStatus: 200,
+                declaredStatuses: [400, 401],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          remove: (input: ExperimentalPushDeviceRemoveInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalPushDeviceRemoveOutput>(
+              {
+                method: "DELETE",
+                path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}`,
+                successStatus: 204,
+                declaredStatuses: [400, 401],
+                empty: true,
+              },
+              requestOptions,
+            ),
+          update: (input: ExperimentalPushDeviceUpdateInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalPushDeviceUpdateOutput }>(
+              {
+                method: "PATCH",
+                path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}`,
+                body: { paused: input["paused"], settings: input["settings"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          session: {
+            set: (input: ExperimentalPushDeviceSessionSetInput, requestOptions?: RequestOptions) =>
+              request<{ readonly data: ExperimentalPushDeviceSessionSetOutput }>(
+                {
+                  method: "PUT",
+                  path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}`,
+                  body: { level: input["level"], until: input["until"] },
+                  successStatus: 200,
+                  declaredStatuses: [400, 401, 404],
+                  empty: false,
+                },
+                requestOptions,
+              ).then((value) => value.data),
+            remove: (input: ExperimentalPushDeviceSessionRemoveInput, requestOptions?: RequestOptions) =>
+              request<ExperimentalPushDeviceSessionRemoveOutput>(
+                {
+                  method: "DELETE",
+                  path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}`,
+                  successStatus: 204,
+                  declaredStatuses: [400, 401, 404],
+                  empty: true,
+                },
+                requestOptions,
+              ),
+          },
+        },
+        session: {
+          set: (input: ExperimentalPushSessionSetInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalPushSessionSetOutput }>(
+              {
+                method: "PUT",
+                path: `/api/experimental/push/session/${encodeURIComponent(input.sessionID)}`,
+                body: { level: input["level"], until: input["until"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          remove: (input: ExperimentalPushSessionRemoveInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalPushSessionRemoveOutput>(
+              {
+                method: "DELETE",
+                path: `/api/experimental/push/session/${encodeURIComponent(input.sessionID)}`,
+                successStatus: 204,
+                declaredStatuses: [400, 401],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
+        settings: {
+          set: (input: ExperimentalPushSettingsSetInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalPushSettingsSetOutput }>(
+              {
+                method: "PUT",
+                path: `/api/experimental/push/settings`,
+                body: { paused: input["paused"], until: input["until"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
+      },
+      space: {
+        write: (input: ExperimentalSpaceWriteInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSpaceWriteOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/space/write`,
+              body: { changes: input["changes"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        sync: (input: ExperimentalSpaceSyncInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSpaceSyncOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/space/sync`,
+              body: { spaces: input["spaces"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        subscribe: (input: ExperimentalSpaceSubscribeInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSpaceSubscribeOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/space/subscribe`,
+              body: { stream: input["stream"], spaces: input["spaces"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        unsubscribe: (input: ExperimentalSpaceUnsubscribeInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSpaceUnsubscribeOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/space/unsubscribe`,
+              body: { stream: input["stream"], spaces: input["spaces"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        reset: (requestOptions?: RequestOptions) =>
+          request<ExperimentalSpaceResetOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/space/reset`,
+              successStatus: 204,
+              declaredStatuses: [400, 401],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      migration: {
+        v1: {
+          status: (requestOptions?: RequestOptions) =>
+            request<ExperimentalMigrationV1StatusOutput>(
+              {
+                method: "GET",
+                path: `/api/experimental/migration/v1`,
+                successStatus: 200,
+                declaredStatuses: [400, 401],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
+      },
+      usage: {
+        limits: (input?: ExperimentalUsageLimitsInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalUsageLimitsOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/usage/limits`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      flag: {
+        get: (input?: ExperimentalFlagGetInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalFlagGetOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/flag`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      config: {
+        update: (input?: ExperimentalConfigUpdateInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalConfigUpdateOutput>(
+            {
+              method: "PATCH",
+              path: `/api/experimental/config`,
+              body: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404],
+              empty: true,
+            },
+            requestOptions,
+          ),
+      },
     },
     session: {
       list: (input?: SessionListInput, requestOptions?: RequestOptions) =>
@@ -988,9 +2341,9 @@ export function make(options: ClientOptions) {
           {
             method: "POST",
             path: `/api/session/${encodeURIComponent(input.sessionID)}/generate`,
-            body: { prompt: input["prompt"] },
+            body: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404, 503],
+            declaredStatuses: [400, 401, 404, 502, 503],
             empty: false,
           },
           requestOptions,
@@ -1115,1146 +2468,6 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
-    },
-    experimental: {
-      session: {
-        stats: (input?: ExperimentalSessionStatsInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalSessionStatsOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/session/stats`,
-              query: {
-                from: input?.["from"],
-                to: input?.["to"],
-                project: input?.["project"],
-                timezone: input?.["timezone"],
-                tools: input?.["tools"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        import: (input: ExperimentalSessionImportInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalSessionImportOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/session/import`,
-              body: { info: input["info"], messages: input["messages"], location: input["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 409],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        export: (input: ExperimentalSessionExportInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalSessionExportOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/export`,
-              query: { sanitize: input["sanitize"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 500],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        skill: (input: ExperimentalSessionSkillInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSessionSkillOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/skill`,
-              body: { id: input["id"], resume: input["resume"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404, 409, 502],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        wait: (input: ExperimentalSessionWaitInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSessionWaitOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/wait`,
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        instructions: {
-          entry: {
-            list: (input: ExperimentalSessionInstructionsEntryListInput, requestOptions?: RequestOptions) =>
-              request<{ readonly data: ExperimentalSessionInstructionsEntryListOutput }>(
-                {
-                  method: "GET",
-                  path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries`,
-                  successStatus: 200,
-                  declaredStatuses: [400, 401, 404],
-                  empty: false,
-                },
-                requestOptions,
-              ).then((value) => value.data),
-            put: (input: ExperimentalSessionInstructionsEntryPutInput, requestOptions?: RequestOptions) =>
-              request<ExperimentalSessionInstructionsEntryPutOutput>(
-                {
-                  method: "PUT",
-                  path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}`,
-                  body: { value: input["value"] },
-                  successStatus: 204,
-                  declaredStatuses: [400, 401, 404, 413],
-                  empty: true,
-                },
-                requestOptions,
-              ),
-            remove: (input: ExperimentalSessionInstructionsEntryRemoveInput, requestOptions?: RequestOptions) =>
-              request<ExperimentalSessionInstructionsEntryRemoveOutput>(
-                {
-                  method: "DELETE",
-                  path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/instructions/entries/${encodeURIComponent(input.key)}`,
-                  successStatus: 204,
-                  declaredStatuses: [400, 401, 404],
-                  empty: true,
-                },
-                requestOptions,
-              ),
-          },
-        },
-        log: (
-          input: ExperimentalSessionLogInput,
-          requestOptions?: RequestOptions,
-        ): AsyncIterable<ExperimentalSessionLogOutput> =>
-          sse<ExperimentalSessionLogOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/log`,
-              query: { after: input["after"], follow: input["follow"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-            },
-            requestOptions,
-          ),
-      },
-      generate: {
-        text: (input: ExperimentalGenerateTextInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalGenerateTextOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/generate/text`,
-              body: { prompt: input["prompt"], model: input["model"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 422, 502, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        image: (input: ExperimentalGenerateImageInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalGenerateImageOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/generate/image`,
-              body: {
-                model: input["model"],
-                prompt: input["prompt"],
-                images: input["images"],
-                n: input["n"],
-                aspect: input["aspect"],
-                resolution: input["resolution"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 422, 502, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        video: {
-          create: (input: ExperimentalGenerateVideoCreateInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalGenerateVideoCreateOutput }>(
-              {
-                method: "POST",
-                path: `/api/experimental/generate/video`,
-                body: {
-                  model: input["model"],
-                  prompt: input["prompt"],
-                  start: input["start"],
-                  end: input["end"],
-                  references: input["references"],
-                  duration: input["duration"],
-                  aspect: input["aspect"],
-                  resolution: input["resolution"],
-                  sound: input["sound"],
-                },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 404, 422, 502, 503],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-          get: (input: ExperimentalGenerateVideoGetInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalGenerateVideoGetOutput }>(
-              {
-                method: "GET",
-                path: `/api/experimental/generate/video/${encodeURIComponent(input.id)}`,
-                successStatus: 200,
-                declaredStatuses: [400, 401, 404],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-        },
-        decisions: (input: ExperimentalGenerateDecisionsInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalGenerateDecisionsOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/generate/decisions`,
-              body: { model: input["model"], input: input["input"], questions: input["questions"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 422, 502, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-      },
-      voice: {
-        models: (requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalVoiceModelsOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/voice/models`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        session: (input: ExperimentalVoiceSessionInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalVoiceSessionOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/voice/session`,
-              body: { model: input["model"], session: input["session"], transport: input["transport"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-      },
-      integration: {
-        wellknown: {
-          add: (input: ExperimentalIntegrationWellknownAddInput, requestOptions?: RequestOptions) =>
-            request<ExperimentalIntegrationWellknownAddOutput>(
-              {
-                method: "POST",
-                path: `/api/experimental/integration/wellknown`,
-                query: { location: input["location"] },
-                body: { url: input["url"] },
-                successStatus: 204,
-                declaredStatuses: [400, 401, 404],
-                empty: true,
-              },
-              requestOptions,
-            ),
-        },
-      },
-      mcp: {
-        add: (input: ExperimentalMcpAddInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpAddOutput>(
-            {
-              method: "PUT",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}`,
-              query: { location: input["location"] },
-              body: { config: input["config"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        remove: (input: ExperimentalMcpRemoveInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpRemoveOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        connect: (input: ExperimentalMcpConnectInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpConnectOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/connect`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        disconnect: (input: ExperimentalMcpDisconnectInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpDisconnectOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/disconnect`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        client: {
-          token: (input: ExperimentalMcpClientTokenInput, requestOptions?: RequestOptions) =>
-            request<ExperimentalMcpClientTokenOutput>(
-              {
-                method: "POST",
-                path: `/api/experimental/client-mcp/token`,
-                query: { location: input["location"], name: input["name"] },
-                headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 403, 404],
-                empty: false,
-              },
-              requestOptions,
-            ),
-        },
-      },
-      file: {
-        write: (input: ExperimentalFileWriteInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalFileWriteOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/fs/write`,
-              query: { location: input["location"], path: input["path"] },
-              body: input["payload"],
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-              binaryBody: true,
-            },
-            requestOptions,
-          ),
-        watch: (input: ExperimentalFileWatchInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalFileWatchOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/fs/watch`,
-              query: { location: input["location"] },
-              body: { path: input["path"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        unwatch: (input: ExperimentalFileUnwatchInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalFileUnwatchOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/fs/watch`,
-              query: { location: input["location"] },
-              body: { path: input["path"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-      },
-      skill: {
-        file: (input: ExperimentalSkillFileInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSkillFileOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/skill/${encodeURIComponent(input.skillID)}/file/${encodePath(input.path)}`,
-              query: { location: input["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 502],
-              empty: false,
-              binary: true,
-            },
-            requestOptions,
-          ),
-      },
-      persistentPty: {
-        read: (input: ExperimentalPersistentPtyReadInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtyReadOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal/read`,
-              query: { lines: input["lines"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        list: (input: ExperimentalPersistentPtyListInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtyListOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        create: (input: ExperimentalPersistentPtyCreateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtyCreateOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/terminal`,
-              body: {
-                command: input["command"],
-                args: input["args"],
-                cwd: input["cwd"],
-                title: input["title"],
-                env: input["env"],
-                size: input["size"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        shutdown: (requestOptions?: RequestOptions) =>
-          request<ExperimentalPersistentPtyShutdownOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/persistent-pty/shutdown`,
-              successStatus: 204,
-              declaredStatuses: [400, 401, 503],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        handoff: (requestOptions?: RequestOptions) =>
-          request<ExperimentalPersistentPtyHandoffOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/persistent-pty/handoff`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        get: (input: ExperimentalPersistentPtyGetInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtyGetOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        update: (input: ExperimentalPersistentPtyUpdateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtyUpdateOutput }>(
-            {
-              method: "PUT",
-              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}`,
-              body: { attachmentID: input["attachmentID"], size: input["size"], title: input["title"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 501, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        snapshot: (input: ExperimentalPersistentPtySnapshotInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtySnapshotOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/snapshot`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        remove: (input: ExperimentalPersistentPtyRemoveInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalPersistentPtyRemoveOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}`,
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        connectToken: (input: ExperimentalPersistentPtyConnectTokenInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPersistentPtyConnectTokenOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/persistent-pty/${encodeURIComponent(input.ptyID)}/connect-token`,
-              headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-      },
-      media: {
-        get: (input: ExperimentalMediaGetInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMediaGetOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/media/${encodeURIComponent(input.hash)}`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-              binary: true,
-            },
-            requestOptions,
-          ),
-      },
-      blob: {
-        list: (input?: ExperimentalBlobListInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalBlobListOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/blob`,
-              query: {
-                sessionID: input?.["sessionID"],
-                mime: input?.["mime"],
-                limit: input?.["limit"],
-                cursor: input?.["cursor"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        create: (input: ExperimentalBlobCreateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalBlobCreateOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/blob`,
-              query: { name: input["name"], sessionID: input["sessionID"] },
-              body: input["payload"],
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-              binaryBody: true,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        get: (input: ExperimentalBlobGetInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalBlobGetOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        content: (input: ExperimentalBlobContentInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalBlobContentOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}/content`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-              binary: true,
-            },
-            requestOptions,
-          ),
-        update: (input: ExperimentalBlobUpdateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalBlobUpdateOutput }>(
-            {
-              method: "PATCH",
-              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}`,
-              body: { name: input["name"], metadata: input["metadata"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        remove: (input: ExperimentalBlobRemoveInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalBlobRemoveOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/blob/${encodeURIComponent(input.blobID)}`,
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-      },
-      browser: {
-        tunnel: (requestOptions?: RequestOptions) =>
-          request<ExperimentalBrowserTunnelOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/browser/tunnel`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403],
-              empty: false,
-            },
-            requestOptions,
-          ),
-      },
-      automation: {
-        create: (input: ExperimentalAutomationCreateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalAutomationCreateOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/automation`,
-              body: {
-                sessionID: input["sessionID"],
-                directory: input["directory"],
-                name: input["name"],
-                trigger: input["trigger"],
-                action: input["action"],
-                expires: input["expires"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        list: (input?: ExperimentalAutomationListInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalAutomationListOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/automation`,
-              query: { sessionID: input?.["sessionID"], directory: input?.["directory"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        get: (input: ExperimentalAutomationGetInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalAutomationGetOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        pause: (input: ExperimentalAutomationPauseInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalAutomationPauseOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/pause`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        resume: (input: ExperimentalAutomationResumeInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalAutomationResumeOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/resume`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        run: (input: ExperimentalAutomationRunInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalAutomationRunOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}/run`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        delete: (input: ExperimentalAutomationDeleteInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalAutomationDeleteOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/automation/${encodeURIComponent(input.automationID)}`,
-              successStatus: 204,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-      },
-      artifacts: {
-        providers: (input?: ExperimentalArtifactsProvidersInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsProvidersOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/artifacts/providers`,
-              query: { location: input?.["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        list: (input?: ExperimentalArtifactsListInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsListOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/artifacts`,
-              query: { location: input?.["location"], sessionID: input?.["sessionID"], provider: input?.["provider"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        create: (input: ExperimentalArtifactsCreateInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsCreateOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/artifacts`,
-              query: { location: input["location"] },
-              body: {
-                title: input["title"],
-                files: input["files"],
-                entry: input["entry"],
-                provider: input["provider"],
-                sessionID: input["sessionID"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        get: (input: ExperimentalArtifactsGetInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsGetOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}`,
-              query: { location: input["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        update: (input: ExperimentalArtifactsUpdateInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsUpdateOutput>(
-            {
-              method: "PATCH",
-              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}`,
-              query: { location: input["location"] },
-              body: {
-                title: input["title"],
-                files: input["files"],
-                entry: input["entry"],
-                sessionID: input["sessionID"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        delete: (input: ExperimentalArtifactsDeleteInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsDeleteOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        view: (input: ExperimentalArtifactsViewInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalArtifactsViewOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/artifacts/${encodeURIComponent(input.artifactID)}/view/${encodePath(input.path)}`,
-              query: { location: input["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 503],
-              empty: false,
-              binary: true,
-            },
-            requestOptions,
-          ),
-      },
-      job: {
-        list: (input?: ExperimentalJobListInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalJobListOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/job`,
-              query: {
-                sessionID: input?.["sessionID"],
-                kind: input?.["kind"],
-                status: input?.["status"],
-                descendants: input?.["descendants"],
-              },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        cancel: (input: ExperimentalJobCancelInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalJobCancelOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/job/${encodeURIComponent(input.id)}/cancel`,
-              successStatus: 204,
-              declaredStatuses: [400, 401],
-              empty: true,
-            },
-            requestOptions,
-          ),
-      },
-      machine: {
-        list: (requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalMachineListOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/machine`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        add: (input: ExperimentalMachineAddInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalMachineAddOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/machine`,
-              body: { name: input["name"], reach: input["reach"], replace: input["replace"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 409],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        remove: (input: ExperimentalMachineRemoveInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMachineRemoveOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/machine/${encodeURIComponent(input.name)}`,
-              successStatus: 204,
-              declaredStatuses: [400, 401, 403, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        update: (input: ExperimentalMachineUpdateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalMachineUpdateOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/machine/${encodeURIComponent(input.name)}/update`,
-              body: { version: input["version"], mode: input["mode"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 409, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        file: {
-          ticket: (input: ExperimentalMachineFileTicketInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalMachineFileTicketOutput }>(
-              {
-                method: "POST",
-                path: `/api/experimental/machine/file/ticket`,
-                query: { path: input["path"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 403],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-          read: (input: ExperimentalMachineFileReadInput, requestOptions?: RequestOptions) =>
-            request<ExperimentalMachineFileReadOutput>(
-              {
-                method: "GET",
-                path: `/api/experimental/machine/file/read`,
-                query: { path: input["path"], ticket: input["ticket"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 403, 404, 409, 503],
-                empty: false,
-                binary: true,
-              },
-              requestOptions,
-            ),
-          list: (input: ExperimentalMachineFileListInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalMachineFileListOutput }>(
-              {
-                method: "GET",
-                path: `/api/experimental/machine/file/list`,
-                query: { path: input["path"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 403, 404, 409, 503],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-        },
-      },
-      push: {
-        get: (requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalPushGetOutput }>(
-            {
-              method: "GET",
-              path: `/api/experimental/push`,
-              successStatus: 200,
-              declaredStatuses: [400, 401],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
-        device: {
-          register: (input: ExperimentalPushDeviceRegisterInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalPushDeviceRegisterOutput }>(
-              {
-                method: "PUT",
-                path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}`,
-                body: {
-                  callbackURL: input["callbackURL"],
-                  expiresAt: input["expiresAt"],
-                  publicKey: input["publicKey"],
-                  platform: input["platform"],
-                  name: input["name"],
-                  settings: input["settings"],
-                },
-                successStatus: 200,
-                declaredStatuses: [400, 401],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-          remove: (input: ExperimentalPushDeviceRemoveInput, requestOptions?: RequestOptions) =>
-            request<ExperimentalPushDeviceRemoveOutput>(
-              {
-                method: "DELETE",
-                path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}`,
-                successStatus: 204,
-                declaredStatuses: [400, 401],
-                empty: true,
-              },
-              requestOptions,
-            ),
-          update: (input: ExperimentalPushDeviceUpdateInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalPushDeviceUpdateOutput }>(
-              {
-                method: "PATCH",
-                path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}`,
-                body: { paused: input["paused"], settings: input["settings"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401, 404],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-          session: {
-            set: (input: ExperimentalPushDeviceSessionSetInput, requestOptions?: RequestOptions) =>
-              request<{ readonly data: ExperimentalPushDeviceSessionSetOutput }>(
-                {
-                  method: "PUT",
-                  path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}`,
-                  body: { level: input["level"], until: input["until"] },
-                  successStatus: 200,
-                  declaredStatuses: [400, 401, 404],
-                  empty: false,
-                },
-                requestOptions,
-              ).then((value) => value.data),
-            remove: (input: ExperimentalPushDeviceSessionRemoveInput, requestOptions?: RequestOptions) =>
-              request<ExperimentalPushDeviceSessionRemoveOutput>(
-                {
-                  method: "DELETE",
-                  path: `/api/experimental/push/device/${encodeURIComponent(input.deviceID)}/session/${encodeURIComponent(input.sessionID)}`,
-                  successStatus: 204,
-                  declaredStatuses: [400, 401, 404],
-                  empty: true,
-                },
-                requestOptions,
-              ),
-          },
-        },
-        session: {
-          set: (input: ExperimentalPushSessionSetInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalPushSessionSetOutput }>(
-              {
-                method: "PUT",
-                path: `/api/experimental/push/session/${encodeURIComponent(input.sessionID)}`,
-                body: { level: input["level"], until: input["until"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-          remove: (input: ExperimentalPushSessionRemoveInput, requestOptions?: RequestOptions) =>
-            request<ExperimentalPushSessionRemoveOutput>(
-              {
-                method: "DELETE",
-                path: `/api/experimental/push/session/${encodeURIComponent(input.sessionID)}`,
-                successStatus: 204,
-                declaredStatuses: [400, 401],
-                empty: true,
-              },
-              requestOptions,
-            ),
-        },
-        settings: {
-          set: (input: ExperimentalPushSettingsSetInput, requestOptions?: RequestOptions) =>
-            request<{ readonly data: ExperimentalPushSettingsSetOutput }>(
-              {
-                method: "PUT",
-                path: `/api/experimental/push/settings`,
-                body: { paused: input["paused"], until: input["until"] },
-                successStatus: 200,
-                declaredStatuses: [400, 401],
-                empty: false,
-              },
-              requestOptions,
-            ).then((value) => value.data),
-        },
-      },
-      space: {
-        write: (input: ExperimentalSpaceWriteInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSpaceWriteOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/space/write`,
-              body: { changes: input["changes"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        sync: (input: ExperimentalSpaceSyncInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSpaceSyncOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/space/sync`,
-              body: { spaces: input["spaces"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401],
-              empty: false,
-            },
-            requestOptions,
-          ),
-        subscribe: (input: ExperimentalSpaceSubscribeInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSpaceSubscribeOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/space/subscribe`,
-              body: { stream: input["stream"], spaces: input["spaces"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        unsubscribe: (input: ExperimentalSpaceUnsubscribeInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalSpaceUnsubscribeOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/space/unsubscribe`,
-              body: { stream: input["stream"], spaces: input["spaces"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        reset: (requestOptions?: RequestOptions) =>
-          request<ExperimentalSpaceResetOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/space/reset`,
-              successStatus: 204,
-              declaredStatuses: [400, 401],
-              empty: true,
-            },
-            requestOptions,
-          ),
-      },
-      migration: {
-        v1: {
-          status: (requestOptions?: RequestOptions) =>
-            request<ExperimentalMigrationV1StatusOutput>(
-              {
-                method: "GET",
-                path: `/api/experimental/migration/v1`,
-                successStatus: 200,
-                declaredStatuses: [400, 401],
-                empty: false,
-              },
-              requestOptions,
-            ),
-        },
-      },
-      usage: {
-        limits: (input?: ExperimentalUsageLimitsInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalUsageLimitsOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/usage/limits`,
-              query: { location: input?.["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 503],
-              empty: false,
-            },
-            requestOptions,
-          ),
-      },
-      flag: {
-        get: (input?: ExperimentalFlagGetInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalFlagGetOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/flag`,
-              query: { location: input?.["location"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404],
-              empty: false,
-            },
-            requestOptions,
-          ),
-      },
-      config: {
-        update: (input?: ExperimentalConfigUpdateInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalConfigUpdateOutput>(
-            {
-              method: "PATCH",
-              path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-      },
     },
     message: {
       list: (input: MessageListInput, requestOptions?: RequestOptions) =>

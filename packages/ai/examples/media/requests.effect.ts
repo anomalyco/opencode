@@ -1,0 +1,20 @@
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { assemblyai, deepgram, openai, xai } from "@opencode/ai/providers"
+
+const provider = openai()
+
+// #region requests
+const image = ai.image.request({ model: provider.image("gpt-image-2"), prompt: "A lighthouse", aspect: "16:9" })
+const speech = ai.speech.request({ model: deepgram().speech("aura-2-thalia-en"), text: "Hello" })
+const transcription = ai.transcription.request({
+  model: assemblyai().transcription("universal-3-5-pro"),
+  audio: new Uint8Array([0xff, 0xfb, 0x90, 0x00]),
+})
+const video = ai.video.request({ model: xai().video("grok-imagine-video-1.5"), prompt: "A red balloon", duration: 2 })
+const wider = { ...image, aspect: "21:9" as const }
+// #endregion
+
+export const program = Effect.succeed([wider, speech, transcription, video].map((request) => request.model.kind))
+
+if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))

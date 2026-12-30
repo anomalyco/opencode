@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Effect, Exit, Fiber, Queue } from "effect"
 import { Socket } from "effect/socket"
+import { TestClock } from "effect/testing"
 import { it } from "../../core/test/lib/effect"
 import { type Outbound, runPtySocket } from "../src/handlers/pty-socket"
 
@@ -85,5 +86,45 @@ it.live("detaches when interrupted", () =>
 
     expect(pty.state.opened).toBeTrue()
     expect(pty.state.detached).toBeTrue()
+  }),
+)
+
+// A reverse proxy drops a WebSocket that carries nothing for its read timeout, so a quiet terminal needs traffic.
+it.effect("writes the keepalive frame only while no other output was written for its interval", () =>
+  Effect.gen(function* () {
+    const outbox = yield* Queue.unbounded<Outbound>()
+    const written: Outbound[] = []
+    const socket = Socket.make({
+      reader: Effect.succeed({ pull: Effect.never, upgrade: Socket.SocketUpgradeError.unsupported }),
+      writer: Effect.succeed({
+        write: (chunk) => Effect.sync(() => void written.push(chunk)),
+        writeAll: (chunks) => Effect.sync(() => void written.push(...chunks)),
+      }),
+    })
+    const fiber = yield* Effect.forkChild(
+      runPtySocket({
+        socket,
+        outbox,
+        onMessage: () => Effect.void,
+        detach: () => {},
+        keepalive: { frame: "keepalive", interval: "20 seconds" },
+      }),
+      { startImmediately: true },
+    )
+
+    yield* TestClock.adjust("19 seconds")
+    expect(written).toEqual([])
+    yield* TestClock.adjust("1 second")
+    expect(written).toEqual(["keepalive"])
+
+    yield* TestClock.adjust("10 seconds")
+    yield* Queue.offer(outbox, "output")
+    yield* Effect.yieldNow
+    yield* TestClock.adjust("19 seconds")
+    expect(written).toEqual(["keepalive", "output"])
+    yield* TestClock.adjust("1 second")
+    expect(written).toEqual(["keepalive", "output", "keepalive"])
+
+    yield* Fiber.interrupt(fiber)
   }),
 )

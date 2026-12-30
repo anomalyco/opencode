@@ -1,15 +1,16 @@
 import { Effect } from "effect"
 import {
+  type AIError,
   Media,
-  VideoModel,
+  type Model,
   VideoResponse,
   ai,
   AI,
   type VideoJob,
-  type VideoModelOptions,
+  type NativeOptionsOf,
   type VideoOptions,
   type VideoRequest,
-  type VideoStatus,
+  type JobStatus,
 } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -24,9 +25,9 @@ type CustomOptions = {
   readonly personGeneration?: "allow_all" | "allow_adult"
 } & Record<string, unknown>
 
-declare const custom: VideoModel<CustomOptions>
+declare const custom: Model<"video", CustomOptions>
 // @ts-expect-error Extracted model options retain known provider fields.
-const invalidCustomOptions: VideoModelOptions<typeof custom> = { personGeneration: "everyone" }
+const invalidCustomOptions: NativeOptionsOf<typeof custom> = { personGeneration: "everyone" }
 void invalidCustomOptions
 
 ai.video.start({
@@ -43,7 +44,7 @@ ai.video.start({
 })
 ai.video.start({ model: custom, prompt: "A kitten", duration: 2.5, aspect: "auto", resolution: "2k" })
 
-const xai = XAI.xai({ apiKey: "test" }).model("grok-imagine-video-1.5", { api: "xai-video" })
+const xai = XAI.xai({ apiKey: "test" }).video("grok-imagine-video-1.5", { api: "xai-video" })
 ai.video.start({
   model: xai,
   prompt: "Waves",
@@ -66,7 +67,7 @@ ai.video.start({ model: custom, prompt: "A kitten", native: { personGeneration: 
 ai.video.start({ model: Anthropic.anthropic({ apiKey: "test" }).model("claude-sonnet-4-5"), prompt: "A kitten" })
 ai.video.start({
   // @ts-expect-error Image models cannot be used for video requests.
-  model: OpenAI.openai({ apiKey: "test" }).model("gpt-image-2", { api: "openai-images" }),
+  model: OpenAI.openai({ apiKey: "test" }).image("gpt-image-2", { api: "openai-images" }),
   prompt: "A kitten",
 })
 
@@ -85,8 +86,8 @@ ai.video.start({ model: xai, prompt: "A kitten", seed: 7 })
 // @ts-expect-error Start and end replace `frames`.
 ai.video.start({ model: xai, prompt: "A kitten", frames: { first: "https://example.com/first.png" } })
 
-declare const generic: VideoModel<VideoOptions>
-const widenVideo = <Options extends VideoOptions>(model: VideoModel<Options>): VideoModel => model
+declare const generic: Model<"video", VideoOptions>
+const widenVideo = <Options extends VideoOptions>(model: Model<"video", Options>): Model<"video"> => model
 void widenVideo
 ai.video.start({ model: generic, prompt: "A kitten", native: { arbitrary: true } })
 
@@ -95,7 +96,7 @@ const request = ai.video.request({
   prompt: "A kitten",
   native: { personGeneration: "allow_all" },
 })
-const typedRequest: VideoRequest<VideoModel<CustomOptions>> = request
+const typedRequest: VideoRequest<Model<"video", CustomOptions>> = request
 void typedRequest
 
 const started = AI.Service.use((client) => client.video.start(request))
@@ -108,13 +109,13 @@ const generatedVideo = ai.video.generate(request, { poll: { interval: "5 seconds
 type GenerateSuccess = Assert<Equal<Success<typeof generatedVideo>, VideoResponse>>
 void (true satisfies GenerateSuccess)
 
-declare const videoStatus: VideoStatus
-// @ts-expect-error `reason` exists only on an `error` status.
-void videoStatus.reason
-if (videoStatus.status === "error") void (videoStatus.reason satisfies "failed" | "cancelled" | "expired")
+declare const videoStatus: JobStatus
+// @ts-expect-error `error` exists only on a `failed` status.
+void videoStatus.error
+if (videoStatus.status === "failed") void (videoStatus.error satisfies AIError)
 if (videoStatus.status === "running") void (videoStatus.progress satisfies number | undefined)
 
-type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.status>>, VideoStatus>>
+type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.status>>, JobStatus>>
 type ResultSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.result>>, VideoResponse>>
 type CancelSuccess = Assert<Equal<Success<ReturnType<typeof ai.video.cancel>>, void>>
 void (true satisfies StatusSuccess)
