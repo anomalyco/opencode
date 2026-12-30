@@ -152,10 +152,37 @@ describe("Auth", () => {
         expect(String(error.cause)).not.toContain("secret")
       }
 
+      const callerError = yield* Auth.toEffect(Auth.none)({
+        ...input,
+        headers: Headers.fromInput({ Authorization: "Bearer sk-test\nsecret" }),
+      }).pipe(Effect.flip)
+      expect(callerError.reason._tag).toBe("Authentication")
+      expect(callerError.message).toBe('Invalid header value for "authorization"')
+      expect(callerError.reason.cause).toBeUndefined()
+      expect(String(callerError.cause)).not.toContain("sk-test")
+
+      const bedrockModel = AmazonBedrock.amazonBedrock({
+        region: "us-east-1",
+        auth: "sigv4",
+        credentials: {
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          sessionToken: "sk-test\nsecret",
+        },
+      }).model("anthropic.claude-sonnet-4-6")
+      const bedrockError = yield* ai
+        .generate({ model: bedrockModel, prompt: "hi" })
+        .pipe(Effect.provide(dynamicResponse((incoming) => Effect.succeed(incoming.respond("")))), Effect.flip)
+      expect(bedrockError.reason._tag).toBe("Authentication")
+      expect(bedrockError.message).toBe('Invalid header value for "x-amz-security-token"')
+      expect(bedrockError.reason.cause).toBeUndefined()
+      expect(String(bedrockError.cause)).not.toContain("sk-test")
+
       // Fetch trims leading/trailing HTTP whitespace before validating, so do not be stricter than fetch.
-      const trailing = yield* Auth.bearer("sk-test\n").apply(input)
+      const trailing = yield* Auth.toEffect(Auth.bearer("sk-test\n"))(input)
       expect(trailing.authorization).toBe("Bearer sk-test\n")
-      const padded = yield* Auth.header("x-api-key", " sk-test\t").apply(input)
+      const padded = yield* Auth.toEffect(Auth.header("x-api-key", " sk-test\t"))(input)
       expect(padded["x-api-key"]).toBe(" sk-test\t")
     }),
   )
