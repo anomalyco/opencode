@@ -1,0 +1,9 @@
+<svg width="24" height="24" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg">
+  <g transform="rotate(-28 20 20)">
+    <path d="M1 20A19 6.5 0 0 1 39 20" fill="none" stroke="currentColor" stroke-width="2.6" />
+  </g>
+  <circle cx="20" cy="20" r="11" fill="currentColor" />
+  <g transform="rotate(-28 20 20)">
+    <path d="M1 20A19 6.5 0 0 0 39 20" fill="none" stroke="currentColor" stroke-width="2.6" />
+  </g>
+</svg>

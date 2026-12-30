@@ -31,7 +31,7 @@ import {
 export { applyDiscoveredModels, catalogModel, type Listed, Rejected }
 
 // These discover their models in their own plugins.
-const owned = new Set(["bifrost", "kong", "litellm", "portkey"])
+const owned = new Set(["bifrost", "kong", "litellm", "nexrouter", "portkey"])
 // LiteLLM omits `mode` for deployments it has no metadata for, and serves "responses" models through chat completions.
 const chatModes = new Set(["chat", "responses"])
 const maxPages = 50

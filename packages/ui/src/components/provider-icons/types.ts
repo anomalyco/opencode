@@ -43,6 +43,7 @@ export const iconNames = [
   "nvidia",
   "novita-ai",
   "nova",
+  "nexrouter",
   "nebius",
   "nano-gpt",
   "morph",
