@@ -1635,11 +1635,8 @@ export const program = Effect.gen(function* () {
   const response = yield* ai.speech.generate({
     model,
     text: "Hello from OpenCode.",
-    voice: "coral",
-    format: "mp3",
-    instructions: "Warm and unhurried.",
   })
-  const received = yield* ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }).pipe(
+  const received = yield* ai.speech.stream({ model, text: "Hello from OpenCode.", format: "pcm" }).pipe(
     Stream.runFold(
       () => 0,
       (total, event) => (event.type === "audio-delta" ? total + event.chunk.byteLength : total),
@@ -1657,9 +1654,10 @@ produce fails as `Unsupported`. Streams buffer every chunk so `finish` can carry
 
 Provider notes:
 
-- **OpenAI** streams over SSE (`stream_format: "sse"`), which is also the only place it reports token usage; `tts-1`
-  and `tts-1-hd` do not support SSE and stream the raw audio body instead. `pcm` is 24 kHz 16-bit mono. `language`
-  and `timestamps` are not supported.
+- **OpenAI** shuts down `gpt-4o-mini-tts`, `tts-1`, and `tts-1-hd` on January 6, 2027. It streams over SSE
+  (`stream_format: "sse"`), which is also the only place it reports token usage; `tts-1` and `tts-1-hd` do not support
+  SSE and stream the raw audio body instead. `pcm` is 24 kHz 16-bit mono. `language` and `timestamps` are not
+  supported.
 - **Gemini TTS** returns the provider's default output: WAV for Gemini 3.8 TTS `generate`, raw 16-bit PCM
   (`audio/L16;codec=pcm;rate=24000`) otherwise. `pcm` is the only explicit `format` it accepts, and it fails typed on
   Gemini 3.8 `generate`; the route never wraps PCM as WAV. Style is directed in the text, so `instructions` and
@@ -1686,19 +1684,16 @@ The promise client mirrors the Effect API; `ai.speech.stream` is an `AsyncIterab
 <!-- example: media/speech#speech -->
 
 ```ts
-// The whole file.
+// The whole file, MP3 unless `format` says otherwise.
 const response = await ai.speech.generate({
   model,
   text: "Hello from OpenCode.",
-  voice: "coral",
-  format: "mp3",
-  instructions: "Warm and unhurried.",
 })
 response.audio // a Media.Asset; save it with ai.media.write(response.audio, "hello.mp3")
 
 // Chunks as they arrive, then one finish with the assembled clip.
 let received = 0
-for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }))
+for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", format: "pcm" }))
   if (event.type === "audio-delta") received += event.chunk.byteLength
 ```
 
