@@ -76,10 +76,8 @@ export interface Interface {
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
   /**
-   * The final completed, error-free assistant message of each turn (idle-delimited)
-   * above the sequence bound, oldest first. Intermediate tool-calling narration in a
-   * turn is skipped. Switching to every assistant message is a one-line change in the
-   * reducer below.
+   * The final completed, error-free assistant message of each turn above the
+   * sequence bound, oldest first. Several turns can share one idle marker.
    */
   readonly turnFinalAssistantsAfter: (input: {
     readonly sessionID: Session.ID
@@ -132,6 +130,25 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStore") {}
+
+export function turnFinalAssistants(messages: ReadonlyArray<SessionMessage.Info>) {
+  const finals: SessionMessage.Assistant[] = []
+  let last: SessionMessage.Assistant | undefined
+  const flush = () => {
+    if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
+    last = undefined
+  }
+  for (const message of messages) {
+    if (message.type === "idle") flush()
+    if (message.type !== "assistant") continue
+    last = message
+    // A queued shell result can start another turn before idle. A stop with a
+    // local tool call still needs a continuation, so keep its narration pending.
+    if (message.finish === "stop" && !message.content.some((part) => part.type === "tool" && !part.executed)) flush()
+  }
+  flush()
+  return finals
+}
 
 const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
 
@@ -332,20 +349,7 @@ const layer = Layer.effect(
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
-        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
-        const finals: SessionMessage.Assistant[] = []
-        let last: SessionMessage.Assistant | undefined
-        for (const message of messages) {
-          if (message.type === "assistant") {
-            last = message
-            continue
-          }
-          if (message.type !== "idle") continue
-          if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-          last = undefined
-        }
-        if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-        return finals
+        return turnFinalAssistants(yield* SessionHistory.decodeMessageRows(db, rows))
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)
