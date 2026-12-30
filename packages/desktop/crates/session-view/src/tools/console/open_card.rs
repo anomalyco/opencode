@@ -341,8 +341,10 @@ pub(in crate::tools) fn open_console<S: TimelineHost>(s: &S, p: &Pal, args: Open
         let bold = f.display.busy() && s.software_decorative_reduced();
         let words = command_words::<S>(f, p, args.id, cmd, decorated || bold);
         let section = if f.display.mounted() {
-            let (sess, cid) = (args.session.to_owned(), args.id.to_owned());
-            let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| c.summary().command().unwrap_or("").to_owned());
+            // Flattened Code Mode calls have synthetic ids (parent:call:n) that are not
+            // transcript Part ids, so copy the command already resolved for this console.
+            let command = cmd.to_owned();
+            let copy = move |_s: &mut S| Some(command.clone());
             section(s, p, args.id, Part { name: "command", fill: p.bg_base, label: opencode_i18n::t!("ui.message.copy"), rule: false }, words, copy)
         } else {
             col().key("command").w_full().child(section_text(p, words, 0.0))
