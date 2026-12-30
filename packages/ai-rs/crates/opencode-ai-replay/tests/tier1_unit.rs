@@ -83,6 +83,7 @@ impl MockTransport {
         };
         let client = Client::builder()
             .transport(Arc::new(transport))
+            .no_retry()
             .build()
             .unwrap();
         (client, captured)
@@ -3165,6 +3166,7 @@ async fn tier1_headers_timeout_and_stream_drop() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingTransport))
+        .no_retry()
         .build()
         .unwrap();
     let model = deepseek::DeepSeek::from_env()
