@@ -35,30 +35,53 @@ export function truncate(str: string, len: number): string {
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
+export function graphemeSegments(str: string) {
+  return graphemeSegmenter.segment(str)
+}
+
 export function graphemes(str: string) {
   return Array.from(graphemeSegmenter.segment(str), (item) => item.segment)
 }
 
 export function takeWidth(str: string, width: number) {
   if (width <= 0) return ""
-  if (stringWidth(str) <= width) return str
+  if (str.length <= width && stringWidth(str) <= width) return str
 
-  const result: string[] = []
   let used = 0
-  for (const segment of graphemes(str)) {
-    const next = stringWidth(segment)
-    if (used + next > width) break
-    result.push(segment)
+  let hasAnsi = false
+  for (const item of graphemeSegmenter.segment(str)) {
+    if (item.segment === "\x1b" || item.segment === "\x9b") hasAnsi = true
+    const next = stringWidth(item.segment)
+    if (used + next > width) {
+      // ANSI escapes span multiple graphemes, so per-grapheme widths can overcount.
+      if (hasAnsi && stringWidth(str) <= width) return str
+      return str.slice(0, item.index)
+    }
     used += next
   }
-  return result.join("")
+  return str
 }
 
 export function truncateWidth(str: string, width: number): string {
   if (width <= 0) return ""
-  if (stringWidth(str) <= width) return str
-  if (width === 1) return "…"
-  return takeWidth(str, width - 1) + "…"
+  if (str.length <= width && stringWidth(str) <= width) return str
+
+  const limit = width - 1
+  let used = 0
+  let cut = 0
+  let hasAnsi = false
+  for (const item of graphemeSegmenter.segment(str)) {
+    if (item.segment === "\x1b" || item.segment === "\x9b") hasAnsi = true
+    const next = stringWidth(item.segment)
+    if (used + next > width) {
+      if (hasAnsi && stringWidth(str) <= width) return str
+      if (width === 1) return "…"
+      return str.slice(0, cut) + "…"
+    }
+    used += next
+    if (used <= limit) cut = item.index + item.segment.length
+  }
+  return str
 }
 
 export function truncateLeft(str: string, len: number): string {
