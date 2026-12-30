@@ -147,6 +147,17 @@ impl Downloads {
         self.files.lock().unwrap().keys().any(|&(tid, _, _)| tid == tab_id)
     }
 
+    /// Whether any agent or user-approved download is in progress or awaiting save confirmation.
+    pub fn has_active(&self) -> bool {
+        if !self.user_saves.lock().unwrap().is_empty() {
+            return true;
+        }
+        if !self.pending_saves.lock().unwrap().is_empty() {
+            return true;
+        }
+        self.files.lock().unwrap().values().any(|f| f.state == DownloadState::Pending)
+    }
+
     pub fn set_download_save_enabled(&self, enabled: bool) {
         self.download_save_enabled.store(enabled, Ordering::Release);
     }

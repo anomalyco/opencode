@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
 use divan::counter::BytesCount;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
 use opencode_ai::providers::{amazon_bedrock, anthropic, google, openai_compatible, opencode};
 use opencode_ai::schema::events::{
@@ -18,7 +19,7 @@ use opencode_ai::schema::tools::{ToolChoice, ToolDefinition, ToolResultValue};
 use opencode_ai::transport::{
     BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use opencode_ai::{Client, ModelDefinition, Request};
+use opencode_ai::{Client, TextRequest};
 use opencode_ai_replay::{Cassette, CassetteTransport, Interaction, RedactOptions, load_cassette};
 use serde_json::{Map, json};
 
@@ -220,7 +221,7 @@ mod protocol_decode {
             openai_compatible::OpenAiCompatible::with_id("groq", "https://api.groq.com/openai/v1")
                 .api_key("bench")
                 .model("qwen/qwen3.6-27b");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), raw.len()))
             .build()
@@ -242,7 +243,7 @@ mod protocol_decode {
             openai_compatible::OpenAiCompatible::with_id("groq", "https://api.groq.com/openai/v1")
                 .api_key("bench")
                 .model("qwen/qwen3.6-27b");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -263,7 +264,7 @@ mod protocol_decode {
         let model = anthropic::Anthropic::from_env()
             .api_key("bench")
             .model("claude-sonnet-4-6");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -292,7 +293,7 @@ mod protocol_decode {
             .build()
             .expect("bedrock provider")
             .model("us.anthropic.claude-sonnet-4-6-v1:0");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::eventstream(raw.clone(), 256))
             .build()
@@ -313,7 +314,7 @@ mod protocol_decode {
         let model = opencode::OpenCode::from_env()
             .api_key("bench")
             .model("gpt-5.5");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -340,7 +341,7 @@ mod protocol_decode {
             .api_key("bench")
             .model_with("gemini-2.5-flash", ModelDefinition::api("interactions"))
             .expect("google interactions model");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -431,7 +432,7 @@ mod request_lower {
         )
         .api_key("bench")
         .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
-        let req = Request::messages(model, sample_conversation())
+        let req = TextRequest::messages(model, sample_conversation())
             .system("You are a concise Rust performance engineer.")
             .tools(sample_tools(20))
             .tool_choice(ToolChoice::tool("tool_0"))
@@ -447,13 +448,13 @@ mod request_lower {
         let model = anthropic::Anthropic::from_env()
             .api_key("bench")
             .model("claude-opus-5-1");
-        let req = Request::messages(model, sample_conversation())
+        let req = TextRequest::messages(model, sample_conversation())
             .system("You are a concise Rust performance engineer.")
             .tools(sample_tools(20))
             .tool_choice(ToolChoice::tool("tool_0"))
             .max_tokens(8192)
             .cache(CachePolicy::Auto)
-            .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2048)));
+            .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2048)));
 
         bencher
             .bench(|| divan::black_box(client.compile_request(&req).expect("compile anthropic")));
@@ -477,7 +478,7 @@ mod replay_e2e {
         )
         .api_key("fixture")
         .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
-        let req = Request::prompt(model, "Reply with exactly: Hello!")
+        let req = TextRequest::prompt(model, "Reply with exactly: Hello!")
             .system("You are concise.")
             .max_tokens(20)
             .temperature(0.0);
@@ -509,7 +510,7 @@ mod replay_e2e {
         )
         .api_key("fixture")
         .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
-        let req = Request::prompt(model, "Reply with exactly: Hello!")
+        let req = TextRequest::prompt(model, "Reply with exactly: Hello!")
             .system("You are concise.")
             .max_tokens(20)
             .temperature(0.0);
@@ -539,7 +540,7 @@ mod replay_e2e {
             .api_key("fixture")
             .model_with("claude-haiku-5-5", ModelDefinition::api("messages"))
             .expect("opencode messages model");
-        let req = Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024);
+        let req = TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024);
 
         bencher.bench(|| {
             let transport = CassetteTransport::from_cassette(

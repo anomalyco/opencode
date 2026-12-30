@@ -10,7 +10,6 @@ pub mod askpass;
 pub mod audio;
 pub mod bindings;
 pub mod boot;
-pub mod capabilities;
 pub mod catalogs;
 pub mod chunk;
 pub mod console;
@@ -31,7 +30,6 @@ pub mod open_path;
 pub mod power;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod qr;
 pub mod redraw;
 pub mod secrets;

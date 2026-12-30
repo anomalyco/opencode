@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 pub use opencode_kit::model::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, FLATTEN_THRESHOLD, split_tool_namespace};
 use opencode_kit::model::{Attachment, CollapsedCallStatus, CollapsedCallSummary, ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::format_u64;
 
 use crate::activity::rules;
 use crate::tools::{Call, strip_ansi};
@@ -117,14 +118,22 @@ pub(super) fn resolve_shared_part(
     call_index: Option<u32>,
     script_diffs: bool,
 ) -> Option<Rc<SyntheticTool>> {
-    let target_id = match call_index {
-        Some(idx) => format!("{parent_id}:call:{idx}"),
-        None => format!("{parent_id}:error"),
-    };
-    shared_execute_parts(parent_id, status, payload, files, script_diffs, false)?
-        .iter()
-        .find(|p| p.id == target_id)
-        .cloned()
+    let parts = shared_execute_parts(parent_id, status, payload, files, script_diffs, false)?;
+    match call_index {
+        Some(idx) => {
+            let mut buf = [0u8; 20];
+            let digits = format_u64(u64::from(idx), &mut buf);
+            parts.iter().find(|p| {
+                p.id.strip_prefix(parent_id)
+                    .and_then(|rest| rest.strip_prefix(":call:"))
+                    == Some(digits)
+            })
+        }
+        None => parts
+            .iter()
+            .find(|p| p.id.strip_prefix(parent_id) == Some(":error")),
+    }
+    .cloned()
 }
 
 /// Allocation-free O(1) structural signature hash for `projection::shape` over [`ToolPayload`].
@@ -210,7 +219,7 @@ fn record_script_output<'a>(
         out.after_changes.insert(id);
         let call = crate::tools::Call::from_payload(id, "execute", status, payload);
         if crate::tools::has_script_output(&call) {
-            let clean_lines = (*status != ToolStatus::Running)
+            let clean_lines = (*status != ToolStatus::Running || !payload.has_content_output())
                 .then(|| call.summary().clean_output_lines())
                 .flatten();
             out.output_after.insert(

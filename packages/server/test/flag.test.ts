@@ -39,9 +39,9 @@ it.live("reports full_codemode on by default in dev builds", () =>
       data: {
         full_codemode: true,
         mcp_apps: true,
-        env_secrets: false,
         sidebar_multi_select: true,
-        no_project: true,
+        side_threads: true,
+        remote_gui_plugins: false,
       },
     })
   }),
@@ -53,9 +53,9 @@ it.live("reports full_codemode off by default in releases", () =>
     expect(result.body.data).toEqual({
       full_codemode: false,
       mcp_apps: false,
-      env_secrets: false,
       sidebar_multi_select: false,
-      no_project: false,
+      side_threads: false,
+      remote_gui_plugins: false,
     })
   }),
 )
@@ -67,16 +67,16 @@ it.live("follows the project's opencode.json", () =>
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
-      env_secrets: false,
       sidebar_multi_select: false,
-      no_project: false,
+      side_threads: false,
+      remote_gui_plugins: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
       mcp_apps: true,
-      env_secrets: false,
       sidebar_multi_select: true,
-      no_project: true,
+      side_threads: true,
+      remote_gui_plugins: false,
     })
   }),
 )
@@ -92,16 +92,16 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
-      env_secrets: false,
       sidebar_multi_select: false,
-      no_project: false,
+      side_threads: false,
+      remote_gui_plugins: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
       mcp_apps: true,
-      env_secrets: false,
       sidebar_multi_select: true,
-      no_project: true,
+      side_threads: true,
+      remote_gui_plugins: false,
     })
   }),
 )
@@ -112,9 +112,9 @@ it.live("only reports allowlisted flags", () =>
     expect(Object.keys(result.body.data)).toEqual([
       "full_codemode",
       "mcp_apps",
-      "env_secrets",
       "sidebar_multi_select",
-      "no_project",
+      "side_threads",
+      "remote_gui_plugins",
     ])
   }),
 )

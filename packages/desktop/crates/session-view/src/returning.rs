@@ -45,10 +45,25 @@ pub enum Event<'a> {
 pub enum Effect {
     /// Put the row `at` below the viewport's top in this commit.
     Land { row: String, at: f32 },
-    /// Read the page above what's loaded, and poll again soon.
+    /// Read the page above what's loaded, and wake at the active deadline if it does not arrive.
     ReadOn,
     /// The row never came: the session's timeline shows its end and follows it.
     GiveUp,
+}
+
+#[inline]
+fn waiting_deadline(since: f64, started: f64) -> Option<f64> {
+    if !since.is_finite() || !started.is_finite() {
+        return None;
+    }
+    let due = (since + PAGE_WAIT).min(started + WAIT);
+    due.is_finite().then_some(due)
+}
+
+#[inline]
+fn active_deadline(now: f64, since: f64, started: f64) -> Option<f64> {
+    let due = waiting_deadline(since, started)?;
+    (now.is_finite() && now < due).then_some(due)
 }
 
 impl Returning {
@@ -57,6 +72,29 @@ impl Returning {
         match self {
             Returning::Idle => None,
             Returning::Due { session, row, .. } | Returning::Waiting { session, row, .. } => Some((session, row)),
+        }
+    }
+
+    /// Exact finite give-up deadline `(since + PAGE_WAIT).min(started + WAIT)` in seconds when
+    /// [`Returning::Waiting`], or `None` when `Idle`, `Due`, or holding non-finite timestamps.
+    pub fn deadline(&self) -> Option<f64> {
+        match self {
+            Returning::Waiting { since, started, .. } => waiting_deadline(*since, *started),
+            Returning::Idle | Returning::Due { .. } => None,
+        }
+    }
+
+    /// Read-only probe for [`Event::Missing`] at `now`: returns `Some(Some(deadline))` when
+    /// already [`Returning::Waiting`] for `session` strictly before its finite give-up `deadline`,
+    /// `Some(None)` when no place is pending for `session` (no transition), and `None` when
+    /// [`step`] must mutate `self` (`Due` or expired/non-finite `Waiting`).
+    pub fn peek_wait(&self, session: &str, now: f64) -> Option<Option<f64>> {
+        match self {
+            Returning::Waiting { session: due, since, started, .. } if due.as_str() == session => {
+                active_deadline(now, *since, *started).map(Some)
+            }
+            Returning::Due { session: due, .. } if due.as_str() == session => None,
+            Returning::Idle | Returning::Due { .. } | Returning::Waiting { .. } => Some(None),
         }
     }
 }
@@ -84,15 +122,15 @@ pub fn step(state: &mut Returning, event: Event) -> Option<Effect> {
         Event::Missing { session, now } if ours(session) => match std::mem::take(state) {
             Returning::Due { session, row, at, started } => {
                 let started = started.unwrap_or(now);
-                if now - started >= WAIT {
-                    Some(Effect::GiveUp)
-                } else {
+                if active_deadline(now, now, started).is_some() {
                     *state = Returning::Waiting { session, row, at, since: now, started };
                     Some(Effect::ReadOn)
+                } else {
+                    Some(Effect::GiveUp)
                 }
             }
             Returning::Waiting { since, started, .. }
-                if now - since >= PAGE_WAIT || now - started >= WAIT =>
+                if active_deadline(now, since, started).is_none() =>
             {
                 Some(Effect::GiveUp)
             }

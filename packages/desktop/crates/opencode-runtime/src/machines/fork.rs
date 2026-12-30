@@ -1,14 +1,17 @@
 //! One fork at a time, after Desktop's `session/fork-machine.ts` (`opencode#67731`): a fork from
 //! the `/fork` picker (`Dialog`) keeps the picker open and still until the forked session opens,
 //! then closes it; one from the timeline's "Fork from here" (`Inline`) can fork again once it
-//! opens. Each fork has its attempt and a 30 s bound (`FORK_TIMEOUT_MS`); moving to another
-//! session cancels it.
+//! opens. Each fork has its attempt and a 10 minute bound; moving to another session cancels it.
+//!
+//! Desktop gave up after 30 s (`FORK_TIMEOUT_MS`), but the server still commits a fork its client
+//! stopped waiting for: a long session's fork was reported as failed, and a retry made another.
 
 use rune::machine::{Attempt, Effects, Seq};
 
 use crate::draft::SavedDraft;
 
-pub const TIMEOUT_SECS: f64 = 30.0;
+/// Only for a server that never answers. Matches `FORK_TIMEOUT` in `opencode-kit`'s `session_ops`.
+pub const TIMEOUT_SECS: f64 = 600.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -24,6 +27,13 @@ pub enum Target {
     Before(String),
 }
 
+/// Borrowed view of [`Target`] for inspecting a pending fork without cloning the message ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetRef<'a> {
+    Full,
+    Before(&'a str),
+}
+
 /// A fork's target with what its composer gets back: nothing for the whole history, the prompt
 /// for a prompt's fork (`SessionForkBoundary`).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +47,13 @@ impl<D> Boundary<D> {
         match self {
             Boundary::Full => Target::Full,
             Boundary::Before { message, .. } => Target::Before(message.clone()),
+        }
+    }
+
+    pub fn target_ref(&self) -> TargetRef<'_> {
+        match self {
+            Boundary::Full => TargetRef::Full,
+            Boundary::Before { message, .. } => TargetRef::Before(message.as_str()),
         }
     }
 
@@ -93,6 +110,19 @@ impl<D> Fork<D> {
             State::Forking { boundary, .. } => Some(boundary.target()),
             State::Idle => None,
         }
+    }
+
+    /// Borrowed view of the target being forked from, without cloning the message ID.
+    pub fn pending_ref(&self) -> Option<TargetRef<'_>> {
+        match &self.state {
+            State::Forking { boundary, .. } => Some(boundary.target_ref()),
+            State::Idle => None,
+        }
+    }
+
+    /// Whether a fork is currently in flight, without cloning its target.
+    pub fn is_pending(&self) -> bool {
+        matches!(self.state, State::Forking { .. })
     }
 }
 

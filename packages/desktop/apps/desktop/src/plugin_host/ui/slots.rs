@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use opencode_plugin_spec::SlotName;
+use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::{El, el};
 use rune_psychoscript::{Data, JsFn};
 
@@ -19,11 +20,18 @@ use crate::plugin_host::services::map;
 use crate::plugin_host::{SurfaceScope, cx, dormant, scope_epoch, slot_scope_epoch};
 use crate::route::Route;
 
-mod pills;
+mod panel_slots;
+pub(crate) mod pills;
 
-pub use self::pills::{pill_views, sidebar_items, titlebar_items};
+pub use self::panel_slots::{
+    composer_before_slots, composer_toolbar_slots, location_menu_slots, panel_end_slots,
+    panel_end_slots_version, panel_new_list_slots, panel_new_slots, titlebar_end_slots,
+};
+
+pub use self::pills::{draft_pill_views, pill_views, sidebar_items, titlebar_items};
 pub(crate) use self::pills::composer_pill_fresh;
-pub(super) use self::pills::cached_composer_pill;
+pub(in crate::plugin_host) use self::pills::reconcile_pill_menu;
+pub(super) use self::pills::{cached_composer_pill, pill_tone_ink, request_pill_menu_reconcile, with_cached_composer_pill};
 
 /// Memoized decoded result of a reactive plugin `show()` callback (titlebar items, composer pills).
 pub(crate) struct CachedView<T> {
@@ -34,7 +42,14 @@ pub(crate) struct CachedView<T> {
 }
 
 pub(crate) type TitlebarAnswerCache = Vec<(&'static str, CachedView<opencode_plugin_spec::TitlebarItemView>)>;
-pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<opencode_plugin_spec::ComposerPillView>)>;
+/// Decoded `ComposerPillView` plus pinned `row.run` callbacks (empty when `renderMenu` is set).
+#[derive(Clone)]
+pub(crate) struct CachedPillView {
+    pub(crate) view: opencode_plugin_spec::ComposerPillView,
+    pub(crate) row_runs: Vec<Option<JsFn>>,
+}
+
+pub(crate) type PillAnswerCache = Vec<((&'static str, String), CachedView<CachedPillView>)>;
 
 pub(super) type SlotHit = (usize, i64, Cow<'static, str>, Option<JsFn>);
 
@@ -70,21 +85,48 @@ pub fn has_running_slot(app: &App, at: SlotName) -> bool {
         .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
 }
 
-/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`).
-pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let prefix = format!("slot:{}:", at.as_str());
-    let mut h = std::hash::DefaultHasher::new();
-    (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, &prefix)).hash(&mut h);
-    for (_, pl) in plugins.listed() {
-        if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
-        (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
-        for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(&prefix)) {
-            key.hash(&mut h);
-            for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+#[inline]
+fn with_slot_prefix<R>(at: SlotName, f: impl FnOnce(&str) -> R) -> R {
+    const HEAD: &str = "slot:";
+    let name = at.as_str();
+    let len = HEAD.len() + name.len() + 1;
+    if len <= 96 {
+        let mut buf = [0u8; 96];
+        buf[..HEAD.len()].copy_from_slice(HEAD.as_bytes());
+        buf[HEAD.len()..HEAD.len() + name.len()].copy_from_slice(name.as_bytes());
+        buf[HEAD.len() + name.len()] = b':';
+        if let Ok(prefix) = std::str::from_utf8(&buf[..len]) {
+            return f(prefix);
         }
     }
-    h.finish()
+    let mut owned = String::with_capacity(len);
+    owned.push_str(HEAD);
+    owned.push_str(name);
+    owned.push(':');
+    f(&owned)
+}
+
+/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`):
+/// `0` when no listed plugin contributes `at`, matching `message_footer_version` with zero heap
+/// prefix allocation.
+pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
+    if !has_slot(app, at) {
+        return 0;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    with_slot_prefix(at, |prefix| {
+        let mut h = std::hash::DefaultHasher::new();
+        (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, prefix)).hash(&mut h);
+        for (_, pl) in plugins.listed() {
+            if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
+            (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
+            for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(prefix)) {
+                key.hash(&mut h);
+                for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+            }
+        }
+        h.finish().max(1)
+    })
 }
 
 /// Scoped memo version for `session.message.footer` rows: `0` when no plugin registers that slot
@@ -135,7 +177,7 @@ pub(super) fn find_slots(app: &App, name: &str) -> Vec<SlotHit> {
 }
 
 /// [`find_slots`] for `name`, or `None` when no plugin contributes there.
-fn some_slots(app: &App, name: &str) -> Option<Vec<SlotHit>> {
+pub(super) fn some_slots(app: &App, name: &str) -> Option<Vec<SlotHit>> {
     Some(find_slots(app, name)).filter(|found| !found.is_empty())
 }
 
@@ -164,7 +206,7 @@ fn render_ordered_pairs(
     all.into_iter().map(|(order, _, built)| (order, built)).collect()
 }
 
-fn render_ordered(
+pub(super) fn render_ordered(
     app: &App,
     p: &Pal,
     found: Vec<SlotHit>,
@@ -199,16 +241,22 @@ pub(super) fn norm_opt_str(v: Option<&str>) -> Option<&str> {
 /// Active `(server, directory)` derived directly from the current route.
 pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
-        Route::Session { id, .. } => {
-            let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str()));
-            (server, dir)
+        Route::Session { server: route_server, id } => {
+            (route_server.as_str(), app.route_session_dir(route_server, id).map(Cow::Borrowed))
         }
-        Route::Draft(id) => {
-            let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.composer_directory();
-            (server, (!dir.is_empty()).then_some(Cow::Owned(dir)))
-        }
+        Route::Draft(id) => match app.tabs.iter().find(|t| t.is_draft() && t.id == *id) {
+            Some(t) => (
+                t.server.as_str(),
+                (!t.directory.is_empty()).then_some(Cow::Borrowed(t.directory.as_str())),
+            ),
+            None => {
+                let dir = app.composer_directory();
+                (
+                    crate::servers::runtime::active(app).as_str(),
+                    (!dir.is_empty()).then_some(Cow::Owned(dir)),
+                )
+            }
+        },
         Route::Home | Route::Automations => {
             let server = crate::servers::runtime::active(app).as_str();
             let dir = app.home_selected().map(|p| Cow::Borrowed(p.directory.as_str()));
@@ -229,8 +277,19 @@ pub fn slot_with_orders(
     compact: bool,
 ) -> Vec<(i64, El)> {
     let Some(found) = some_slots(app, name) else { return Vec::new() };
-    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
-    let ph = hash_of(&(session, directory, active, compact, true));
+    let active_server = crate::servers::runtime::active(app);
+    let on_active = !app.live()
+        || !matches!(
+            &*app.route,
+            Route::Session { server, .. }
+                if !crate::servers::runtime::same_peer_key(server, active_server)
+        );
+    let directory = if on_active {
+        app.session_untracked(session).map_or("", |s| s.directory.as_str())
+    } else {
+        ""
+    };
+    let ph = hash_of(&(active_server.as_str(), session, directory, active, compact, true));
     let props = || {
         map([
             ("sessionId", Data::String(session.to_owned())),
@@ -324,19 +383,32 @@ pub fn sidebar_footer_slots(app: &App, p: &Pal) -> Vec<El> {
     context_slots(app, p, SlotName::SidebarFooter)
 }
 
-/// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.
-pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
+/// Plugins' `window.overlay` full-window overlays drawn below modals/lightboxes.
+pub fn window_overlay_slots(app: &App, p: &Pal, dims: [f32; 2]) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.window_overlay_slots)(app, p, dims))
+}
+
+pub(in crate::plugin_host) fn window_overlay_slots_impl(app: &App, p: &Pal, dims: [f32; 2]) -> Vec<El> {
     let Some(found) = some_slots(app, SlotName::WindowOverlay.as_str()) else { return Vec::new() };
     let plugins = rune::Tracked::untracked(&app.plugins);
     let (server, dir) = active_context(app);
     let (srv, dir_ref, sid) = (norm_opt_str(Some(server)), norm_opt_str(dir.as_deref()), norm_opt_str(app.active_session_id()));
-    let ph = hash_of(&(srv, dir_ref, sid));
-    let props = || map([("server", opt_str(srv)), ("directory", opt_str(dir_ref)), ("sessionId", opt_str(sid))]);
+    let (w, h) = (f64::from(dims[0].max(0.0)), f64::from(dims[1].max(0.0)));
+    let ph = hash_of(&(srv, dir_ref, sid, hash_f64_bits(w), hash_f64_bits(h)));
+    let props = || map([
+        ("server", opt_str(srv)),
+        ("directory", opt_str(dir_ref)),
+        ("sessionId", opt_str(sid)),
+        ("width", Data::Number(w)),
+        ("height", Data::Number(h)),
+    ]);
     // Positioned full-window without `.hit()`, so pointer events pass through empty areas
     // to window chrome underneath unless the plugin's own child takes input.
     let layer = |i: usize, id: &str, built: El| {
         let plugin_id = plugins.list[i].manifest.id.as_str();
-        el().key(format!("plugin-window-overlay-{plugin_id}-{id}")).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(built)
+        with_stack_key_parts(&["plugin-window-overlay-", plugin_id, "-", id], |k| el().key(k))
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .child(built)
     };
     let pairs = render_ordered_pairs(app, p, found, |id| format!("slot:window.overlay:{id}"), ph, props, layer);
     pairs.into_iter().map(|(_, built)| built).collect()

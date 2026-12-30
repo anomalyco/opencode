@@ -383,11 +383,11 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
 
 /// Starts a per-window JSON trace export for the native `PerfPanel` button (`PerfAction::ExportTrace`).
 pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
-    tx.instant();
     let (guard, stem, capture) = match prepare_capture(app) {
         Ok(ready) => ready,
         Err(msg) => {
             show_export_toast(app, Err(msg));
+            tx.instant();
             return;
         }
     };
@@ -404,6 +404,7 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
         };
         drop(guard);
         show_export_toast(app, saved);
+        tx.instant();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -411,12 +412,14 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
         let Some(downloads) = crate::dirs::downloads() else {
             drop(guard);
             show_export_toast(app, Err("There is no downloads folder".to_owned()));
+            tx.instant();
             return;
         };
         let Some(result_slot) =
             app.kernel.slots.try_untracked(&PERF).map(|s| s.native_export.clone())
         else {
             drop(guard);
+            tx.instant();
             return;
         };
         let waker = (*app.waker).clone();
@@ -430,9 +433,13 @@ pub(super) fn start_native_export(app: &mut App, tx: &mut Tx) {
                 wake();
             }
         });
-        if let Err(e) = spawned {
-            // `spawn` dropped the closure on failure, resetting `ExportGate` to `Idle`.
-            show_export_toast(app, Err(format!("Failed to start trace export: {e}")));
+        match spawned {
+            Ok(_) => super::panel::invalidate_panel_or_instant(app, tx),
+            Err(e) => {
+                // `spawn` dropped the closure on failure, resetting `ExportGate` to `Idle`.
+                show_export_toast(app, Err(format!("Failed to start trace export: {e}")));
+                tx.instant();
+            }
         }
     }
 }

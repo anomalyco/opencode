@@ -6,8 +6,9 @@ import { Provider } from "@opencode/schema/provider"
 import { UsageLimits } from "@opencode/schema/usage-limits"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
-import { Context, Clock, Duration, Effect, Layer, Schema } from "effect"
+import { Context, Clock, Duration, Effect, Layer, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { App } from "./app.js"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
@@ -30,8 +31,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Us
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const app = yield* App.Service
     const integrations = yield* Integration.Service
-    const http = yield* HttpClient.HttpClient
+    const client = yield* HttpClient.HttpClient
+    const http = HttpClient.mapRequest(client, HttpClientRequest.setHeader("User-Agent", App.useragent(app)))
     const refreshes = yield* ProviderRefresh.Service
     // A Console config fetched before the workspace subscribed to Go still lacks its provider, so the first read that
     // reports Go asks the provider plugin to reload. Once a minute per workspace keeps checkout polling, which reads
@@ -48,30 +51,42 @@ export const layer = Layer.effect(
     const get = Effect.fn("UsageLimits.get")(function* () {
       const connection = yield* integrations.connection.active(Integration.ID.make("opencode"))
       if (!connection) return undefined
-      const credential = yield* integrations.connection
-        .resolve(connection)
-        .pipe(Effect.mapError((error) => new UnavailableError({ message: error.message })))
+      const resolved = yield* integrations.connection.resolve(connection).pipe(Effect.result)
+      if (Result.isFailure(resolved)) {
+        if (resolved.failure.cause instanceof ConsoleAccess.SignedOutError) return undefined
+        return yield* new UnavailableError({ message: resolved.failure.message })
+      }
+      const credential = resolved.success
       if (!credential || credential.type === "external") return undefined
       const workspaceID = credential.metadata?.orgID
       if (typeof workspaceID !== "string") return undefined
       const server = ConsoleAccess.server(credential)
-      const [budgets, go] = yield* Effect.all(
-        [readBudgets(http, server, credential), readGo(http, server, credential, workspaceID)],
+      // Wrap only Go in Effect.result so a Go failure cannot mask Console's Unauthorized sign-out, while a budgets
+      // failure still fails fast and interrupts a slow or stalled Go request.
+      const loaded = yield* Effect.all(
+        [readBudgets(http, server, credential), Effect.result(readGo(http, server, credential, workspaceID))],
         { concurrency: 2 },
       ).pipe(
         Effect.timeoutOrElse({
           duration: Duration.seconds(15),
           orElse: () => Effect.fail(new UnavailableError({ message: "OpenCode Console usage limits timed out" })),
         }),
+        Effect.result,
       )
-      if (go !== undefined) yield* announce(workspaceID)
+      if (Result.isFailure(loaded)) {
+        if (loaded.failure instanceof ConsoleAccess.SignedOutError) return undefined
+        return yield* loaded.failure
+      }
+      const [budgets, go] = loaded.success
+      if (Result.isFailure(go)) return yield* go.failure
+      if (go.success !== undefined) yield* announce(workspaceID)
       return {
         workspace: {
           id: workspaceID,
           ...(typeof credential.metadata?.orgName === "string" ? { name: credential.metadata.orgName } : {}),
           usageURL: `${server}/${workspaceID}/activity/overview`,
         },
-        ...(go === undefined ? {} : { go }),
+        ...(go.success === undefined ? {} : { go: go.success }),
         budgets,
       }
     })
@@ -83,7 +98,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, ProviderRefresh.node, httpClient],
+  deps: [App.node, Integration.node, ProviderRefresh.node, httpClient],
 })
 
 // One budget as `GET /api/policies/current-budgets` describes it.
@@ -116,45 +131,50 @@ const GoMeter = Schema.Struct({
 })
 const GoUsage = Schema.Struct({ usage: Schema.Struct({ rolling: GoMeter, weekly: GoMeter, monthly: GoMeter }) })
 
-/** Every budget covering the member. Console refuses a service account's key with 403, and it has no budgets. */
+/**
+ * Every budget covering the member. Console refuses a service account's key with 403, and it has no budgets. A 401
+ * `Unauthorized` means the Console session itself was revoked or expired.
+ */
 function readBudgets(http: HttpClient.HttpClient, server: string, credential: Credential.Key | Credential.OAuth) {
   return ConsoleAccess.request(http, {
     url: `${server}/api/policies/current-budgets`,
     headers: ConsoleAccess.headers(credential),
   }).pipe(
     Effect.flatMap((response) =>
-      response.status === 403
-        ? Effect.succeed([])
-        : HttpClientResponse.filterStatusOk(response).pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))),
-            Effect.map((budgets) =>
-              budgets.map((budget) => ({
-                id: budget.ruleID,
-                limit: Money.USD.make(budget.limitDollars),
-                spent: Money.USD.make(budget.spentDollars),
-                scope: budget.scope,
-                per: budget.per,
-                coverage: budget.coverage,
-                models: budget.models.map((model) => ({
-                  providerID: Provider.ID.make(model.providerID),
-                  modelID: Model.ID.make(model.modelID),
-                  name: model.name,
-                  ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
-                })),
-                vendors: budget.vendors.map((vendor) => vendor.name),
-                ...(budget.inputPriceAtLeast === undefined
-                  ? {}
-                  : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
-                picked: budget.picked,
-                shared: budget.shared,
-                resetsAt: budget.resetsAt.getTime(),
-              })),
-            ),
-          ),
+      Effect.gen(function* () {
+        if (response.status === 403) return []
+        if (response.status === 401 && (yield* ConsoleAccess.problem(response, ConsoleAccess.Unauthorized)))
+          return yield* new ConsoleAccess.SignedOutError()
+        const ok = yield* HttpClientResponse.filterStatusOk(response)
+        const budgets = yield* HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))(ok)
+        return budgets.map((budget) => ({
+          id: budget.ruleID,
+          limit: Money.USD.make(budget.limitDollars),
+          spent: Money.USD.make(budget.spentDollars),
+          scope: budget.scope,
+          per: budget.per,
+          coverage: budget.coverage,
+          models: budget.models.map((model) => ({
+            providerID: Provider.ID.make(model.providerID),
+            modelID: Model.ID.make(model.modelID),
+            name: model.name,
+            ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
+          })),
+          vendors: budget.vendors.map((vendor) => vendor.name),
+          ...(budget.inputPriceAtLeast === undefined
+            ? {}
+            : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
+          picked: budget.picked,
+          shared: budget.shared,
+          resetsAt: budget.resetsAt.getTime(),
+        }))
+      }),
     ),
     Effect.scoped,
-    Effect.mapError(
-      (error) => new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
+    Effect.mapError((error) =>
+      error instanceof ConsoleAccess.SignedOutError
+        ? error
+        : new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
     ),
   )
 }

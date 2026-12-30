@@ -3,34 +3,139 @@ use rune_kit::diff::FileStatus;
 /// Zero-allocation byte decoder over an already-validated JSON string interior (`"..."` stripped),
 /// returning ASCII bytes directly and collapsing any non-ASCII byte or `\uXXXX >= 0x80` to `0x80`.
 struct JsonPatchBytes<'a> {
-    bytes: &'a [u8],
+    raw: &'a str,
     pos: usize,
 }
 
 impl<'a> JsonPatchBytes<'a> {
     #[inline]
-    fn new(raw: &'a str) -> Self { Self { bytes: raw.as_bytes(), pos: 0 } }
+    fn new(raw: &'a str) -> Self { Self { raw, pos: 0 } }
 
+    /// Returns the next decoded ASCII byte (collapsing non-ASCII to `0x80`), skipping ANSI CSI
+    /// (`ESC [ ...`) and two-byte Fe (`ESC 0x40..=0x5f`) sequences to match
+    /// `rune_kit::diff::strip_ansi` without allocating.
     #[inline]
     fn next_ascii(&mut self) -> Option<u8> {
-        let &b = self.bytes.get(self.pos)?;
+        let b = self.next_raw_ascii()?;
+        if b != 0x1b {
+            return Some(b);
+        }
+        self.skip_ansi_after_esc()
+    }
+
+    #[cold]
+    fn skip_ansi_after_esc(&mut self) -> Option<u8> {
+        loop {
+            if !self.skip_one_ansi() {
+                return Some(0x1b);
+            }
+            let next = self.next_raw_ascii()?;
+            if next != 0x1b {
+                return Some(next);
+            }
+        }
+    }
+
+    #[cold]
+    fn skip_one_ansi(&mut self) -> bool {
+        let after_esc = self.pos;
+        match self.next_raw_ascii() {
+            Some(b'[') => {
+                let mut saved = self.pos;
+                let mut cur = self.next_raw_ascii();
+                while cur.is_some_and(|c| (0x30..=0x3f).contains(&c)) {
+                    saved = self.pos;
+                    cur = self.next_raw_ascii();
+                }
+                while cur.is_some_and(|c| (0x20..=0x2f).contains(&c)) {
+                    saved = self.pos;
+                    cur = self.next_raw_ascii();
+                }
+                if cur.is_some_and(|c| !(0x40..=0x7e).contains(&c)) {
+                    self.pos = saved;
+                }
+                true
+            }
+            Some(0x40..=0x5f) | None => true,
+            Some(_) => {
+                self.pos = after_esc;
+                false
+            }
+        }
+    }
+
+    /// Skips ANSI escapes and leading Unicode whitespace (`char::is_whitespace`, matching
+    /// `str::trim_start()`), returning `(first_byte, indented)` where non-ASCII collapses to
+    /// `0x80` and `indented` is true when whitespace preceded `first_byte` on the same line.
+    #[inline]
+    fn next_after_leading_ws(&mut self) -> Option<(u8, bool)> {
+        let mut indented = false;
+        loop {
+            let ch = self.next_raw_char()?;
+            if ch == '\x1b' && self.skip_one_ansi() {
+                continue;
+            }
+            if ch.is_whitespace() {
+                indented = ch != '\n';
+                continue;
+            }
+            return Some((if ch.is_ascii() { ch as u8 } else { 0x80 }, indented));
+        }
+    }
+
+    #[inline]
+    fn next_raw_char(&mut self) -> Option<char> {
+        let &b = self.raw.as_bytes().get(self.pos)?;
+        if b.is_ascii() && b != b'\\' {
+            self.pos += 1;
+            return Some(char::from(b));
+        }
+        self.next_raw_char_slow()
+    }
+
+    #[cold]
+    fn next_raw_char_slow(&mut self) -> Option<char> {
+        let bytes = self.raw.as_bytes();
+        let &b = bytes.get(self.pos)?;
+        if !b.is_ascii() {
+            let ch = self.raw.get(self.pos..)?.chars().next()?;
+            self.pos += ch.len_utf8();
+            return Some(ch);
+        }
+        if bytes.get(self.pos + 1) == Some(&b'u') {
+            self.pos += 2;
+            let code = self.read_hex4()?;
+            return Some(char::from_u32(u32::from(code)).unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        self.next_raw_ascii().map(char::from)
+    }
+
+    fn read_hex4(&mut self) -> Option<u16> {
+        let hex = self.pos.checked_add(4).and_then(|e| self.raw.as_bytes().get(self.pos..e))?;
+        self.pos += 4;
+        let mut code = 0u16;
+        for &h in hex {
+            let d = match h { b'0'..=b'9' => h - b'0', b'a'..=b'f' => h - b'a' + 10, b'A'..=b'F' => h - b'A' + 10, _ => return Some(0xfffd) };
+            code = (code << 4) | u16::from(d);
+        }
+        Some(code)
+    }
+
+    #[inline]
+    fn next_raw_ascii(&mut self) -> Option<u8> {
+        let bytes = self.raw.as_bytes();
+        let &b = bytes.get(self.pos)?;
         if b != b'\\' {
             self.pos += 1;
             return Some(if b < 0x80 { b } else { 0x80 });
         }
-        let &esc = self.bytes.get(self.pos + 1)?;
+        let &esc = bytes.get(self.pos + 1)?;
         self.pos += 2;
         Some(match esc {
             b'"' => b'"', b'\\' => b'\\', b'/' => b'/', b'b' => 0x08, b'f' => 0x0c,
             b'n' => b'\n', b'r' => b'\r', b't' => b'\t',
             b'u' => {
-                let hex = self.pos.checked_add(4).and_then(|e| self.bytes.get(self.pos..e))?;
-                self.pos += 4;
-                let mut code = 0u16;
-                for &h in hex {
-                    let d = match h { b'0'..=b'9' => h - b'0', b'a'..=b'f' => h - b'a' + 10, b'A'..=b'F' => h - b'A' + 10, _ => return Some(0x80) };
-                    code = (code << 4) | u16::from(d);
-                }
+                let code = self.read_hex4()?;
                 if code < 0x80 { code as u8 } else { 0x80 }
             }
             _ => 0x80,
@@ -39,7 +144,8 @@ impl<'a> JsonPatchBytes<'a> {
 
     #[inline]
     fn skip_to_eol(&mut self) {
-        while let Some(b) = self.next_ascii() {
+        // `b'\n'` (`0x0a`) never appears inside an ANSI CSI or two-byte Fe sequence.
+        while let Some(b) = self.next_raw_ascii() {
             if b == b'\n' { break; }
         }
     }
@@ -182,7 +288,18 @@ pub(super) fn scan_raw_json_patch(raw: &str, count_lines: bool) -> (Option<FileS
     let mut state = HunkScanState::Header;
     let (mut status, mut additions, mut deletions) = (None, 0u32, 0u32);
     let (mut seen_diff_git, mut seen_old_file, mut seen_hunk) = (false, false, false);
-    while let Some(first) = iter.next_ascii() {
+    // Trim leading Unicode whitespace (after ANSI stripping) only before an initial bare `@@ `
+    // hunk header to match `review.rs::parse_diff_fields`, leaving later lines and indented
+    // hunk-body `@@` lines untrimmed.
+    let mut pending = match iter.next_after_leading_ws() {
+        Some((b, true)) if b != b'@' => {
+            iter.skip_to_eol();
+            None
+        }
+        Some((b, _)) => Some(b),
+        None => return (None, 0, 0),
+    };
+    while let Some(first) = pending.take().or_else(|| iter.next_ascii()) {
         if first == b'\n' {
             if let HunkScanState::Counted { old_rem, new_rem } = &mut state {
                 if *old_rem > 0 && *new_rem > 0 {

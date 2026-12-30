@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Немає даних утримання",
   "home.noRetentionDescription": "Утримання з'явиться, коли буде доступний повний тиждень повернення.",
   "home.comparisonsTitle": "Порівняння моделей",
-  "home.comparisonsDescription": "Популярні пари моделей із рейтингу.",
+  "home.comparisonsDescription": "За даними про використання в усіх продуктах OpenCode.",
   "table.rank": "Ранг",
   "newModels.releasedBy": "{{author}}, реліз {{date}}",
   "newModels.released": "Реліз {{date}}",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, тижневе утримання {{rate}}, {{users}} придатних тижнів-користувачів",
   "compare.detail.topTwo": "Дві найкращі за нещодавнім використанням",
   "compare.detail.leaderChallenger": "Лідер і претендент",
-  "compare.detail.adjacent": "Сусідні в рейтингу",
+  "compare.detail.adjacent": "Друге місце проти третього",
   "compare.detail.topAlternative": "Альтернатива лідеру",
   "lab.title": "Використання та рейтинги моделей ШІ {{lab}} | OpenCode Data",
   "lab.description":

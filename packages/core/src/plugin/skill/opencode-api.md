@@ -13,4 +13,6 @@ const session = await (await fetch(`opencode:///api/session/${sessionID}`)).json
 ```
 
 Read `skill://opencode/api.md` for the available endpoints, then the file it
-points to for the group you need.
+points to for the group you need. Only the curated subset listed there is
+exposed over `opencode://`, and string request bodies default to
+`Content-Type: application/json`.

@@ -48,10 +48,12 @@ struct CreditState {
     epoch: u64,
     disabled_epoch: u64,
     pending: VecDeque<SlotReleaseMsg>,
+    #[cfg(windows)]
+    fence_ready: bool,
 }
 
-/// Cross-thread credit mailbox shared between the stdin reader (`main.rs`) and `office-raster`.
-/// Contains pure Rust data only (zero OS handles or `unsafe`).
+/// Cross-thread credit mailbox shared between the stdin reader (`main.rs`), Windows release-fence
+/// wait callbacks, and `office-raster`. Contains pure Rust data only (zero OS handles or `unsafe`).
 #[derive(Default)]
 pub struct SlotCredits {
     inner: Mutex<CreditState>,
@@ -68,6 +70,10 @@ impl SlotCredits {
         if epoch > guard.epoch {
             guard.epoch = epoch;
             guard.pending.clear();
+            #[cfg(windows)]
+            {
+                guard.fence_ready = false;
+            }
             self.wake.notify_all();
         }
     }
@@ -77,6 +83,10 @@ impl SlotCredits {
         if epoch >= guard.epoch {
             guard.disabled_epoch = guard.disabled_epoch.max(epoch);
             guard.pending.clear();
+            #[cfg(windows)]
+            {
+                guard.fence_ready = false;
+            }
             self.wake.notify_all();
         }
     }
@@ -109,10 +119,36 @@ impl SlotCredits {
         }
     }
 
+    /// Clears any latched Windows fence-completion wakeup before inspecting and arming fences.
+    #[cfg(windows)]
+    pub fn clear_fence_ready(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.fence_ready = false;
+    }
+
+    /// Latches a Windows D3D12 release-fence completion and wakes `office-raster` without polling.
+    ///
+    /// Acquires the mailbox lock around the flag update so a callback firing between arming a wait
+    /// and entering [`Self::wait_release`] cannot be lost.
+    #[cfg(windows)]
+    pub fn notify_fence_ready(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.fence_ready = true;
+        drop(guard);
+        self.wake.notify_all();
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     pub fn wait_release(&self, epoch: u64, timeout: Duration, out: &mut Vec<SlotReleaseMsg>) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if !guard.pending.is_empty() || guard.epoch != epoch || guard.disabled_epoch >= epoch {
+        #[cfg(windows)]
+        let ready = std::mem::take(&mut guard.fence_ready)
+            || !guard.pending.is_empty()
+            || guard.epoch != epoch
+            || guard.disabled_epoch >= epoch;
+        #[cfg(not(windows))]
+        let ready = !guard.pending.is_empty() || guard.epoch != epoch || guard.disabled_epoch >= epoch;
+        if ready {
             while let Some(msg) = guard.pending.pop_front() {
                 if msg.epoch == epoch {
                     out.push(msg);
@@ -121,6 +157,10 @@ impl SlotCredits {
             return;
         }
         let (mut guard, _) = self.wake.wait_timeout(guard, timeout).unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        {
+            guard.fence_ready = false;
+        }
         while let Some(msg) = guard.pending.pop_front() {
             if msg.epoch == epoch {
                 out.push(msg);
@@ -366,7 +406,7 @@ mod pool {
             &mut self,
             apply: fn(&mut PoolSlot<A, E>, &mut u64, GpuSlotRelease) -> Result<(), String>,
             mut post_drain: impl FnMut(&mut Self) -> Result<(), (String, bool)>,
-            wait_slice: impl Fn(&Self, Duration) -> Duration,
+            mut wait_slice: impl FnMut(&mut Self, Duration) -> Duration,
             mut prepare: impl FnMut(&mut Self) -> Result<Option<usize>, (String, bool)>,
         ) -> Result<Option<usize>, (String, bool)> {
             let deadline = Instant::now() + SLOT_WAIT_TIMEOUT;
@@ -382,7 +422,13 @@ mod pool {
                 let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                     return Ok(None);
                 };
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
                 let slice = wait_slice(self, remaining);
+                if slice.is_zero() {
+                    continue;
+                }
                 self.release_scratch.clear();
                 self.credits.wait_release(self.epoch, slice, &mut self.release_scratch);
                 self.apply_pending(apply)?;

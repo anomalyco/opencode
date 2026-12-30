@@ -15,6 +15,7 @@ pub struct WireError {
     /// The path asked for, query included.
     pub path: String,
     pub kind: WireKind,
+    session_not_found: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +53,14 @@ pub enum WireKind {
 pub const NOT_OPENCODE: &str = "not OpenCode's answer";
 
 impl WireError {
+    #[cold]
+    #[inline(never)]
     pub fn new(method: &'static str, path: &str, kind: WireKind) -> WireError {
-        WireError { method, path: path.to_owned(), kind }
+        WireError { method, path: path.to_owned(), kind, session_not_found: false }
+    }
+
+    pub(crate) fn set_session_not_found(&mut self, value: bool) {
+        self.session_not_found = value;
     }
 
     /// The HTTP status OpenCode answered with, when it refused.
@@ -62,6 +69,13 @@ impl WireError {
             WireKind::Status { status, .. } => Some(status),
             _ => None,
         }
+    }
+
+    /// Whether OpenCode answered HTTP `404` with its `SessionNotFoundError` JSON object
+    /// (`packages/protocol/src/errors.ts`: `_tag`, `sessionID`, `message`) under a JSON
+    /// `Content-Type`, rather than a proxy/captive-portal HTML, text, empty, or generic JSON 404.
+    pub fn is_session_not_found(&self) -> bool {
+        self.session_not_found && matches!(self.kind, WireKind::Status { status: 404, .. })
     }
 
     /// The server's own explanation, when it sent one.
@@ -218,13 +232,13 @@ impl fmt::Display for WireError {
 /// `Other`, with no call of its own.
 impl From<&str> for WireError {
     fn from(what: &str) -> WireError {
-        WireError { method: "", path: String::new(), kind: WireKind::Other(what.to_owned()) }
+        WireError::new("", "", WireKind::Other(what.to_owned()))
     }
 }
 
 impl From<String> for WireError {
     fn from(what: String) -> WireError {
-        WireError { method: "", path: String::new(), kind: WireKind::Other(what) }
+        WireError::new("", "", WireKind::Other(what))
     }
 }
 
@@ -288,7 +302,7 @@ impl WireError {
         } else {
             WireKind::Other(rest.to_owned())
         };
-        Some(WireError { method, path: path.to_owned(), kind })
+        Some(WireError::new(method, path, kind))
     }
 }
 
@@ -300,6 +314,8 @@ impl From<WireError> for String {
 
 /// A transport failure in our words.
 #[cfg(not(target_arch = "wasm32"))]
+#[cold]
+#[inline(never)]
 pub(crate) fn transport(e: ureq::Error) -> WireKind {
     use std::io::ErrorKind;
     match e {
@@ -349,6 +365,8 @@ pub(crate) fn read_failure(e: std::io::Error) -> WireKind {
 
 /// A browser says only that it couldn't make the request (no server, or CORS refused).
 #[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
 pub(crate) fn transport(e: ureq::Error) -> WireKind {
     match e {
         ureq::Error::Timeout(_) => WireKind::TimedOut,
@@ -359,13 +377,24 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
     }
 }
 
+fn is_session_not_found_json(v: &serde_json::Value) -> bool {
+    let Some(obj) = v.as_object() else { return false };
+    obj.get("_tag").and_then(serde_json::Value::as_str) == Some("SessionNotFoundError")
+        && obj.get("sessionID").and_then(serde_json::Value::as_str).is_some_and(|s| !s.is_empty())
+        && obj.get("message").and_then(serde_json::Value::as_str).is_some_and(|m| !m.is_empty())
+}
+
 /// OpenCode's explanation in an error's body: `{_tag, message}` (its errors), or the shapes older
 /// servers and proxies in front of them use (`{error: {message}}`, `{data: {message}}`,
-/// `{message}`); a short plain-text body as it is.
-pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, Option<String>) {
+/// `{message}`); a short plain-text body as it is. Also reports whether a JSON object body matches
+/// OpenCode's `SessionNotFoundError` schema (`_tag`, `sessionID`, `message`).
+#[cold]
+#[inline(never)]
+pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, Option<String>, bool) {
     let text = String::from_utf8_lossy(&body[..body.len().min(64 << 10)]);
     if is_json(content_type) {
-        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else { return (None, None) };
+        let Ok(v) = crate::json::from_str::<serde_json::Value>(&text) else { return (None, None, false) };
+        let session_not_found = is_session_not_found_json(&v);
         let tag = v["_tag"].as_str().or_else(|| v["name"].as_str()).or_else(|| v["error"]["code"].as_str()).map(str::to_owned);
         let mut message = [&v["message"], &v["error"]["message"], &v["data"]["message"], &v["error"]]
             .into_iter()
@@ -381,11 +410,11 @@ pub(crate) fn explanation(content_type: &str, body: &[u8]) -> (Option<String>, O
                 None => format!("Failed to load skill \"{skill}\""),
             });
         }
-        return (tag, message);
+        return (tag, message, session_not_found);
     }
     let plain = content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/plain"));
     let line = text.trim();
-    (None, (plain && !line.is_empty() && line.len() <= 300 && !line.contains('\n')).then(|| line.to_owned()))
+    (None, (plain && !line.is_empty() && line.len() <= 300 && !line.contains('\n')).then(|| line.to_owned()), false)
 }
 
 pub(crate) fn is_json(content_type: &str) -> bool {

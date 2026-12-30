@@ -1,6 +1,6 @@
 //! Explicit per-request body byte budgets and bounded JS response decoding for `ureq-web`.
 
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 /// Default response body cap when a caller does not set an explicit per-request limit (`64 MiB`).
 pub(crate) const DEFAULT_BODY_LIMIT: u64 = 64 << 20;
@@ -51,7 +51,7 @@ pub(crate) fn default_body_limit(url: &str) -> u64 {
     }
 }
 
-/// Effective byte cap passed into `body.js`'s `boundedBody` / `readAhead`.
+/// Effective byte cap passed into `body.js`'s `boundedBody` / `fetch.js`'s `readAhead`.
 pub(crate) fn effective_limit(url: &str, explicit: Option<u64>) -> u64 {
     match explicit {
         Some(u64::MAX) | None => default_body_limit(url),
@@ -59,58 +59,135 @@ pub(crate) fn effective_limit(url: &str, explicit: Option<u64>) -> u64 {
     }
 }
 
-/// Converts a Rust byte cap into the optional JS `maxBytes` argument for `readAhead`.
+/// Converts a Rust byte cap into the optional JS `maxBytes` argument for `fetch.js`'s `readAhead`.
 pub(crate) fn js_limit_arg(limit: u64) -> Option<f64> {
     (limit < u64::MAX).then(|| limit.min(MAX_JS_SAFE_INT) as f64)
 }
 
-/// Only content-addressed `GET /api/experimental/media/<64-lowercase-hex>` responses
-/// (`packages/protocol/src/groups/media.ts:5-11`) are immutable and safe for browser HTTP caching;
-/// every other endpoint sets `RequestCache::NoStore` to prevent RFC 9111 heuristic caching.
-pub(crate) fn is_immutable_media_get(method: &str, url: &str) -> bool {
-    if !method.eq_ignore_ascii_case("GET") {
-        return false;
-    }
-    let without_qf = url.split(['?', '#']).next().unwrap_or(url);
-    let path = match without_qf.split_once("://") {
+/// Browser `Request.cache` policy for a `ureq-web` fetch.
+///
+/// - `Default` (omitted from `RequestInit`): content-addressed
+///   `GET /api/experimental/media/<64-lowercase-hex>` responses
+///   (`packages/protocol/src/groups/media.ts:5-11`), which are immutable.
+/// - `NoCache`: the unhashed same-origin `GET themes.json` catalog and
+///   `GET /api/experimental/plugin/<id>/gui/bundle` tar bundles
+///   (`crates/opencode-ui/src/themes/web.rs`), matching `sw.js`, `scripts/web-serve.ts`, and
+///   `packages/cli/src/services/web-ui.ts` (`Cache-Control: no-cache` + `ETag` conditional
+///   revalidation) so repeat loads without an active service worker can take `304 Not Modified`
+///   without risking stale RFC 9111 heuristic caching across deploys.
+/// - `NoStore`: every other request (all `/api/*` endpoints, non-`GET` methods, and cross-origin
+///   URLs), preventing RFC 9111 heuristic browser caching of dynamic or mutable responses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CacheMode {
+    Default,
+    NoStore,
+    NoCache,
+}
+
+fn url_path(without_qf: &str) -> Option<&str> {
+    match without_qf.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => {
-            rest.find('/').map_or("", |i| &rest[i..])
+            Some(rest.find('/').map_or("", |i| &rest[i..]))
         }
-        None if without_qf.starts_with('/') => without_qf,
-        _ => return false,
-    };
-    let Some(hash) = path.strip_prefix("/api/experimental/media/") else {
+        None if without_qf.starts_with('/') => Some(without_qf),
+        _ => None,
+    }
+}
+
+fn is_immutable_media_path(without_qf: &str) -> bool {
+    let Some(hash) = url_path(without_qf).and_then(|p| p.strip_prefix("/api/experimental/media/")) else {
         return false;
     };
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub(crate) fn field(object: &JsValue, name: &str) -> JsValue {
-    js_sys::Reflect::get(object, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED)
+fn is_plugin_gui_bundle_path(without_qf: &str) -> bool {
+    let Some(id) = url_path(without_qf)
+        .and_then(|p| p.strip_prefix("/api/experimental/plugin/"))
+        .and_then(|r| r.strip_suffix("/gui/bundle"))
+    else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
+}
+
+pub(crate) fn cache_mode(method: &str, url: &str) -> CacheMode {
+    if !method.eq_ignore_ascii_case("GET") {
+        return CacheMode::NoStore;
+    }
+    let without_qf = url.split(['?', '#']).next().unwrap_or(url);
+    if matches!(without_qf, "themes.json" | "./themes.json" | "/themes.json")
+        || is_plugin_gui_bundle_path(without_qf)
+    {
+        return CacheMode::NoCache;
+    }
+    if is_immutable_media_path(without_qf) {
+        return CacheMode::Default;
+    }
+    CacheMode::NoStore
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    type BoundedAnswer;
+
+    #[wasm_bindgen(structural, method, getter, js_name = "type")]
+    fn kind(this: &BoundedAnswer) -> Option<String>;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn redirected(this: &BoundedAnswer) -> Option<bool>;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn status(this: &BoundedAnswer) -> Option<f64>;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn headers(this: &BoundedAnswer) -> JsValue;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn body(this: &BoundedAnswer) -> JsValue;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn exceeded(this: &BoundedAnswer) -> Option<bool>;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn limit(this: &BoundedAnswer) -> Option<f64>;
+}
+
+fn into_array(value: JsValue) -> js_sys::Array {
+    match value.dyn_into::<js_sys::Array>() {
+        Ok(arr) => arr,
+        Err(other) => js_sys::Array::from(&other),
+    }
 }
 
 /// Decodes a `boundedBody` / `readAhead` settlement (`{ status, headers, body, type, redirected,
 /// exceeded?, limit? }`), preserving backwards compatibility with inline pre-module `boot.js`
 /// prefetches that omit `exceeded` and `limit`.
 pub(crate) fn parse_answer(done: &JsValue, manual_redirect: bool, method: &str, requested_limit: u64) -> RawAnswer {
-    let opaque_redirect = field(done, "type").as_string().as_deref() == Some("opaqueredirect");
-    if opaque_redirect || (manual_redirect && field(done, "redirected").as_bool().unwrap_or(false)) {
+    let done = done.unchecked_ref::<BoundedAnswer>();
+    let opaque_redirect = done.kind().as_deref() == Some("opaqueredirect");
+    if opaque_redirect || (manual_redirect && done.redirected().unwrap_or(false)) {
         return RawAnswer { status: 302, headers: Vec::new(), bytes: Vec::new(), exceeded: None };
     }
-    let status = field(done, "status").as_f64().unwrap_or(0.0) as u16;
-    let headers = js_sys::Array::from(&field(done, "headers"))
-        .iter()
-        .filter_map(|pair| {
-            let pair = js_sys::Array::from(&pair);
-            Some((pair.get(0).as_string()?.to_ascii_lowercase(), pair.get(1).as_string()?))
-        })
-        .collect();
-    let bytes = js_sys::Uint8Array::new(&field(done, "body")).to_vec();
+    let status = done.status().unwrap_or(0.0) as u16;
+    let raw_headers = into_array(done.headers());
+    let len = raw_headers.length();
+    let mut headers = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let pair = into_array(raw_headers.get(i));
+        if let (Some(name), Some(value)) = (pair.get(0).as_string(), pair.get(1).as_string()) {
+            headers.push((name.to_ascii_lowercase(), value));
+        }
+    }
+    let bytes = match done.body().dyn_into::<js_sys::Uint8Array>() {
+        Ok(arr) => arr.to_vec(),
+        Err(other) => js_sys::Uint8Array::new(&other).to_vec(),
+    };
     let exceeded = if method.eq_ignore_ascii_case("HEAD") || status >= 300 {
         None
-    } else if field(done, "exceeded").as_bool().unwrap_or(false) {
-        let js_limit = field(done, "limit")
-            .as_f64()
+    } else if done.exceeded().unwrap_or(false) {
+        let js_limit = done
+            .limit()
             .filter(|v| v.is_finite() && *v >= 0.0)
             .map(|v| v as u64);
         Some(js_limit.map_or(requested_limit, |l| l.min(requested_limit)))

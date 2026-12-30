@@ -29,7 +29,7 @@ pub struct ExtensionActionSnapshot {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PageDialog {
     pub id: u64,
     pub kind: DialogKind,
@@ -41,7 +41,7 @@ pub struct PageDialog {
     pub default_text: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DialogKind {
     Alert,
@@ -83,14 +83,14 @@ impl PermissionKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SitePermissionEntry {
     pub origin: String,
     pub kind: PermissionKind,
     pub allow: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PermissionPrompt {
     pub id: u64,
     pub origin: String,
@@ -100,7 +100,7 @@ pub struct PermissionPrompt {
     pub is_media: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct AuthChallenge {
     pub id: u64,
     pub origin: String,
@@ -111,7 +111,7 @@ pub struct AuthChallenge {
     pub scheme: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtensionMenuItemKind {
     #[default]
@@ -121,7 +121,7 @@ pub enum ExtensionMenuItemKind {
     Separator,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ExtensionMenuItem {
     pub id: String,
     #[serde(default)]
@@ -136,14 +136,14 @@ pub struct ExtensionMenuItem {
     pub children: Vec<ExtensionMenuItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ExtensionMenuGroup {
     pub ext_id: String,
     pub title: String,
     pub items: Vec<ExtensionMenuItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct PageContextMenu {
     pub id: u64,
     pub x: i32,
@@ -225,7 +225,7 @@ impl std::fmt::Debug for RemoteProxyConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContextKind {
     #[default]
@@ -248,6 +248,48 @@ pub enum ContextKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proxy: Option<RemoteProxyConfig>,
     },
+}
+
+impl<'de> Deserialize<'de> for ContextKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(variant_identifier, rename_all = "snake_case")]
+        enum Tag {
+            Default,
+            Preview,
+            Artifact,
+            Private,
+            RemoteServer,
+        }
+        #[derive(Deserialize)]
+        struct Raw {
+            kind: Tag,
+            workspace: Option<String>,
+            grant: Option<String>,
+            artifact_id: Option<String>,
+            #[serde(alias = "partition")]
+            server_id: Option<String>,
+            proxy: Option<RemoteProxyConfig>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind {
+            Tag::Default => Ok(Self::Default),
+            Tag::Preview => Ok(Self::Preview {
+                workspace: raw.workspace.ok_or_else(|| serde::de::Error::missing_field("workspace"))?,
+                grant: raw.grant.ok_or_else(|| serde::de::Error::missing_field("grant"))?,
+            }),
+            Tag::Artifact => Ok(Self::Artifact {
+                artifact_id: raw
+                    .artifact_id
+                    .ok_or_else(|| serde::de::Error::missing_field("artifact_id"))?,
+            }),
+            Tag::Private => Ok(Self::Private),
+            Tag::RemoteServer => Ok(Self::RemoteServer {
+                server_id: raw.server_id.ok_or_else(|| serde::de::Error::missing_field("server_id"))?,
+                proxy: raw.proxy,
+            }),
+        }
+    }
 }
 
 impl ContextKind {
@@ -308,7 +350,7 @@ impl ContextKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ContextMenuCommand {
     Back,

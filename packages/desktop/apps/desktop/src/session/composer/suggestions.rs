@@ -1,7 +1,9 @@
 //! Desktop host adapter for `opencode-feature-composer-input::suggestions`
 //! (`features/composer-input`).
 
-pub use opencode_feature_composer_input::suggestions::*;
+pub use opencode_feature_composer_input::suggestions::{
+    Suggest, SuggestionsHost, machine, mention_trigger, popover,
+};
 
 use rune::{KeyEvent, TextEdit, Tx};
 
@@ -16,7 +18,10 @@ pub mod history {
     use crate::App;
 
     pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Option<El> {
-        opencode_feature_composer_input::suggestions::history::view::<App>(s, p, cx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().history_view)(s, p, cx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::lazy::ready_tracked(s).and_then(|m| (m.history_view)(s, p, cx))
     }
 }
 
@@ -121,8 +126,13 @@ impl SuggestionsHost for App {
     }
 
     fn close_mention_search(&mut self) {
-        let m = self.kernel.slots.get_mut(&crate::mentions::MENTIONS);
-        crate::mentions::search::step(&mut m.seq, &mut m.search, crate::mentions::search::Event::Closed);
+        if matches!(
+            self.kernel.slots.untracked(&crate::mentions::MENTIONS).search,
+            crate::mentions::search::Search::Closed
+        ) {
+            return;
+        }
+        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).close_search();
     }
 
     fn on_command_trigger(&mut self) {
@@ -133,40 +143,103 @@ impl SuggestionsHost for App {
 impl App {
     pub fn suggest(&mut self, event: machine::Event<'_>, tx: &mut Tx) -> bool {
         crate::model_prefs::ensure_prompt_history(self);
-        opencode_feature_composer_input::suggestions::suggest(self, event, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().suggest)(self, event, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.suggest)(self, event, tx)
+        } else {
+            crate::attachments::split::actions::suggest_unloaded(self, event, tx)
+        }
     }
 
     pub fn suggestion_ids(&self) -> Vec<String> {
-        opencode_feature_composer_input::suggestions::suggestion_ids(self)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().suggestion_ids)(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.suggestion_ids)(self))
     }
 
     pub fn refresh_suggestions(&mut self, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::refresh_suggestions(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().refresh_suggestions)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.refresh_suggestions)(self, tx);
+        } else {
+            crate::attachments::split::actions::refresh_suggestions(self, tx);
+        }
     }
 
     pub fn suggest_input(&mut self, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::suggest_input(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_input)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            crate::attachments::split::lazy::prune_slash_if_invalid(self);
+            (m.suggest_input)(self, tx);
+        } else {
+            crate::attachments::split::actions::suggest_input(self, tx);
+        }
     }
 
     pub fn suggest_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::suggestions::suggest_key(self, ev, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().suggest_key)(self, ev, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.suggest_key)(self, ev, tx) || crate::attachments::split::lazy::overlay_key(self, ev, tx)
+        } else {
+            crate::attachments::split::actions::suggest_key(self, ev, tx)
+        }
     }
 
     pub fn history_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         crate::model_prefs::ensure_prompt_history(self);
-        opencode_feature_composer_input::suggestions::history_key(self, ev, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().history_key)(self, ev, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.history_key)(self, ev, tx)
+        } else {
+            crate::attachments::split::actions::history_key(self, ev, tx)
+        }
     }
 
     pub fn open_commands(&mut self, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::open_commands(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().open_commands)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.open_commands)(self, tx);
+        } else {
+            crate::attachments::split::actions::open_commands(self, tx);
+        }
     }
 
     pub fn open_context(&mut self, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::open_context(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().open_context)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.open_context)(self, tx);
+        } else {
+            crate::attachments::split::actions::open_context(self, tx);
+        }
     }
 
     pub fn suggest_mode(&mut self) {
-        opencode_feature_composer_input::suggestions::suggest_mode(self);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_mode)(self);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if SuggestionsHost::shell_mode(self) {
+                crate::attachments::split::lazy::cancel_suggest_and_slash(self);
+            }
+            if let Some(m) = crate::attachments::split::ready_module(self) {
+                (m.suggest_mode)(self);
+            }
+        }
     }
 
     /// The highlighted `/cd` directory row.
@@ -175,30 +248,72 @@ impl App {
     }
 
     pub fn suggest_drop(&mut self) {
-        opencode_feature_composer_input::suggestions::suggest_drop(self);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_drop)(self);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            crate::attachments::split::lazy::cancel_suggest_and_slash(self);
+            if let Some(m) = crate::attachments::split::ready_module(self) {
+                (m.suggest_drop)(self);
+            } else {
+                if self.kernel.slots.try_untracked(&SUGGEST).is_some_and(|sg| !matches!(sg.state, machine::Popover::Closed)) {
+                    let _step = machine::step(&mut self.kernel.slots.get_mut(&SUGGEST).state, machine::Event::HistoryReset);
+                }
+                SuggestionsHost::close_mention_search(self);
+                SuggestionsHost::close_directory_search(self);
+            }
+        }
     }
 
     pub fn suggest_edited(&mut self) {
-        opencode_feature_composer_input::suggestions::suggest_edited(self);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_edited)(self);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.suggest_edited)(self);
+        } else if self.kernel.slots.try_untracked(&SUGGEST).is_some_and(|sg| matches!(sg.state, machine::Popover::Browsing { .. })) {
+            let _step = machine::step(&mut self.kernel.slots.get_mut(&SUGGEST).state, machine::Event::DraftEdited);
+        }
     }
 
     pub fn suggest_query(&mut self, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::suggest_query(self, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_query)(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.suggest_query)(self, tx);
+        }
     }
 
     pub fn suggest_pointed(&mut self, id: &str, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::suggest_pointed(self, id, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_pointed)(self, id, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.suggest_pointed)(self, id, tx);
+        }
     }
 
     pub fn suggest_pick(&mut self, id: &str, tx: &mut Tx) {
-        opencode_feature_composer_input::suggestions::suggest_pick(self, id, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        (crate::attachments::split::eager_module().suggest_pick)(self, id, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if let Some(m) = crate::attachments::split::ready_module(self) {
+            (m.suggest_pick)(self, id, tx);
+        }
     }
 
     pub fn poll_suggestions(&mut self, tx: &mut Tx) -> bool {
-        opencode_feature_composer_input::suggestions::poll_suggestions(self, tx)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().poll_suggestions)(self, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).is_some_and(|m| (m.poll_suggestions)(self, tx))
     }
 
     pub fn history_rows(&self, query: &str) -> Vec<(String, String)> {
-        opencode_feature_composer_input::suggestions::history_rows(self, query)
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { (crate::attachments::split::eager_module().history_rows)(self, query) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        crate::attachments::split::ready_module(self).map_or_else(Vec::new, |m| (m.history_rows)(self, query))
     }
 }

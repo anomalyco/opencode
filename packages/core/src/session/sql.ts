@@ -19,6 +19,7 @@ import type { Session } from "@opencode/schema/session"
 import type { CompactionPayload, MovePayload, SyntheticPayload } from "@opencode/schema/session-inbox"
 import type { RevertV1 } from "@opencode/schema/session-revert"
 import type { SessionAsset } from "@opencode/schema/session-asset"
+import type { ToolDefinitionInput } from "@opencode/ai/effect"
 import type { Schema } from "effect"
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -28,6 +29,14 @@ type SessionMessageData = DistributiveOmit<
 >
 export type SessionPartData = SessionMessage.AssistantContentEncoded
 
+// SessionSearchIndex creates runtime session_search* triggers and the
+// session_search_source view outside migrations on session_v2, session_message,
+// and session_part. Any migration that rebuilds or renames these tables, or
+// drops/renames an indexed column, must drop all session_search* triggers and
+// views first (otherwise Linux/Windows fail with legacy_alter_table = OFF, and
+// macOS silently orphans the remaining triggers with legacy_alter_table = ON).
+// SessionSearchIndex.ensure detects the missing objects and recreates/rebuilds
+// the index on next startup.
 export const SessionTable = sqliteTable(
   "session_v2",
   {
@@ -75,6 +84,8 @@ export const SessionTable = sqliteTable(
     /** The execution claim timestamp (historical column name; see SessionStore.claim). */
     time_suspended: integer(),
     resume_attempts: integer().notNull().default(0),
+    /** Work recorded for the Session that no drain has taken yet (see SessionDoorbell). */
+    doorbell: integer({ mode: "boolean" }).notNull().default(false),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -83,6 +94,9 @@ export const SessionTable = sqliteTable(
     index("session_v2_time_suspended_idx")
       .on(table.time_suspended)
       .where(sql`${table.time_suspended} is not null`),
+    index("session_v2_doorbell_idx")
+      .on(table.id)
+      .where(sql`${table.doorbell} = 1`),
   ],
 )
 
@@ -143,6 +157,7 @@ export const SessionInboxTable = sqliteTable(
       .$type<SessionStored.UserPayload | SyntheticPayload | CompactionPayload | MovePayload>()
       .notNull(),
     delivery: text().$type<SessionInbox.Delivery>().notNull(),
+    // Deprecated: unused, retained for downgrade compatibility.
     wake_on_restart: integer({ mode: "boolean" }).notNull().default(false),
     enqueued_seq: integer().notNull(),
     time_created: integer()
@@ -184,6 +199,29 @@ export const InstructionStateTable = sqliteTable("instruction_state", {
   through_seq: integer().notNull(),
   initial_values: text({ mode: "json" }).notNull().$type<Instruction.Values>(),
   current_values: text({ mode: "json" }).notNull().$type<Instruction.Values>(),
+})
+
+export type ToolStateEntry = readonly [name: string, hash: string]
+export interface ToolStateChange {
+  readonly after: number
+  readonly add: ReadonlyArray<ToolStateEntry>
+  readonly remove: ReadonlyArray<string>
+}
+
+export const ToolBlobTable = sqliteTable("tool_blob", {
+  hash: text().primaryKey(),
+  value: text({ mode: "json" }).notNull().$type<ToolDefinitionInput>(),
+})
+
+export const ToolStateTable = sqliteTable("tool_state", {
+  session_id: text()
+    .$type<SessionSchema.ID>()
+    .primaryKey()
+    .references(() => SessionTable.id, { onDelete: "cascade" }),
+  model: text().notNull(),
+  epoch_start: integer().notNull(),
+  baseline: text({ mode: "json" }).notNull().$type<ReadonlyArray<ToolStateEntry>>(),
+  changes: text({ mode: "json" }).notNull().$type<ReadonlyArray<ToolStateChange>>(),
 })
 
 /**

@@ -4,9 +4,9 @@
 //! group labels.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use rustc_hash::FxHashSet;
 use serde_json::{Map, Value};
 
 use super::calls_scan::scan_input_json;
@@ -242,12 +242,12 @@ impl<'a> InnerQuickInput<'a> {
 }
 
 /// Insertion-ordered deduplicated string list: linear scan for small scripts (`< 8` unique entries,
-/// zero hash-table allocation), lazily promoted to an exact-match `FxHashSet<Box<str>>` once
+/// zero hash-table allocation), lazily promoted to an exact-match `HashSet<Box<str>>` once
 /// `len >= 8` so heavy fan-out scripts dedup in O(1) with zero allocation on duplicate hits.
 #[derive(Default)]
 struct OrderedStrSet {
     items: Vec<Box<str>>,
-    seen: Option<FxHashSet<Box<str>>>,
+    seen: Option<HashSet<Box<str>>>,
 }
 
 impl OrderedStrSet {
@@ -268,7 +268,7 @@ impl OrderedStrSet {
         }
         self.items.push(value.into());
         if self.items.len() >= Self::PROMOTE {
-            let mut seen = FxHashSet::with_capacity_and_hasher(Self::PROMOTE * 2, Default::default());
+            let mut seen = HashSet::with_capacity(Self::PROMOTE * 2);
             seen.extend(self.items.iter().cloned());
             self.seen = Some(seen);
         }
@@ -287,6 +287,7 @@ fn first_trimmed_line(text: &str) -> Option<String> {
 #[derive(Default)]
 pub(crate) struct ExecuteSummaryBuilder {
     pub(crate) sum: ExecuteSummary,
+    pub(super) mcp_app: bool,
     running_shell_commands: Vec<Box<str>>,
     namespaces: OrderedStrSet,
     reads: OrderedStrSet,

@@ -22,8 +22,31 @@ struct Inner {
 }
 
 impl Hint {
-    pub fn new(app: &App, theme: &Theme) -> Self {
-        let text = Text::new(app, "").fg(theme.text.muted);
+    pub fn new(tui: &Tui, theme: &Theme) -> Self {
+        let app = &tui.app;
+        let text =
+            Text::new(app, "").fg(theme.text.muted).align_self(Align::Start).mouse_pointer(MousePointer::POINTER);
+        // A plain click (`plainClick`): a press and a release on one cell of the hint as it is now, without a selection.
+        // The release goes on to the session pane, which takes the input back from the right pane (W05); while the right
+        // pane has it, that is all the click does, as under TS's click guard.
+        let pressed = Rc::new(Cell::new(None));
+        let press = pressed.clone();
+        text.on_mouse(move |_, event| match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => press.set(plain(event).then_some((event.x, event.y))),
+            MouseEventKind::Drag(_) => press.set(None),
+            _ => {}
+        });
+        let weak = tui.weak();
+        text.on_click(move |_, event| {
+            let Some(tui) = weak.upgrade() else { return };
+            if pressed.take() == Some((event.x, event.y))
+                && plain(event)
+                && tui.app.selected_text().is_none()
+                && crate::frame::session_interactive(&tui)
+            {
+                tui.keymap.dispatch("session.background", None);
+            }
+        });
         let root = View::new(app)
             .margin_edge(Edge::Top, 1)
             .padding_edge(Edge::Left, 3)
@@ -111,6 +134,10 @@ impl Inner {
             ]);
         }
     }
+}
+
+fn plain(event: &MouseEvent) -> bool {
+    [Modifiers::CTRL, Modifiers::ALT, Modifiers::SHIFT].into_iter().all(|modifier| !event.modifiers.contains(modifier))
 }
 
 fn running(messages: &[SessionMessageInfo]) -> Option<(String, f64)> {

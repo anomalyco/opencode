@@ -78,7 +78,7 @@ pub fn animating() -> bool {
 pub type Shape = [f32; 24];
 
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct SlotUniform {
     pass: [f32; 4],
     clip: [f32; 4],
@@ -87,11 +87,48 @@ struct SlotUniform {
     dest: [f32; 4],
 }
 
+const _: () = assert!(std::mem::size_of::<SlotUniform>() == 80);
+
+impl SlotUniform {
+    fn to_le_bytes(self) -> [u8; 80] {
+        let mut out = [0u8; 80];
+        write_f32_4(&mut out[0..16], self.pass);
+        write_f32_4(&mut out[16..32], self.clip);
+        write_u32_4(&mut out[32..48], self.fade);
+        write_f32_4(&mut out[48..64], self.flags);
+        write_f32_4(&mut out[64..80], self.dest);
+        out
+    }
+}
+
 #[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct LayerUniform {
     view: [f32; 4],
     scale: [f32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<LayerUniform>() == 32);
+
+impl LayerUniform {
+    fn to_le_bytes(self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        write_f32_4(&mut out[0..16], self.view);
+        write_f32_4(&mut out[16..32], self.scale);
+        out
+    }
+}
+
+fn write_f32_4(dst: &mut [u8], src: [f32; 4]) {
+    for (chunk, v) in dst.chunks_exact_mut(4).zip(src) {
+        chunk.copy_from_slice(&v.to_le_bytes());
+    }
+}
+
+fn write_u32_4(dst: &mut [u8], src: [u32; 4]) {
+    for (chunk, v) in dst.chunks_exact_mut(4).zip(src) {
+        chunk.copy_from_slice(&v.to_le_bytes());
+    }
 }
 
 /// What this frame draws, built from the egg's state before the frame records.
@@ -144,8 +181,9 @@ struct Layer {
 }
 
 /// A slot's uniform and shape buffer.
-/// A frame has drawn on the GPU, where the egg's slots draw. Until then (a window's first CPU
-/// frames, a browser without WebGPU) the egg stays in: its pins and lodger would draw nothing.
+/// A frame has drawn on the GPU somewhere in this process. Paired with per-window
+/// `EggHost::is_gpu_renderer()` so CPU-rendered windows keep the egg inactive even after another
+/// window in the same process has moved onto the GPU.
 static ON_GPU: AtomicBool = AtomicBool::new(false);
 
 pub fn on_gpu() -> bool {
@@ -164,25 +202,35 @@ struct Buffer {
     buf: Option<wgpu::Buffer>,
     cap: u64,
     count: u32,
+    staging: Vec<u8>,
 }
 
 impl Buffer {
     fn new() -> Buffer {
-        Buffer { buf: None, cap: 0, count: 0 }
+        Buffer { buf: None, cap: 0, count: 0, staging: Vec::new() }
     }
 
-    fn upload(&mut self, f: &mut dyn EggFrame, bytes: &[u8], count: u32, label: &'static str) {
-        self.count = count;
-        if bytes.is_empty() {
+    fn upload<const N: usize>(&mut self, f: &mut dyn EggFrame, items: &[[f32; N]], label: &'static str) {
+        self.count = items.len() as u32;
+        let len = std::mem::size_of_val(items);
+        if len == 0 {
             return;
         }
-        let need = (bytes.len() as u64).next_power_of_two().max(1024);
-        if self.cap < bytes.len() as u64 || self.buf.is_none() {
+        self.staging.clear();
+        self.staging.reserve(len);
+        for item in items {
+            for &v in item {
+                self.staging.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let len_u64 = self.staging.len() as u64;
+        let need = len_u64.next_power_of_two().max(1024);
+        if self.cap < len_u64 || self.buf.is_none() {
             self.buf = Some(f.device().create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: need, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
             self.cap = need;
         }
         if let Some(buf) = &self.buf {
-            f.write_buffer(buf, 0, bytes);
+            f.write_buffer(buf, 0, &self.staging);
         }
     }
 }
@@ -249,7 +297,7 @@ impl EggGpu {
         }
         for (mark, shapes) in [(BACK, &self.scene.paddle), (MID, &self.scene.mid)] {
             let res = gpu.slot(f.device(), mark);
-            res.shapes.upload(f, bytemuck::cast_slice(shapes), shapes.len() as u32, "egg shapes");
+            res.shapes.upload(f, shapes.as_slice(), "egg shapes");
         }
         gpu.slot(f.device(), FRONT);
         true
@@ -279,7 +327,7 @@ impl EggGpu {
             u.flags[1] = l.size[0] as f32 / l.cap[0] as f32;
             u.flags[2] = l.size[1] as f32 / l.cap[1] as f32;
             if l.blit_written != Some(u) {
-                queue.write_buffer(&l.blit_uniform, 0, bytemuck::bytes_of(&u));
+                queue.write_buffer(&l.blit_uniform, 0, &u.to_le_bytes());
                 l.blit_written = Some(u);
             }
             let bind = l.blit_bind.clone();
@@ -297,7 +345,7 @@ impl EggGpu {
         }
         let u = uniform([0.0; 4]);
         if res.written != Some(u) {
-            queue.write_buffer(&res.uniform, 0, bytemuck::bytes_of(&u));
+            queue.write_buffer(&res.uniform, 0, &u.to_le_bytes());
             res.written = Some(u);
         }
         let count = res.shapes.count;
@@ -364,8 +412,8 @@ impl Gpu {
         let Some(l) = self.layers[n].as_mut() else { return };
         l.size = size;
         let u = LayerUniform { view: [at.region[0] as f32, at.region[1] as f32, size[0] as f32, size[1] as f32], scale: [at.scale, 0.0, 0.0, 0.0] };
-        f.write_buffer(&l.uniform, 0, bytemuck::bytes_of(&u));
-        l.quads.upload(f, bytemuck::cast_slice(quads), quads.len() as u32, "egg pins");
+        f.write_buffer(&l.uniform, 0, &u.to_le_bytes());
+        l.quads.upload(f, quads, "egg pins");
         let mut pass = f.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("egg pins"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &l.view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],

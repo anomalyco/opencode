@@ -432,23 +432,48 @@ impl ExtensionHost {
     }
 
     /// Drains up to 64 inbound CDP pipe messages per pump tick plus checks probe timeouts.
-    pub fn drain_inbound(&mut self) -> Vec<ExtEffect> {
+    /// The second value is `true` when draining reached the 64-message cap so the caller wakes
+    /// immediately for any remaining queued frames even if this batch yielded no effects.
+    pub fn drain_inbound(&mut self) -> (Vec<ExtEffect>, bool) {
         self.wake_pending.store(false, Ordering::Release);
         let mut effects = Vec::new();
+        let mut hit_cap = true;
         for _ in 0..64 {
             match self.inbound_rx.try_recv() {
                 Ok(PipeInbound::Message(val)) => effects.extend(self.on_cdp_message(val)),
                 Ok(PipeInbound::FrameDropped) => effects.extend(self.on_frame_dropped()),
                 Ok(PipeInbound::Closed) => self.mark_pipe_closed(&mut effects),
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    hit_cap = false;
+                    break;
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.mark_pipe_closed(&mut effects);
+                    hit_cap = false;
                     break;
                 }
             }
         }
         effects.extend(self.tick_timeouts());
-        effects
+        (effects, hit_cap)
+    }
+
+    /// Whether any extension CDP command, probe, or coalesced wake is still in flight while the
+    /// pipe remains open.
+    pub fn has_in_flight(&self) -> bool {
+        !self.pipe_closed
+            && (self.wake_pending.load(Ordering::Acquire)
+                || self.seed_eval_id.is_some()
+                || !self.probe_in_flight.is_empty()
+                || !self.pending_rpcs.is_empty()
+                || !self.pending_startup_loads.is_empty()
+                || !self.pending_uninstall_upgrade.is_empty()
+                || !self.pending_stub_cleanup.is_empty()
+                || !self.pending_uninstall_cmd.is_empty()
+                || !self.pending_reload_cmd.is_empty()
+                || !self.pending_setup_cmds.is_empty()
+                || !self.pending_fetch_resume.is_empty()
+                || !self.queued_clicks.is_empty())
     }
 
     /// How many extensions are installed (Clear browsing data keeps their service workers).

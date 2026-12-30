@@ -1,6 +1,5 @@
 //! The storybook's Permission story (Requests › Permission): on the session stage, a request
-//! arrives in the composer's place. Variants: a bash command, a long list of files, an action Desktop has no words for,
-//! and a command long enough to wrap. A allows it once (the composer comes back), R asks again.
+//! arrives in the composer's place. A allows it once (the composer comes back), R asks again.
 //! Light and dark follow the app's theme.
 
 use rune::Play;
@@ -10,7 +9,11 @@ use crate::App;
 use crate::stories::{Trigger, replay};
 
 const ID: &str = "per_story_permission";
-const VARIANTS: &[(&str, usize)] = &[("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3), ("Queued", 4)];
+const VARIANTS: &[(&str, usize)] = &[
+    ("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3),
+    ("Queued", 4), ("Automation", 5), ("Long script", 6), ("Once only", 7), ("No target", 8),
+    ("File read", 9), ("Tool arguments", 10),
+];
 const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: 'a', label: "Allow once", run: |s, tx| {
@@ -45,7 +48,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
     s.settings.auto_accept = false;
     s.pending.clear();
-    s.kernel.slots.get_mut(&super::PERMISSION_SENT).0.clear();
+    s.kernel.slots.get_mut(&super::PERMISSION_SENT).clear();
     ask_soon(s);
 }
 
@@ -63,7 +66,29 @@ fn ask_soon(s: &mut App) {
         return;
     }
     let (action, resources) = asked(*s.fixture_run.variant);
-    let ask = json!({ "id": ID, "sessionID": sid, "action": action, "resources": resources, "save": resources });
+    let ask = match *s.fixture_run.variant {
+        0 => json!({ "id": ID, "sessionID": sid, "action": action, "resources": resources, "save": ["bun test *"] }),
+        5 => json!({
+            "id": ID, "sessionID": sid, "action": "read", "resources": ["*", "*.env", "*.env.*"],
+            "metadata": {
+                "automation": "Daily report", "unattended": true,
+                "trigger": { "type": "cron", "cron": "0 9 * * *" },
+                "code": "return await Bun.file('reports/latest.json').json()"
+            }
+        }),
+        6 => {
+            let script = (1..=20).map(|n| format!("bun test test/net/case-{n}.test.ts")).collect::<Vec<_>>().join("\n");
+            json!({ "id": ID, "sessionID": sid, "action": "shell", "resources": [script], "save": ["bun test *"] })
+        }
+        7 => json!({ "id": ID, "sessionID": sid, "action": "webfetch", "resources": ["https://example.org/"] }),
+        8 => json!({ "id": ID, "sessionID": sid, "action": "question", "resources": ["*"] }),
+        9 => json!({ "id": ID, "sessionID": sid, "action": "read", "resources": ["config/.env.local"], "save": ["*"] }),
+        10 => json!({
+            "id": ID, "sessionID": sid, "action": "github_create_issue", "resources": ["*"], "save": ["*"],
+            "metadata": { "input": { "repository": "acme/lumen", "title": "Fix reconnect backoff" } }
+        }),
+        _ => json!({ "id": ID, "sessionID": sid, "action": action, "resources": resources, "save": resources }),
+    };
     *s.fixture_run.playback = [(*s.clock + 0.4, "permission.asked".into(), ask)].into();
     s.wake_at_playback();
 }

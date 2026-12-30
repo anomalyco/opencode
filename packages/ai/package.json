@@ -1,10 +1,43 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.5.1",
+  "version": "2.7.0",
   "name": "@opencode/ai",
+  "description": "Type-safe, multi-provider AI SDK for TypeScript with Promise and Effect APIs for text, streaming, tools, agent loops, embeddings, and media.",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
+  "homepage": "https://opencode.ai/docs/build/ai",
+  "bugs": {
+    "url": "https://github.com/anomalyco/opencode/issues"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "sdk",
+    "typescript",
+    "effect",
+    "opencode",
+    "streaming",
+    "tool-calling",
+    "agent",
+    "multimodal",
+    "embeddings",
+    "image-generation",
+    "video-generation",
+    "speech",
+    "transcription",
+    "openai",
+    "anthropic",
+    "gemini",
+    "bedrock",
+    "xai"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "catalog": "bun run script/catalog.ts",
     "setup:recording-env": "bun run script/setup-recording-env.ts",
@@ -22,7 +55,6 @@
     ".": "./src/index.ts",
     "./effect": "./src/effect.ts",
     "./apis": "./src/apis.ts",
-    "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",
@@ -41,6 +73,7 @@
     "./providers/assemblyai": "./src/providers/assemblyai.ts",
     "./providers/azure": "./src/providers/azure.ts",
     "./providers/azure/chat": "./src/providers/azure/chat.ts",
+    "./providers/azure/decisions": "./src/providers/azure/decisions.ts",
     "./providers/azure/embeddings": "./src/providers/azure/embeddings.ts",
     "./providers/azure/images": "./src/providers/azure/images.ts",
     "./providers/azure/messages": "./src/providers/azure/messages.ts",
@@ -77,6 +110,7 @@
     "./providers/google-vertex": "./src/providers/google-vertex.ts",
     "./providers/google-vertex-messages": "./src/providers/google-vertex-messages.ts",
     "./providers/google-vertex/chat": "./src/providers/google-vertex/chat.ts",
+    "./providers/google-vertex/decisions": "./src/providers/google-vertex/decisions.ts",
     "./providers/google-vertex/embeddings": "./src/providers/google-vertex/embeddings.ts",
     "./providers/google-vertex/gemini": "./src/providers/google-vertex/gemini.ts",
     "./providers/google-vertex/images": "./src/providers/google-vertex/images.ts",
@@ -101,6 +135,7 @@
     "./providers/meta/images": "./src/providers/meta/images.ts",
     "./providers/meta/messages": "./src/providers/meta/messages.ts",
     "./providers/meta/responses": "./src/providers/meta/responses.ts",
+    "./providers/meta/videos": "./src/providers/meta/videos.ts",
     "./providers/minimax": "./src/providers/minimax.ts",
     "./providers/minimax/chat": "./src/providers/minimax/chat.ts",
     "./providers/minimax/images": "./src/providers/minimax/images.ts",
@@ -180,7 +215,6 @@
     "@standard-schema/spec": "catalog:",
     "@smithy/eventstream-codec": "4.2.14",
     "@smithy/util-utf8": "4.2.2",
-    "@opencode/schema": "workspace:*",
     "aws4fetch": "1.0.20",
     "effect": "catalog:",
     "google-auth-library": "10.9.1"

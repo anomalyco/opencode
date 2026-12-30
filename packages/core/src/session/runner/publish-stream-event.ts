@@ -19,7 +19,7 @@ import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
 import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
-import { stringify } from "../../tool/runtime.js"
+import { jsonMetadata, stringify } from "../../tool/runtime.js"
 
 type Input = {
   readonly sessionID: SessionSchema.ID
@@ -73,6 +73,8 @@ const INPUT_FAILURES = {
 export interface StepRecord {
   /** The model produced visible output this attempt, which bars transparent retries and overflow recovery. */
   readonly outputStarted: boolean
+  /** The model produced non-whitespace text or at least one tool call in this step. */
+  readonly hasVisibleOutput: boolean
   readonly providerFailed: boolean
   /** The step's recorded assistant failure, if any. */
   readonly failure?: SessionError.Error
@@ -131,6 +133,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   let stepStarted = false
   let providerFailed = false
   let outputStarted = false
+  let hasText = false
   let stepFailure: SessionError.Error | undefined
   let stepSettlement: StepRecord["finish"]
 
@@ -210,11 +213,14 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (delta) current.pending += value
       if (native !== undefined) current.native = { ...current.native, ...native }
       if (current.pending && !current.timer) {
+        // Publish the leading chunk now, then batch the chunks that follow.
+        yield* publishDelta(id)
         // Own the trailing flush in the provider fiber, even if no more chunks arrive.
         current.timer = yield* Effect.gen(function* () {
+          yield* Effect.sleep(deltaBatchInterval)
           while (current.pending) {
-            yield* Effect.sleep(deltaBatchInterval)
             yield* publishDelta(id)
+            yield* Effect.sleep(deltaBatchInterval)
           }
         }).pipe(
           Effect.ensuring(
@@ -397,10 +403,12 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       id,
       error:
-        tool.name === "subagent" && error.type === "aborted" && typeof tool.progress?.sessionID === "string"
+        tool.name === "subagent" &&
+        (error.type === "aborted" || error.type === "tool.interrupted") &&
+        typeof tool.progress?.sessionID === "string"
           ? { ...error, message: `${error.message} (sessionID: ${tool.progress.sessionID})` }
           : error,
-      ...failureSnapshot(tool, metadata),
+      ...failureSnapshot(tool, metadata === undefined ? undefined : jsonMetadata(metadata)),
       executed: tool.providerExecuted,
     })
     return true
@@ -468,9 +476,11 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
+        if (event.text.trim() !== "") hasText = true
         yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
+        if (event.text !== undefined && event.text.trim() !== "") hasText = true
         yield* text.end(event.id, native(event.native), event.text)
         LiveText.clear(assistantMessageID)
         return
@@ -594,13 +604,16 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   const progress = Effect.fnUntraced(function* (id: string, update: Tool.Metadata) {
     const tool = tools.get(id)
     if (!tool?.called || tool.settled) return yield* Effect.die(new Error(`Tool progress outside running call: ${id}`))
-    tool.progress = update
-    LiveToolMetadata.set(assistantMessageID, id, update)
+    // Progress is display-only, so an update that is not JSON is skipped rather than failing the call.
+    const metadata = jsonMetadata(update)
+    if (metadata === undefined) return
+    tool.progress = metadata
+    LiveToolMetadata.set(assistantMessageID, id, metadata)
     yield* bus.publish(SessionEvent.Tool.Progress, {
       sessionID: input.sessionID,
       assistantMessageID,
       id,
-      metadata: update,
+      metadata,
     })
   })
 
@@ -641,6 +654,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     /** Immutable snapshot of everything recorded for this step so far. */
     record: (): StepRecord => ({
       outputStarted,
+      hasVisibleOutput: hasText || tools.size > 0,
       providerFailed,
       failure: stepFailure,
       finish: stepSettlement,

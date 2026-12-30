@@ -5,7 +5,7 @@
 //! cloning their rows.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
 #[path = "chunks.rs"]
@@ -13,11 +13,11 @@ mod chunks;
 
 pub use chunks::turn_rows;
 
-use opencode_kit::model::Transcript;
+use opencode_kit::model::{Message, Transcript};
 
 use super::lru::SessionLru;
 use super::span::SpanBuilder;
-use super::{RowSpec, TurnMeta};
+use super::{RowContent, RowSpec, TurnMeta};
 use crate::detail::{Category, Detail, Placement};
 use crate::turns::{self, Entry};
 
@@ -152,6 +152,24 @@ pub(super) fn prefix(
     })
 }
 
+/// Returns `rows` with `reply_head` cleared without mutating a shared cached chunk.
+fn without_reply_head(rows: &Rc<[RowSpec]>) -> Rc<[RowSpec]> {
+    if !rows.iter().any(RowSpec::is_reply_head) {
+        return rows.clone();
+    }
+    let mut owned = rows.to_vec();
+    for r in &mut owned {
+        match &mut r.content {
+            RowContent::Turn { detail, .. } => detail.reply_head = false,
+            RowContent::TurnText { reply_head, .. } | RowContent::Error { reply_head, .. } => {
+                *reply_head = false;
+            }
+            _ => {}
+        }
+    }
+    owned.into()
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rows(
@@ -167,7 +185,8 @@ pub(super) fn rows(
     script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
-) {
+    allow_head: bool,
+) -> bool {
     if end > start {
         out.push_turn(TurnMeta { start, end, live });
     }
@@ -175,6 +194,10 @@ pub(super) fn rows(
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = host.tiles;
+    let is_reply = !matches!(t.messages.get(start), Some(Message::Note { .. }))
+        && t.messages
+            .get(start..end)
+            .is_some_and(|ms| ms.iter().any(|m| matches!(m, Message::Assistant(_))));
     let visible = &t.messages[..t.visible_len(host.revert)];
     let stopped = end == visible.len() && host.stopped;
     let phase = turns::Phase::of(steps, live, stopped);
@@ -189,7 +212,9 @@ pub(super) fn rows(
         } else {
             steps
         };
-        return chunks::phase_rows(
+        let lead = allow_head && is_reply;
+        let before = out.pending.len();
+        chunks::phase_rows(
             &t.session,
             &mut out.pending,
             all,
@@ -200,7 +225,9 @@ pub(super) fn rows(
             script_diffs,
             flatten,
             tiles,
+            lead,
         );
+        return lead && out.pending[before..].iter().any(RowSpec::is_reply_head);
     };
     let source_id = host.source_id;
     let msg_id = t.messages[start].id();
@@ -263,19 +290,32 @@ pub(super) fn rows(
             script_diffs,
             flatten,
             tiles,
+            is_reply && blocks == 0,
         );
         blocks += chunk.blocks;
         cursor = next;
         turn.chunks.push(chunk);
     }
+    let lead = allow_head && is_reply;
+    let chunk_head = lead
+        && turn
+            .chunks
+            .iter()
+            .any(|c| c.rows.iter().any(RowSpec::is_reply_head));
     if let Some(first) = turn.chunks.iter().find_map(|c| c.rows.first()) {
         out.flush_pending(t, Some(first));
         for chunk in &turn.chunks {
             if !chunk.rows.is_empty() {
-                out.push_chunk(chunk.rows.clone());
+                let rows = if allow_head {
+                    chunk.rows.clone()
+                } else {
+                    without_reply_head(&chunk.rows)
+                };
+                out.push_chunk(rows);
             }
         }
     }
+    let tail_before = out.pending.len();
     chunks::project_tail(
         &t.session,
         &mut out.pending,
@@ -289,12 +329,29 @@ pub(super) fn rows(
         script_diffs,
         flatten,
         tiles,
+        lead && blocks == 0,
     );
+    let tail_head = lead
+        && !chunk_head
+        && out.pending[tail_before..].iter().any(RowSpec::is_reply_head);
     turn.version = version;
     let key = OwnedTurnKey(source_id, t.session.clone(), msg_id.to_owned());
     super::lru::ensure_rest_hook();
     TURNS.with_borrow_mut(|cache| {
         cache.insert_or_evict(key, turn);
+    });
+    chunk_head || tail_head
+}
+
+const INDEX_THRESHOLD: usize = 16;
+
+fn retain_kept_in(m: &mut SessionLru<OwnedTurnKey, Turn, KEPT>, kept: &[(u64, String)]) {
+    let kept_set: Option<HashSet<(u64, &str)>> =
+        (kept.len() > INDEX_THRESHOLD && m.iter().nth(1).is_some())
+            .then(|| kept.iter().map(|(src, id)| (*src, id.as_str())).collect());
+    m.retain_and_shrink(|k, _| match &kept_set {
+        Some(set) => set.contains(&(k.0, k.1.as_str())),
+        None => kept.iter().any(|(src, id)| *src == k.0 && id == &k.1),
     });
 }
 
@@ -307,7 +364,7 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
             m.trim_to(0);
             return;
         }
-        m.retain_and_shrink(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+        retain_kept_in(&mut m, kept);
         let per_session = if full_rest { REST_KEPT } else { REST_KEPT * 2 };
         m.trim_to(per_session.saturating_mul(kept.len().max(1)));
     });
@@ -321,16 +378,23 @@ pub(super) fn retain_kept(kept: &[(u64, String)]) {
         if kept.is_empty() {
             m.trim_to(0);
         } else {
-            m.retain_and_shrink(|k, _| kept.iter().any(|(src, id)| *src == k.0 && id == &k.1));
+            retain_kept_in(&mut m, kept);
         }
     });
 }
 
 pub(super) fn forget_sessions(ids: &[String]) {
     TURNS.with(|cell| {
-        if let Ok(mut m) = cell.try_borrow_mut() {
-            m.retain_and_shrink(|k, _| !ids.iter().any(|id| id == &k.1));
-        }
+        let Ok(mut m) = cell.try_borrow_mut() else {
+            return;
+        };
+        let id_set: Option<HashSet<&str>> =
+            (ids.len() > INDEX_THRESHOLD && m.iter().nth(1).is_some())
+                .then(|| ids.iter().map(String::as_str).collect());
+        m.retain_and_shrink(|k, _| match &id_set {
+            Some(set) => !set.contains(k.1.as_str()),
+            None => !ids.iter().any(|id| id == &k.1),
+        });
     });
 }
 

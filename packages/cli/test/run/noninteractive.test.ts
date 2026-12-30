@@ -60,20 +60,84 @@ function settled(outcome: "success" | "interrupted" = "success"): V2Event {
   }
 }
 
-function stepStarted(): V2Event {
+const tokens = { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+
+function stepStarted(assistantMessageID = "msg_assistant"): V2Event {
   return {
-    id: "evt_step_started",
+    id: `evt_step_started_${assistantMessageID}`,
     created: 1,
     type: "session.step.started",
     durable: { aggregateID: "ses_1", seq: 1, version: 1 },
     data: {
       started: 1,
       sessionID: "ses_1",
-      assistantMessageID: "msg_assistant",
+      assistantMessageID,
       agent: "build",
       model: { providerID: "test", id: "test-model" },
     },
   }
+}
+
+function stepEnded(assistantMessageID = "msg_assistant"): V2Event {
+  return {
+    id: `evt_step_ended_${assistantMessageID}`,
+    created: 4,
+    type: "session.step.ended",
+    durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+    data: { sessionID: "ses_1", assistantMessageID, finish: "stop", cost: 0, tokens },
+  }
+}
+
+function textEnded(assistantMessageID: string, text: string, ordinal = 0): V2Event {
+  return {
+    id: `evt_text_${assistantMessageID}_${ordinal}`,
+    created: 2,
+    type: "session.text.ended",
+    durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+    data: { sessionID: "ses_1", assistantMessageID, ordinal, text },
+  }
+}
+
+function retryScheduled(assistantMessageID = "msg_assistant"): V2Event {
+  return {
+    id: `evt_retry_${assistantMessageID}`,
+    created: 3,
+    type: "session.retry.scheduled",
+    durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+    data: {
+      sessionID: "ses_1",
+      assistantMessageID,
+      at: 2003,
+      attempt: 2,
+      error: { type: "provider.transport", message: "Recovered transport error" },
+    },
+  }
+}
+
+function hostedToolEvents(assistantMessageID = "msg_assistant", id = "call_h"): V2Event[] {
+  return [
+    {
+      id: `evt_call_${id}`,
+      created: 2,
+      type: "session.tool.called",
+      durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+      data: { sessionID: "ses_1", assistantMessageID, id, input: {}, executed: true },
+    },
+    {
+      id: `evt_ok_${id}`,
+      created: 2,
+      type: "session.tool.success",
+      durable: { aggregateID: "ses_1", seq: 2, version: 2 },
+      data: { sessionID: "ses_1", assistantMessageID, id, executed: true, content: [{ type: "text", text: "hit" }] },
+    },
+  ]
+}
+
+function recoveredWith(content: Extract<SessionMessageInfo, { type: "assistant" }>["content"]) {
+  return (messageID: string) =>
+    recoveredMessages("succeeded")(messageID).map((message) =>
+      message.id === "msg_assistant" && message.type === "assistant" ? { ...message, content } : message,
+    )
 }
 
 function stepFailed(message: string): V2Event {
@@ -266,8 +330,10 @@ async function run(input: {
   messages?: (inboxID: string) => SessionMessageInfo[]
   wait?: () => Promise<void>
   jobs?: () => ExperimentalJobListOutput
-  inbox?: (sessionID: string) => SessionInboxListOutput
+  /** `emit` sends further live events, for state that changes as the run reads it. */
+  inbox?: (sessionID: string, emit: (...events: V2Event[]) => void) => SessionInboxListOutput
   active?: () => SessionActiveOutput
+  inboxGrace?: number
   terminalDelay?: number
   signal?: AbortSignal
 }) {
@@ -308,9 +374,15 @@ async function run(input: {
   let promptID = "msg_prompt"
   spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
   spyOn(sdk.experimental.job, "list").mockImplementation((async () => input.jobs?.() ?? []) as never)
+  spyOn(sdk.experimental.job, "cancel").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session, "active").mockImplementation((async () => input.active?.() ?? {}) as never)
+  const emit = (...events: V2Event[]) => {
+    values.push(...events)
+    wake?.()
+    wake = undefined
+  }
   spyOn(sdk.session.inbox, "list").mockImplementation(
-    (async (request: { sessionID: string }) => input.inbox?.(request.sessionID) ?? []) as never,
+    (async (request: { sessionID: string }) => input.inbox?.(request.sessionID, emit) ?? []) as never,
   )
   spyOn(sdk.session.inbox, "cancel").mockImplementation(() => ok(undefined))
   spyOn(sdk.session, "interrupt").mockImplementation(() => ok({ interrupted: true }) as never)
@@ -345,6 +417,7 @@ async function run(input: {
     signal: input.signal ?? new AbortController().signal,
     renderTool: input.renderTool ?? (() => Promise.resolve()),
     renderToolError: input.renderToolError ?? (() => Promise.resolve()),
+    inboxGrace: input.inboxGrace,
   })
   return sdk
 }
@@ -362,8 +435,8 @@ async function capture(input: Parameters<typeof run>[0]) {
     return true
   })
   try {
-    await run(input)
-    return { stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode }
+    const sdk = await run(input)
+    return { stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode, sdk }
   } finally {
     process.exitCode = exitCode ?? 0
     stdoutWrite.mockRestore()
@@ -758,6 +831,211 @@ describe("runNonInteractivePrompt", () => {
     expect(lists).toEqual([])
   })
 
+  test("drops a retried step's partial text and uncommitted tools, even after usage updates", async () => {
+    const rendered: string[] = []
+    const output = await capture({
+      renderTool: async (part) => void rendered.push(part.id),
+      renderToolError: async (part) => void rendered.push(`err:${part.id}`),
+      messages: recoveredWith([
+        { type: "text", text: "Partial dra" },
+        {
+          type: "tool",
+          id: "call_h",
+          name: "web_search",
+          executed: true,
+          time: { created: 2, ran: 2, completed: 2 },
+          state: { status: "completed", input: {}, content: [{ type: "text", text: "hit" }] },
+        },
+      ]),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        textEnded("msg_assistant", "Partial dra"),
+        ...hostedToolEvents(),
+        {
+          id: "evt_uncalled_fail",
+          created: 2,
+          type: "session.tool.failed",
+          durable: { aggregateID: "ses_1", seq: 2, version: 2 },
+          data: {
+            sessionID: "ses_1",
+            assistantMessageID: "msg_assistant",
+            id: "call_bad",
+            executed: false,
+            error: { type: "tool.input", message: "bad json" },
+          },
+        },
+        stepFailed("Recovered transport error"),
+        {
+          id: "evt_usage",
+          created: 2,
+          type: "session.usage.updated",
+          data: { sessionID: "ses_1", cost: 0, tokens },
+        } as V2Event,
+        retryScheduled(),
+        stepStarted("msg_recovered"),
+        textEnded("msg_recovered", "Recovered answer"),
+        stepEnded("msg_recovered"),
+        settled(),
+      ],
+    })
+    expect(output.stdout).toContain("Recovered answer")
+    expect(output.stdout + output.stderr).not.toContain("Partial dra")
+    expect(rendered).toEqual([])
+  })
+
+  test("keeps a hosted tool ordered between surrounding text on a successful step", async () => {
+    const output = await capture({
+      renderTool: async (part) => void process.stdout.write(`TOOL:${part.id}\n`),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        textEnded("msg_assistant", "Before search", 0),
+        ...hostedToolEvents(),
+        textEnded("msg_assistant", "After search", 1),
+        stepEnded(),
+        settled(),
+      ],
+    })
+    expect(output.stdout.trim().split(/\r?\n/)).toEqual(["Before search", "TOOL:call_h", "After search"])
+  })
+
+  test("reconcile drops superseded trailing text and keeps text before a missed local tool call", async () => {
+    const output = await capture({
+      renderTool: async (part) => void process.stdout.write(`TOOL:${part.id}\n`),
+      messages: recoveredWith([
+        { type: "text", text: "Before tool" },
+        {
+          type: "tool",
+          id: "call_local",
+          name: "read",
+          executed: false,
+          time: { created: 2, ran: 2, completed: 2 },
+          state: { status: "completed", input: {}, content: [{ type: "text", text: "ok" }] },
+        },
+        { type: "text", text: "Partial dra" },
+      ]),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        textEnded("msg_assistant", "Before tool", 0),
+        stepFailed("Recovered transport error"),
+        stepStarted("msg_recovered"),
+        settled(),
+      ],
+    })
+    expect(output.stdout.trim().split(/\r?\n/)).toEqual(["Before tool", "TOOL:call_local", "Recovered answer"])
+    expect(output.stdout + output.stderr).not.toContain("Partial dra")
+  })
+
+  test("reconcile keeps a successful same-ID retry when its restart events were missed", async () => {
+    const output = await capture({
+      messages: (messageID) => [
+        idleMessage("succeeded"),
+        {
+          id: "msg_assistant",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "test-model" },
+          content: [{ type: "text", text: "Recovered same ID" }],
+          finish: "stop",
+          time: { created: 2, completed: 4 },
+        },
+        { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+      ],
+      turn: (id) => [prompted(id), stepStarted(), retryScheduled(), settled()],
+    })
+    expect(output.stdout.trim()).toBe("Recovered same ID")
+  })
+
+  test("prints a failed step's partial text when the failure is not retried", async () => {
+    const output = await capture({
+      messages: (messageID) => [
+        idleMessage("failed"),
+        {
+          id: "msg_assistant",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "test-model" },
+          content: [{ type: "text", text: "Before crash" }],
+          finish: "error",
+          error: { type: "provider.transport", message: "Connection dropped" },
+          time: { created: 2, completed: 3 },
+        },
+        { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+      ],
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        textEnded("msg_assistant", "Before crash"),
+        stepFailed("Connection dropped"),
+        settled(),
+      ],
+    })
+    expect(output.stdout).toContain("Before crash")
+    expect(output.exitCode).toBe(1)
+  })
+
+  test("prints an open step's held output once, in order, before cancellation finishes", async () => {
+    const controller = new AbortController()
+    const closed = Promise.withResolvers<void>()
+    const flushed = Promise.withResolvers<void>()
+    const written: string[] = []
+    const task = capture({
+      signal: controller.signal,
+      renderTool: async (part) => {
+        written.push(part.id)
+        process.stdout.write(`TOOL:${part.id}\n`)
+        flushed.resolve()
+      },
+      cancel: async () => {
+        expect(written).toEqual([])
+        controller.abort()
+      },
+      turn: (id) => [
+        prompted(id),
+        stepStarted("msg_retried"),
+        textEnded("msg_retried", "Partial dra"),
+        retryScheduled("msg_retried"),
+        stepStarted(),
+        textEnded("msg_assistant", "Before search"),
+        ...hostedToolEvents(),
+        formCreated(form("frm_abort", "ses_1")),
+      ],
+      wait: () => closed.promise,
+    })
+    // Flushes while cancellation is still waiting for the Session to go idle.
+    await flushed.promise
+    expect(written).toEqual(["call_h"])
+    closed.resolve()
+    expect((await task).stdout.trim().split(/\r?\n/)).toEqual(["Before search", "TOOL:call_h"])
+  })
+
+  test("prints an open step's held text when the run throws", async () => {
+    const stdout: string[] = []
+    const write = spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout.push(String(chunk))
+      return true
+    })
+    const failed = Promise.withResolvers<void>()
+    const task = run({
+      cancel: async () => failed.reject(new Error("state unavailable")),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        textEnded("msg_assistant", "Before crash"),
+        formCreated(form("frm_fail", "ses_1")),
+      ],
+      wait: () => failed.promise,
+    })
+    try {
+      await expect(task).rejects.toThrow("state unavailable")
+    } finally {
+      write.mockRestore()
+    }
+    expect(stdout.join("").trim()).toBe("Before crash")
+  })
+
   for (const outcome of ["failed", "interrupted"] as const) {
     test(`a final ${outcome} outcome exits 1 with one error when the live event is dropped`, async () => {
       const output = await capture({
@@ -834,6 +1112,67 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stdout).toContain("Shell finished.")
   })
 
+  test("exits when an item admitted without a wake is left in the inbox after the Session goes idle", async () => {
+    // A notice admitted with `resume: false` after the turn waits for a wake that this run never sends.
+    const output = await capture({
+      format: "json",
+      inboxGrace: 5,
+      inbox: (sessionID) =>
+        sessionID === "ses_1" ? [{ id: "msg_late_notice" } as SessionInboxListOutput[number]] : [],
+      turn: (id) => [
+        prompted(id),
+        {
+          id: "evt_text",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "ok" },
+        },
+        settled(),
+      ],
+    })
+    expect(output.exitCode).toBe(0)
+    expect(output.stdout).toContain('"text":"ok"')
+  })
+
+  test("waits for the reply an inbox item wakes when its execution starts during the grace", async () => {
+    // The item stays queued until its execution starts and delivers it.
+    let state: "idle" | "waking" | "delivered" = "idle"
+    const output = await capture({
+      format: "json",
+      // Longer than the test timeout: only the started execution can end this wait.
+      inboxGrace: 60_000,
+      inbox: (sessionID, emit) => {
+        if (sessionID !== "ses_1" || state === "delivered") return []
+        if (state === "waking") return [{ id: "msg_notice" } as SessionInboxListOutput[number]]
+        state = "waking"
+        setTimeout(() => {
+          state = "delivered"
+          emit(
+            {
+              id: "evt_woken",
+              created: 2,
+              type: "session.execution.started",
+              durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+              data: { sessionID: "ses_1" },
+            },
+            {
+              id: "evt_text",
+              created: 3,
+              type: "session.text.ended",
+              durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+              data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Notice handled." },
+            },
+            settled(),
+          )
+        })
+        return [{ id: "msg_notice" } as SessionInboxListOutput[number]]
+      },
+      turn: (id) => [prompted(id), settled()],
+    })
+    expect(output.stdout).toContain("Notice handled.")
+  })
+
   test("fails the run when a background state read fails instead of treating it as done", async () => {
     await expect(
       run({
@@ -873,6 +1212,114 @@ describe("runNonInteractivePrompt", () => {
     })
     expect(output.exitCode).toBe(0)
     expect(output.stderr).not.toContain("waiting for")
+  })
+
+  test("ignores a persistent shell: exits with only one running and waits only for a non-persistent one", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const persistentOnly = await capture({
+      format: "json",
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [persistent],
+    })
+    expect(persistentOnly.exitCode ?? 0).toBe(0)
+    expect(jsonLines(persistentOnly.stdout).some((event) => event.type === "background_wait")).toBe(false)
+    expect(persistentOnly.stderr).toBe("")
+
+    const lists: ExperimentalJobListOutput[] = [[persistent, shellJob("sh_train", "python train.py")], []]
+    const output = await capture({
+      format: "json",
+      jobs: () => lists.shift() ?? [],
+      turn: (id) => [
+        prompted(id),
+        settled(),
+        {
+          id: "evt_text",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Training finished." },
+        },
+        settled(),
+      ],
+    })
+    expect(jsonLines(output.stdout).find((event) => event.type === "background_wait")).toMatchObject({
+      jobs: [{ id: "sh_train", kind: "shell" }],
+    })
+    expect(output.stdout).toContain("Training finished.")
+  })
+
+  test("exits normally after cancelling this prompt's persistent shells, including in a subagent", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const childPersistent = {
+      ...shellJob("sh_child_serve", "bun worker"),
+      sessionID: "ses_child",
+      persistent: true,
+    }
+    const old = { ...shellJob("sh_old", "bun dev"), persistent: true, time: { started: 0 } }
+    const output = await capture({
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [old, persistent, childPersistent],
+    })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(2)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve", quiet: true })
+    expect(output.sdk.session.prompt).toHaveBeenCalledTimes(1)
+    expect(output.sdk.shell.remove).not.toHaveBeenCalled()
+  })
+
+  test("exit cleanup cancels persistent shells quietly so no cancelled notice starts another turn", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    let turns = 0
+    const output = await capture({
+      format: "json",
+      turn: (id) => {
+        turns += 1
+        return [prompted(id), settled()]
+      },
+      jobs: () => [persistent],
+    })
+    expect(turns).toBe(1)
+    expect(output.exitCode ?? 0).toBe(0)
+    expect(output.sdk.session.prompt).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+  })
+
+  test("cancels this prompt's persistent shells when the run ends in error", async () => {
+    const output = await capture({
+      turn: () => [executionFailed("boom")],
+      messages: () => [],
+      jobs: () => [{ ...shellJob("sh_serve", "bun dev"), persistent: true }],
+    })
+    expect(output.exitCode).toBe(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledTimes(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+  })
+
+  test("cancelling while waiting cancels this prompt's persistent shells through their jobs", async () => {
+    const controller = new AbortController()
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const childPersistent = {
+      ...shellJob("sh_child_serve", "bun worker"),
+      sessionID: "ses_child",
+      persistent: true,
+    }
+    const all = [persistent, childPersistent, shellJob("sh_train", "python train.py")]
+    let reads = 0
+    const running = run({
+      signal: controller.signal,
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => (controller.signal.aborted && reads++ > 0 ? [persistent, childPersistent] : all),
+    })
+    expect(await Promise.race([running.then(() => "exited"), Bun.sleep(20).then(() => "waiting")])).toBe("waiting")
+    controller.abort()
+    const sdk = await running
+    expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_train", location: { directory: "/work tree" } })
+    expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_serve" }))
+    expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_child_serve" }))
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledTimes(2)
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve", quiet: true })
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve", quiet: true })
   })
 
   test("cancelling while waiting on background work stops the Session and this prompt's jobs", async () => {

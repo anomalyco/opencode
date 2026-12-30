@@ -3,17 +3,20 @@
 //! presets with what the chosen one does, and Advanced, each activity's visibility, Group and
 //! Collapse; Timeline width; Background activity; and Changed files.
 
+use std::rc::Rc;
+
 use opencode_i18n::{key, t};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::PopupHost;
-use rune::{Color, Drag, El, Key, KeyEvent, Phase, Span, TextStyle, Tx, col, el, icon, row, text};
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{Color, ColorSpan, Drag, El, Key, KeyEvent, Phase, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_runtime::detail::{Activity, Category, Detail, PRESETS, Placement, preset_description};
 use opencode_ui::palette::{Elevate as _, Pal};
 
 use crate::host::SettingsHost;
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
-use crate::{BackgroundActivity, Choice as _, TimelineWidth, change_settings, list, neutral_lift, switch};
+use crate::{Choice as _, Settings, TimelineWidth, change_settings, list, neutral_lift, switch};
 
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
@@ -51,8 +54,6 @@ impl Advanced {
     }
 }
 
-const TIMELINE: opencode_i18n::Key = key!("settings.timeline.title");
-
 const fn timeline_switch(
     target: &'static str,
     control: &'static str,
@@ -61,13 +62,15 @@ const fn timeline_switch(
     get: fn(&crate::Settings) -> bool,
     write: fn(&mut crate::Settings, bool),
 ) -> PreferenceRow {
-    PreferenceRow::switch(PreferencePage::General, PreferenceKey::new(target, control), title, description, get, write).section(TIMELINE)
+    PreferenceRow::switch(PreferencePage::Chat, PreferenceKey::new(target, control), title, description, get, write).section(TIMELINE)
 }
 
-/// Static descriptors for the Timeline section's choice and switch rows (shared with `search::index`).
+const TIMELINE: opencode_i18n::Key = key!("settings.timeline.title");
+
+/// Static descriptors for Settings › Chat › Timeline (shared with `search::index`).
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     PreferenceRow::choice::<TimelineWidth>(
-        PreferencePage::General,
+        PreferencePage::Chat,
         PreferenceKey::new("settings-timeline-width", "settings-timeline-width-select"),
         key!("settings.timeline.row.width.title"),
         RowDescription::Static(key!("settings.timeline.row.width.description")),
@@ -75,17 +78,7 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
         |x, id| x.timeline_width = TimelineWidth::parse(Some(id)),
     )
     .section(TIMELINE)
-    .keywords("column line length measure narrow focused comfortable wide readability"),
-    PreferenceRow::choice::<BackgroundActivity>(
-        PreferencePage::General,
-        PreferenceKey::new("settings-background-activity", "settings-background-activity-select"),
-        key!("settings.timeline.row.backgroundActivity.title"),
-        RowDescription::Static(key!("settings.timeline.row.backgroundActivity.description")),
-        |s| s.background_activity.name(),
-        |x, id| x.background_activity = BackgroundActivity::parse(Some(id)),
-    )
-    .section(TIMELINE)
-    .keywords("capsule panel subagent shell background activity position alignment hidden left center right"),
+    .keywords("timeline width column line length measure narrow focused comfortable wide readability"),
     timeline_switch("settings-fold-user-messages", "fold-user-switch", key!("settings.timeline.row.foldUserMessages.title"), key!("settings.timeline.row.foldUserMessages.description"), |s| s.fold_user, |x, on| x.fold_user = on)
         .keywords("fold collapse long messages prompts read more")
         .label_static(),
@@ -93,13 +86,20 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     timeline_switch("settings-wrap-code-blocks", "wrap-code-blocks-switch", key!("settings.timeline.row.wrapCodeBlocks.title"), key!("settings.timeline.row.wrapCodeBlocks.description"), |s| s.wrap_code_blocks, |x, on| x.wrap_code_blocks = on)
         .keywords("code wrap lines horizontal scroll")
         .label_static(),
+    timeline_switch("settings-mobile-diff-wrap", "mobile-diff-wrap-switch", key!("plugin.review.settings.wrapLines.title"), key!("plugin.review.settings.wrapLines.description"), |s| s.mobile_diff_wrap, |x, on| x.mobile_diff_wrap = on)
+        .keywords("diff wrap lines mobile")
+        .visible(|_, s| s.narrow())
+        .omit_search_description(),
     timeline_switch("settings-scroll-to-bottom-on-submit", "scroll-to-bottom-on-submit-switch", key!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"), key!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"), |s| s.scroll_to_bottom_on_submit, |x, on| x.scroll_to_bottom_on_submit = on)
         .keywords("scroll bottom jump submit send stay in place")
         .label_static(),
+    timeline_switch("settings-smooth-timeline", "smooth-timeline-switch", key!("rune.settings.experimental.row.smoothTimeline.title"), key!("rune.settings.experimental.row.smoothTimeline.description"), Settings::smooth_timeline, |x, on| x.smooth_timeline = Some(on))
+        .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
+        .keywords("motion animation pending working queue steer tray delivery"),
     // A reveal needs this machine's file manager: the browser build has none.
     #[cfg(not(target_arch = "wasm32"))]
     PreferenceRow::choice::<crate::FileLinks>(
-        PreferencePage::General,
+        PreferencePage::Chat,
         PreferenceKey::new("settings-file-links", "settings-file-links-select"),
         key!("rune.settings.timeline.row.fileLinks.title"),
         RowDescription::Static(key!("rune.settings.timeline.row.fileLinks.description")),
@@ -165,19 +165,50 @@ fn toggle_category_collapsed(s: &mut dyn SettingsHost, c: Category) {
     change_settings(s, |x| x.timeline_detail.set(c, Activity { expanded: !v.expanded, ..v }));
 }
 
-/// The section: its title over the preference rows.
+type CategoryAction = fn(&mut dyn SettingsHost, Category);
+
+trait TimelineOps {
+    fn wire_scale(&self, node: El) -> El;
+    fn wire_advanced_toggle(&self, node: El, custom: bool) -> El;
+    fn wire_visibility(&self, node: El, c: Category) -> El;
+    fn wire_category_toggle(&self, node: El, c: Category, action: CategoryAction) -> El;
+}
+
+const _: Option<&dyn TimelineOps> = None;
+
+impl<H: SettingsHost + 'static> TimelineOps for H {
+    fn wire_scale(&self, node: El) -> El {
+        node.on_drag(|s: &mut H, g: &mut Drag, tx: &mut Tx| drag_scale(s, g, tx))
+            .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| key_scale(s, ev, tx))
+    }
+
+    fn wire_advanced_toggle(&self, node: El, custom: bool) -> El {
+        node.on_press(move |s: &mut H, tx: &mut Tx| toggle_advanced(s, custom, tx))
+    }
+
+    fn wire_visibility(&self, node: El, c: Category) -> El {
+        node.on_press(move |s: &mut H, tx: &mut Tx| toggle_category_visibility(s, c, tx))
+    }
+
+    fn wire_category_toggle(&self, node: El, c: Category, action: CategoryAction) -> El {
+        node.on_press(move |s: &mut H| action(s, c))
+    }
+}
+
+/// The Timeline section inside Settings › Chat.
 pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let mut rows = vec![("settings-timeline-detail", col().key("setting-settings-timeline-detail").w_full().py(20.0).child(detail(s, p)))];
+    let mut rows = vec![("settings-timeline-detail", col().key("setting-settings-timeline-detail").w_full().py(20.0).child(detail(s, s, p)))];
     preferences::push_rows(s, p, PREFERENCES, &mut rows);
-    let rows = super::rows(s, p, 20.0, rows);
-    super::section(p, "settings-timeline-section", Some(t!("settings.timeline.title")), list(p, "settings-timeline-list", rows))
+    let card = list(p, "settings-timeline-list", super::rows(s, p, 20.0, rows));
+    super::section(p, "settings-timeline-section", Some(t!("settings.timeline.title")), card)
 }
 
 fn stop(d: &Detail) -> usize {
     STOPS - 1 - d.preset().unwrap_or(2)
 }
 
-fn detail<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+#[inline(never)]
+fn detail(s: &dyn SettingsHost, ops: &dyn TimelineOps, p: &Pal) -> El {
     let d = s.settings().timeline_detail;
     let preset = d.preset();
     let (id, name) = preset.map_or(("custom", t!("settings.timeline.custom")), |i| (PRESETS[i].0, opencode_i18n::I18N.text(PRESETS[i].1)));
@@ -190,21 +221,26 @@ fn detail<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     let summary = text(format!("{prefix} {}", preset_description(id)))
         .key("timeline-detail-summary")
         .font(BODY)
-        .color(p.muted)
-        .spans(vec![Span::new(0, prefix.len()).color(p.text)])
-        .wrap()
-        .w_full();
+        .color(p.muted);
+    let summary = if let Ok(end) = u32::try_from(prefix.len()) {
+        summary.color_spans_shared(Rc::from([ColorSpan::new(0, end, p.text)]))
+    } else {
+        summary
+    }
+    .wrap()
+    .w_full();
     col()
         .key("timeline-detail-control")
         .w_full()
         .gap(8.0)
         .child(copy)
-        .child(scale::<H>(p, preset.map(|i| STOPS - 1 - i)).mt(4.0))
+        .child(scale(ops, p, preset.map(|i| STOPS - 1 - i), name).mt(4.0))
         .child(summary)
-        .child(advanced(s, p, &d, preset.is_none()))
+        .child(advanced(s, ops, p, &d, preset.is_none()))
 }
 
-fn scale<H: SettingsHost + 'static>(p: &Pal, at: Option<usize>) -> El {
+#[inline(never)]
+fn scale(ops: &dyn TimelineOps, p: &Pal, at: Option<usize>, value_text: &str) -> El {
     let frac = at.unwrap_or_default() as f32 / (STOPS - 1) as f32;
     let track_bg = if p.dark { p.layer2 } else { p.q.layer4 };
     let marker = opencode_ui::palette::token(p.dark, if p.dark { "grey-700" } else { "grey-500" }).unwrap_or(p.icon_faint);
@@ -238,19 +274,20 @@ fn scale<H: SettingsHost + 'static>(p: &Pal, at: Option<usize>) -> El {
             )
             .child(el().grow(1.0 - frac))
     });
-    el().key("settings-timeline-detail")
-        .role("slider")
-        .label_static(t!("settings.timeline.detail"))
-        .range_value(at.unwrap_or(2) as f64, 0.0, (STOPS - 1) as f64)
-        .range_step(1.0)
-        .focusable(true)
-        .focus_default(p)
-        .radius(4.0)
-        .w_full()
-        .h(28.0)
-        .on_drag(|s: &mut H, g: &mut Drag, tx: &mut Tx| drag_scale(s, g, tx))
-        .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| key_scale(s, ev, tx))
-        .child(row().key("timeline-detail-scale").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(track).children(thumb))
+    ops.wire_scale(
+        el().key("settings-timeline-detail")
+            .role("slider")
+            .label_static(t!("settings.timeline.detail"))
+            .range_value(at.unwrap_or(2) as f64, 0.0, (STOPS - 1) as f64)
+            .range_step(1.0)
+            .a11y_value(value_text)
+            .focusable(true)
+            .focus_default(p)
+            .radius(4.0)
+            .w_full()
+            .h(28.0),
+    )
+    .child(row().key("timeline-detail-scale").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(track).children(thumb))
 }
 
 fn set_stop(s: &mut dyn SettingsHost, at: usize) {
@@ -258,20 +295,24 @@ fn set_stop(s: &mut dyn SettingsHost, at: usize) {
     change_settings(s, |x| x.timeline_detail = d);
 }
 
-fn advanced<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &Detail, custom: bool) -> El {
+#[inline(never)]
+fn advanced(s: &dyn SettingsHost, ops: &dyn TimelineOps, p: &Pal, d: &Detail, custom: bool) -> El {
     let open = s.settings_pages().timeline.advanced.open(custom);
-    let trigger = row()
-        .key("timeline-detail-advanced-trigger")
-        .role("button")
-        .label_static(t!("settings.timeline.advanced"))
-        .expanded(open)
-        .focus_default(p)
-        .radius(4.0)
-        .h(24.0)
-        .gap(6.0)
-        .center_y()
-        .self_start()
-        .on_press(move |s: &mut H, tx: &mut Tx| toggle_advanced(s, custom, tx))
+    let trigger = ops
+        .wire_advanced_toggle(
+            row()
+                .key("timeline-detail-advanced-trigger")
+                .role("button")
+                .label_static(t!("settings.timeline.advanced"))
+                .expanded(open)
+                .focus_default(p)
+                .radius(4.0)
+                .h(24.0)
+                .gap(6.0)
+                .center_y()
+                .self_start(),
+            custom,
+        )
         .hover_group()
         .hover_motion(opencode_ui::style::HOVER_FADE, opencode_ui::style::HOVER_FADE)
         .child(text(t!("settings.timeline.advanced")).font(LINE_MED).color(p.text));
@@ -295,31 +336,34 @@ fn advanced<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &Detail, custom: bool)
     let n = Category::ALL.len();
     let list = Category::ALL.iter().enumerate().fold(
         col().key("timeline-detail-list").w_full().mt(8.0).radius(8.0).fill(p.layer2).border(0.5, p.border).border_layout(),
-        |l, (i, c)| l.child(category::<H>(p, d, *c, i + 1 == n)),
+        |l, (i, c)| l.child(category(ops, p, d, *c, i + 1 == n)),
     );
     c = c.child(columns).child(list);
     c
 }
 
-fn category<H: SettingsHost + 'static>(p: &Pal, d: &Detail, c: Category, last: bool) -> El {
+#[inline(never)]
+fn category(ops: &dyn TimelineOps, p: &Pal, d: &Detail, c: Category, last: bool) -> El {
     let v = d.get(c);
     let hidden = v.placement == Placement::Hidden;
-    let eye = row()
-        .key(format!("timeline-detail-visibility-{}", c.id()))
-        .role("button")
-        .label(t!("settings.timeline.visibility.label", activity = c.label()))
-        .checked(!hidden)
-        .help(if hidden { t!("settings.timeline.visibility.show") } else { t!("settings.timeline.visibility.hide") })
-        .help_above()
-        .size(20.0, 20.0)
-        .center()
-        .radius(4.0)
-        .focus_default(p)
-        .fill(p.q.neutral)
-        .elevate(neutral_lift(p))
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut H, tx: &mut Tx| toggle_category_visibility(s, c, tx))
+    let eye = ops
+        .wire_visibility(
+            with_prefixed_key("timeline-detail-visibility-", c.id(), |k| row().key(k))
+                .role("button")
+                .label(t!("settings.timeline.visibility.label", activity = c.label()))
+                .checked(!hidden)
+                .help(if hidden { t!("settings.timeline.visibility.show") } else { t!("settings.timeline.visibility.hide") })
+                .help_above()
+                .size(20.0, 20.0)
+                .center()
+                .radius(4.0)
+                .focus_default(p)
+                .fill(p.q.neutral)
+                .elevate(neutral_lift(p))
+                .hover(p.hover)
+                .press(p.pressed),
+            c,
+        )
         .child(icon(if hidden { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE }, 16.0).color(if hidden { p.icon_muted } else { p.icon }));
     let activity = row()
         .grow(1.0)
@@ -333,20 +377,25 @@ fn category<H: SettingsHost + 'static>(p: &Pal, d: &Detail, c: Category, last: b
     let grouped = if hidden {
         unavailable()
     } else {
-        switch(p, &format!("timeline-detail-group-{}", c.id()), v.placement == Placement::Grouped)
-            .label(t!("settings.timeline.grouped.label", activity = c.label()))
-            .on_press(move |s: &mut H| toggle_category_grouped(s, c))
+        ops.wire_category_toggle(
+            switch(p, &format!("timeline-detail-group-{}", c.id()), v.placement == Placement::Grouped)
+                .label(t!("settings.timeline.grouped.label", activity = c.label())),
+            c,
+            toggle_category_grouped,
+        )
     };
     let collapse = c.has_details().then(|| {
         if hidden {
             return unavailable();
         }
-        switch(p, &format!("timeline-detail-collapse-{}", c.id()), !v.expanded)
-            .label(t!("settings.timeline.collapsed.label", activity = c.label()))
-            .on_press(move |s: &mut H| toggle_category_collapsed(s, c))
+        ops.wire_category_toggle(
+            switch(p, &format!("timeline-detail-collapse-{}", c.id()), !v.expanded)
+                .label(t!("settings.timeline.collapsed.label", activity = c.label())),
+            c,
+            toggle_category_collapsed,
+        )
     });
-    let r = row()
-        .key(format!("timeline-detail-category-{}", c.id()))
+    let r = with_prefixed_key("timeline-detail-category-", c.id(), |k| row().key(k))
         .w_full()
         .h(40.0)
         .pl(9.5)

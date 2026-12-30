@@ -23,7 +23,7 @@ const {
     focusMatches,
 } = require("./tab_shared");
 
-function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, includeFooterRows, sel, hov, hatchImg, openRawModal) {
+function buildLedgerCard(env, view, pal, localeId, snap, derived, buckets, innerW, includeFooterRows, sel, hov, hatchImg, openRawModal) {
     const { denom, suppressed, smallSet } = derived;
     const wide = innerW >= 420;
     const barW = Math.max(44, Math.min(116, Math.round(innerW * (wide ? 0.22 : 0.16))));
@@ -49,7 +49,7 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
 
         // Per-row memo: sweeping hover between row A and row B rebuilds only those two rows.
         rows.push(
-            view.Memo(`ctx-ul-${b.id}`, `${snap.rev}:${pal.key}:${barW}:${wide ? 1 : 0}:${shapeBits}:${rowState}`, () => {
+            view.Memo(`ctx-ul-${b.id}`, `${snap.rev}:${pal.key}:${localeId}:${barW}:${wide ? 1 : 0}:${shapeBits}:${rowState}`, () => {
                 const st = palette.cat(pal, b.id);
                 const ratio = suppressed ? 0 : Math.max(0, Math.min(1, b.displayTok / Math.max(1, denom)));
                 const fw = Math.round(ratio * barW);
@@ -61,13 +61,13 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
                 if (wide) {
                     if (b.id === "codemode" && (b.inTok || 0) + (b.outTok || 0) > 0) {
                         const inP = Math.round(((b.inTok || 0) / ((b.inTok || 0) + (b.outTok || 0))) * 100);
-                        hint = subtleHint(`${inP}% in`, dimAlpha);
+                        hint = subtleHint(env.I18n.T("ledger.inPct", { pct: inP }), dimAlpha);
                     } else if (b.id === "media" && snap.media.count > 0) {
                         hint = subtleHint(`${snap.media.count}${snap.media.bytes > 0 ? ` \u00b7 ${analyze.fmtBytes(snap.media.bytes)}` : ""}`, dimAlpha);
                     }
                 }
 
-                const label = analyze.bucketLabel(b, st.label, snap.media);
+                const label = analyze.bucketLabel(env, b, palette.catLabel(env, st), snap.media);
                 return ui.frame(
                     {
                         key: `ul-${b.id}`,
@@ -124,17 +124,18 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
             const showAll = env.state.showAllCats[b.id] === true;
             // Expanded drilldown rows are completely hover-independent (native hoverGroup/revealOnHover).
             rows.push(
-                view.Memo(`ctx-ulx-${b.id}`, `${snap.rev}:${pal.key}:${showAll ? 1 : 0}:${expLast ? 1 : 0}`, () => {
+                view.Memo(`ctx-ulx-${b.id}`, `${snap.rev}:${pal.key}:${localeId}:${showAll ? 1 : 0}:${expLast ? 1 : 0}`, () => {
                     const list = b.items;
                     const visible = showAll ? list : list.slice(0, 8);
                     const extraCount = Math.max(0, list.length - visible.length);
                     const subNodes = visible.map((it, idx) => {
                         const clickable = !!it.ref;
+                        const textLabel = analyze.itemLabel(env, it);
                         return ui.row(
                             {
                                 key: `ulxi-${b.id}-${idx}`,
                                 role: clickable ? "button" : undefined,
-                                label: clickable ? `Inspect ${it.label}` : undefined,
+                                label: clickable ? env.I18n.T("ledger.inspectItem", { label: textLabel }) : undefined,
                                 w: "full",
                                 h: 25,
                                 pl: 33,
@@ -148,7 +149,7 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
                                 onPress: clickable ? view.Handler(() => openRawModal(env, snap.sid, it)) : undefined,
                             },
                             compact([
-                                ui.text(it.label, {
+                                ui.text(textLabel, {
                                     ...SUB,
                                     color: "text-chrome",
                                     truncate: true,
@@ -171,14 +172,21 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
                         [ui.text(text, { ...MICRO, tabular: true, color })]
                     );
                     if (extraCount > 0) {
-                        subNodes.push(subFooter(`ulxm-${b.id}`, `Show ${extraCount} more`, "text-faint", () => {
+                        const moreLabel = env.I18n.T("ledger.showMore", { count: extraCount });
+                        subNodes.push(subFooter(`ulxm-${b.id}`, moreLabel, "text-faint", () => {
                             env.state.showAllCats[b.id] = true;
                             env.state.showAllRev += 1;
                             bump(env);
-                        }));
+                        }, moreLabel));
                     }
                     if (b.count > b.items.length && b.items.length > 0) {
-                        subNodes.push(subFooter(`ulxr-${b.id}`, `Largest ${b.items.length} of ${b.count} \u00b7 View all in Raw`, "text-weak", () => openRawModal(env, snap.sid), `View all ${b.count} in Raw`));
+                        subNodes.push(subFooter(
+                            `ulxr-${b.id}`,
+                            env.I18n.T("ledger.largestOf", { shown: b.items.length, total: b.count }),
+                            "text-weak",
+                            () => openRawModal(env, snap.sid),
+                            env.I18n.T("ledger.viewAllInRaw", { count: b.count })
+                        ));
                     }
                     return ui.col(
                         { key: `ulx-${b.id}`, w: "full", py: 3, fill: "surface-1", corners: expLast ? [0, 0, 5.5, 5.5] : undefined },
@@ -199,10 +207,11 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
         const otherState = (isSel ? 4 : 0) | (isHov ? 2 : 0) | (isDim ? 1 : 0);
         if (rows.length > 0) rows.push(ui.box(DIVIDER_STRONG));
         rows.push(
-            view.Memo("ctx-ul-other", `${snap.rev}:${pal.key}:${barW}:${hatchImg || 0}:${otherShape}:${otherState}`, () => {
+            view.Memo("ctx-ul-other", `${snap.rev}:${pal.key}:${localeId}:${barW}:${hatchImg || 0}:${otherShape}:${otherState}`, () => {
                 const uRatio = snap.unattributedTok / denom;
                 const uW = Math.round(uRatio * barW);
                 const otherAlpha = isDim ? 0.52 : 1;
+                const otherLabel = env.I18n.T("category.unattributed");
                 const otherCorners = otherFirst && otherLast
                     ? [5.5, 5.5, 5.5, 5.5]
                     : otherFirst ? [5.5, 5.5, 0, 0] : otherLast ? [0, 0, 5.5, 5.5] : undefined;
@@ -220,13 +229,13 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
                         hover: "surface-hover",
                         press: "surface-press",
                         hoverTransition: 0.18,
-                        label: "Unattributed",
+                        label: otherLabel,
                         onHover: view.Handler((ev) => setHover(env, "unattributed", ev)),
                         onPress: view.Handler(() => toggleSelect(env, "unattributed")),
                     },
                     compact([
                         ui.icon(CAT_ICON.unattributed, { size: 13, color: isSel ? "text-chrome" : "text-muted", opacity: otherAlpha }),
-                        ui.text("Unattributed", { ...LINE, color: "text-muted", opacity: otherAlpha, shrink: true, minW: 0, grow: 1 }),
+                        ui.text(otherLabel, { ...LINE, color: "text-muted", opacity: otherAlpha, shrink: true, minW: 0, grow: 1 }),
                         ui.box(
                             { w: barW, h: 3, radius: 1.5, fill: isDim ? pal.trackDimOtherHex : "surface-3", shrink: false },
                             uW > 0 && hatchImg
@@ -241,8 +250,8 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
         );
         if (isSel) {
             rows.push(
-                view.Memo("ctx-ul-other-x", `${pal.key}:${hasMediaRow ? 1 : 0}`, () => {
-                    const note = "Includes tokenizer variance, unpersisted request-time additions (tool schemas or ephemeral plugin context hooks), and any unmeasured media.";
+                view.Memo("ctx-ul-other-x", `${pal.key}:${localeId}:${hasMediaRow ? 1 : 0}`, () => {
+                    const note = env.I18n.T("ledger.unattributedNote");
                     return ui.col({ key: "ul-other-x", w: "full", minW: 0, pl: 33, pr: 12, py: 7, fill: "surface-1", corners: !hasMediaRow ? [0, 0, 5.5, 5.5] : undefined }, [
                         ui.text(note, { ...MICRO, color: "text-faint", wrap: true, w: "full", minW: 0, shrink: true }),
                     ]);
@@ -254,13 +263,17 @@ function buildLedgerCard(env, view, pal, snap, derived, buckets, innerW, include
     if (hasMediaRow) {
         rows.push(ui.box(DIVIDER));
         rows.push(
-            view.Memo("ctx-ul-img", `${snap.rev}:${pal.key}:${wide ? 1 : 0}`, () => {
-                const dimTip = snap.media.sampleDims.length > 0 ? ` (${snap.media.sampleDims[0]})` : "";
+            view.Memo("ctx-ul-img", `${snap.rev}:${pal.key}:${localeId}:${wide ? 1 : 0}`, () => {
+                const hasDims = snap.media.sampleDims.length > 0;
+                const dimTip = hasDims ? ` (${snap.media.sampleDims[0]})` : "";
+                const help = hasDims
+                    ? env.I18n.T("ledger.imagesOpaqueWithDims", { dims: snap.media.sampleDims[0] })
+                    : env.I18n.T("ledger.imagesOpaque");
                 return ui.row(
-                    { key: "ul-img", w: "full", h: 25, px: 12, gap: 8, align: "center", help: `Image tile tokens are opaque to the client${dimTip}.` },
+                    { key: "ul-img", w: "full", h: 25, px: 12, gap: 8, align: "center", help },
                     [
                         ui.icon(CAT_ICON.media, { size: 13, color: pal.cats.media.iconHex }),
-                        ui.text(`${snap.media.count} images`, { ...SUB, color: "text-muted", shrink: true, minW: 0, grow: 1 }),
+                        ui.text(env.I18n.T("ledger.imageCount", { count: snap.media.count }), { ...SUB, color: "text-muted", shrink: true, minW: 0, grow: 1 }),
                         ui.text(`${analyze.fmtBytes(snap.media.bytes)}${wide ? dimTip : ""}`, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
                     ]
                 );

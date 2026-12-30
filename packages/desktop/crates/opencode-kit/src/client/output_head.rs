@@ -14,15 +14,19 @@ const PATH: &[&str] = &[
 
 /// Look near the beginning of an interrupted page. Use serde for complete tokens (including
 /// escaped object keys). An incomplete sequence inside a string contributes no decoded bytes.
+#[cold]
+#[inline(never)]
 pub(super) fn partial(bytes: &[u8]) -> Option<WireKind> {
+    let window = utf8_prefix(&bytes[..bytes.len().min(64 << 10)])?;
     let start = Cursor {
-        bytes: &bytes[..bytes.len().min(64 << 10)],
+        text: window,
         pos: 0,
     }
     .locate(PATH)?;
     // A lower bound need not count the whole discarded range. Check first that the token
     // actually crosses the cut; reading the first few KiB of a *complete* item isn't proof.
-    let mut de = serde_json::Deserializer::from_slice(&bytes[start..]);
+    let tail = utf8_prefix(&bytes[start..])?;
+    let mut de = serde_json::Deserializer::from_str(tail);
     if !IgnoredAny::deserialize(&mut de).is_err_and(|e| e.is_eof()) {
         return None;
     }
@@ -78,7 +82,8 @@ pub(super) fn partial(bytes: &[u8]) -> Option<WireKind> {
                     b'b' => "\x08",
                     b'f' => "\x0c",
                     b'u' => {
-                        let decoded: String = serde_json::from_slice(&quoted[..width + 2]).ok()?;
+                        let escape = std::str::from_utf8(&quoted[..width + 2]).ok()?;
+                        let decoded: String = serde_json::from_str(escape).ok()?;
                         append(&mut saved, &mut total, &decoded);
                         pos += width;
                         continue;
@@ -103,17 +108,26 @@ fn append(head: &mut String, total: &mut u64, s: &str) {
     *total += s.len() as u64;
 }
 
+/// Returns `bytes` as UTF-8, trimming an incomplete trailing multi-byte sequence at a cut.
+fn utf8_prefix(bytes: &[u8]) -> Option<&str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s),
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok(),
+        Err(_) => None,
+    }
+}
+
 struct Cursor<'a> {
-    bytes: &'a [u8],
+    text: &'a str,
     pos: usize,
 }
 
 impl Cursor<'_> {
     fn peek(&mut self) -> Option<u8> {
-        while self.bytes.get(self.pos)?.is_ascii_whitespace() {
+        while self.text.as_bytes().get(self.pos)?.is_ascii_whitespace() {
             self.pos += 1;
         }
-        self.bytes.get(self.pos).copied()
+        self.text.as_bytes().get(self.pos).copied()
     }
     fn eat(&mut self, b: u8) -> bool {
         if self.peek() == Some(b) {
@@ -132,7 +146,7 @@ impl Cursor<'_> {
                 return None;
             }
             // Pick only the unfinished field at the end of the bounded search window.
-            return serde_json::from_slice::<IgnoredAny>(&self.bytes[self.pos..])
+            return serde_json::from_str::<IgnoredAny>(&self.text[self.pos..])
                 .is_err_and(|e| e.is_eof())
                 .then_some(self.pos);
         };
@@ -145,7 +159,7 @@ impl Cursor<'_> {
             let name = if array {
                 None
             } else {
-                let mut it = serde_json::Deserializer::from_slice(&self.bytes[self.pos..])
+                let mut it = serde_json::Deserializer::from_str(&self.text[self.pos..])
                     .into_iter::<String>();
                 let name = it.next()?.ok()?;
                 self.pos += it.byte_offset();
@@ -157,7 +171,7 @@ impl Cursor<'_> {
             self.peek()?;
             let at = self.pos;
             if name.as_deref() == Some("type") {
-                let mut de = serde_json::Deserializer::from_slice(&self.bytes[at..]);
+                let mut de = serde_json::Deserializer::from_str(&self.text[at..]);
                 kind = <&str>::deserialize(&mut de).ok();
             }
             let appropriate = match path {
@@ -172,7 +186,7 @@ impl Cursor<'_> {
                 return Some(hit);
             }
             let mut it =
-                serde_json::Deserializer::from_slice(&self.bytes[at..]).into_iter::<IgnoredAny>();
+                serde_json::Deserializer::from_str(&self.text[at..]).into_iter::<IgnoredAny>();
             it.next()?.ok()?;
             self.pos = at + it.byte_offset();
             if !self.eat(b',') {

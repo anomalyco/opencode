@@ -98,6 +98,10 @@ impl binding::Service for VideoHost {
         self.edit("Video.Seek", |v, p| v.seek(p, video.0, seconds))
     }
 
+    fn set_rate(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, rate: f64) -> JsResult<()> {
+        self.edit("Video.SetRate", |v, p| v.set_rate(p, video.0, rate as f32))
+    }
+
     fn set_muted(&self, _ctx: &mut HostCtx<'_>, video: spec::VideoId, on: bool) -> JsResult<()> {
         self.edit("Video.SetMuted", |v, p| v.set_muted(p, video.0, on))
     }
@@ -134,6 +138,7 @@ impl binding::Service for VideoHost {
                         muted: info.muted,
                         r#loop: info.looping,
                         volume: f64::from(info.volume),
+                        rate: f64::from(info.rate),
                         time: info.time,
                         duration: info.duration,
                         width: i64::from(info.width),
@@ -147,6 +152,7 @@ impl binding::Service for VideoHost {
                     muted: false,
                     r#loop: false,
                     volume: 0.0,
+                    rate: 1.0,
                     time: 0.0,
                     duration: 0.0,
                     width: 0,
@@ -265,12 +271,8 @@ pub(crate) fn resolve_media(app: &App, plugin: &str, src: &str) -> ResolvedMedia
         // 2. Local workspace-confined file (strictly gated on local servers so remote sessions
         //    never probe local disk; accepts both relative and Unix/Windows absolute paths within root).
         if app.can_reveal_outside() {
-            let workspace_dir = app
-                .active_session_id()
-                .and_then(|sid| app.session(sid))
-                .map(|s| s.directory.clone())
-                .or_else(|| Some(app.composer_directory()));
-            if let Some(root) = workspace_dir.filter(|d| !d.is_empty()) {
+            let root = super::workspace::raw_workspace_dir(app);
+            if !root.is_empty() {
                 let candidate = if is_relative {
                     std::path::Path::new(&root).join(&normalized).to_string_lossy().into_owned()
                 } else {

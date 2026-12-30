@@ -4,17 +4,11 @@ use rusqlite::{Connection, params};
 
 use super::PluginRecord;
 
-/// Plugin `id`'s record, both rows, inside the caller's transaction.
-pub(crate) fn write(conn: &Connection, id: &str, record: &PluginRecord, now_ms: i64) -> rusqlite::Result<()> {
+/// Plugin `id`'s record inside the caller's transaction.
+pub(crate) fn write(conn: &Connection, id: &str, record: &PluginRecord) -> rusqlite::Result<()> {
     match record.enabled {
         Some(on) => conn.prepare_cached("INSERT INTO plugin (id, enabled) VALUES (?1, ?2) ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled")?.execute(params![id, on])?,
         None => conn.prepare_cached("DELETE FROM plugin WHERE id = ?1")?.execute([id])?,
-    };
-    match &record.trusted {
-        Some(sha) => conn
-            .prepare_cached("INSERT INTO plugin_trust (id, sha256, trusted_at) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET sha256 = excluded.sha256, trusted_at = excluded.trusted_at")?
-            .execute(params![id, sha, now_ms])?,
-        None => conn.prepare_cached("DELETE FROM plugin_trust WHERE id = ?1")?.execute([id])?,
     };
     Ok(())
 }

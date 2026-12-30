@@ -34,6 +34,8 @@ type Input = {
   signal: AbortSignal
   renderTool: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError: (part: SessionMessageAssistantTool) => Promise<void>
+  /** How long an undelivered inbox item may wait for its wake to start before the run stops waiting on it. */
+  inboxGrace?: number
 }
 
 type Event = EventSubscribeOutput
@@ -50,6 +52,8 @@ type Tool = {
   call?: { executed: boolean; state: SessionMessageAssistantTool["native"] }
   metadata: Record<string, JsonValue>
 }
+
+const INBOX_GRACE_MS = 2_000
 
 const QUESTION_CANCELLED_FEEDBACK =
   "This non-interactive run cannot ask the user questions, so the question was cancelled. Continue without an answer; make reasonable assumptions and state them."
@@ -79,6 +83,7 @@ export async function runNonInteractivePrompt(input: Input) {
     // Sessions in this run's tree that own jobs; an execution ending in one can change background state.
     jobSessions: new Set([input.sessionID]),
     ended: deferred(),
+    started: deferred(),
   }
 
   // Subagents' asks belong to this run too; other sessions on a shared server must be left alone.
@@ -163,8 +168,11 @@ export async function runNonInteractivePrompt(input: Input) {
       const sessionID = event.data.sessionID
       const terminal = terminalOutcome(event)
       if (state.jobSessions.has(sessionID)) {
-        if (event.type === "session.execution.started" && state.phase === "cancelling")
-          void input.client.session.interrupt({ sessionID }).catch(() => {})
+        if (event.type === "session.execution.started") {
+          if (state.phase === "cancelling") void input.client.session.interrupt({ sessionID }).catch(() => {})
+          state.started.resolve()
+          state.started = deferred()
+        }
         if (terminal) {
           state.ended.resolve()
           state.ended = deferred()
@@ -182,6 +190,8 @@ export async function runNonInteractivePrompt(input: Input) {
   // The jobs this prompt started (older ones belong to someone else), or `[]` while one of their wakes
   // is queued or running. Work moves job → inbox → active, so reading in that order can't miss it.
   const background = async () => {
+    // Any execution in the tree starting or ending from here on means queued work is moving.
+    const moved = Promise.race([state.started.promise, state.ended.promise])
     const since = (await state.admission)?.time.created
     if (since === undefined) return undefined
     const jobs = await input.client.experimental.job
@@ -191,7 +201,10 @@ export async function runNonInteractivePrompt(input: Input) {
         if (error instanceof ClientError && error.reason === "UnsupportedContentType") return []
         throw error
       })
-    const running = jobs.filter((job) => job.time.started >= since)
+    // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
+    const running = jobs.filter(
+      (job) => job.time.started >= since && !(job.kind === "shell" && job.persistent === true),
+    )
     running.forEach((job) => {
       state.jobSessions.add(job.sessionID)
       if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)
@@ -200,10 +213,27 @@ export async function runNonInteractivePrompt(input: Input) {
     const inboxes = await Promise.all(
       [...state.jobSessions].map((sessionID) => input.client.session.inbox.list({ sessionID })),
     )
-    if (inboxes.some((inbox) => inbox.length > 0)) return running
     // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
     const active = await input.client.session.active()
-    return Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID)) ? running : undefined
+    if (Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID))) return running
+    if (!inboxes.some((inbox) => inbox.length > 0)) return undefined
+    // A woken inbox item starts its execution within moments. One admitted with `resume: false` after the
+    // Session went idle waits for a wake this run never sends, so waiting on it would never end.
+    return (await within(moved, input.inboxGrace ?? INBOX_GRACE_MS)) ? running : undefined
+  }
+
+  // Persistent shells outlive the turn by design; stop this run's remaining ones before the process exits.
+  const stopPersistentShells = async () => {
+    const since = (await state.admission?.catch(() => undefined))?.time.created
+    if (since === undefined) return
+    const jobs = await input.client.experimental.job
+      .list({ sessionID: input.sessionID, descendants: true })
+      .catch(() => [])
+    await Promise.all(
+      jobs
+        .filter((job) => job.time.started >= since && job.kind === "shell" && job.persistent === true)
+        .map((job) => input.client.experimental.job.cancel({ id: job.id, quiet: true }).catch(() => {})),
+    )
   }
 
   const lifecycle = async () => {
@@ -257,6 +287,8 @@ export async function runNonInteractivePrompt(input: Input) {
   // so the consumer interrupts every execution that starts until the tree is quiet.
   const cancel = async () => {
     state.phase = "cancelling"
+    // Before any request: a signal's shutdown deadline can end the process while the cancellation waits.
+    await render.flush()
     if (!(await state.admission?.catch(() => undefined))) return
     if (!state.promoted)
       await input.client.session.inbox.cancel({ sessionID: input.sessionID, inboxID: messageID }).catch(() => {})
@@ -301,10 +333,13 @@ export async function runNonInteractivePrompt(input: Input) {
     const error = finalError(settled, state)
     if (!error) return
     process.exitCode = 1
-    render.error(error)
+    await render.error(error)
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})
+    // A run that throws never reconciles, so print what its open step still holds.
+    await render.flush()
+    await stopPersistentShells()
   }
 }
 
@@ -358,9 +393,61 @@ async function projectedMessages(client: OpenCodeClient, sessionID: string, mess
 function renderer(input: Input) {
   const starts = new Map<string, { id: string; timestamp: number }>()
   const tools = new Map<string, Tool>()
-  const steps = new Map<string, "started" | "ended">()
+  const steps = new Map<string, "started" | "ended" | "failed">()
+  const retried = new Set<string>()
   // The session can go idle before the last live events arrive; reconcile prints what they missed.
   const printed = new Map<string, string>()
+  // Uncommitted default-format output (text, reasoning, and hosted/uncalled tools) of a step that has not
+  // ended yet. A failed step is retried as a new assistant message, so its held output is dropped once the
+  // retry is scheduled (or seen superseded in reconcile) instead of reaching stdout.
+  const held = new Map<string, Array<{ id: string; previous: string | undefined; write: () => void | Promise<void> }>>()
+
+  const hold = (messageID: string, id: string, previous: string | undefined, write: () => void | Promise<void>) => {
+    const entries = held.get(messageID)
+    if (entries) return void entries.push({ id, previous, write })
+    held.set(messageID, [{ id, previous, write }])
+  }
+
+  const drop = (messageID: string) => {
+    const entries = held.get(messageID)
+    if (!entries) return
+    held.delete(messageID)
+    // Restore printed state so reconcile can still emit a kept prefix if a local tool.called event was missed.
+    for (const entry of entries.toReversed()) {
+      if (entry.previous === undefined) {
+        printed.delete(entry.id)
+        continue
+      }
+      printed.set(entry.id, entry.previous)
+    }
+  }
+
+  const flush = async (messageID: string) => {
+    const entries = held.get(messageID)
+    if (!entries) return
+    held.delete(messageID)
+    for (const entry of entries) await entry.write()
+  }
+
+  const flushAll = async () => {
+    for (const messageID of [...held.keys()]) await flush(messageID)
+  }
+
+  const isSuperseded = (
+    messages: SessionMessageInfo[],
+    index: number,
+    message: Extract<SessionMessageInfo, { type: "assistant" }>,
+  ) => {
+    // A retry before any output reuses the same message ID, so an error-free message is never superseded.
+    if (!message.error || message.error.type === "aborted") return false
+    if (retried.has(message.id)) return true
+    for (let next = index + 1; next < messages.length; next++) {
+      const item = messages[next]!
+      if (item.type === "idle") return false
+      if (item.type === "assistant") return true
+    }
+    return false
+  }
 
   const emit = (type: string, timestamp: number, data: Record<string, unknown>) => {
     if (input.format !== "json") return false
@@ -388,10 +475,10 @@ function renderer(input: Input) {
   ) => {
     if (part.kind === "reasoning" && !input.thinking) return
     const id = key(part.kind, part.messageID, part.ordinal)
-    const previous = printed.get(id) ?? ""
-    if (printed.has(id) && (previous === part.text || !part.text.startsWith(previous))) return
+    const previous = printed.get(id)
+    if (previous !== undefined && (previous === part.text || !part.text.startsWith(previous))) return
     printed.set(id, part.text)
-    const value = part.text.slice(previous.length)
+    const value = part.text.slice(previous?.length ?? 0)
     const json = {
       id: part.id,
       sessionID: input.sessionID,
@@ -405,8 +492,12 @@ function renderer(input: Input) {
     const trimmed = value.trim()
     if (!trimmed) return
     const line = part.kind === "text" ? trimmed : `Thinking: ${trimmed}`
-    if (!process.stdout.isTTY) return void process.stdout.write(line + EOL)
-    block(part.kind === "text" ? line : `${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)
+    const write = () => {
+      if (!process.stdout.isTTY) return void process.stdout.write(line + EOL)
+      block(part.kind === "text" ? line : `${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)
+    }
+    if (steps.get(part.messageID) !== "started") return write()
+    hold(part.messageID, id, previous, write)
   }
 
   const tool = async (
@@ -415,6 +506,7 @@ function renderer(input: Input) {
     item: SessionMessageAssistantTool & { state: { status: "completed" | "error" } },
     metadata: Record<string, unknown>,
     timestamp: number,
+    mode: "commit" | "now" | "hold",
   ) => {
     const id = key(messageID, item.id)
     if (printed.has(id)) return
@@ -441,19 +533,24 @@ function renderer(input: Input) {
       state,
     }
     if (emit("tool_use", timestamp, { part: part satisfies MiniToolPart })) return
-    if (item.state.status === "completed") return input.renderTool(item)
-    if (item.state.content && toolOutputText(item.name, item.state.content).trim())
-      await input.renderTool({
-        ...item,
-        state: {
-          status: "completed",
-          input: item.state.input,
-          metadata: item.state.metadata,
-          content: item.state.content,
-        },
-      })
-    await input.renderToolError(item)
-    UI.error(item.state.error.message)
+    const write = async () => {
+      if (item.state.status === "completed") return input.renderTool(item)
+      if (item.state.content && toolOutputText(item.name, item.state.content).trim())
+        await input.renderTool({
+          ...item,
+          state: {
+            status: "completed",
+            input: item.state.input,
+            metadata: item.state.metadata,
+            content: item.state.content,
+          },
+        })
+      await input.renderToolError(item)
+      UI.error(item.state.error.message)
+    }
+    if (mode === "hold" && steps.get(messageID) === "started") return hold(messageID, id, undefined, write)
+    if (mode === "commit") await flush(messageID)
+    return write()
   }
 
   const step = (type: "step-start" | "step-finish", timestamp: number, id: string, messageID: string, rest: object) => {
@@ -463,7 +560,10 @@ function renderer(input: Input) {
   }
 
   return {
-    error: (error: RunError) => {
+    flush: flushAll,
+
+    error: async (error: RunError) => {
+      await flushAll()
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     },
 
@@ -479,7 +579,15 @@ function renderer(input: Input) {
 
     event: async (event: Event) => {
       const time = "created" in event ? event.created : Date.now()
+      // A failed step's text stays held until its retry is scheduled (dropped), or until the run errors or
+      // reconciles (printed if not superseded). Other events, like usage updates, can arrive in between.
+      if (event.type === "session.step.failed") {
+        if (steps.get(event.data.assistantMessageID) !== "ended") steps.set(event.data.assistantMessageID, "failed")
+        return
+      }
       if (event.type === "session.retry.scheduled") {
+        retried.add(event.data.assistantMessageID)
+        drop(event.data.assistantMessageID)
         const retry = {
           messageID: event.data.assistantMessageID,
           attempt: event.data.attempt,
@@ -493,10 +601,13 @@ function renderer(input: Input) {
         )
         return
       }
-      // Each retried attempt of a step starts it again.
-      if (event.type === "session.step.started" && !steps.has(event.data.assistantMessageID)) {
+      // A retry before any output reuses the same message ID; clear its prior retry flag.
+      if (event.type === "session.step.started") {
+        const messageID = event.data.assistantMessageID
+        retried.delete(messageID)
+        if (steps.has(messageID)) return
         const rest = { snapshot: event.data.snapshot }
-        if (!step("step-start", time, partID(event.id), event.data.assistantMessageID, rest))
+        if (!step("step-start", time, partID(event.id), messageID, rest))
           block(`> ${event.data.agent} · ${event.data.model.id}`)
         return
       }
@@ -504,6 +615,7 @@ function renderer(input: Input) {
         const data = event.data
         const rest = { reason: data.finish, snapshot: data.snapshot, cost: data.cost, tokens: data.tokens }
         step("step-finish", time, partID(event.id), data.assistantMessageID, rest)
+        await flush(data.assistantMessageID)
         return
       }
       if (event.type === "session.text.started" || event.type === "session.reasoning.started") {
@@ -541,6 +653,9 @@ function renderer(input: Input) {
               : undefined,
           metadata: {},
         })
+        // A local tool call commits output emitted before it (not output emitted after it, nor hosted/uncalled tools).
+        if (event.type === "session.tool.called" && event.data.executed !== true)
+          await flush(event.data.assistantMessageID)
         return
       }
       if (
@@ -592,24 +707,38 @@ function renderer(input: Input) {
             content: event.data.content,
             error: event.data.error,
           }
-      return tool(current.id, event.data.assistantMessageID, { ...item, state }, metadata, time)
+      const mode = event.data.executed === true ? "hold" : current.call ? "now" : success ? "commit" : "hold"
+      return tool(current.id, event.data.assistantMessageID, { ...item, state }, metadata, time, mode)
     },
 
     reconcile: async (messages: SessionMessageInfo[]) => {
-      for (const message of messages) {
+      const ranLocal = (item: Extract<SessionMessageInfo, { type: "assistant" }>["content"][number]) =>
+        item.type === "tool" &&
+        item.executed !== true &&
+        (item.time.ran !== undefined || item.state.status === "completed")
+      for (let index = 0; index < messages.length; index++) {
+        const message = messages[index]!
         if (message.type !== "assistant") continue
         const timestamp = message.time.completed ?? message.time.created
         const seen = steps.get(message.id)
+        const superseded = input.format !== "json" && isSuperseded(messages, index, message)
+        // Match to-llm-message.ts: a retried failed step keeps only what preceded and included its last local tool
+        // call that ran; trailing partial output is dropped in default format.
+        const kept = superseded
+          ? message.content.slice(0, message.content.findLastIndex(ranLocal) + 1)
+          : message.content
+        if (superseded) drop(message.id)
+        if (!superseded && seen === "failed") await flush(message.id)
         const id = (part: string) => projectedPartID(message.id, part)
         if (!seen)
           step("step-start", message.time.created, id("step-start"), message.id, { snapshot: message.snapshot?.start })
         const ordinals = { text: 0, reasoning: 0 }
-        for (const item of message.content) {
+        for (const item of kept) {
           if (item.type === "tool") {
             if (item.state.status === "streaming" || item.state.status === "running") continue
             const metadata = { metadata: item.state.metadata, content: item.state.content }
             const done = { ...item, state: item.state }
-            await tool(id(`tool-${item.id}`), message.id, done, metadata, timestamp)
+            await tool(id(`tool-${item.id}`), message.id, done, metadata, timestamp, ranLocal(item) ? "commit" : "hold")
             continue
           }
           const ordinal = ordinals[item.type]++
@@ -636,9 +765,23 @@ function renderer(input: Input) {
             cost: message.cost ?? 0,
             tokens: message.tokens,
           })
+        await flush(message.id)
       }
+      await flushAll()
     },
   }
+}
+
+/** Whether `signal` settles within `ms`. A rejection counts: the waiter that follows surfaces it. */
+function within(signal: Promise<void>, ms: number) {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms)
+    const settle = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    signal.then(settle, settle)
+  })
 }
 
 function deferred() {

@@ -131,7 +131,12 @@ pub(crate) fn visibility_stamp(app: &App) -> Option<u64> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    let mode = classify_visibility_surfaces(app);
+    let plugin_tree = super::super::plugin_files_tree_stamp(app);
+    let mode = match classify_visibility_surfaces(app) {
+        VisibilitySurfaces::Bypass => VisibilitySurfaces::Bypass,
+        _ if plugin_tree.is_some() => VisibilitySurfaces::Full,
+        other => other,
+    };
     let plugins = Tracked::untracked(&app.plugins);
     let (browser_ver, mcp_len, surfaces_ver) = match mode {
         VisibilitySurfaces::Bypass => return None,
@@ -204,6 +209,19 @@ pub(crate) fn visibility_stamp(app: &App) -> Option<u64> {
             .try_untracked(&crate::panels::SIDE)
             .map_or(0, |s| s.laid_w.get().to_bits()),
     )
+        .hash(&mut h);
+    plugin_tree
+        .map(|stamp| {
+            (
+                stamp,
+                super::super::sidebar_slots_visible(app),
+                super::super::settings_open_untracked(app),
+                slots
+                    .try_tracked(&crate::settings::SETTINGS_PAGES)
+                    .map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t))),
+                (Tracked::id(&app.popup), Tracked::version(&app.popup)),
+            )
+        })
         .hash(&mut h);
     Some(h.finish())
 }

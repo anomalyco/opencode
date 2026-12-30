@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { eq } from "drizzle-orm"
 import { StreamEvent } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
@@ -370,6 +370,36 @@ test("local failure metadata completes the progress snapshot", async () => {
   })
 })
 
+test("failure and progress metadata are stored as JSON", async () => {
+  const { published, publisher } = capture()
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, { phase: "running", detail: undefined }))
+  await Effect.runPromise(publisher.progress(call.id, { phase: "skipped", count: 1n }))
+  await Effect.runPromise(
+    publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, { advisor: { question: undefined } }),
+  )
+
+  expect(
+    published.filter((event) => event.type === SessionEvent.Tool.Progress.type).map((event) => event.data),
+  ).toEqual([expect.objectContaining({ metadata: { phase: "running" } })])
+  expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    metadata: { phase: "running", advisor: {} },
+  })
+  expect(() => Schema.encodeUnknownSync(SessionEvent.Tool.Failed.data)(published.at(-1)?.data)).not.toThrow()
+})
+
+test("cyclic progress and error metadata cannot prevent a failed call from settling", async () => {
+  const { published, publisher } = capture()
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, cycle))
+  await Effect.runPromise(publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, cycle))
+  expect(published.some((event) => event.type === SessionEvent.Tool.Progress.type)).toBe(false)
+  expect(published.at(-1)?.type).toBe("session.tool.failed.2")
+  expect(published.at(-1)?.data).not.toHaveProperty("metadata")
+})
+
 test("failure snapshot retains canonical progress above the default byte limit", async () => {
   const { published, publisher } = capture("anthropic", { interruptProgress: true })
   await Effect.runPromise(publisher.publish(call))
@@ -457,12 +487,16 @@ it.effect("batches text deltas and flushes pending text before the terminal even
       { discard: true },
     )
 
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    // The leading chunk publishes without waiting for the interval; the rest batch behind it.
+    expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
+      { delta: "one" },
+    ])
     yield* TestClock.adjust("99 millis")
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(1)
     yield* TestClock.adjust("1 millis")
     expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
-      { delta: "one two three" },
+      { delta: "one" },
+      { delta: " two three" },
     ])
 
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " four" }))
@@ -522,11 +556,18 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
   Effect.gen(function* () {
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
+    let deltas = 0
     const { published, publisher } = capture("anthropic", {
-      beforeTextDelta: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      // Let the leading chunk through, then hold the timer's publication.
+      beforeTextDelta: Effect.suspend(() =>
+        ++deltas === 1
+          ? Effect.void
+          : Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      ),
     })
     yield* publisher.publish(StreamEvent.textStart({ id: "text" }))
-    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "comm" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "co" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "mm" }))
     yield* TestClock.adjust("100 millis")
     yield* Deferred.await(entered)
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "and." }))
@@ -536,8 +577,9 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
     expect(published.some((event) => event.type === "session.text.ended.1")).toBe(false)
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.join(ending)
-    expect(published.slice(-3)).toMatchObject([
-      { type: "session.text.delta", data: { delta: "comm" } },
+    expect(published.slice(-4)).toMatchObject([
+      { type: "session.text.delta", data: { delta: "co" } },
+      { type: "session.text.delta", data: { delta: "mm" } },
       { type: "session.text.delta", data: { delta: "and." } },
       { type: "session.text.ended.1", data: { text: "command." } },
     ])

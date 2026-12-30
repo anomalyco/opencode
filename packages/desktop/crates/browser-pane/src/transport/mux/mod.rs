@@ -11,14 +11,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use rune::time::Instant;
 
 use super::{
-    Link, MuxKey, SharedCpuSlots, SidecarId, Surfaces, UnixStream, apply_lost_effect, connect_gate,
-    kill_sidecar, proc, shutdown_raw_tx, signal_tx_done, wait_exit_or_kill,
+    InputCoalescer, Link, MAX_TX_BATCH, MuxKey, SharedCpuSlots, SidecarId, Surfaces, UnixStream, apply_lost_effect,
+    connect_gate, kill_sidecar, proc, shutdown_raw_tx, signal_tx_done, wait_exit_or_kill,
 };
 use crate::engine_log;
 use crate::frame::TabSurface;
@@ -248,6 +248,9 @@ pub(crate) struct MuxSession {
     shutdown_stream: Mutex<Option<UnixStream>>,
     preserve_disconnect: Arc<AtomicBool>,
     tx_started: AtomicBool,
+    live: AtomicBool,
+    /// Read-mostly mirror of `(tab_id -> owner surfaces)`; lock order: `state` -> `tab_surfaces`.
+    tab_surfaces: RwLock<HashMap<u64, Surfaces>>,
     state: Mutex<MuxState>,
 }
 
@@ -280,6 +283,8 @@ impl MuxSession {
             shutdown_stream: Mutex::new(shutdown_stream),
             preserve_disconnect,
             tx_started: AtomicBool::new(false),
+            live: AtomicBool::new(true),
+            tab_surfaces: RwLock::new(HashMap::new()),
             state: Mutex::new(MuxState::new(raw_tx, sidecar)),
         })
     }
@@ -298,9 +303,7 @@ impl MuxSession {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn is_live(&self) -> bool {
-        matches!(self.lock().phase, MuxPhase::Live { .. })
-    }
+    pub(super) fn is_live(&self) -> bool { self.live.load(Ordering::Acquire) }
 
     pub(super) fn is_preserved(&self) -> bool {
         self.lock().preserved
@@ -328,9 +331,15 @@ impl MuxSession {
 
     /// Runs one state transition and flushes ordered `wire_out` + `replay_inbox` before releasing
     /// `self.state`, then returns remaining side effects for lock-free execution.
-    fn transition(&self, event: MuxEvent) -> MuxEffects {
+    fn transition(&self, event: MuxEvent<'_>) -> MuxEffects {
         let mut st = self.lock();
         let mut fx = step(&mut st, event);
+        if !matches!(st.phase, MuxPhase::Live { .. }) { self.live.store(false, Ordering::Release); }
+        if fx.sync_tab_surfaces {
+            let mut map = self.tab_surfaces.write().unwrap_or_else(PoisonError::into_inner);
+            map.clear();
+            map.extend(st.routes.tab_owners.iter().filter_map(|(&id, s)| Some((id, st.client(s.client_id)?.surfaces.clone()))));
+        }
         if !fx.wire_out.is_empty()
             && let MuxPhase::Live { raw_tx, .. } = &st.phase
         {
@@ -608,13 +617,26 @@ impl MuxSession {
     }
 
     fn run_client_forwarder(self: Arc<Self>, client_id: u64, client_rx: Receiver<HostMsg>) {
-        while let Ok(msg) = client_rx.recv() {
-            if matches!(msg, HostMsg::Shutdown) {
+        const INIT_CAP: usize = 16;
+        let (mut batch, mut coalescer) = (Vec::with_capacity(INIT_CAP), InputCoalescer::default());
+        while let Ok(first) = client_rx.recv() {
+            if matches!(first, HostMsg::Shutdown) {
                 self.detach_client(client_id, DetachMode::Shutdown);
                 return;
             }
-            let fx = self.transition(MuxEvent::ClientMsg { client_id, msg: Box::new(msg), now: Instant::now() });
+            coalescer.push(&mut batch, first);
+            let (mut shutdown, mut drained) = (false, 1usize);
+            while drained < MAX_TX_BATCH {
+                let Ok(next) = client_rx.try_recv() else { break };
+                drained += 1;
+                if matches!(next, HostMsg::Shutdown) { shutdown = true; break; }
+                coalescer.push(&mut batch, next);
+            }
+            let mut fx = self.transition(MuxEvent::ClientBatch { client_id, msgs: &mut batch, now: Instant::now() });
+            if fx.wire_out.capacity() > batch.capacity() { batch = std::mem::take(&mut fx.wire_out); }
             self.apply_effects(fx, None);
+            if shutdown { self.detach_client(client_id, DetachMode::Shutdown); return; }
+            if batch.capacity() > MAX_TX_BATCH { batch.shrink_to(INIT_CAP); }
         }
         self.detach_client(client_id, DetachMode::Unprepare);
     }
@@ -674,13 +696,8 @@ impl MuxSession {
     }
 
     pub(super) fn surfaces_for_tab(&self, tab_id: u64) -> Surfaces {
-        let st = self.lock();
-        if let Some(slot) = st.routes.tab_owners.get(&tab_id)
-            && let Some(c) = st.client(slot.client_id)
-        {
-            return c.surfaces.clone();
-        }
-        self.shared_surfaces.clone()
+        self.tab_surfaces.read().unwrap_or_else(PoisonError::into_inner)
+            .get(&tab_id).cloned().unwrap_or_else(|| self.shared_surfaces.clone())
     }
 
     #[cfg(target_os = "linux")]
@@ -730,6 +747,7 @@ impl MuxSession {
         for c in clients {
             let (applied, unlink) = apply_lost_effect(
                 &c.shared,
+                &c.preview_chunk_budget,
                 c.generation,
                 c.profile.as_deref(),
                 c.waker.as_ref(),

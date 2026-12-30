@@ -387,7 +387,7 @@ fn worker_loop(foreground: bool) {
         let active_key = job.active_key();
         // Catch panics per job so a fault in one server fetch never kills a shared pool thread.
         let run = catch_unwind(AssertUnwindSafe(|| {
-            let _ = read(&shared, &fetch, &out, &wake, &images, foreground, job);
+            let _ = opencode_kit::async_task::block_on_fast(read(&shared, &fetch, &out, &wake, &images, foreground, job));
         }));
         if run.is_err() {
             eprintln!("opencode-rune: session-pages worker caught panic in page fetch");

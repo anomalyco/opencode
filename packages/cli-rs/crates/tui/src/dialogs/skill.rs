@@ -57,6 +57,7 @@ fn open(tui: &Tui, load: Load, on_select: OnSelect) -> Rc<Cell<bool>> {
             let mut props = SelectProps::new("Skills", options);
             props.render_filter = loaded;
             props.locked = !loaded;
+            props.clipped_description_detail = true;
             let on_select = on_select.clone();
             props.on_select = Some(Rc::new(bind!(weak, |tui, option: &SelectOption<SkillID>| {
                 let (id, on_select, weak) = (option.value.clone(), on_select.clone(), tui.weak());
@@ -98,16 +99,24 @@ fn open(tui: &Tui, load: Load, on_select: OnSelect) -> Rc<Cell<bool>> {
 }
 
 fn options(skills: &[SkillInfo]) -> Vec<SelectOption<SkillID>> {
-    // Skill names are ASCII, so character counts match UTF-16 padding here.
-    let width = skills.iter().map(|skill| skill.name.0.chars().count()).max().unwrap_or(0);
+    // `padEnd` counts UTF-16 code units.
+    let length = |name: &str| name.encode_utf16().count();
+    let width = skills.iter().map(|skill| length(&skill.name.0)).max().unwrap_or(0);
     skills
         .iter()
         .map(|skill| {
-            let mut option = SelectOption::new(format!("{:<width$}", skill.name.0), skill.id.clone());
+            let title = format!("{}{}", skill.name.0, " ".repeat(width - length(&skill.name.0)));
+            let mut option = SelectOption::new(title, skill.id.clone());
+            // `replace(/\s+/g, " ").trim()`, with JavaScript's white space.
             option.description = skill
                 .description
                 .as_deref()
-                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .map(|text| {
+                    text.split(opencode_api::js::is_whitespace)
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
                 .filter(|text| !text.is_empty());
             option
         })

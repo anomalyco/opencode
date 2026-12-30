@@ -14,13 +14,19 @@
 const THIN_VERSION: &str = "1.1.1";
 
 fn main() {
-    for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
+    println!("cargo:rerun-if-changed=build.rs");
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
+    }
+    for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    // `win_install::resources::embed` reads these on `gnu` targets.
+    if env("CARGO_CFG_TARGET_ENV").as_deref() == Some("gnu") {
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        println!("cargo:rerun-if-env-changed=CROSS_COMPILE");
     }
     // No console window and no console host, as for the one-file exe (apps/desktop/build.rs).
     if env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local") || env("PROFILE").as_deref() == Some("release") {
@@ -31,6 +37,10 @@ fn main() {
     if env("CARGO_CFG_TARGET_ENV").as_deref() == Some("msvc") {
         println!("cargo:rustc-link-arg-bin=opencode-desktop-thin=/STACK:8388608");
         println!("cargo:rustc-link-arg-bin=opencode-desktop-thin=/Brepro");
+        // Omit the CodeView (RSDS) PDB record: rustc passes /DEBUG to the MSVC linker even when
+        // debuginfo is off, so lld-link embeds a PDB hash that shifts across builds and changes
+        // /Brepro's TimeDateStamp.
+        println!("cargo:rustc-link-arg-bin=opencode-desktop-thin=/DEBUG:NONE");
     }
     let title = env("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or_else(|| win_install::default_name(env("OPENCODE_RUNE_BUILD_CHANNEL").as_deref()).into());
     let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR").unwrap_or_default());

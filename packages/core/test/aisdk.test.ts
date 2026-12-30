@@ -14,7 +14,7 @@ import {
   Media,
   Message,
   ProviderID,
-  type LLMRequest,
+  type TextRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -91,7 +91,7 @@ class Sent {
 }
 const recorder: LanguageModelV3 = { ...streamModel([]), doStream: (options) => Promise.reject(new Sent(options)) }
 
-const sentOptions = (request: LLMRequest) =>
+const sentOptions = (request: TextRequest) =>
   ai.stream(request).pipe(
     Stream.runDrain,
     Effect.flip,
@@ -417,24 +417,6 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
   }),
 )
 
-it.effect("preserves cache write lifetimes from AI SDK usage for idle compaction", () =>
-  Effect.gen(function* () {
-    const aisdk = yield* AISDK.Service
-    const raw = { cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } }
-    yield* aisdk.hook.sdk((event) => {
-      event.sdk = {
-        languageModel: () =>
-          streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { ...usage, raw } }]),
-      }
-    })
-    const resolved = yield* aisdk.model(model("@ai-sdk/anthropic"))
-    const events = yield* ai
-      .stream(ai.request({ model: resolved, prompt: "Hello" }))
-      .pipe(Stream.runCollect, Effect.provide(client))
-    expect(Array.from(events).find((event) => event.type === "finish")?.usage?.native?.anthropic).toEqual(raw)
-  }),
-)
-
 it.effect("closes the open AI SDK reasoning part when the next one starts", () =>
   Effect.gen(function* () {
     // AI SDK OpenAI Responses can start summary part 1 before part 0 ends, then end both at item completion (#50662).
@@ -727,6 +709,57 @@ it.effect("sends AI SDK requests through the client's HTTP when the provider nam
   }),
 )
 
+it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
+  Effect.gen(function* () {
+    const messages: unknown[] = []
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = createOpenAICompatible({
+        ...event.options,
+        name: "test",
+        baseURL: "https://example.test/v1",
+        transformRequestBody: (body) => {
+          messages.push(body.messages)
+          return body
+        },
+      })
+    })
+    const audio = (type: string, filename: string) =>
+      ({ type: "media", media: Media.base64("AAAA", type), filename }) as const
+    yield* ai
+      .stream({
+        model: yield* aisdk.model(model("test-audio-provider")),
+        messages: [
+          Message.user([
+            audio("audio/wav", "clip.wav"),
+            audio("audio/flac", "clip.flac"),
+            audio("audio/ogg", "clip.ogg"),
+          ]),
+        ],
+      })
+      .pipe(Stream.runDrain, Effect.provide(answering(() => Effect.void)))
+
+    expect(messages).toEqual([
+      [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.flac" (the ai-sdk API does not support audio/flac input). Inform the user.',
+            },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.ogg" (the ai-sdk API does not support audio/ogg input). Inform the user.',
+            },
+          ],
+        },
+      ],
+    ])
+  }),
+)
+
 it.effect("routes AI SDK requests and responses through HTTP hook middleware", () =>
   Effect.gen(function* () {
     const sent: Array<{ url: string; headers: Headers; body: string }> = []
@@ -906,6 +939,38 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
 
     expect(error).toBeInstanceOf(AIError)
     expect(error.message).toContain("Invalid JSON input for aisdk tool call web_search")
+  }),
+)
+
+it.effect("keeps provider-executed AI SDK string results as text", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([
+            { type: "tool-call", toolCallId: "text", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "text", toolName: "web_search", result: "a\nb" },
+            { type: "tool-call", toolCallId: "json", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "json", toolName: "web_search", result: { hits: 1 } },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ]),
+      }
+    })
+
+    const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Search" }))
+      .pipe(Stream.runCollect, Effect.provide(client))
+
+    expect(
+      Array.from(events)
+        .filter((event) => event.type === "tool-result")
+        .map((event) => event.result),
+    ).toEqual([
+      { type: "text", value: "a\nb" },
+      { type: "json", value: { hits: 1 } },
+    ])
   }),
 )
 

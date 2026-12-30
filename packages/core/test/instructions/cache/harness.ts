@@ -1,8 +1,8 @@
 // The app the prompt-cache model drives: the real session runner, instruction sources and state over one
 // database that outlives each simulated process. See README.md next to this file.
-import { type LLMRequest } from "@opencode/ai/effect"
+import { type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "../../../../ai/test/lib/testing"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -33,7 +33,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { OptimizePlugin } from "@opencode/core/plugin/optimize"
 import { IdentityPlugin } from "@opencode/core/plugin/identity"
 import { PlanPlugin } from "@opencode/core/plugin/plan"
-import { OpenAIPersistentRemindersPlugin } from "@opencode/core/plugin/provider/openai"
+import { PersistentPlugin } from "@opencode/core/plugin/persistent"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Tool } from "@opencode/core/tool"
@@ -112,7 +112,7 @@ export type RequestKind = "step" | "compaction"
 export interface Recorded {
   readonly kind: RequestKind
   readonly sessionID: Session.ID
-  readonly request: LLMRequest
+  readonly request: TextRequest
   /** The provider request body, as bytes would be sent. */
   readonly body: { readonly messages: ReadonlyArray<unknown>; readonly tools: ReadonlyArray<unknown> }
 }
@@ -390,7 +390,7 @@ export class App {
    * Compares what the model was shown in `request` with a fresh read of the session's instruction sources: the
    * baseline it carries plus the update notices it carries, folded in order, against the truth now.
    */
-  async audit(sessionID: Session.ID, request: LLMRequest) {
+  async audit(sessionID: Session.ID, request: TextRequest) {
     return this.run(
       Effect.gen(function* () {
         const context = yield* SessionContext.Service
@@ -574,7 +574,7 @@ export class App {
         const builtin = Effect.gen(function* () {
           yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
           yield* IdentityPlugin.Plugin.effect(pluginHost)
-          yield* OpenAIPersistentRemindersPlugin.effect(pluginHost)
+          yield* PersistentPlugin.effect(pluginHost)
         })
         const plan = PlanPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Global.Service, fixedGlobal))
         if (world.planFirst) {
@@ -744,6 +744,7 @@ export class App {
       }),
     )
     const promptModels = Layer.mock(Model.Service, {
+      transform: () => Effect.succeed({ dispose: Effect.void }),
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
       available: () => Effect.succeed([]),
@@ -793,6 +794,7 @@ export class App {
           isActive: coordinator.isActive,
           resume: coordinator.run,
           wake: coordinator.wake,
+          poke: coordinator.poke,
           interrupt: (sessionID) => coordinator.interrupt(sessionID),
           awaitIdle: coordinator.awaitIdle,
         })

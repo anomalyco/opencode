@@ -11,6 +11,7 @@ import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.
 import { GoogleSpeech } from "../protocols/google-speech.js"
 import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { Provider } from "../provider.js"
+import catalog from "./catalog/google.json" with { type: "json" }
 
 export type { OptionsInput as GoogleEmbeddingOptions } from "../protocols/google-embed-content.js"
 export type { GoogleImageOptions } from "../protocols/google-images.js"
@@ -33,6 +34,7 @@ export const google = Provider.make({
   auth: Provider.apiKey(["GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"], {
     header: "x-goog-api-key",
   }),
+  catalog,
   apis: {
     language: [
       Gemini.api.with<Gemini.NativeOptionsInput>({}),

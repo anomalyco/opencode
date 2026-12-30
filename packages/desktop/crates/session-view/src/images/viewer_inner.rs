@@ -12,6 +12,7 @@ use super::{
 use crate::palette::Pal;
 
 pub(super) struct ReplyStripCtx<'a> {
+    pub(super) index: Option<&'a crate::media::index::ReplyIndex>,
     pub(super) directory: Option<&'a str>,
     pub(super) script_diffs: bool,
     pub(super) transcript_media: bool,
@@ -63,7 +64,7 @@ pub(super) fn reply_strip_in(
                     if src.contains("![") {
                         markdown_images(&row.key, ctx.directory, src, &mut reply_items);
                     }
-                    if ctx.transcript_media && src.contains('`') {
+                    if ctx.transcript_media && (src.contains('`') || ctx.index.is_some_and(|i| i.contains(&a.id))) {
                         let cfg = crate::media::Config::read(true, ctx.knobs);
                         let skip = if cfg.dedupe == crate::media::Dedupe::Tools {
                             let range = crate::media::turn::turn_range(t, *message);
@@ -72,14 +73,14 @@ pub(super) fn reply_strip_in(
                             Vec::new()
                         };
                         let (groups, folders) =
-                            crate::media::parse::extract_line_groups(src, &skip);
+                            crate::media::parse::reply_groups(src, &skip, ctx.index.map(|index| index.message(&a.id)));
                         if cfg.placement == crate::media::Placement::Reply {
                             let gkey = format!("{}-media-end", row.key);
                             for g in &groups {
                                 push_media_images(
                                     ctx.md,
                                     ctx.directory,
-                                    cfg.lookup,
+                                    ctx.index.is_none() && cfg.lookup,
                                     &gkey,
                                     &g.paths,
                                     &folders,
@@ -92,7 +93,7 @@ pub(super) fn reply_strip_in(
                                 push_media_images(
                                     ctx.md,
                                     ctx.directory,
-                                    cfg.lookup,
+                                    ctx.index.is_none() && cfg.lookup,
                                     &gkey,
                                     &g.paths,
                                     &folders,
@@ -114,24 +115,25 @@ pub(super) fn reply_strip_in(
                     let idx = *reply as usize;
                     let range = crate::media::turn::turn_range(t, idx);
                     let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx])
-                        .filter(|p| p.may_have_tick())
+                        .filter(|p| p.may_have_tick() || ctx.index.is_some())
                         .map_or(
                             std::borrow::Cow::Borrowed(""),
                             opencode_kit::model::ProseText::as_cow,
                         );
-                    if let Some(media) = crate::media::turn::turn_gallery_media(
+                    if let Some(media) = crate::media::turn::gallery_for_turn(
                         crate::media::turn::turn_id(t, idx),
                         &t.messages[range],
                         &last_text,
                         &cfg,
                         ctx.detail,
+                        ctx.index,
                     ) {
                         let before = reply_items.len();
                         let gkey = format!("turn-media-{}", media.id);
                         push_media_images(
                             ctx.md,
                             ctx.directory,
-                            cfg.lookup,
+                            ctx.index.is_none() && cfg.lookup,
                             &gkey,
                             &media.paths,
                             &media.folders,

@@ -14,10 +14,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
+use opencode_search::SearchArena;
 pub use opencode_search::path_index::{LivePaths, PackedPaths, PathIndex};
 use rune::Waker;
 
-pub(crate) use batch::{apply_dir_batch, prepare_root_load};
+pub(crate) use batch::{apply_dir_batch, on_location_event, prepare_root_load};
 use crate::{FilesPane, SessionFiles, TreeLoadEvent, TreeRefresh};
 
 /// Shared empty set so [`SessionFiles::default`] does zero heap allocation for path sets.
@@ -68,6 +69,12 @@ impl DirKey {
         Self { scope: DirScope::Fixture, dir }
     }
 
+    /// Whether this key belongs to live server `server_base` (ignoring trailing slashes).
+    pub(crate) fn matches_server(&self, server_base: &str) -> bool {
+        let want = server_base.trim_end_matches('/');
+        !want.is_empty() && matches!(&self.scope, DirScope::Live(base) if base == want)
+    }
+
     /// Zero-allocation comparison against a live `(server_base, directory)` pair, matching
     /// [`DirKey::live`] normalization byte for byte.
     pub(crate) fn matches_live(&self, server_base: &str, directory: &str) -> bool {
@@ -97,6 +104,11 @@ impl SessionFiles {
             DirBinding::Shared(dir) => dir.borrow().key.matches_live(server_base, directory),
             DirBinding::Unbound(_) => self.tree_load.is_idle(),
         }
+    }
+
+    /// Whether this session is bound to a server other than `server_base` (unbound returns `false`).
+    pub(crate) fn bound_to_other_server(&self, server_base: &str) -> bool {
+        matches!(&self.dir_binding, DirBinding::Shared(dir) if !dir.borrow().key.matches_server(server_base))
     }
 }
 
@@ -240,6 +252,131 @@ fn mutate_shared_sets<R>(
 }
 
 impl FilesPane {
+    /// Detaches `sid` from its current workspace catalog, drops cached documents/previews off the
+    /// UI thread, and forgets pending reads/fetches so stale workspace contents never leak across
+    /// a server or directory rebind. Returns `true` if `sid` held any PDF entries to close.
+    pub(crate) fn clear_session_binding(&mut self, sid: &str, clear_expanded: bool) -> bool {
+        self.reads.forget_session(sid);
+        self.forget_video_auth_session(sid);
+        self.clear_deferred_search(sid);
+        if let Some(prev) = self.find_fetches.remove(sid) {
+            prev.cancel();
+            crate::shrink_if_empty(&mut self.find_fetches);
+        }
+        self.mounted_image_pins.retain(|(s, _)| s != sid);
+        self.pending_mounted_images.borrow_mut().retain(|(s, _)| s != sid);
+        self.clear_script_pins(sid);
+        if self.shown.as_ref().is_some_and(|(s, _)| s == sid) {
+            self.shown = None;
+        }
+        if self.shown_watched.as_ref().is_some_and(|(s, _)| s == sid) {
+            self.shown_watched = None;
+        }
+        self.shown_visible.retain(|(s, _)| s != sid);
+        self.last_vis_stamp.set(None);
+        let mut had_pdfs = false;
+        if let Some(ws) = self.sessions.get_mut(sid) {
+            ws.known_files = PackedPaths::empty_arc();
+            ws.known_dirs = empty_path_set();
+            ws.listed_dirs.clear();
+            if clear_expanded {
+                ws.expanded_dirs.clear();
+            }
+            ws.dir_binding = DirBinding::default();
+            ws.search = crate::Search::Idle;
+            ws.highlighted_filter_path = None;
+            ws.clear_filtered_cache();
+            for (_, mut doc) in ws.docs.drain() {
+                doc.release_buffers_off_ui();
+            }
+            for (_, img) in ws.images.drain() {
+                img.drop_pixels_off_ui();
+            }
+            for (_, table) in ws.tables.drain() {
+                ws.table_find.forget(&table);
+                opencode_code_view::drop_off_ui(table);
+            }
+            for (_, page) in ws.html.drain() {
+                ws.html_find.forget(&page);
+                opencode_code_view::drop_off_ui(page);
+            }
+            had_pdfs = !ws.pdfs.is_empty();
+            let pdf_bytes: Vec<_> = ws.pdfs.drain().filter_map(|(_, p)| p.bytes).collect();
+            if !pdf_bytes.is_empty() {
+                opencode_code_view::drop_off_ui(pdf_bytes);
+            }
+            ws.diagram.clear_all();
+            ws.diagram_find = Default::default();
+            ws.md.clear();
+            ws.videos.clear();
+            ws.code_paths.clear();
+            ws.evicted_images.clear();
+            ws.evicted_previews.clear();
+            ws.evicted_docs.clear();
+            ws.doc_last_used.clear();
+            ws.pending_jump.clear();
+            ws.link_opens.clear();
+            ws.tab_opened.clear();
+            ws.script_loaded.clear();
+            ws.recent.clear();
+            ws.docs_rev = ws.docs_rev.wrapping_add(1);
+            ws.tree_load.step(TreeLoadEvent::Reset);
+            ws.tree_refresh = TreeRefresh::Idle;
+            ws.tree_load_gen = ws.tree_load_gen.wrapping_add(1).max(1);
+            ws.tree_refresh_gen = ws.tree_refresh_gen.wrapping_add(1).max(1);
+        }
+        crate::markdown::evict_session(sid);
+        self.maybe_drop_image_cache();
+        self.prune_dead_shared_dirs();
+        had_pdfs
+    }
+
+    /// Discards unbound catalog sets, orphaned reads, and pre-loaded evictable docs before a
+    /// session's first live bind while preserving pre-open UI intent (`tab_opened`, `md`
+    /// source mode, `pending_jump`, `link_opens`, `expanded_dirs`), `Loading` placeholders,
+    /// and plugin-owned `Workspace.OpenDocument` entries.
+    fn prune_unbound_for_live(&mut self, sid: &str) {
+        self.reads.forget_session(sid);
+        self.forget_video_auth_session(sid);
+        self.clear_deferred_search(sid);
+        if let Some(prev) = self.find_fetches.remove(sid) {
+            prev.cancel();
+            crate::shrink_if_empty(&mut self.find_fetches);
+        }
+        let Some(ws) = self.sessions.get_mut(sid) else { return };
+        ws.known_files = PackedPaths::empty_arc();
+        ws.known_dirs = empty_path_set();
+        ws.listed_dirs.clear();
+        ws.search = crate::Search::Idle;
+        ws.clear_filtered_cache();
+        let stale: Vec<String> = ws
+            .docs
+            .iter()
+            .filter(|(p, d)| ws.is_evictable_owner(p) && !d.content().is_loading())
+            .map(|(p, _)| p.clone())
+            .collect();
+        for path in &stale {
+            if let Some(mut doc) = ws.docs.remove(path) {
+                doc.release_buffers_off_ui();
+            }
+            ws.remove_image(path);
+            ws.clear_derived_previews(path);
+            ws.code_paths.remove(path);
+            ws.evicted_previews.remove(path);
+            ws.evicted_docs.remove(path);
+            ws.doc_last_used.remove(path);
+            ws.videos.remove(path);
+            if let Some(bytes) = ws.pdfs.remove(path).and_then(|p| p.bytes) {
+                opencode_code_view::drop_off_ui(bytes);
+            }
+            crate::markdown::evict_doc(sid, path);
+        }
+        if !stale.is_empty() {
+            ws.docs_rev = ws.docs_rev.wrapping_add(1);
+        }
+        self.maybe_drop_image_cache();
+    }
+
     /// Drops expired `Weak` entries from `shared_dirs` once the last tab for a directory closes.
     pub(crate) fn prune_dead_shared_dirs(&mut self) {
         self.shared_dirs.retain(|_, w| w.strong_count() > 0);
@@ -259,21 +396,10 @@ impl FilesPane {
             // so files from the previous workspace cannot leak into the new `SharedDir`, and bump
             // load/refresh generations so obsolete in-flight replies cannot clobber the new target.
             let dir_changed = old_rc.borrow().key.dir != key.dir;
-            if let Some(ws) = self.sessions.get_mut(sid) {
-                ws.known_files = PackedPaths::empty_arc();
-                ws.known_dirs = empty_path_set();
-                ws.listed_dirs.clear();
-                if dir_changed {
-                    ws.expanded_dirs.clear();
-                }
-                ws.dir_binding = DirBinding::default();
-                ws.clear_filtered_cache();
-                ws.tree_load.step(TreeLoadEvent::Reset);
-                ws.tree_refresh = TreeRefresh::Idle;
-                ws.tree_load_gen = ws.tree_load_gen.wrapping_add(1).max(1);
-                ws.tree_refresh_gen = ws.tree_refresh_gen.wrapping_add(1).max(1);
-            }
             drop(old_rc);
+            self.clear_session_binding(sid, dir_changed);
+        } else if matches!(&key.scope, DirScope::Live(base) if !base.is_empty()) {
+            self.prune_unbound_for_live(sid);
         }
         self.prune_dead_shared_dirs();
         let existing = self.shared_dirs.get(&key).and_then(std::rc::Weak::upgrade);
@@ -368,13 +494,24 @@ impl FilesPane {
         self.mutate_session_known_files(sid, false, |cur, _| cur.with_removed(path).map(pack_or_empty))
     }
 
-    /// Read-only check so `poll_files` skips `files_mut()` when no worker build is in flight.
+    /// Read-only check for whether any shared or unbound [`LivePaths`] build is in flight.
     pub(crate) fn any_paths_building(&self) -> bool {
         self.shared_dirs
             .values()
             .any(|w| w.upgrade().is_some_and(|d| d.borrow().paths.is_building()))
             || self.sessions.values().any(|ws| {
                 matches!(&ws.dir_binding, DirBinding::Unbound(paths) if paths.is_building())
+            })
+    }
+
+    /// Read-only check so `poll_files` skips `files_mut()` until a built [`LivePaths`] is ready
+    /// to land or an expired `shared_dirs` entry needs pruning.
+    pub(crate) fn any_paths_ready_or_dead(&self) -> bool {
+        self.shared_dirs
+            .values()
+            .any(|w| w.upgrade().is_none_or(|d| d.borrow().paths.has_ready()))
+            || self.sessions.values().any(|ws| {
+                matches!(&ws.dir_binding, DirBinding::Unbound(paths) if paths.has_ready())
             })
     }
 
@@ -398,4 +535,25 @@ impl FilesPane {
         }
         changed
     }
+}
+
+/// Case-insensitive fuzzy/substring scorer reusing [`SearchArena`] (the scorer backing
+/// [`PathIndex`] and `SessionFiles::local_files`) so merged sidebar file search matches local
+/// ranking without pulling `rank_file_query_with` into `workspace_code`. Strips `:line` and
+/// `#Lline` suffixes via `parse_path_and_line`, returns all matches (or `paths` verbatim when the
+/// stripped query is empty), and breaks score ties by input order.
+pub fn rank_file_query(paths: &[String], query: &str) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let (clean, _) = crate::data::parse_path_and_line(query);
+    let q = clean.trim();
+    if q.is_empty() {
+        return paths.to_vec();
+    }
+    let mut arena = SearchArena::default();
+    for path in paths {
+        arena.push(path);
+    }
+    arena.query(q, paths.len()).into_iter().map(|i| paths[i].clone()).collect()
 }

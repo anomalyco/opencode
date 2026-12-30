@@ -20,7 +20,7 @@ An **identity** is a named way for opencode to get such a token. Providers and M
 
 ## Non-Goals
 
-- Gateway features beyond auth. Model discovery, team names and other extras stay in gateway plugins, such as the LiteLLM provider.
+- Gateway features beyond auth. Team names and other extras stay in gateway plugins, such as the LiteLLM provider. Model discovery is covered by [Gateway model discovery](./gateway-model-discovery.md).
 - Running an identity provider or registering clients in it. IT does that once.
 - Gateway-side claim mapping. If a gateway needs custom claims (Portkey needs organisation and workspace claims, for example), IT adds them in the identity provider.
 - Replacing provider-specific sign-ins such as ChatGPT or "Sign in with LiteLLM". Those keep working; an identity is for the company's own login.

@@ -117,12 +117,19 @@ impl NetTrustTransport {
         match Self::send_once(primary, url, headers, deadline) {
             Ok(resp) => Ok(resp),
             Err(err) if net_trust::is_certificate_refusal(&err) => {
-                eprintln!(
+                opencode_kernel::diag_eprintln!(
                     "updater: system TLS store refused {url} ({err}); retrying with built-in roots"
                 );
                 Self::remaining(deadline)?;
                 let fallback = self.builtin_agent.get_or_init(Self::build_builtin);
-                Self::send_once(fallback, url, headers, deadline).map_err(map_ureq_err)
+                Self::send_once(fallback, url, headers, deadline).map_err(|fallback_err| {
+                    match map_ureq_err(fallback_err) {
+                        TransportError::Tls(msg) => {
+                            TransportError::Tls(format!("{err} (built-in roots: {msg})"))
+                        }
+                        other => other,
+                    }
+                })
             }
             Err(err) => Err(map_ureq_err(err)),
         }

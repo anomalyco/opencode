@@ -4,7 +4,6 @@
   "copy": "回答をコピー",
   "error": "その質問に回答できませんでした",
   "error.empty": "モデルはテキストなしで応答しました。",
-  "error.timeout": "モデルの応答に時間がかかりすぎました。",
   "modelVariant": "{{model}}（{{variant}}）",
   "question.required": "/btw の後に質問を追加してください",
   "retry": "再試行",

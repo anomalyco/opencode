@@ -6,9 +6,11 @@ export const PARALLEL_TOOLS_LINE =
   "- Run independent tool calls in parallel. They run at the same time, so they can't depend on each other."
 
 export const CODEMODE_PARALLEL_LINE = [
-  "- In Code Mode, every call is a full model turn, so don't spend one on a single read, search, or shell command. Batch everything a decision needs into one script: run independent calls concurrently with `Promise.allSettled` (one failure won't cancel the rest), and run dependent steps sequentially in the same script. Start a new call only when the next step depends on inspecting the result first:",
+  "- Call `# Code Mode` entries only inside `execute` as `await tools.<name>(input)`; direct calls fail.",
+  "- Never run a single-call `execute` script when you already know another call you need. Combine independent calls in one `Promise.allSettled` (all tool calls run concurrently; one failure won't cancel the rest), and put all ready edits plus their check command in the same script. Do not make speculative extra calls, and do not emit parallel `execute` calls in one turn:",
   "  ```js",
-  "  const [first, second] = await Promise.allSettled([readOneThing(), searchAnother()])",
+  "  const [a, b] = await Promise.allSettled([readOneThing(), searchAnother()])",
+  "  return [a, b]",
   "  ```",
 ].join("\n")
 
@@ -32,11 +34,6 @@ export function render(prompt: string, tools: string[]) {
   if (tools.includes("edit")) {
     instructions.push(
       "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
-    )
-  }
-  if (tools.includes("question")) {
-    instructions.push(
-      "- When a decision or clarification genuinely needs the user's input, including at the end of a turn (such as choosing a direction, picking between plan options, or confirming an action that needs approval), use the `question` tool instead of asking in plain text. Do not ask unnecessary questions that you can resolve from the codebase or context.",
     )
   }
   return prompt.replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))

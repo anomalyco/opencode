@@ -18,7 +18,7 @@ use crate::media::{MediaBody, MediaMode};
 use crate::protocols::speaker_turns::group_by_speaker;
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::media_type_extension;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeMap;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/v1/speech-to-text";
@@ -70,7 +70,7 @@ pub struct ElevenLabsTranscriptionOptions {
 
 impl ElevenLabsTranscriptionOptions {}
 
-impl From<ElevenLabsTranscriptionOptions> for NativeOptions {
+impl From<ElevenLabsTranscriptionOptions> for NativeMap {
     fn from(options: ElevenLabsTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -89,10 +89,8 @@ fn diarizes(request: &TranscriptionRequest) -> bool {
 }
 
 fn merged_overlay(request: &TranscriptionRequest) -> Result<Map<String, Value>> {
-    let mut overlay = request.native.clone();
-    if let Some(http_body) = request.http.body_object()? {
-        deep_merge_json(&mut overlay, http_body.clone());
-    }
+    let mut overlay = request.native_raw.clone();
+    request.http.merge_body_into(&mut overlay)?;
     Ok(overlay)
 }
 

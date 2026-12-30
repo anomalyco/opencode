@@ -25,7 +25,7 @@ pub(super) fn truncated_copy_fallback(vdoc: &VirtualDoc, sel: &TextSelection) ->
 
 /// Source-backed plain-text formatter used if a massive (`> 10,000`-row) selection hits Rune's
 /// default `MAX_VIRTUAL_COPY_ROWS` cap (`TextSelection::truncated() == true`).
-fn format_plain_range(src: &str, vdoc: &VirtualDoc, rows: Range<usize>) -> String {
+pub(in super::super) fn format_plain_range(src: &str, vdoc: &VirtualDoc, rows: Range<usize>) -> String {
     let mut pieces: Vec<([u8; 2], String)> = Vec::new();
     let mut cur = rows.start;
     while cur < rows.end {

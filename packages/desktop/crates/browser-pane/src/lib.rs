@@ -18,6 +18,7 @@
 #![recursion_limit = "256"]
 
 pub mod address;
+pub mod audio;
 #[cfg(feature = "engine")]
 mod background;
 #[cfg(feature = "engine")]
@@ -40,6 +41,7 @@ mod frame;
 pub mod history;
 pub mod installer;
 mod keys;
+mod luma;
 #[cfg(all(feature = "engine", target_os = "macos"))]
 pub mod mach_pipe;
 mod machine;
@@ -58,6 +60,8 @@ mod scroll_cursor;
 #[cfg(feature = "engine")]
 mod sidecar;
 mod site_zoom;
+#[cfg(all(feature = "engine", target_os = "linux"))]
+mod socket_dir;
 #[cfg(feature = "engine")]
 mod source;
 mod surface;
@@ -71,6 +75,7 @@ mod unpack;
 
 pub use address::{bare_url, resolve_address};
 pub use client::{BrowserHost, BrowserTab, CdpEvent, RestoredTab};
+pub use keys::{PageReload, set_page_reload_resolver, set_page_zoom_resolver};
 pub use surface::{EmbedKeyOutcome, SurfaceImeStamp};
 pub use extensions::{
     ExtensionLifecycleEvent, ExtensionOpenRequest, FILTER_READY_DEADLINE, FilterGateState,
@@ -79,6 +84,7 @@ pub use extensions::{
 };
 pub use find::{FindEvent, FindState, PageDiagnostic};
 pub use frame::TabSurface;
+pub use luma::BottomLuma;
 pub use installer::{Distrust, Ended, ENGINE_DOWNLOAD_MB, ENGINE_REVISION, EngineStatus, Failure, Fault, Net, PauseReason, Version};
 pub use policy::{
     Refusal, allowed_destination, check_cdp, destination_origin, file_url_within, frame_guard,
@@ -97,7 +103,7 @@ pub use protocol::{
     ExtensionMenuItem, ExtensionMenuItemKind, PageContextMenu, PageDialog,
     PermissionKind, PermissionPrompt, PreviewKindTag, PreviewSpec, RemoteProxyConfig, WireCookie,
 };
-pub use preview::{PreviewFetchRequest, PreviewResponder};
+pub use preview::{PreviewAlive, PreviewFetchRequest, PreviewResponder};
 pub use protocol::PickedElement;
 pub use prompts::{
     BlockedGuardReason, CopiedText, PermissionDecision, PermissionStore, SiteDecision,

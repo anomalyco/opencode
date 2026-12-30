@@ -16,6 +16,7 @@
 
 mod layout;
 
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -707,7 +708,7 @@ pub(crate) fn reconcile(conn: &Connection, recovered: &[Recovered], now_ms: i64)
     match result {
         Ok(()) => settle(settled),
         Err(e) => {
-            eprintln!("opencode-storage: couldn't save the drafts the journal kept ({e}); they stay in it");
+            writeln!(std::io::stderr(), "opencode-storage: couldn't save the drafts the journal kept ({e}); they stay in it").ok();
             written.clear();
         }
     }

@@ -32,10 +32,27 @@ row.render = function render(env, v, props) {
                 ui.text(I18n.T("server.label"), { size: 9, weight: "regular", lineHeight: 9, color: "text-muted" }),
             ]),
         ]);
-        const copy = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, [
-            name,
-            ui.text(r.version ? `v${r.version}` : "", { size: 11, weight: "regular", lineHeight: 11, color: "text-muted" }),
-        ]);
+        const copyChildren = [name];
+        if (r.version || !r.error) {
+            copyChildren.push(
+                ui.text(r.version ? `v${r.version}` : "", { size: 11, weight: "regular", lineHeight: 11, color: "text-muted" })
+            );
+        }
+        if (r.error) {
+            copyChildren.push(
+                ui.text(r.error.replace(/[\r\n]+/g, " — "), {
+                    size: 11,
+                    weight: "regular",
+                    lineHeight: 14,
+                    color: "status-danger",
+                    truncate: true,
+                    shrink: true,
+                    minW: 0,
+                    role: "status",
+                })
+            );
+        }
+        const copy = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, copyChildren);
         const indicatorProps = {
             connecting: r.runtime === "starting" || (r.runtime === "ready" && props.health == null),
         };

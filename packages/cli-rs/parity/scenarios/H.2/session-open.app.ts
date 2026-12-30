@@ -1,5 +1,5 @@
 // `-s ses_b` opens the session, and a streamed text delta extends the assistant reply (T01, V01, V03).
-import { assistant, defineApp, session, user } from "../../lib/app"
+import { defineApp, session, user } from "../../lib/app"
 
 export default defineApp({
   args: { sessionID: "ses_b" },
@@ -8,7 +8,17 @@ export default defineApp({
     {
       path: "/api/session/ses_b/message",
       json: {
-        data: [assistant("msg_2", "The parser drops the last token."), user("msg_1", "Why does the parser fail?")],
+        data: [
+          {
+            id: "msg_2",
+            type: "assistant",
+            agent: "build",
+            model: { providerID: "provider", id: "model" },
+            content: [{ type: "text", text: "The parser drops the last token." }],
+            time: { created: 2 },
+          },
+          user("msg_1", "Why does the parser fail?"),
+        ],
         cursor: {},
       },
     },

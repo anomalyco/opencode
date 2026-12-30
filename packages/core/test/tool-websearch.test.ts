@@ -439,6 +439,47 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
+  it.effect("explains disabled provider configuration", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      const tools = yield* fixture.registry.snapshot()
+      yield* fixture.websearch.select(false)
+      const disabled = yield* tools
+        .execute({
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-provider-disabled", name: "websearch", input: { query: "effect" } },
+        })
+        .pipe(Effect.flip)
+      expect(toSessionError(disabled)).toEqual({
+        type: "tool.execution",
+        message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
+      })
+    }),
+  )
+
+  it.effect("explains when no web search provider is configured", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      yield* fixture.websearch.transform((editor) => {
+        editor.list().forEach((provider) => editor.remove(provider.id))
+      })
+      const tools = yield* fixture.registry.snapshot()
+      const error = yield* tools
+        .execute({
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-provider-required", name: "websearch", input: { query: "effect" } },
+        })
+        .pipe(Effect.flip)
+      expect(toSessionError(error)).toEqual({
+        type: "tool.execution",
+        message:
+          "No web search provider is configured. Sign in to OpenCode Console, connect a provider, or set a search API key (https://opencode.ai/docs/websearch).",
+      })
+    }),
+  )
+
   it.effect("reports the provider message for MCP tool errors", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
@@ -480,7 +521,7 @@ describe("WebSearchTool registration", () => {
             provider: "opencode",
             status: 402,
             message:
-              "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider.",
+              "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in OpenCode Console → Billing (https://opencode.ai/console) or choose another websearch.provider.",
           },
           { provider: "exa", status: 403, message: "Web search request failed (HTTP 403)" },
           { provider: "exa", status: 429, message: "Web search rate limited (HTTP 429)" },

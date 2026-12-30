@@ -3,9 +3,10 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{c_char, c_int, c_void};
+use std::ops::ControlFlow;
 use std::ptr;
 
-use opencode_search::tokenizer::{Mode, tokenize};
+use opencode_search::tokenizer::{Mode, try_tokenize_borrowed};
 use rusqlite::{Connection, ffi, types::ToSqlOutput};
 
 pub(super) fn register(c: &Connection) -> rusqlite::Result<()> {
@@ -44,14 +45,20 @@ unsafe extern "C" fn tokens(_: *mut ffi::Fts5Tokenizer, ctx: *mut c_void, flags:
     std::panic::catch_unwind(|| {
         let mode = if flags & ffi::FTS5_TOKENIZE_DOCUMENT != 0 { Mode::Document } else { Mode::Query };
         let mut rc = ffi::SQLITE_OK;
-        tokenize(text, mode, |t| {
-            if rc == ffi::SQLITE_OK {
-                let Ok(len) = c_int::try_from(t.text.len()) else { rc = ffi::SQLITE_TOOBIG; return };
-                let colocated = if t.colocated { ffi::FTS5_TOKEN_COLOCATED } else { 0 };
-                // SAFETY: `emit` and `ctx` are FTS5's valid synchronous callback and context; `t.text` holds `len` valid UTF-8 bytes and `t.bytes` are valid byte offsets within the `n`-byte input.
-                rc = unsafe { emit(ctx, colocated, t.text.as_ptr().cast(), len, t.bytes.start as c_int, t.bytes.end as c_int) };
-            }
-        });
+        if try_tokenize_borrowed(text, mode, |token, range, colocated| {
+            let Ok(len) = c_int::try_from(token.len()) else {
+                rc = ffi::SQLITE_TOOBIG;
+                return ControlFlow::Break(());
+            };
+            let colocated = if colocated { ffi::FTS5_TOKEN_COLOCATED } else { 0 };
+            // SAFETY: `emit` and `ctx` are FTS5's valid synchronous callback and context; `token` holds `len` valid UTF-8 bytes for this synchronous call and `range` are valid byte offsets within the `n`-byte input.
+            rc = unsafe { emit(ctx, colocated, token.as_ptr().cast(), len, range.start as c_int, range.end as c_int) };
+            if rc == ffi::SQLITE_OK { ControlFlow::Continue(()) } else { ControlFlow::Break(()) }
+        })
+        .is_break()
+        {
+            debug_assert_ne!(rc, ffi::SQLITE_OK);
+        }
         rc
     }).unwrap_or(ffi::SQLITE_ERROR)
 }

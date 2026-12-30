@@ -15,36 +15,53 @@ fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
     ((hash >> 64) as u64, hash as u64)
 }
 
+fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if std::fs::read(path).ok().as_deref() != Some(bytes) {
+        std::fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default());
     println!("cargo:rustc-check-cfg=cfg(bundle_assets)");
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ASSETS");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_I18N");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_PACKAGED");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_EMBED_I18N");
     let bundle_assets = std::env::var_os("OPENCODE_RUNE_BUNDLE_ASSETS").is_some_and(|v| v == "1");
     let bundle_i18n = std::env::var_os("OPENCODE_RUNE_BUNDLE_I18N").is_some_and(|v| v == "1");
+    let embed_i18n = std::env::var_os("OPENCODE_RUNE_EMBED_I18N").is_some_and(|v| v == "1");
+    let packaged = std::env::var_os("OPENCODE_RUNE_PACKAGED").is_some_and(|v| v == "1")
+        || std::env::var_os("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|v| !v.is_empty() && v != "local");
     let target_os = std::env::var_os("CARGO_CFG_TARGET_OS");
     let is_macos_or_windows = target_os.as_deref().is_some_and(|os| os == "macos" || os == "windows");
     let is_linux = target_os.as_deref().is_some_and(|os| os == "linux");
     let is_wasm = std::env::var_os("CARGO_CFG_TARGET_ARCH").is_some_and(|arch| arch == "wasm32");
-    // Linux packaged builds (`apps/desktop/scripts/package-linux.sh`) stage only the executable,
-    // so `OPENCODE_RUNE_BUNDLE_ASSETS=1` stays macOS/Windows-only while `OPENCODE_RUNE_BUNDLE_I18N=1`
-    // enables externalized locales across macOS, Windows, and Linux dev builds.
+    // macOS and Windows externalize locales under `OPENCODE_RUNE_BUNDLE_ASSETS=1` or
+    // `OPENCODE_RUNE_BUNDLE_I18N=1`. Linux externalizes them automatically on packaged builds
+    // (`OPENCODE_RUNE_PACKAGED=1` or a non-empty, non-`local` `OPENCODE_RUNE_BUILD_CHANNEL`,
+    // matching `apps/desktop/build.rs`), as well as under `OPENCODE_RUNE_BUNDLE_ASSETS=1` or
+    // `OPENCODE_RUNE_BUNDLE_I18N=1`, unless `OPENCODE_RUNE_EMBED_I18N=1` opts out.
     let bundled = !is_wasm
-        && ((bundle_assets && is_macos_or_windows)
-            || (bundle_i18n && (is_macos_or_windows || is_linux)));
+        && ((is_macos_or_windows && (bundle_assets || bundle_i18n))
+            || (is_linux && (packaged || bundle_assets || bundle_i18n) && !embed_i18n));
     if !bundled {
         return rune_i18n::codegen::generate(Path::new("locales"), &out);
     }
-    // Packaged macOS (`apps/desktop/scripts/build-app.sh`) and Windows
-    // (`apps/installer/scripts/package.ps1`) builds (`OPENCODE_RUNE_BUNDLE_ASSETS=1`), as well as
-    // fast local dev loops (`scripts/dev-fast.{sh,ps1}`, `OPENCODE_RUNE_BUNDLE_I18N=1`) on
-    // Windows, macOS, and Linux, keep English embedded in the binary and ship every other language
-    // as `<id>.txt` and `<id>.spans` (`src/bundle.rs`): on macOS XProtect reads every byte of a
-    // new exe before launch, on Windows it trims ~8 MiB of unused `.rdata` from
-    // `opencode-desktop.dll`, and in `dev-fast` it strips ~8 MiB of static locale `.rodata` from
-    // every relink without enabling `apps/desktop`'s macOS font-bundle `cfg(bundle_assets)`. The
-    // files go beside the binary (`target/[<triple>/]<profile>/i18n`), where both the packaging
-    // scripts and local `cargo run` launches pick them up.
+    // Packaged macOS (`apps/desktop/scripts/build-app.sh`), Windows
+    // (`apps/installer/scripts/package.ps1`), and Linux (`apps/desktop/scripts/package-linux.sh`)
+    // builds, as well as fast local dev loops (`scripts/dev-fast.{sh,ps1}`,
+    // `OPENCODE_RUNE_BUNDLE_I18N=1`) on Windows, macOS, and Linux, keep English embedded in the
+    // binary and ship every other language as `<id>.txt` and `<id>.spans` (`src/bundle.rs`): on
+    // macOS XProtect reads every byte of a new exe before launch, on Windows it trims unused
+    // `.rdata` from `opencode-desktop.dll`, on Linux it strips unused locale `.rodata` from the
+    // ELF and AppImage read-ahead, and in `dev-fast` it keeps static locale `.rodata` out of every
+    // relink without enabling `apps/desktop`'s macOS font-bundle `cfg(bundle_assets)`. The files
+    // go beside the binary (`target/[<triple>/]<profile>/i18n`), where both the packaging scripts
+    // and local `cargo run` launches pick them up.
     println!("cargo:rustc-cfg=bundle_assets");
     let generated = out.join("i18n");
     // Clear previous outputs first so dropped or renamed locales do not linger across rebuilds.
@@ -52,9 +69,9 @@ fn main() -> io::Result<()> {
     rune_i18n::codegen::generate_later(Path::new("locales"), &out)?;
 
     // In dev-only `OPENCODE_RUNE_BUNDLE_I18N=1` builds (never in `OPENCODE_RUNE_BUNDLE_ASSETS=1`
-    // packaged builds), expose `OUT_DIR/i18n` so binaries built with a split Cargo `build.build-dir`
-    // still find all externalized locales at runtime.
-    let dev_i18n_only = bundle_i18n && !bundle_assets;
+    // or packaged builds), expose `OUT_DIR/i18n` so binaries built with a split Cargo
+    // `build.build-dir` still find all externalized locales at runtime.
+    let dev_i18n_only = bundle_i18n && !bundle_assets && !packaged;
     if dev_i18n_only && let Some(dir) = generated.to_str() {
         println!("cargo:rustc-env=OPENCODE_I18N_DEV_DIR={dir}");
     }
@@ -90,6 +107,10 @@ fn main() -> io::Result<()> {
             if id != "en" {
                 locales.entry(id.to_owned()).or_default().1 = Some(path);
             }
+        } else if name_str == "manifest.json" {
+            // `rune_i18n::codegen::generate_later` emits `manifest.json` for manifest-driven
+            // loaders; `opencode-i18n` builds its own `BUNDLE_MANIFEST` and Windows/macOS/Linux
+            // packagers stage only `<id>.txt` and `<id>.spans`.
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -104,6 +125,7 @@ fn main() -> io::Result<()> {
          const BUNDLE_MANIFEST: &[ManifestEntry] = &[
 ",
     );
+    let mut share_files = String::from("pub(crate) const SHARE_FILES: &[&str] = &[\n");
     for (id, (txt_path, spans_path)) in &locales {
         let txt_path = txt_path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, format!("missing generated {id}.txt"))
@@ -118,8 +140,8 @@ fn main() -> io::Result<()> {
         let txt_name = OsString::from(format!("{id}.txt"));
         let spans_name = OsString::from(format!("{id}.spans"));
         if let Some(beside) = &beside {
-            std::fs::write(beside.join(&txt_name), &txt)?;
-            std::fs::write(beside.join(&spans_name), &spans)?;
+            write_if_changed(&beside.join(&txt_name), &txt)?;
+            write_if_changed(&beside.join(&spans_name), &spans)?;
         }
         written.insert(txt_name);
         written.insert(spans_name);
@@ -130,9 +152,14 @@ fn main() -> io::Result<()> {
             spans.len(),
         )
         .ok();
+        let share_spans = format!("i18n/{id}.spans");
+        let share_txt = format!("i18n/{id}.txt");
+        writeln!(share_files, "    {share_spans:?},\n    {share_txt:?},").ok();
     }
     manifest.push_str("];
 ");
+    share_files.push_str("];\n");
+    manifest.push_str(&share_files);
     std::fs::write(out.join("bundle_manifest.rs"), manifest)?;
 
     if let Some(beside) = &beside {

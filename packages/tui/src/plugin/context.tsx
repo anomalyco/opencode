@@ -28,6 +28,7 @@ import { useClient } from "../context/client"
 import { useData } from "../context/data"
 import { errorMessage } from "../util/error"
 import {
+  createPluginClient,
   createPluginContext,
   INLINE_MATH,
   usePluginHost,
@@ -94,7 +95,7 @@ type Registration = {
 type Desired = Pick<Registration, "plugin" | "source" | "target" | "version" | "options"> & { enabled: boolean }
 type Trace = <T>(stage: string, tags: LogTags, task: () => Promise<T>) => Promise<T>
 
-const PluginContext = createContext<Value>()
+export const PluginContext = createContext<Value>()
 
 export function PluginProvider(props: ParentProps<{ packages: PackageSource; directories: string[] }>) {
   const host = usePluginHost()
@@ -174,7 +175,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
     })
     const owned: Dispose[] = []
     const context = createPluginContext({
-      host,
+      host: { ...host, client: createPluginClient(host.client, owned) },
       id,
       options: item.options,
       owned,
@@ -773,4 +774,9 @@ export function usePlugin() {
   const value = useContext(PluginContext)
   if (!value) throw new Error("PluginProvider is missing")
   return value
+}
+
+/** The active plugin context, or none when a component renders outside a PluginProvider. */
+export function useOptionalPlugin() {
+  return useContext(PluginContext)
 }

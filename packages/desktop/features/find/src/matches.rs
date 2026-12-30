@@ -20,6 +20,13 @@ impl Find {
         }
     }
 
+    pub(crate) fn complete_results(&self) -> Option<&Results> {
+        match &self.open()?.answer {
+            Answer::Complete { results, .. } => Some(results),
+            _ => None,
+        }
+    }
+
     /// The query the matches are for.
     pub(crate) fn answered(&self) -> Option<&str> {
         match &self.open()?.answer {
@@ -132,9 +139,13 @@ impl<'a> PreparedFold<'a> {
             }
             Some(Self { body, wrap_w, bubble_lh, clear, markdown: true, wrap_code })
         } else {
-            let shown = match body {
-                Cow::Borrowed(b) => s.bubble_text(id, b),
-                Cow::Owned(o) => Cow::Owned(s.bubble_text(id, &o).into_owned()),
+            let shown = if session_view::user_markdown::skips_bubble_badges(body.len(), false) {
+                body
+            } else {
+                match body {
+                    Cow::Borrowed(b) => s.bubble_text(id, b),
+                    Cow::Owned(o) => Cow::Owned(s.bubble_text(id, &o).into_owned()),
+                }
             };
             if session_view::fold::plain_lines(&shown, wrap_w) <= session_view::fold::OVER {
                 return None;
@@ -208,5 +219,9 @@ pub fn seek_active(s: &mut dyn FindHost, tx: &mut Tx) {
         tx.scroll_key_center_at(ACTIVE_KEY, (page_y + page_h - top) * 0.5);
     } else {
         tx.scroll_center_in_instant(&scroll_key, ACTIVE_KEY);
+    }
+    let count = s.find().count();
+    if count > 0 && tx.system_screen_reader() {
+        tx.announce(opencode_i18n::t!("rune.a11y.find.match", at = s.find().active_index() + 1, count = count), rune::LiveRegion::Polite);
     }
 }

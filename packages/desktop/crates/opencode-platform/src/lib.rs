@@ -21,3 +21,8 @@ pub mod web_fetch;
 pub use host::{PlatformInfo, PlatformPaths};
 pub use storage::{DocLookup, StoragePort};
 pub use wall::wall_ms;
+
+#[doc(hidden)]
+pub mod packed_sounds {
+    include!(concat!(env!("OUT_DIR"), "/sounds_table.rs"));
+}

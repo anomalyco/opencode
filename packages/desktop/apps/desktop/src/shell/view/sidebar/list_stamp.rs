@@ -1,5 +1,4 @@
-//! Cached narrow `SessionInfo` stamp for full-list sidebar surfaces (`Inbox`, `Customize`,
-//! `Recent`, `ConsolidatedList`, `NewNavSessions`).
+//! Cached narrow `SessionInfo` stamp for the Sidebar's sessions list.
 //!
 //! Replaces raw `sessions_structural_version(s)` in `sidebar_sessions_stamp` so steady streaming
 //! `session.updated` bumps on an already-top working session within the same displayed relative-age
@@ -9,22 +8,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::VecDeque;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 
-use opencode_kit::model::{Pending, SessionInfo};
+use opencode_kit::model::{OptTimestamp, Pending, SessionInfo, SessionOutcome};
 use rune::Tracked;
+use rustc_hash::{FxHashMap, FxHasher};
 
-use super::recent_view::{self, Direction, GroupBy, RECENT_VIEW};
-use crate::App;
-use crate::tabs::actions::NavSurface;
-use crate::tabs::pins::{PINS, PinItem};
+use crate::{App, Source};
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const CACHE_CAP: usize = 16;
 
-/// Displayed relative-age bucket for `ts` relative to `now_min`, matching `inbox_model::age`,
-/// `recent_view::meta_label`, and `switcher::relative_time` thresholds (`< 60 s` -> "now"/"Just now",
+/// Displayed relative-age bucket for `ts` relative to `now_min`, matching `inbox_model::age`
+/// and `switcher::relative_time` thresholds (`< 60 s` -> "now"/"Just now",
 /// then minutes, hours, days, and minute-granular local date past 7 days).
 #[inline]
 fn age_bucket(now_min: i64, ts: i64) -> i64 {
@@ -46,35 +41,24 @@ fn age_bucket(now_min: i64, ts: i64) -> i64 {
     }
 }
 
-#[inline]
-fn surface_tag(surface: NavSurface) -> u8 {
-    match surface {
-        NavSurface::Inbox => 1,
-        NavSurface::Customize => 2,
-        NavSurface::Recent => 3,
-        NavSurface::ConsolidatedList => 4,
-        NavSurface::NewNavSessions => 5,
-        _ => 0,
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct CacheKey {
+struct BaseKey {
     structural: (u64, u64),
     recent_page: (u64, u64),
     now_min: i64,
-    surface: u8,
     include_subagents: bool,
-    cutoff_days: Option<i64>,
-    inbox_cutoff: Option<i64>,
     other_servers_hash: Option<u64>,
-    pins_ver: (u64, u64),
+    parked_nav_stamp: u64,
+    archives_len: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EphemeralKey {
     running_ver: (u64, u64),
+    working_jobs: u64,
     requests_ver: (u64, u64),
     pending_ver: (u64, u64),
     inboxes_ver: (u64, u64),
-    recent_date_group: bool,
-    recent_asc: bool,
 }
 
 #[derive(Default)]
@@ -87,33 +71,75 @@ struct ParkedNavBounds {
     request_updated: Vec<i64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WorkingJobsKey {
+    jobs: (u64, u64),
+    checkout: (u64, u64),
+    /// Only `Source::Fixture` remaps the active server's job scope to `""` (`job_tracker_on`);
+    /// storing its `Tracked::id` catches both `Fixture <-> Live` flips and temporary `with_server`
+    /// swaps that rotate `checkout.slot.active` without bumping `checkout.state`.
+    fixture_source: Option<u64>,
+}
+
+/// Cached per-row inputs and derived values stored in sorted display order so `structural`,
+/// `recent_page`, `now_min`, or `parked_bounds` bumps reuse `recent_page.time`, `age_bucket`,
+/// `partition_point`, and `base_digest` whenever visible row state and order are unchanged.
+#[derive(Clone, Copy)]
+struct CachedRow {
+    row_idx: usize,
+    ts: i64,
+    updated: i64,
+    created: i64,
+    age: i64,
+    updated_age: i64,
+    parked_lo: usize,
+    parked_hi: usize,
+    text_hash: u64,
+    busy: OptTimestamp,
+    idle: OptTimestamp,
+    archived: OptTimestamp,
+    unread: bool,
+    outcome: SessionOutcome,
+    tied_with_prev: bool,
+}
+
 struct StampCache {
-    key: CacheKey,
+    base_key: BaseKey,
+    ephemeral_key: EphemeralKey,
     lineage: (u64, u64),
-    order: Vec<usize>,
-    settled_order: Vec<usize>,
+    rows: Vec<CachedRow>,
     parked_bounds: ParkedNavBounds,
+    base_digest: Option<u64>,
     digest: u64,
 }
 
 thread_local! {
-    static CACHE: RefCell<VecDeque<StampCache>> = const { RefCell::new(VecDeque::new()) };
-    static LAST_ACTIVE: Cell<(u64, u8)> = const { Cell::new((0, 0)) };
+    static CACHE: RefCell<Vec<StampCache>> = const { RefCell::new(Vec::new()) };
+    static LAST_ACTIVE: Cell<u64> = const { Cell::new(0) };
+    static WORKING_JOBS_DIGEST: Cell<Option<(WorkingJobsKey, u64)>> = const { Cell::new(None) };
 }
 
 #[inline]
-fn rank_ts(surface: NavSurface, recent_page: &crate::recent_page::Page, info: &SessionInfo) -> i64 {
-    match surface {
-        NavSurface::Inbox | NavSurface::Customize => recent_page.active_ms(info),
-        NavSurface::Recent | NavSurface::ConsolidatedList | NavSurface::NewNavSessions => recent_page.time(info),
-        _ => info.updated,
-    }
+fn cmp_row(sessions: &[SessionInfo], a: &CachedRow, b: &CachedRow) -> Ordering {
+    b.ts.cmp(&a.ts)
+        .then_with(|| sessions[a.row_idx].id.as_str().cmp(sessions[b.row_idx].id.as_str()))
 }
 
-fn ensure_sorted(order: &mut [usize], cmp: impl Fn(usize, usize) -> Ordering) {
-    if !order.is_sorted_by(|&a, &b| cmp(a, b) != Ordering::Greater) {
-        order.sort_unstable_by(|&a, &b| cmp(a, b));
+#[inline]
+fn parked_rank(bounds: &[i64], ts: i64) -> (usize, usize) {
+    let lo = bounds.partition_point(|&t| t > ts);
+    // `refresh_parked_nav_bounds` sorts `bounds` strictly descending (`sort_unstable_by` + `dedup`).
+    (lo, lo + usize::from(bounds.get(lo) == Some(&ts)))
+}
+
+#[inline]
+fn row_text_hash(i: &SessionInfo) -> u64 {
+    let mut h = FxHasher::default();
+    (&*i.title).hash(&mut h);
+    if i.outcome == SessionOutcome::Custom {
+        i.outcome_str().hash(&mut h);
     }
+    h.finish()
 }
 
 fn refresh_parked_nav_bounds(
@@ -152,8 +178,24 @@ fn refresh_parked_nav_bounds(
                         }
                     }
                 }
+                if sessions.is_empty() {
+                    return;
+                }
+                let has_parked = !running.is_empty()
+                    || !requests.is_empty()
+                    || inboxes.values().any(|ib| !ib.items.is_empty() || ib.compaction.is_some())
+                    || pending.iter().any(|p| matches!(p, Pending::Permission { .. }))
+                    || s.working_jobs_on(key).next().is_some();
+                if !has_parked {
+                    return;
+                }
+                let mut by_id: FxHashMap<&str, &SessionInfo> =
+                    FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
+                for i in sessions {
+                    by_id.entry(i.id.as_str()).or_insert(i);
+                }
                 let push_chain = |sid: &str, dest: &mut Vec<i64>| {
-                    let mut cur = sessions.iter().find(|i| i.id == sid);
+                    let mut cur = by_id.get(sid).copied();
                     for _ in 0..32 {
                         let Some(info) = cur else {
                             break;
@@ -165,9 +207,12 @@ fn refresh_parked_nav_bounds(
                         if parent == info.id.as_str() {
                             break;
                         }
-                        cur = sessions.iter().find(|i| i.id == parent);
+                        cur = by_id.get(parent).copied();
                     }
                 };
+                for job in s.working_jobs_on(key) {
+                    push_chain(&job.session_id, &mut out.working_updated);
+                }
                 for rid in running {
                     push_chain(rid, &mut out.working_updated);
                 }
@@ -193,28 +238,87 @@ fn refresh_parked_nav_bounds(
     }
 }
 
+/// SplitMix64 finalizer applied before summing per-entry `FxHasher` outputs so linear swaps
+/// (for example, swapping trailing fields between two entries) cannot cancel out.
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Order-independent untracked digest of the active background-job fields read by the sidebar
+/// and navigation (`server`, `session_id`, normalized `time.started`, and active count).
+///
+/// `working_jobs_on` already filters to running background jobs (`CodeMode` / non-persistent
+/// `Shell`), so unrelated `WORKING_JOBS` slot bumps do not invalidate the sidebar or nav cache.
+/// Memoized per thread on the untracked `(cell_id, version)` of `WORKING_JOBS` and `checkout`
+/// (plus the active `Source::Fixture` cell id) so repeated calls within a frame stay O(1) without
+/// registering any `Tracked` reads.
+pub(crate) fn working_jobs_sidebar_digest(s: &App) -> u64 {
+    let checkout = s.checkout.tracked();
+    let key = WorkingJobsKey {
+        jobs: (
+            s.kernel.slots.cell_id(&crate::subagents::WORKING_JOBS),
+            s.kernel.slots.version(&crate::subagents::WORKING_JOBS),
+        ),
+        checkout: (Tracked::id(checkout), Tracked::version(checkout)),
+        fixture_source: matches!(Tracked::untracked(&s.source), Source::Fixture)
+            .then(|| Tracked::id(&s.source)),
+    };
+    if let Some((cached_key, digest)) = WORKING_JOBS_DIGEST.with(Cell::get)
+        && cached_key == key
+    {
+        return digest;
+    }
+    let mut sum = 0u64;
+    let mut count = 0usize;
+    for server in s.checkout.keys_untracked_ref() {
+        let server_key = server.as_str();
+        for job in s.working_jobs_on(server) {
+            let mut h = FxHasher::default();
+            (server_key, job.session_id.as_str(), job.time.started.max(0)).hash(&mut h);
+            sum = sum.wrapping_add(mix64(h.finish()));
+            count += 1;
+        }
+    }
+    let digest = if count == 0 {
+        0
+    } else {
+        let mut h = FxHasher::default();
+        (count, sum).hash(&mut h);
+        h.finish()
+    };
+    WORKING_JOBS_DIGEST.with(|cell| cell.set(Some((key, digest))));
+    digest
+}
+
 fn hash_updated_order(
     s: &App,
     ids: impl Iterator<Item = impl AsRef<str>>,
     remote_bounds: &[i64],
-    h: &mut DefaultHasher,
+    h: &mut FxHasher,
 ) {
     let mut rows: Vec<(i64, &str)> = Vec::new();
     for raw in ids {
         let sid = raw.as_ref();
-        for target in [sid, s.root_of(sid)] {
-            if let Some(info) = s.session_untracked(target) {
-                let id = info.id.as_str();
-                if !rows.iter().any(|(_, existing)| *existing == id) {
-                    rows.push((info.updated, id));
-                }
-            }
+        if let Some(info) = s.session_untracked(sid) {
+            rows.push((info.updated, info.id.as_str()));
         }
+        let root = s.root_of(sid);
+        if root != sid
+            && let Some(info) = s.session_untracked(root)
+        {
+            rows.push((info.updated, info.id.as_str()));
+        }
+    }
+    if rows.len() > 1 {
+        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        rows.dedup();
     }
     if rows.is_empty() || (rows.len() == 1 && remote_bounds.is_empty()) {
         return;
     }
-    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
     rows.len().hash(h);
     let mut prev_ts: Option<i64> = None;
     for (ts, id) in rows {
@@ -229,29 +333,9 @@ fn hash_updated_order(
     }
 }
 
-fn hash_pinned_session(s: &App, sid: &str, h: &mut DefaultHasher) {
-    sid.hash(h);
-    if let Some(i) = s.session_untracked(sid) {
-        (
-            true,
-            i.project.as_str(),
-            &*i.title,
-            i.archived(),
-            i.created,
-            i.busy,
-            i.idle,
-            i.unread(),
-            i.outcome_str(),
-        )
-            .hash(h);
-    } else {
-        false.hash(h);
-    }
-}
-
-/// Computes `(lineage_cell_id, digest)` for list-based sidebar surfaces without touching any
-/// `Tracked` cells outside `sidebar-contents`'s own subscriptions.
-pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
+/// Computes `(lineage_cell_id, digest)` for the sessions list without touching any `Tracked`
+/// cells outside `sidebar-contents`'s own subscriptions.
+pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
     let lineage = crate::session_cost::sessions_lineage_version(s);
     let structural = crate::session_cost::sessions_structural_version(s);
     let recent_page_ver = (Tracked::id(&s.recent_page), Tracked::version(&s.recent_page));
@@ -260,82 +344,40 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         None => s.now_ms.div_euclid(60_000) * 60_000,
     };
     let settings = Tracked::untracked(&s.settings);
-    let project_state = s.project_state.state_untracked();
-    let include_subagents = match surface {
-        NavSurface::Customize => project_state.customize.show.subagents,
-        NavSurface::NewNavSessions => settings.new_navigation.subagents,
-        _ => false,
-    };
-    let cutoff_days = if surface == NavSurface::NewNavSessions {
-        crate::shell::navigation::view_model::show_window_days(&settings.new_navigation)
-    } else {
-        None
-    };
-    let here = s.checkout.active_untracked();
-    let inbox_cutoff = if surface == NavSurface::Inbox {
-        s.kernel
-            .slots
-            .untracked(&crate::restore::RESTORE)
-            .inbox_server_cutoffs
-            .as_ref()
-            .and_then(|m| m.get(here.scope().as_str()).copied())
-    } else {
-        None
-    };
+    let include_subagents = settings.new_navigation.subagents;
     let inbox_state = s.sidebar_inbox.state_untracked();
-    let mut parked_nav_stamp = 0u64;
-    let mut archives_len = 0usize;
-    let other_servers_hash = if surface == NavSurface::Inbox && inbox_state.has_other_servers() {
-        let mut oh = DefaultHasher::new();
-        inbox_state.other_servers_hash(&mut oh);
-        Some(oh.finish())
-    } else if surface == NavSurface::NewNavSessions {
-        parked_nav_stamp = s.checkout.parked_nav_stamp(s);
-        archives_len = inbox_state.archives.values().map(|a| a.list.len()).sum();
-        let servers_digest = crate::servers::runtime::servers_semantic_digest();
-        (parked_nav_stamp != 0 || servers_digest != 0 || archives_len != 0).then(|| {
-            parked_nav_stamp
-                ^ servers_digest.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                ^ (archives_len as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
-        })
-    } else {
-        None
-    };
-    let pins_ver = match surface {
-        NavSurface::Recent => (s.project_state.state_id(), s.project_state.state_version()),
-        NavSurface::ConsolidatedList => (s.kernel.slots.cell_id(&PINS), s.kernel.slots.version(&PINS)),
-        _ => (0, 0),
-    };
-    let (recent_date_group, recent_asc) = if surface == NavSurface::ConsolidatedList {
-        let view = &s.kernel.slots.untracked(&RECENT_VIEW).view;
-        (view.group_by == GroupBy::Date, view.direction == Direction::Asc)
-    } else {
-        (false, false)
-    };
-    let key = CacheKey {
+    let parked_nav_stamp = s.checkout.parked_nav_stamp(s);
+    let archives_len: usize = inbox_state.archives.values().map(|a| a.list.len()).sum();
+    let servers_digest = crate::servers::runtime::servers_semantic_digest();
+    let other_servers_hash = (parked_nav_stamp != 0 || servers_digest != 0 || archives_len != 0).then(|| {
+        parked_nav_stamp
+            ^ servers_digest.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (archives_len as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    });
+    let base_key = BaseKey {
         structural,
         recent_page: recent_page_ver,
         now_min,
-        surface: surface_tag(surface),
         include_subagents,
-        cutoff_days,
-        inbox_cutoff,
         other_servers_hash,
-        pins_ver,
+        parked_nav_stamp,
+        archives_len,
+    };
+    let ephemeral_key = EphemeralKey {
         running_ver: (Tracked::id(&s.running), Tracked::version(&s.running)),
+        working_jobs: working_jobs_sidebar_digest(s),
         requests_ver: (Tracked::id(&s.requests), Tracked::version(&s.requests)),
         pending_ver: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         inboxes_ver: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
-        recent_date_group,
-        recent_asc,
     };
 
     let digest = CACHE.with_borrow_mut(|entries| {
-        let pos = entries
-            .iter()
-            .position(|c| c.lineage.0 == lineage.0 && c.key.surface == key.surface);
+        let pos = entries.iter().position(|c| c.lineage.0 == lineage.0);
         if let Some(i) = pos
-            && entries[i].key == key
+            && entries[i].base_digest.is_some()
+            && entries[i].lineage == lineage
+            && entries[i].base_key == base_key
+            && entries[i].ephemeral_key == ephemeral_key
         {
             return entries[i].digest;
         }
@@ -343,196 +385,268 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
             Some(i) => i,
             None => {
                 if entries.len() >= CACHE_CAP {
-                    entries.pop_front();
+                    entries.remove(0);
                 }
-                entries.push_back(StampCache {
-                    key,
+                entries.push(StampCache {
+                    base_key,
+                    ephemeral_key,
                     lineage: (0, 0),
-                    order: Vec::new(),
-                    settled_order: Vec::new(),
+                    rows: Vec::new(),
                     parked_bounds: ParkedNavBounds::default(),
+                    base_digest: None,
                     digest: 0,
                 });
                 entries.len() - 1
             }
         };
         let cache = &mut entries[idx];
-        let sessions = Tracked::untracked(&s.sessions);
-        let recent_page = Tracked::untracked(&s.recent_page);
-        let same_shape = cache.lineage == lineage
-            && cache.key.surface == key.surface
-            && cache.key.include_subagents == key.include_subagents;
-        if !same_shape {
-            cache.order.clear();
-            cache.order.extend(
-                sessions
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, i)| include_subagents || i.parent.is_none())
-                    .map(|(i, _)| i),
-            );
-            if cache.order.capacity() > cache.order.len().saturating_mul(2).saturating_add(64) {
-                cache.order.shrink_to(cache.order.len());
+        let base_digest = if let Some(bd) = cache.base_digest
+            && cache.lineage == lineage
+            && cache.base_key == base_key
+        {
+            bd
+        } else {
+            let sessions = Tracked::untracked(&s.sessions);
+            let recent_page = Tracked::untracked(&s.recent_page);
+            let same_shape = cache.base_digest.is_some()
+                && cache.lineage == lineage
+                && cache.base_key.include_subagents == base_key.include_subagents;
+            let same_structural = same_shape && cache.base_key.structural == structural;
+            let same_recent_page = same_shape && cache.base_key.recent_page == recent_page_ver;
+            let same_now_min = same_shape && cache.base_key.now_min == now_min;
+            let had_parked_activity = same_shape && !cache.parked_bounds.activity.is_empty();
+            let parked_refreshed = cache.parked_bounds.stamp != parked_nav_stamp
+                || cache.parked_bounds.include_subagents != include_subagents
+                || cache.parked_bounds.archives_len != archives_len;
+            if parked_refreshed {
+                refresh_parked_nav_bounds(
+                    s,
+                    include_subagents,
+                    parked_nav_stamp,
+                    archives_len,
+                    &mut cache.parked_bounds,
+                );
             }
-            if surface == NavSurface::Inbox {
-                cache.settled_order.clear();
-                cache.settled_order.extend_from_slice(&cache.order);
-                if cache.settled_order.capacity() > cache.settled_order.len().saturating_mul(2).saturating_add(64) {
-                    cache.settled_order.shrink_to(cache.settled_order.len());
+            let activity = &cache.parked_bounds.activity;
+            let has_parked_activity = !activity.is_empty();
+            let same_parked_activity = same_shape && !parked_refreshed && had_parked_activity;
+            let mut dirty = !same_shape
+                || cache.base_key.other_servers_hash != other_servers_hash
+                || had_parked_activity != has_parked_activity;
+            let mut sorted = true;
+            if !same_shape {
+                cache.rows.clear();
+                cache.rows.extend(
+                    sessions
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, i)| include_subagents || i.parent.is_none())
+                        .map(|(row_idx, i)| {
+                            let ts = recent_page.time(i);
+                            let age = age_bucket(now_min, ts);
+                            let updated_age =
+                                if i.updated == ts { age } else { age_bucket(now_min, i.updated) };
+                            let (parked_lo, parked_hi) = if has_parked_activity {
+                                parked_rank(activity, ts)
+                            } else {
+                                (0, 0)
+                            };
+                            CachedRow {
+                                row_idx,
+                                ts,
+                                updated: i.updated,
+                                created: i.created,
+                                age,
+                                updated_age,
+                                parked_lo,
+                                parked_hi,
+                                text_hash: row_text_hash(i),
+                                busy: i.busy,
+                                idle: i.idle,
+                                archived: i.archived(),
+                                unread: i.unread(),
+                                outcome: i.outcome,
+                                tied_with_prev: false,
+                            }
+                        }),
+                );
+                if cache.rows.capacity() > cache.rows.len().saturating_mul(2).saturating_add(64) {
+                    cache.rows.shrink_to(cache.rows.len());
+                }
+                sorted = cache
+                    .rows
+                    .is_sorted_by(|a, b| cmp_row(sessions, a, b) != Ordering::Greater);
+            } else if same_structural && same_recent_page {
+                if !same_now_min || (has_parked_activity && !same_parked_activity) {
+                    for row in &mut cache.rows {
+                        let age = if same_now_min { row.age } else { age_bucket(now_min, row.ts) };
+                        let updated_age = if row.updated == row.ts {
+                            age
+                        } else if same_now_min {
+                            row.updated_age
+                        } else {
+                            age_bucket(now_min, row.updated)
+                        };
+                        let (parked_lo, parked_hi) = if !has_parked_activity {
+                            (0, 0)
+                        } else if same_parked_activity {
+                            (row.parked_lo, row.parked_hi)
+                        } else {
+                            parked_rank(activity, row.ts)
+                        };
+                        if age != row.age
+                            || updated_age != row.updated_age
+                            || (has_parked_activity
+                                && (parked_lo != row.parked_lo || parked_hi != row.parked_hi))
+                        {
+                            dirty = true;
+                        }
+                        row.age = age;
+                        row.updated_age = updated_age;
+                        row.parked_lo = parked_lo;
+                        row.parked_hi = parked_hi;
+                    }
                 }
             } else {
-                cache.settled_order.clear();
-                cache.settled_order.shrink_to_fit();
-            }
-        }
-        ensure_sorted(&mut cache.order, |a, b| {
-            let (sa, sb) = (&sessions[a], &sessions[b]);
-            rank_ts(surface, recent_page, sb)
-                .cmp(&rank_ts(surface, recent_page, sa))
-                .then_with(|| sa.id.as_str().cmp(sb.id.as_str()))
-        });
-        if surface == NavSurface::Inbox {
-            ensure_sorted(&mut cache.settled_order, |a, b| {
-                let (sa, sb) = (&sessions[a], &sessions[b]);
-                sb.idle
-                    .unwrap_or(sb.updated)
-                    .cmp(&sa.idle.unwrap_or(sa.updated))
-                    .then_with(|| sa.id.as_str().cmp(sb.id.as_str()))
-            });
-        }
-        let (remote_active, remote_settled) = if surface == NavSurface::Inbox && other_servers_hash.is_some() {
-            inbox_state.other_server_rank_bounds()
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        if surface == NavSurface::NewNavSessions
-            && (cache.parked_bounds.stamp != parked_nav_stamp
-                || cache.parked_bounds.include_subagents != include_subagents
-                || cache.parked_bounds.archives_len != archives_len)
-        {
-            refresh_parked_nav_bounds(
-                s,
-                include_subagents,
-                parked_nav_stamp,
-                archives_len,
-                &mut cache.parked_bounds,
-            );
-        }
-
-        let mut h = DefaultHasher::new();
-        (lineage, key.surface, include_subagents, recent_asc, other_servers_hash, cache.order.len()).hash(&mut h);
-        let cutoff_1d = now_min.saturating_sub(DAY_MS);
-        let cutoff_7d = now_min.saturating_sub(7 * DAY_MS);
-        let cutoff_30d = now_min.saturating_sub(30 * DAY_MS);
-        let cutoff_custom = cutoff_days.map(|d| now_min.saturating_sub(d.saturating_mul(DAY_MS)));
-
-        let mut prev_ts: Option<i64> = None;
-        for &row_idx in &cache.order {
-            let i = &sessions[row_idx];
-            let ts = rank_ts(surface, recent_page, i);
-            let tied_with_prev = prev_ts == Some(ts);
-            prev_ts = Some(ts);
-            let age = age_bucket(now_min, ts);
-            (
-                row_idx,
-                tied_with_prev,
-                i.project.as_str(),
-                &*i.title,
-                i.archived(),
-                i.created,
-                i.busy,
-                i.idle,
-                i.unread(),
-                i.outcome_str(),
-                age,
-            )
-                .hash(&mut h);
-            match surface {
-                NavSurface::Inbox => {
-                    let settled_ts = i.idle.unwrap_or(i.updated);
-                    let passes = inbox_cutoff.is_none_or(|c| {
-                        c <= 0 || settled_ts.max(i.updated).max(i.created) >= c
-                    });
-                    (age_bucket(now_min, settled_ts), age_bucket(now_min, i.updated), passes).hash(&mut h);
-                    if !remote_active.is_empty() {
-                        (
-                            remote_active.partition_point(|&t| t > ts),
-                            remote_active.partition_point(|&t| t >= ts),
-                            remote_settled.partition_point(|&t| t > settled_ts),
-                            remote_settled.partition_point(|&t| t >= settled_ts),
-                        )
-                            .hash(&mut h);
+                // `sessions` has no single-row dirty marker, so scan every visible row to avoid
+                // missing edits to non-top rows while skipping SipHash `recent_page.time`,
+                // `age_bucket`, `partition_point`, and `project`/`id` reads on unchanged fields.
+                let mut prev_ts: Option<i64> = None;
+                let mut prev_idx = 0usize;
+                let mut prev_ts_changed = false;
+                for row in &mut cache.rows {
+                    let i = &sessions[row.row_idx];
+                    let ts = if same_recent_page && i.idle == row.idle && i.created == row.created {
+                        row.ts
+                    } else {
+                        recent_page.time(i)
+                    };
+                    let ts_changed = ts != row.ts;
+                    let (updated, updated_changed) = if same_structural {
+                        (row.updated, false)
+                    } else {
+                        (i.updated, i.updated != row.updated)
+                    };
+                    let age =
+                        if same_now_min && !ts_changed { row.age } else { age_bucket(now_min, ts) };
+                    let updated_age = if updated == ts {
+                        age
+                    } else if same_now_min && !updated_changed {
+                        row.updated_age
+                    } else {
+                        age_bucket(now_min, updated)
+                    };
+                    let (parked_lo, parked_hi) = if !has_parked_activity {
+                        (0, 0)
+                    } else if same_parked_activity && !ts_changed {
+                        (row.parked_lo, row.parked_hi)
+                    } else {
+                        parked_rank(activity, ts)
+                    };
+                    let mut row_dirty = age != row.age
+                        || updated_age != row.updated_age
+                        || (has_parked_activity
+                            && (parked_lo != row.parked_lo || parked_hi != row.parked_hi));
+                    if !same_structural {
+                        let archived = i.archived();
+                        let unread = i.unread();
+                        let text_hash = row_text_hash(i);
+                        row_dirty |= i.created != row.created
+                            || i.busy != row.busy
+                            || i.idle != row.idle
+                            || archived != row.archived
+                            || unread != row.unread
+                            || i.outcome != row.outcome
+                            || text_hash != row.text_hash;
+                        row.created = i.created;
+                        row.busy = i.busy;
+                        row.idle = i.idle;
+                        row.archived = archived;
+                        row.unread = unread;
+                        row.outcome = i.outcome;
+                        row.text_hash = text_hash;
+                        row.updated = updated;
                     }
-                }
-                NavSurface::Recent => {
-                    (ts >= cutoff_7d).hash(&mut h);
-                }
-                NavSurface::ConsolidatedList => {
-                    let day = recent_date_group.then(|| recent_view::local_day_cached(ts, now_min));
-                    (ts >= cutoff_7d, day).hash(&mut h);
-                }
-                NavSurface::NewNavSessions => {
-                    let win_bits = u8::from(ts >= cutoff_1d)
-                        | (u8::from(ts >= cutoff_7d) << 1)
-                        | (u8::from(ts >= cutoff_30d) << 2)
-                        | (u8::from(cutoff_custom.is_none_or(|c| ts >= c)) << 3);
-                    (win_bits, age_bucket(now_min, i.updated)).hash(&mut h);
-                    if !cache.parked_bounds.activity.is_empty() {
-                        (
-                            cache.parked_bounds.activity.partition_point(|&t| t > ts),
-                            cache.parked_bounds.activity.partition_point(|&t| t >= ts),
-                        )
-                            .hash(&mut h);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if surface == NavSurface::Inbox {
-            let mut prev_settled: Option<i64> = None;
-            for &row_idx in &cache.settled_order {
-                let i = &sessions[row_idx];
-                let settled_ts = i.idle.unwrap_or(i.updated);
-                (row_idx, prev_settled == Some(settled_ts)).hash(&mut h);
-                prev_settled = Some(settled_ts);
-            }
-        }
-        // Always include pinned sessions (even pinned subagents with `parent.is_some()`).
-        match surface {
-            NavSurface::Recent => {
-                for raw in &project_state.recent.pins {
-                    if let Some((srv, sid)) = super::state::split(raw)
-                        && srv == here.as_str()
-                    {
-                        hash_pinned_session(s, sid, &mut h);
-                    }
-                }
-            }
-            NavSurface::ConsolidatedList => {
-                let pins = s.kernel.slots.untracked(&PINS);
-                for item in &pins.doc.items {
-                    match item {
-                        PinItem::Session(r) if r.server == *here => hash_pinned_session(s, &r.session_id, &mut h),
-                        PinItem::Group(g) => {
-                            for r in &g.sessions {
-                                if r.server == *here {
-                                    hash_pinned_session(s, &r.session_id, &mut h);
-                                }
-                            }
+                    row.ts = ts;
+                    row.age = age;
+                    row.updated_age = updated_age;
+                    row.parked_lo = parked_lo;
+                    row.parked_hi = parked_hi;
+                    if let Some(pts) = prev_ts {
+                        if sorted
+                            && (ts > pts
+                                || (ts == pts
+                                    && (ts_changed || prev_ts_changed)
+                                    && sessions[prev_idx].id.as_str() > i.id.as_str()))
+                        {
+                            sorted = false;
                         }
-                        _ => {}
+                        let tied = ts == pts;
+                        if tied != row.tied_with_prev {
+                            row.tied_with_prev = tied;
+                            row_dirty = true;
+                        }
                     }
+                    dirty |= row_dirty;
+                    prev_ts = Some(ts);
+                    prev_idx = row.row_idx;
+                    prev_ts_changed = ts_changed;
                 }
             }
-            _ => {}
-        }
-        if surface == NavSurface::NewNavSessions {
+            if !sorted {
+                cache.rows.sort_unstable_by(|a, b| cmp_row(sessions, a, b));
+                dirty = true;
+            }
+            let bd = if let Some(prev_bd) = cache.base_digest
+                && !dirty
+            {
+                prev_bd
+            } else {
+                let mut bh = FxHasher::default();
+                (lineage, include_subagents, other_servers_hash, cache.rows.len()).hash(&mut bh);
+                let mut prev_ts: Option<i64> = None;
+                for row in &mut cache.rows {
+                    let i = &sessions[row.row_idx];
+                    let tied_with_prev = prev_ts == Some(row.ts);
+                    row.tied_with_prev = tied_with_prev;
+                    prev_ts = Some(row.ts);
+                    (
+                        row.row_idx,
+                        tied_with_prev,
+                        i.project.as_str(),
+                        &*i.title,
+                        row.archived,
+                        row.created,
+                        row.busy,
+                        row.idle,
+                        row.unread,
+                        i.outcome_str(),
+                        row.age,
+                        row.updated_age,
+                    )
+                        .hash(&mut bh);
+                    if has_parked_activity {
+                        (row.parked_lo, row.parked_hi).hash(&mut bh);
+                    }
+                }
+                bh.finish()
+            };
+            cache.base_key = base_key;
+            cache.lineage = lineage;
+            cache.base_digest = Some(bd);
+            bd
+        };
+
+        let mut h = FxHasher::default();
+        (base_digest, ephemeral_key.working_jobs).hash(&mut h);
+        {
             let running = Tracked::untracked(&s.running);
             let inboxes = Tracked::untracked(&s.inboxes);
             let pending = Tracked::untracked(&s.pending);
             let working_iter = running
                 .iter()
                 .map(String::as_str)
+                .chain(s.working_jobs_on(s.checkout.active_untracked()).map(|j| j.session_id.as_str()))
                 .chain(
                     inboxes
                         .iter()
@@ -562,10 +676,10 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
         if !requests.is_empty() {
             let mut req_sum = 0u64;
             for (sid, _) in requests {
-                let mut rh = DefaultHasher::new();
+                let mut rh = FxHasher::default();
                 let proj = s.session_untracked(sid).map(|i| i.project.as_str());
                 (sid.as_str(), proj).hash(&mut rh);
-                req_sum = req_sum.wrapping_add(rh.finish());
+                req_sum = req_sum.wrapping_add(mix64(rh.finish()));
             }
             req_sum.hash(&mut h);
         }
@@ -578,38 +692,29 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
             }
         }
         let digest = h.finish();
-        cache.key = key;
-        cache.lineage = lineage;
+        cache.ephemeral_key = ephemeral_key;
         cache.digest = digest;
         digest
     });
-    LAST_ACTIVE.with(|last| last.set((lineage.0, key.surface)));
+    LAST_ACTIVE.with(|last| last.set(lineage.0));
     (3, lineage.0, digest)
 }
 
-/// Evicts stale server/surface sidebar list-stamp entries and shrinks excess vector capacity on
-/// single-window idle rest or periodic maintenance while keeping the active server's most recent
-/// sidebar surface warm so steady commits do not re-sort the session list.
+/// Evicts stale server sidebar list-stamp entries and shrinks excess vector capacity on
+/// single-window idle rest or periodic maintenance while keeping the active server's entry
+/// warm so steady commits do not re-sort the session list.
 pub(crate) fn rest_trim(active_lineage_cell: u64) {
-    let last_surface = LAST_ACTIVE.with(|last| {
-        let (cell, surf) = last.get();
-        (cell == active_lineage_cell && surf != 0).then_some(surf)
-    });
+    WORKING_JOBS_DIGEST.with(|cell| cell.set(None));
+    let warm = LAST_ACTIVE.with(|last| last.get() == active_lineage_cell);
     CACHE.with(|cell| {
         if let Ok(mut entries) = cell.try_borrow_mut() {
             entries.retain_mut(|c| {
-                let keep = c.lineage.0 == active_lineage_cell
-                    && last_surface.is_some_and(|surf| c.key.surface == surf);
+                let keep = warm && c.lineage.0 == active_lineage_cell;
                 if !keep {
                     return false;
                 }
-                if c.order.capacity() > c.order.len().saturating_mul(2).saturating_add(64) {
-                    c.order.shrink_to_fit();
-                }
-                if c.settled_order.capacity()
-                    > c.settled_order.len().saturating_mul(2).saturating_add(64)
-                {
-                    c.settled_order.shrink_to_fit();
+                if c.rows.capacity() > c.rows.len().saturating_mul(2).saturating_add(64) {
+                    c.rows.shrink_to_fit();
                 }
                 if c.parked_bounds.activity.capacity()
                     > c.parked_bounds.activity.len().saturating_mul(2).saturating_add(64)
@@ -633,8 +738,8 @@ pub(crate) fn rest_trim(active_lineage_cell: u64) {
     });
 }
 
-/// Owned heap bytes retained by the sidebar list-stamp TLS cache (`order`, `settled_order`,
-/// and `parked_bounds` vectors).
+/// Owned heap bytes retained by the sidebar list-stamp TLS cache (`rows` and `parked_bounds`
+/// vectors).
 #[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     CACHE.with(|cell| {
@@ -642,8 +747,7 @@ pub(crate) fn estimated_bytes() -> usize {
         entries.iter().fold(
             entries.capacity().saturating_mul(size_of::<StampCache>()),
             |acc, c| {
-                acc.saturating_add(c.order.capacity().saturating_mul(size_of::<usize>()))
-                    .saturating_add(c.settled_order.capacity().saturating_mul(size_of::<usize>()))
+                acc.saturating_add(c.rows.capacity().saturating_mul(size_of::<CachedRow>()))
                     .saturating_add(
                         c.parked_bounds
                             .activity

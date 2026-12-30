@@ -19,17 +19,21 @@ impl Worktree {
         path::trim(&self.dir).to_owned()
     }
 
-    pub(super) fn target(&self) -> Target {
+    pub(super) fn target(&self, s: &dyn SettingsHost) -> Target {
         Target {
+            server: s.active_server_key(),
             key: self.key(),
             directory: self.dir.clone(),
             project: self.project.clone(),
             project_worktree: self.project_worktree.clone(),
+            linked: !sessions_in(s, &self.dir).is_empty(),
         }
     }
 }
 
 pub(super) fn worktrees(s: &dyn SettingsHost, only: Option<&str>) -> Vec<Worktree> {
+    let server = s.active_server_key();
+    let removed = &s.settings_pages().worktrees.delete.removed;
     inventory(s)
         .into_iter()
         .filter(|p| only.is_none_or(|id| p.id == id))
@@ -45,7 +49,7 @@ pub(super) fn worktrees(s: &dyn SettingsHost, only: Option<&str>) -> Vec<Worktre
                     dir,
                 })
         })
-        .filter(|w| !s.settings_pages().worktrees.delete.removed.contains(&w.key()))
+        .filter(|w| !removed.contains(&(server.clone(), w.key())))
         .collect()
 }
 

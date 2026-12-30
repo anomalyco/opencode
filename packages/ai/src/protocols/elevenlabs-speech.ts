@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -58,7 +59,7 @@ export type ElevenLabsSpeechOptions = {
   readonly apply_text_normalization?: OpenString<"auto" | "on" | "off">
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<ElevenLabsSpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", ElevenLabsSpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema

@@ -80,6 +80,8 @@ pub struct Tabs {
     file: RefCell<Persisted>,
     /// The tabs of the scope [`Tabs::tabs`] last read, kept until `file` changes or another scope is read.
     open: RefCell<Option<(TabsScope, Rc<[Tab]>)>>,
+    /// Incremented whenever the in-memory tab file changes.
+    version: Cell<u64>,
     /// The revision of the latest write.
     writes: Cell<u64>,
     /// Outstanding `tabs.json` writes in revision order.
@@ -150,7 +152,12 @@ impl Tabs {
     /// Replaces the tab file, or changes it in place.
     fn write(&self, write: impl FnOnce(&mut Persisted)) {
         write(&mut self.file.borrow_mut());
+        self.version.set(self.version.get().wrapping_add(1));
         self.open.take();
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version.get()
     }
 
     pub fn new_tab(&self) -> bool {
@@ -159,7 +166,7 @@ impl Tabs {
 
     pub fn current(&self, tui: &Tui) -> Option<String> {
         match &*tui.route() {
-            Route::Session { id } => Some(tui.data.read(|state| state.root(&id).to_owned())),
+            Route::Session { id } => Some(tui.data.read(|state| tab_root(state, &id).to_owned())),
             _ => None,
         }
     }
@@ -205,7 +212,7 @@ impl Tabs {
     }
 
     pub(crate) fn is_open(&self, tui: &Tui, session: &str) -> bool {
-        let root = tui.data.read(|state| state.root(session).to_owned());
+        let root = tui.data.read(|state| tab_root(state, session).to_owned());
         self.tabs(tui).iter().any(|tab| tab.session_id == root)
     }
 
@@ -349,9 +356,13 @@ pub fn route_changed(tui: &Tui) {
         Route::Session { id } => Some(id),
         _ => None,
     };
+    if let Some(id) = routed {
+        // A direct link may open a side thread before its parent's threads are listed.
+        drop(tui.data.sync_side_parent(id));
+    }
     let open = tabs.tabs(tui);
     let previous = tabs.new_tab.get();
-    let root = routed.as_ref().map(|id| tui.data.read(|state| state.root(id).to_owned()));
+    let root = routed.as_ref().map(|id| tui.data.read(|state| tab_root(state, id).to_owned()));
     tabs.new_tab.set(match &root {
         None => matches!(*route, Route::Home),
         Some(root) => previous && !open.iter().any(|tab| &tab.session_id == root),
@@ -389,6 +400,11 @@ pub fn route_changed(tui: &Tui) {
 /// After the store changed: refresh titles and roots of open tabs (`normalize`), count prompt pulses, and
 /// acknowledge what the user sees. `statuses`: [`sync_statuses`] found a tab's status changed.
 pub fn sync(tui: &Tui, changes: &Changes, statuses: bool) {
+    if let Route::Session { id } = &*tui.route()
+        && changes.has(id, Touched::INFO)
+    {
+        drop(tui.data.sync_side_parent(id));
+    }
     track(tui);
     prefetch(tui, changes);
     if changes.sessions() {
@@ -400,7 +416,7 @@ pub fn sync(tui: &Tui, changes: &Changes, statuses: bool) {
         let mapping: Vec<(String, Tab)> = open
             .iter()
             .map(|tab| {
-                let root = tui.data.read(|state| state.root(&tab.session_id).to_owned());
+                let root = tui.data.read(|state| tab_root(state, &tab.session_id).to_owned());
                 let title = title_of(tui, &root, tab.title.clone(), None);
                 (tab.session_id.clone(), Tab::new(root, title))
             })
@@ -519,6 +535,11 @@ fn retain(tui: &Tui) {
     crate::features::release::freed(&tui.app);
 }
 
+/// A `/btw` side thread stays in its main session's tab (`session-tabs.tsx`'s `root`).
+fn tab_root<'a>(state: &'a State, id: &'a (impl AsRef<str> + ?Sized)) -> &'a str {
+    state.root(state.side_parent(id).map_or_else(|| id.as_ref(), SessionID::as_str))
+}
+
 /// `title`: the store's title, else the persisted one, else the fallback, else the timestamped default.
 fn title_of(tui: &Tui, session: &str, persisted: Option<String>, fallback: Option<String>) -> Option<String> {
     let info = tui.data.read(|state| state.session(session).cloned());
@@ -532,7 +553,11 @@ fn title_of(tui: &Tui, session: &str, persisted: Option<String>, fallback: Optio
 pub(crate) fn event(tui: &Tui, event: &Handled) -> bool {
     match event {
         Handled::SessionDeleted(event) => {
-            let target = tui.data.read(|state| state.root(&event.data.session_id).to_owned());
+            // Deleting a side thread leaves its main session's tab open.
+            if tui.data.read(|state| state.side_parent(&event.data.session_id).is_some()) {
+                return false;
+            }
+            let target = tui.data.read(|state| tab_root(state, &event.data.session_id).to_owned());
             tui.tabs.closed.borrow_mut().retain(|entry| entry.tab.session_id != target);
             let before = tui.route();
             remove(tui, &event.data.session_id.0, Tabs::enabled(tui));
@@ -542,7 +567,7 @@ pub(crate) fn event(tui: &Tui, event: &Handled) -> bool {
             if !Tabs::enabled(tui) || !matches!(event.data.item, SessionInboxItem::User(_)) {
                 return false;
             }
-            let session = tui.data.read(|state| state.root(&event.data.session_id).to_owned());
+            let session = tui.data.read(|state| tab_root(state, &event.data.session_id).to_owned());
             if tui.tabs.current(tui).as_ref() == Some(&session)
                 || !tui.tabs.tabs(tui).iter().any(|tab| tab.session_id == session)
             {
@@ -559,7 +584,7 @@ pub(crate) fn event(tui: &Tui, event: &Handled) -> bool {
 /// `remove`: drops the tab, and with `navigate`, leaves it when it is open.
 fn remove(tui: &Tui, session: &str, navigate: bool) {
     let tabs = &tui.tabs;
-    let target = tui.data.read(|state| state.root(session).to_owned());
+    let target = tui.data.read(|state| tab_root(state, session).to_owned());
     tabs.cancelled.borrow_mut().insert(target.clone());
     let family: Vec<String> = tui.data.read(|state| {
         std::iter::once(target.clone()).chain(state.family(&target).iter().map(|id| id.0.clone())).collect()
@@ -611,7 +636,7 @@ pub fn select(tui: &Tui, session: &str) {
     if !Tabs::enabled(tui) {
         return;
     }
-    tui.show_session(tui.data.read(|state| SessionID::from(state.root(session))));
+    tui.show_session(tui.data.read(|state| SessionID::from(tab_root(state, session))));
 }
 
 /// `open`: a tab for the session's root, without showing it.
@@ -619,7 +644,7 @@ pub fn open(tui: &Tui, session: &str) {
     if !Tabs::enabled(tui) {
         return;
     }
-    let root = tui.data.read(|state| state.root(session).to_owned());
+    let root = tui.data.read(|state| tab_root(state, session).to_owned());
     if tui.tabs.tabs(tui).iter().any(|tab| tab.session_id == root) {
         return;
     }
@@ -646,7 +671,7 @@ pub fn close(tui: &Tui, session: Option<&str>) {
     }
     let tabs = &tui.tabs;
     let target = match session {
-        Some(session) => Some(tui.data.read(|state| state.root(session).to_owned())),
+        Some(session) => Some(tui.data.read(|state| tab_root(state, session).to_owned())),
         None => tabs.current(tui),
     };
     let open = tabs.tabs(tui);
@@ -685,7 +710,7 @@ pub fn reorder(tui: &Tui, session: &str, index: usize) {
     if !Tabs::enabled(tui) {
         return;
     }
-    let root = tui.data.read(|state| state.root(session).to_owned());
+    let root = tui.data.read(|state| tab_root(state, session).to_owned());
     if model::reorder(&tui.tabs.tabs(tui), &root, index).is_none() {
         return;
     }
@@ -765,7 +790,7 @@ fn track(tui: &Tui) {
     let Route::Session { id } = &*route else { return drop(tui.tabs.viewed.take()) };
     let tabs = tui.tabs.tabs(tui);
     tui.data.read(|state| {
-        let session = state.root(id);
+        let session = tab_root(state, id);
         let index = tabs.iter().position(|tab| tab.session_id == session);
         let mut viewed = tui.tabs.viewed.borrow_mut();
         let kept = viewed.as_ref().is_some_and(|(previous, at)| previous == session && index.is_none_or(|i| i == *at));
@@ -785,7 +810,7 @@ fn changed(tui: &Tui) {
 }
 
 pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse: u32) -> Status {
-    let root = state.root(session);
+    let root = tab_root(state, session);
     let family = state.family(root);
     // The root and its family, each once.
     let members = || std::iter::once(root).chain(family.iter().map(SessionID::as_str).filter(|id| *id != root));
@@ -806,11 +831,19 @@ pub fn status(state: &State, session: &(impl AsRef<str> + ?Sized), prompt_pulse:
     } else {
         None
     };
+    // Parked synthetic context stays pending without execution. An input admitted before the latest idle was left
+    // behind by a run that settled without it (e.g. failed before promotion), so nothing is working on it.
     let busy = members().any(|id| {
-        state.status(id) == SessionStatus::Running
-            || state.pending(id).iter().any(|item| !matches!(item, SessionInboxInfo::Synthetic(_)))
+        state.status(id) == SessionStatus::Running || {
+            let idle = state.session(id).and_then(|info| info.time.idle);
+            state.pending(id).iter().any(|item| pending_busy(item, idle))
+        }
     });
     Status { unread, prompt_pulse, attention, busy }
+}
+
+fn pending_busy(item: &SessionInboxInfo, idle: Option<f64>) -> bool {
+    !matches!(item, SessionInboxInfo::Synthetic(_)) && idle.is_none_or(|idle| item.time_created() > idle)
 }
 
 /// Posts `session.view` for the open root session once per idle watermark, while the terminal has focus.
@@ -823,7 +856,7 @@ fn acknowledge(tui: &Tui) {
     let route = tui.route();
     let Route::Session { id } = &*route else { return };
     let Some((session, idle)) = tui.data.read(|state| {
-        let session = state.root(id);
+        let session = tab_root(state, id);
         let info = state.session(session)?;
         let idle = info.time.idle?;
         let unseen = info.time.viewed.is_none_or(|viewed| idle > viewed);
@@ -865,4 +898,14 @@ fn acknowledge(tui: &Tui) {
             )));
         }),
     );
+}
+
+#[cfg(test)]
+#[test]
+fn pending_before_idle_is_not_busy() {
+    let item = |kind| {
+        serde_json::from_value(json!({ "type": kind, "id": "m", "sessionID": "s", "delivery": "steer", "time": { "created": 10 }, "payload": { "text": "" } })).unwrap()
+    };
+    assert!(pending_busy(&item("user"), None) && pending_busy(&item("user"), Some(9.0)));
+    assert!(!pending_busy(&item("user"), Some(10.0)) && !pending_busy(&item("synthetic"), None));
 }

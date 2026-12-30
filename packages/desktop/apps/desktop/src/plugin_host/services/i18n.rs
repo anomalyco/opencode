@@ -22,9 +22,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
 /// The interface language changed: every plugin of the window forgets the strings it
 /// remembered, and its surfaces draw again.
 pub fn locale_changed(app: &crate::App) {
-    for (_, p) in app.plugins.running() {
-        if let Some(script) = p.script() {
-            opencode_plugin_runtime::i18n::clear_vm(script);
+    if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+        for (_, p) in app.plugins.running() {
+            if let Some(script) = p.script() { (eng.i18n_clear_vm)(script); }
         }
     }
     crate::plugin_host::bump_all_scopes();

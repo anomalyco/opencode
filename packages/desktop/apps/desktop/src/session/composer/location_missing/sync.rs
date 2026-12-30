@@ -20,17 +20,36 @@ pub const RETRY_DELAY: f64 = 0.5;
 /// `LOCATION_SYNC_TIMEOUT`.
 pub const TIMEOUT: f64 = 30.0;
 
-/// The session page and the folder it is checking on its server.
+/// Whether the checked folder belongs to a persisted session or an unsent draft tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Session,
+    Draft,
+}
+
+/// Retry availability while the card is shown for a missing folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryState {
+    /// Connected and ready to re-check on user request.
+    Ready,
+    /// A re-check (or its transient backoff) is already in progress.
+    Checking,
+    /// Cannot re-check right now (server offline, or not in a missing state).
+    Unavailable,
+}
+
+/// The session or draft page and the folder it is checking on its server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Location {
-    pub session: String,
+    pub kind: Kind,
+    pub id: String,
     pub server: String,
     pub directory: String,
 }
 
 impl Location {
-    pub fn matches(&self, session: &str, server: &str, directory: &str) -> bool {
-        self.session == session && self.server == server && self.directory == directory
+    pub fn matches(&self, kind: Kind, id: &str, server: &str, directory: &str) -> bool {
+        self.kind == kind && self.id == id && self.server == server && self.directory == directory
     }
 }
 
@@ -59,6 +78,8 @@ pub enum Event {
     Connection { connected: bool, now: f64 },
     /// The server validated a move to this exact location, even if its path didn't change.
     Moved,
+    /// Explicit user retry (for example clicking "Try again" after restoring a missing folder).
+    Retry { now: f64 },
     /// The server resolved the folder, so it exists (`info.resolved`, `sync.succeeded`).
     Found { attempt: Attempt },
     /// The server's `LocationNotFoundError` (`sync.missing`).
@@ -92,6 +113,14 @@ impl Check {
         )
     }
 
+    pub fn retry_state(&self) -> RetryState {
+        match self.state {
+            State::Missing => RetryState::Ready,
+            State::Syncing { missing: true, .. } | State::WaitingRetry { missing: true, .. } => RetryState::Checking,
+            _ => RetryState::Unavailable,
+        }
+    }
+
     /// Whether a timer has run out at `now` (the poll then feeds it the clock).
     pub fn due(&self, now: f64) -> bool {
         match self.state {
@@ -114,6 +143,7 @@ pub fn step(sync: &mut Check, issued: &mut Seq, event: Event) -> Effects<Effect>
             sync.state = State::Synced;
             Effects::none()
         }
+        (State::Missing, Event::Retry { now }) => ask(sync, issued, 0, true, now),
         (State::Syncing { attempt, .. }, Event::Found { attempt: of }) if attempt == of => {
             sync.state = State::Synced;
             Effects::none()

@@ -22,6 +22,7 @@ fn field_shell(host: &dyn SessionMenuHost, p: &Pal, target: &Target, style: Text
     let style = style.lh(style.line_px().max(20.0));
     let input = opencode_ui::style::field(&host.menus().edit, style)
         .key("rename")
+        .label_static(t!("common.rename"))
         .spellcheck(host.spellcheck())
         .single_line()
         .dir(Direction::Auto)
@@ -83,8 +84,9 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
     // (13/20 at 440, muted), and a 16 pt footer, its buttons 8 apart at its end.
     let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("delete-card")
-        .role("dialog")
+        .role("alertdialog")
         .label_static(t!("session.delete.title"))
+        .described_by("delete-desc")
         .clip_soft(0.0)
         // Rune's modal: Tab stays inside, Escape and a press outside cancel, Cancel opens focused
         // (`autofocus` in `controller.tsx`) and closing hands focus back.
@@ -96,7 +98,7 @@ pub fn confirm<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<
                 .padding(16.0)
                 .gap(4.0)
                 .child(text(t!("session.delete.title")).font(TITLE).color(p.text))
-                .child(text(t!("session.delete.confirm", name = name)).font(BODY).color(p.muted).wrap().w_full()),
+                .child(text(t!("session.delete.confirm", name = name)).key("delete-desc").font(BODY).color(p.muted).wrap().w_full()),
         )
         .child(row().key("delete-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel).child(delete));
     opencode_ui::widgets::sized_modal("delete", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)

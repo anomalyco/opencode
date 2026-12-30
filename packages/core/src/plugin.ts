@@ -49,14 +49,7 @@ const layer = Layer.effect(
       return inventory
     })
     const gui = Effect.fn("Plugin.gui")(function* (id: Plugin.ID) {
-      const gui = active.get(id)?.plugin.gui
-      if (!gui) return undefined
-      return {
-        directory: gui.directory,
-        manifest: gui.manifest,
-        revision: gui.revision,
-        options: gui.options,
-      } satisfies Plugin.GuiBundle
+      return active.get(id)?.plugin.gui
     })
     const makeHost = yield* PluginHost.makeFactory({ list })
     const load = Effect.fnUntraced(function* (plugin: Generation) {

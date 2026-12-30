@@ -1,8 +1,26 @@
 import { Schema } from "effect"
-import { withStatics } from "@opencode/schema/schema"
-import { Tool } from "@opencode/schema/tool"
 import { defaultToolResultValue } from "../utils/tool-result.js"
 import { CacheHint, JsonSchema } from "./options.js"
+import { withStatics } from "./shared.js"
+
+export interface ToolTextContent extends Schema.Schema.Type<typeof ToolTextContent> {}
+export const ToolTextContent = Schema.Struct({
+  type: Schema.Literal("text"),
+  text: Schema.String,
+}).annotate({ identifier: "Tool.TextContent" })
+
+export interface ToolFileContent extends Schema.Schema.Type<typeof ToolFileContent> {}
+export const ToolFileContent = Schema.Struct({
+  type: Schema.Literal("file"),
+  uri: Schema.String,
+  mime: Schema.String,
+  name: Schema.optional(Schema.String),
+}).annotate({ identifier: "Tool.FileContent" })
+
+export const ToolContent = Schema.Union([ToolTextContent, ToolFileContent])
+  .pipe(Schema.toTaggedUnion("type"))
+  .annotate({ identifier: "Tool.Content" })
+export type ToolContent = Schema.Schema.Type<typeof ToolContent>
 
 const toolResultValueSchema = Schema.Union([
   Schema.Struct({
@@ -19,7 +37,7 @@ const toolResultValueSchema = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("content"),
-    value: Schema.Array(Tool.Content),
+    value: Schema.Array(ToolContent),
   }),
 ])
   .annotate({ identifier: "AI.ToolResult" })
@@ -41,8 +59,12 @@ export const ToolResultValue = withStatics(toolResultValueSchema, {
  * others. Models that accept the format write that parameter's value directly instead of JSON arguments, after a
  * first line holding the others; calls still decode to the normal object input.
  */
-export const Freeform = Tool.Freeform
-export type Freeform = Tool.Freeform
+export const Freeform = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("text"), field: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({ type: Schema.Literal("regex"), pattern: Schema.String, field: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({ type: Schema.Literal("lark"), grammar: Schema.String, field: Schema.optionalKey(Schema.String) }),
+]).annotate({ identifier: "Tool.Freeform" })
+export type Freeform = typeof Freeform.Type
 
 const toolDefinitionFields = {
   name: Schema.String,

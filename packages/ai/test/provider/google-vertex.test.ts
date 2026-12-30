@@ -129,7 +129,7 @@ describe("Google Vertex providers", () => {
             accessToken: "vertex-token",
             location: "global",
             project: "vertex-project",
-          }).model("gemini-3.5-flash"),
+          }).model("gemini-3.5-flash", { api: "generate-content" }),
           prompt: "Say hello.",
         }),
       ).pipe(
@@ -229,7 +229,7 @@ describe("Google Vertex providers", () => {
           model: GoogleVertex.googleVertex({
             accessToken: "vertex-token",
             project: "vertex-project",
-          }).model("gemini-3.5-flash"),
+          }).model("gemini-3.5-flash", { api: "generate-content" }),
           messages: [
             Message.assistant([
               ToolCallPart.make({
@@ -273,7 +273,7 @@ describe("Google Vertex providers", () => {
       const model = GoogleVertex.googleVertex({
         accessToken: "vertex-token",
         project: "vertex-project",
-      }).model("gemini-3.5-flash")
+      }).model("gemini-3.5-flash", { api: "generate-content" })
       const response = yield* generateResponse(ai.request({ model, prompt: "Check the weather." })).pipe(
         Effect.provide(
           fixedResponse(
@@ -679,6 +679,20 @@ describe("Google Vertex providers", () => {
         expect(headers["x-goog-api-key"]).toBe("k2")
         expect(headers.authorization).toBeUndefined()
       })
+    }),
+  )
+
+  it.effect("omits cacheControl when cache is none on Vertex Gemini", () =>
+    Effect.gen(function* () {
+      const model = GoogleVertex.googleVertex({
+        accessToken: "vertex-token",
+        location: "global",
+        project: "vertex-project",
+      }).model("gemini-2.5-flash")
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "none" }))
+
+      expect(prepared.body).not.toHaveProperty("cacheControl")
+      expect(prepared.body.generationConfig).toBeUndefined()
     }),
   )
 })

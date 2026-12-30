@@ -3,7 +3,7 @@
 //! Hex also sends the words so far while its model streams. A pause never ends it, and Hex
 //! pastes nothing.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 // The page's clock in a browser, where std's panics; std's own natively.
@@ -14,6 +14,12 @@ use crate::{Capture, Hex, NO_ENGINE};
 
 /// How long a Hex that's just started has to load its model before its listener records.
 const WARM_UP: Duration = Duration::from_secs(30);
+/// Keep-alive cadence; Hex drops a capture that misses 10 s of heartbeats.
+const HEARTBEAT: Duration = Duration::from_secs(3);
+/// Poll cap while an optional partials stream is open (`dictate` borrows `&Receiver<Cmd>`, which
+/// is `!Sync` and cannot be forwarded onto a multiplexed channel without changing the public
+/// signature). Without an open partials stream, `run` sleeps directly until `HEARTBEAT`.
+const PARTIAL_POLL: Duration = Duration::from_millis(250);
 
 /// `records`: this Hex said it records captures (`Hex::start`). `warming`: this dictation
 /// started that Hex, whose listener records only once its model has loaded, so the start is
@@ -24,19 +30,25 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool,
         Some(Err(why)) => return heard(Heard::Failed(Problem::of(why))),
         None => return,
     };
-    let words = follow(hex, &cap);
+    let mut words = follow(hex, &cap);
     heard(Heard::Ready);
     let mut beat = Instant::now();
     let mut missed = 0;
     let mut shown = (String::new(), String::new());
     loop {
-        match cmds.recv_timeout(Duration::from_millis(250)) {
+        let heartbeat_rem = HEARTBEAT.saturating_sub(beat.elapsed());
+        let wait = if words.is_some() { PARTIAL_POLL.min(heartbeat_rem) } else { heartbeat_rem };
+        match cmds.recv_timeout(wait) {
             Ok(Cmd::Stop) => break,
             Ok(Cmd::Cancel) | Err(RecvTimeoutError::Disconnected) => return hex.cancel(&cap),
             Err(RecvTimeoutError::Timeout) => {}
         }
         // Only the newest words matter; each carries the whole text so far.
-        if let Some(latest) = words.try_iter().last()
+        let (latest, closed) = words.as_ref().map_or((None, false), drain_latest_partial);
+        if closed {
+            words = None;
+        }
+        if let Some(latest) = latest
             && latest != shown
         {
             // Reuse `shown`'s buffers: each partial carries the whole text so far.
@@ -44,7 +56,7 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool,
             shown.1.clone_from(&latest.1);
             heard(Heard::Partial { stable: latest.0, tentative: latest.1 });
         }
-        if beat.elapsed() >= Duration::from_secs(3) {
+        if beat.elapsed() >= HEARTBEAT {
             beat = Instant::now();
             match hex.heartbeat(&cap) {
                 Ok(()) => missed = 0,
@@ -84,12 +96,29 @@ fn start(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool) -> Optio
     }
 }
 
-/// The capture's words so far on their own thread, as they come.
-fn follow(hex: &Hex, cap: &Capture) -> Receiver<(String, String)> {
-    let (tx, rx) = mpsc::channel();
-    // A Hex without them (macOS, or older) sends none, and the words come from the finish.
-    if let Ok(words) = hex.partials(cap) {
-        std::thread::spawn(move || words.take_while(|w| tx.send(w.clone()).is_ok()).for_each(drop));
+/// Drains queued partials, keeping only the newest, and reports whether the sender closed.
+fn drain_latest_partial(rx: &Receiver<(String, String)>) -> (Option<(String, String)>, bool) {
+    let mut latest = None;
+    loop {
+        match rx.try_recv() {
+            Ok(w) => latest = Some(w),
+            Err(TryRecvError::Empty) => return (latest, false),
+            Err(TryRecvError::Disconnected) => return (latest, true),
+        }
     }
-    rx
+}
+
+/// The capture's words so far on their own thread, as they come.
+fn follow(hex: &Hex, cap: &Capture) -> Option<Receiver<(String, String)>> {
+    // A Hex without them (macOS, or older) sends none, and the words come from the finish.
+    let words = hex.partials(cap).ok()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for w in words {
+            if tx.send(w).is_err() {
+                break;
+            }
+        }
+    });
+    Some(rx)
 }

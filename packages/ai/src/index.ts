@@ -1,17 +1,12 @@
 import { ConfigProvider, Context, Effect, Layer, ManagedRuntime, Stream, Struct } from "effect"
 import { layerFetch, layerMiddleware, layerWith, withMiddleware, type Services } from "./ai.js"
-import {
-  Decision,
-  type DecisionModel,
-  type DecisionRequest,
-  type DecisionQuestions,
-  type DecisionRequestInput,
-} from "./decision.js"
-import { Embedding, type EmbeddingModel, type EmbeddingRequest, type EmbeddingRequestInput } from "./embedding.js"
-import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
+import { Decision, type DecisionRequest, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
+import { Embedding, type EmbeddingRequest, type EmbeddingRequestInput } from "./embedding.js"
+import { type HttpMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { AwaitOptions, JobOptions, Status } from "./generation.js"
-import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
+import { Image, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { MediaIO } from "./media-io.js"
+import type { Model } from "./model.js"
 import { PromiseAIError, type PromiseAIErrorReason } from "./promise-error.js"
 import { Media } from "./promise-media.js"
 import type { PromiseMessageInput } from "./promise-schema.js"
@@ -28,27 +23,28 @@ import { RequestExecutor } from "./route/executor.js"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
 import {
   AIError,
-  type LanguageModel,
   type TextResponse,
   type BaseRequest,
   type CompactionCheckpointResponse,
   type CompactionResponse,
   type HttpOptionTypes,
-  type LLMRequest,
+  type TextRequest,
   type NativeOptions,
   type PromiseRequest,
   type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
-import type { LLMLoopInput, LLMRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
+import type {
+  LoopInput,
+  LoopResponse,
+  TextRequestInput,
+  PromiseLoopTools,
+  PromiseRequestTools,
+  TextInput,
+} from "./text.js"
 import { Text } from "./text.js"
-import { Speech, type SpeechModel, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
-import {
-  Transcription,
-  type TranscriptionModel,
-  type TranscriptionRequest,
-  type TranscriptionRequestInput,
-} from "./transcription.js"
+import { Speech, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
+import { Transcription, type TranscriptionRequest, type TranscriptionRequestInput } from "./transcription.js"
 import { build } from "./tool.js"
 import type {
   NoExecute,
@@ -62,19 +58,19 @@ import type {
   ToolSchema,
 } from "./tool.js"
 import { fileMediaType } from "./utils/media-type.js"
-import { Video, type VideoModel, type VideoRequest, type VideoRequestInput } from "./video.js"
+import { Video, type VideoRequest, type VideoRequestInput } from "./video.js"
 
 /**
  * Promise-first entrypoint for scripts and non-Effect callers. One `ManagedRuntime` hosts the text, image, video, speech,
  * transcription, decision and embedding clients over a request executor; every method runs the corresponding Effect API
- * from `@opencode/ai/effect` and rethrows `AIError` unchanged. `file` and `write` load `node:fs/promises` on first use,
+ * from `@opencode/ai/effect` and rethrows `AIError` unchanged. `media.file` and `media.write` load `node:fs/promises` on first use,
  * so importing this module does not.
  */
 export interface ClientOptions {
   /** Sends every provider request and download; defaults to `globalThis.fetch`. */
   readonly fetch?: typeof globalThis.fetch
   /** Runs on every request the client makes, outside any per-call `middleware`. */
-  readonly middleware?: FetchMiddleware
+  readonly middleware?: HttpMiddleware
   /**
    * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
    * until `dispose()` (or `await using`); a `WebSocket.pool(...)` is shared and lets you close a session; a connector
@@ -89,11 +85,8 @@ export interface RunOptions {
    * Runs on every provider request the call makes, like `AI.withMiddleware`: submits, polls, results and
    * cancels included.
    */
-  readonly middleware?: FetchMiddleware
+  readonly middleware?: HttpMiddleware
 }
-
-/** Options for reading or writing an asset. Downloads use the asset's own `middleware`, never a caller's. */
-export type AssetRunOptions = Omit<RunOptions, "middleware">
 
 /** Options of an Effect API call, without its Effect-typed `http` and with `webSocket` times in milliseconds, plus `RunOptions`. */
 type PromiseOptions<Options> = Options extends unknown
@@ -104,7 +97,7 @@ type PromiseOptions<Options> = Options extends unknown
 
 type MillisecondHttp = HttpOptionTypes<number>
 /** Per-phase time limits in milliseconds, each `false` to disable it. */
-export type TimeoutConfig = MillisecondHttp["timeoutConfig"]
+export type TimeoutOptions = MillisecondHttp["timeoutOptions"]
 /** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
 export type RequestTimeout = MillisecondHttp["timeout"]
 /** HTTP settings shared by requests, models and routes, with time limits in milliseconds. */
@@ -112,54 +105,50 @@ export type HttpOptions = MillisecondHttp["options"]
 /** HTTP settings for one request, with time limits in milliseconds. */
 export type RequestHttpOptions = MillisecondHttp["request"]
 
-export type { PromiseRequest }
-
 // The Effect API's request types, as `@opencode/ai` exports them: with `http` time limits in milliseconds.
-type PromiseBaseRequest<Model, Options = NativeOptions> = PromiseRequest<BaseRequest<Model, Options>>
-type PromiseLLMRequest<Model extends LanguageModel = LanguageModel> = PromiseRequest<LLMRequest<Model>>
-type PromiseTextInput<Model extends LanguageModel = LanguageModel> = PromiseRequest<
-  TextInput<Model, PromiseMessageInput>
->
-type PromiseLLMRequestInput<
-  Model extends LanguageModel = LanguageModel,
+type PromiseBaseRequest<M, Options = NativeOptions> = PromiseRequest<BaseRequest<M, Options>>
+type PromiseTextRequest<M extends Model = Model> = PromiseRequest<TextRequest<M>>
+type PromiseTextInput<M extends Model = Model> = PromiseRequest<TextInput<M, PromiseMessageInput>>
+type PromiseTextRequestInput<
+  M extends Model = Model,
   Tools extends PromiseRequestTools = PromiseRequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LLMRequestInput<Model, Tools, Choice, PromiseMessageInput>>
-type PromiseLLMLoopInput<
-  Model extends LanguageModel = LanguageModel,
+> = PromiseRequest<TextRequestInput<M, Tools, Choice, PromiseMessageInput>>
+type PromiseLoopInput<
+  M extends Model = Model,
   Tools extends PromiseLoopTools = PromiseLoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LLMLoopInput<Model, Tools, Choice, PromiseMessageInput>>
-type PromiseImageRequest<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequest<Model>>
-type PromiseImageRequestInput<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequestInput<Model>>
-type PromiseVideoRequest<Model extends VideoModel = VideoModel> = PromiseRequest<VideoRequest<Model>>
-type PromiseVideoRequestInput<Model extends VideoModel = VideoModel> = PromiseRequest<VideoRequestInput<Model>>
-type PromiseSpeechRequest<Model extends SpeechModel = SpeechModel> = PromiseRequest<SpeechRequest<Model>>
-type PromiseSpeechRequestInput<Model extends SpeechModel = SpeechModel> = PromiseRequest<SpeechRequestInput<Model>>
-type PromiseTranscriptionRequest<Model extends TranscriptionModel = TranscriptionModel> = PromiseRequest<
-  TranscriptionRequest<Model>
+> = PromiseRequest<LoopInput<M, Tools, Choice, PromiseMessageInput>>
+type PromiseImageRequest<M extends Model<"image"> = Model<"image">> = PromiseRequest<ImageRequest<M>>
+type PromiseImageRequestInput<M extends Model<"image"> = Model<"image">> = PromiseRequest<ImageRequestInput<M>>
+type PromiseVideoRequest<M extends Model<"video"> = Model<"video">> = PromiseRequest<VideoRequest<M>>
+type PromiseVideoRequestInput<M extends Model<"video"> = Model<"video">> = PromiseRequest<VideoRequestInput<M>>
+type PromiseSpeechRequest<M extends Model<"speech"> = Model<"speech">> = PromiseRequest<SpeechRequest<M>>
+type PromiseSpeechRequestInput<M extends Model<"speech"> = Model<"speech">> = PromiseRequest<SpeechRequestInput<M>>
+type PromiseTranscriptionRequest<M extends Model<"transcription"> = Model<"transcription">> = PromiseRequest<
+  TranscriptionRequest<M>
 >
-type PromiseTranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = PromiseRequest<
-  TranscriptionRequestInput<Model>
+type PromiseTranscriptionRequestInput<M extends Model<"transcription"> = Model<"transcription">> = PromiseRequest<
+  TranscriptionRequestInput<M>
 >
 type PromiseDecisionRequest<
-  Model extends DecisionModel = DecisionModel,
+  M extends Model<"decision"> = Model<"decision">,
   Questions extends DecisionQuestions = DecisionQuestions,
-> = PromiseRequest<DecisionRequest<Model, Questions>>
+> = PromiseRequest<DecisionRequest<M, Questions>>
 type PromiseDecisionRequestInput<
-  Model extends DecisionModel = DecisionModel,
+  M extends Model<"decision"> = Model<"decision">,
   Questions extends DecisionQuestions = DecisionQuestions,
-> = PromiseRequest<DecisionRequestInput<Model, Questions>>
-type PromiseEmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel> = PromiseRequest<EmbeddingRequest<Model>>
-type PromiseEmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel> = PromiseRequest<
-  EmbeddingRequestInput<Model>
+> = PromiseRequest<DecisionRequestInput<M, Questions>>
+type PromiseEmbeddingRequest<M extends Model<"embedding"> = Model<"embedding">> = PromiseRequest<EmbeddingRequest<M>>
+type PromiseEmbeddingRequestInput<M extends Model<"embedding"> = Model<"embedding">> = PromiseRequest<
+  EmbeddingRequestInput<M>
 >
 export type {
   PromiseBaseRequest as BaseRequest,
   PromiseTextInput as TextInput,
-  PromiseLLMRequest as LLMRequest,
-  PromiseLLMRequestInput as LLMRequestInput,
-  PromiseLLMLoopInput as LLMLoopInput,
+  PromiseTextRequest as TextRequest,
+  PromiseTextRequestInput as TextRequestInput,
+  PromiseLoopInput as LoopInput,
   PromiseImageRequest as ImageRequest,
   PromiseImageRequestInput as ImageRequestInput,
   PromiseVideoRequest as VideoRequest,
@@ -175,13 +164,20 @@ export type {
 }
 
 /** How a queued generation is polled, in milliseconds. */
-export type GenerationAwaitOptions = AwaitOptions<number>
-export type Poll = NonNullable<GenerationAwaitOptions["poll"]>
+type PromiseAwaitOptions = AwaitOptions<number>
+export type { PromiseAwaitOptions as AwaitOptions }
+export type PollOptions = NonNullable<PromiseAwaitOptions["poll"]>
 /** One status read of a submitted generation, with Promise-typed `AIError`. */
-export type GenerationStatus = Status<PromiseAIError>
-export type ImageStatus = GenerationStatus
-export type VideoStatus = GenerationStatus
-export type TranscriptionStatus = GenerationStatus
+export type JobStatus = Status<PromiseAIError>
+
+/** A stream of events from `ai.loop`, with `collect()` to fold it into a `LoopResponse`. */
+export interface LoopStream extends AsyncIterable<StreamEvent> {
+  /**
+   * Read the loop to the end and fold its events into the final result. It makes no request of its own: the stream
+   * already carries the `middleware` of the `ai.loop` call that made it.
+   */
+  readonly collect: (options?: Omit<RunOptions, "middleware">) => Promise<LoopResponse>
+}
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
 const abortEffect = (signal: AbortSignal) =>
@@ -247,38 +243,38 @@ const make = (options: ClientOptions = {}) => {
 
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
   const generate = <
-    const Model extends LanguageModel,
+    const M extends Model,
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): Promise<TextResponse> => run(Text.generate(input, { ...options, http: undefined }), options)
 
   const stream = <
-    const Model extends LanguageModel,
+    const M extends Model,
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<StreamEvent> => iterate(Text.stream(input, { ...options, http: undefined }), options)
 
   const loop = <
-    const Model extends LanguageModel,
+    const M extends Model,
     Tools extends PromiseLoopTools = PromiseLoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLLMLoopInput<Model, Tools, Choice>,
+    input: PromiseLoopInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
-
-  /**
-   * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
-   * own: `events` already carries the middleware of the call that made it.
-   */
-  const collect = (events: AsyncIterable<StreamEvent>, options?: Omit<RunOptions, "middleware">) =>
-    run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
+  ): LoopStream => {
+    const events = iterate(Text.loop(input, { ...options, http: undefined }), options)
+    return {
+      [Symbol.asyncIterator]: () => events[Symbol.asyncIterator](),
+      collect: (collectOptions) =>
+        run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), collectOptions),
+    }
+  }
 
   function compact(
     request: PromiseRequest<CheckpointRequest>,
@@ -299,189 +295,172 @@ const make = (options: ClientOptions = {}) => {
   }
 
   return {
-    /** Decoded asset bytes, downloading `url` sources through the executor. */
-    bytes: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.bytes(asset), options),
-    base64: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.base64(asset), options),
-    /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
-    dataUrl: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.dataUrl(asset), options),
-    /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
-    chunks: (asset: Media.Asset, options?: AssetRunOptions) => iterate(MediaIO.chunks(asset), options),
-    /** Pull a `url` asset into owned bytes before the provider URL expires. */
-    materialize: (asset: Media.Asset, options?: AssetRunOptions) => run(MediaIO.materialize(asset), options),
-    /** Read a file into an asset: sniffed media type, then the extension's. */
-    file: async (path: string, options?: Media.AssetOptions & AssetRunOptions) => {
-      if (disposed) throw disposedError()
-      const { readFile } = await import("node:fs/promises")
-      return run(
-        Effect.tryPromise({
-          try: (signal) => readFile(path, { signal }),
-          catch: (cause) => fileError(`Failed to read media file ${path}`, cause),
-        }).pipe(
-          Effect.map((buffer) => {
-            const data = new Uint8Array(buffer)
-            return Media.bytes(data, fileMediaType(data, path), options)
-          }),
-        ),
-        { signal: options?.signal },
-      )
-    },
-    /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
-    write: async (asset: Media.Asset, path: string, options?: AssetRunOptions) => {
-      if (disposed) throw disposedError()
-      const { open, rename, rm } = await import("node:fs/promises")
-      options?.signal?.throwIfAborted()
-      const temporary = `${path}.${crypto.randomUUID()}.tmp`
-      try {
-        const file = await open(temporary, "w")
-        try {
-          for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
-        } finally {
-          await file.close()
-        }
-        // An abort after the last chunk still leaves `path` as it was.
+    // Downloads use the asset's own `middleware`, never a caller's.
+    media: {
+      /** Decoded asset bytes, downloading `url` sources through the executor. */
+      bytes: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => run(MediaIO.bytes(asset), options),
+      base64: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => run(MediaIO.base64(asset), options),
+      /** The asset as a `data:<mediaType>;base64,` URL, downloading `url` sources like `bytes`. */
+      dataUrl: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => run(MediaIO.dataUrl(asset), options),
+      /** Yields the asset's bytes as they download; inline sources yield their bytes at once. */
+      chunks: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) => iterate(MediaIO.chunks(asset), options),
+      /** Pull a `url` asset into owned bytes before the provider URL expires. */
+      materialize: (asset: Media.Asset, options?: Omit<RunOptions, "middleware">) =>
+        run(MediaIO.materialize(asset), options),
+      /** Read a file into an asset: sniffed media type, then the extension's. */
+      file: async (path: string, options?: Media.AssetOptions & Omit<RunOptions, "middleware">) => {
+        if (disposed) throw disposedError()
+        const { readFile } = await import("node:fs/promises")
+        return run(
+          Effect.tryPromise({
+            try: (signal) => readFile(path, { signal }),
+            catch: (cause) => fileError(`Failed to read media file ${path}`, cause),
+          }).pipe(
+            Effect.map((buffer) => {
+              const data = new Uint8Array(buffer)
+              return Media.bytes(data, fileMediaType(data, path), options)
+            }),
+          ),
+          { signal: options?.signal },
+        )
+      },
+      /** Write an asset's bytes, streamed through a temporary file that replaces `path` on success. */
+      write: async (asset: Media.Asset, path: string, options?: Omit<RunOptions, "middleware">) => {
+        if (disposed) throw disposedError()
+        const { open, rename, rm } = await import("node:fs/promises")
         options?.signal?.throwIfAborted()
-        await rename(temporary, path)
-      } catch (cause) {
-        // A failed cleanup must not replace the failure that caused it.
-        await rm(temporary, { force: true }).catch(() => undefined)
-        if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
-        throw fileError(`Failed to write media file ${path}`, cause)
-      }
+        const temporary = `${path}.${crypto.randomUUID()}.tmp`
+        try {
+          const file = await open(temporary, "w")
+          try {
+            for await (const chunk of iterate(MediaIO.chunks(asset), options)) await file.write(chunk)
+          } finally {
+            await file.close()
+          }
+          // An abort after the last chunk still leaves `path` as it was.
+          options?.signal?.throwIfAborted()
+          await rename(temporary, path)
+        } catch (cause) {
+          // A failed cleanup must not replace the failure that caused it.
+          await rm(temporary, { force: true }).catch(() => undefined)
+          if (cause instanceof AIError || cause === options?.signal?.reason) throw cause
+          throw fileError(`Failed to write media file ${path}`, cause)
+        }
+      },
     },
     /** `request` from `@opencode/ai/effect`, typed with the input's millisecond `http`. */
     request: <
-      const Model extends LanguageModel,
+      const M extends Model,
       Tools extends PromiseRequestTools = PromiseRequestTools,
       const Choice extends ToolChoice.Input = ToolChoice.Input,
     >(
-      input: PromiseLLMRequestInput<Model, Tools, Choice>,
-    ): PromiseRequest<LLMRequest<Model>> => ({ ...Text.request(input), http: input.http }),
+      input: PromiseTextRequestInput<M, Tools, Choice>,
+    ): PromiseRequest<TextRequest<M>> => ({ ...Text.request(input), http: input.http }),
     generate,
     /**
-     * Run one model call from plain input (no `tools`, never a built `LLMRequest`) and return the text of its answer,
+     * Run one model call from plain input (no `tools`, never a built `TextRequest`) and return the text of its answer,
      * which may be empty. Any stop but `"stop"` rejects with an `AIError` whose `partial` holds what arrived.
      */
-    text: <const Model extends LanguageModel>(
-      input: PromiseTextInput<Model>,
-      options?: PromiseOptions<StreamOptions>,
-    ) => run(Text.text(input, { ...options, http: undefined }), options),
+    text: <const M extends Model>(input: PromiseTextInput<M>, options?: PromiseOptions<StreamOptions>) =>
+      run(Text.text(input, { ...options, http: undefined }), options),
 
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,
-    collect,
     /** Compact a Responses request: a replacement window, or a checkpoint with `mechanism: "trigger"`. */
     compact,
     canCompact: Text.canCompact,
     image: {
-      request: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>>,
-      ): PromiseRequest<ImageRequest<Model>> => ({ ...Image.request(input), http: input.http }),
-      generate: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      request: <const M extends Model<"image">>(
+        input: PromiseRequest<ImageRequestInput<M>>,
+      ): PromiseRequest<ImageRequest<M>> => ({ ...Image.request(input), http: input.http }),
+      generate: <const M extends Model<"image">>(
+        input: PromiseRequest<ImageRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Image.generate(input, options), options),
-      stream: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      stream: <const M extends Model<"image">>(
+        input: PromiseRequest<ImageRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Image.stream(input, options), options),
       /** Submit a generation on a queued route and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends ImageModel>(input: PromiseRequest<ImageRequestInput<Model>>, options?: RunOptions) =>
+      start: <const M extends Model<"image">>(input: PromiseRequest<ImageRequestInput<M>>, options?: RunOptions) =>
         run(Image.start(input), options),
       /** One status read for a job ID. */
-      status: (model: ImageModel, id: string, options?: RunOptions & JobOptions): Promise<ImageStatus> =>
-        run(Image.status(model, id, options), options) as Promise<ImageStatus>,
+      status: (model: Model<"image">, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+        run(Image.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished images; fails while the job is still running. */
-      result: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+      result: (model: Model<"image">, id: string, options?: RunOptions & JobOptions) =>
         run(Image.result(model, id, options), options),
-      cancel: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+      cancel: (model: Model<"image">, id: string, options?: RunOptions & JobOptions) =>
         run(Image.cancel(model, id, options), options),
     },
-    decision: {
-      request: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-        input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
-      ): PromiseRequest<DecisionRequest<Model, Questions>> => ({ ...Decision.request(input), http: input.http }),
-      generate: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-        input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
-        options?: RunOptions,
-      ) => run(Decision.generate(input), options),
-    },
-    embedding: {
-      request: <const Model extends EmbeddingModel>(
-        input: PromiseRequest<EmbeddingRequestInput<Model>>,
-      ): PromiseRequest<EmbeddingRequest<Model>> => ({ ...Embedding.request(input), http: input.http }),
-      generate: <const Model extends EmbeddingModel>(
-        input: PromiseRequest<EmbeddingRequestInput<Model>>,
-        options?: RunOptions,
-      ) => run(Embedding.generate(input), options),
-    },
+    decide: <const M extends Model<"decision">, const Questions extends DecisionQuestions>(
+      input: PromiseRequest<DecisionRequestInput<M, Questions>>,
+      options?: RunOptions,
+    ) => run(Decision.generate(input), options),
+    embed: <const M extends Model<"embedding">>(
+      input: PromiseRequest<EmbeddingRequestInput<M>>,
+      options?: RunOptions,
+    ) => run(Embedding.generate(input), options),
     video: {
-      request: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>>,
-      ): PromiseRequest<VideoRequest<Model>> => ({ ...Video.request(input), http: input.http }),
+      request: <const M extends Model<"video">>(
+        input: PromiseRequest<VideoRequestInput<M>>,
+      ): PromiseRequest<VideoRequest<M>> => ({ ...Video.request(input), http: input.http }),
       /** Submit a generation, poll it until it finishes, and return the videos. */
-      generate: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      generate: <const M extends Model<"video">>(
+        input: PromiseRequest<VideoRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Video.generate(input, { poll: options?.poll }), options),
       /** Submit a generation and stream its progress, then each video and `finish`. */
-      stream: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      stream: <const M extends Model<"video">>(
+        input: PromiseRequest<VideoRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Video.stream(input, { poll: options?.poll }), options),
       /** Submit a generation and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends VideoModel>(input: PromiseRequest<VideoRequestInput<Model>>, options?: RunOptions) =>
+      start: <const M extends Model<"video">>(input: PromiseRequest<VideoRequestInput<M>>, options?: RunOptions) =>
         run(Video.start(input), options),
       /** One status read for a job ID. */
-      status: (model: VideoModel, id: string, options?: RunOptions & JobOptions): Promise<VideoStatus> =>
-        run(Video.status(model, id, options), options) as Promise<VideoStatus>,
+      status: (model: Model<"video">, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+        run(Video.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished videos; fails while the job is still running. */
-      result: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+      result: (model: Model<"video">, id: string, options?: RunOptions & JobOptions) =>
         run(Video.result(model, id, options), options),
-      cancel: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+      cancel: (model: Model<"video">, id: string, options?: RunOptions & JobOptions) =>
         run(Video.cancel(model, id, options), options),
     },
     speech: {
-      request: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>>,
-      ): PromiseRequest<SpeechRequest<Model>> => ({ ...Speech.request(input), http: input.http }),
-      generate: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>>,
-        options?: RunOptions,
-      ) => run(Speech.generate(input), options),
-      stream: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>>,
-        options?: RunOptions,
-      ) => iterate(Speech.stream(input), options),
+      request: <const M extends Model<"speech">>(
+        input: PromiseRequest<SpeechRequestInput<M>>,
+      ): PromiseRequest<SpeechRequest<M>> => ({ ...Speech.request(input), http: input.http }),
+      generate: <const M extends Model<"speech">>(input: PromiseRequest<SpeechRequestInput<M>>, options?: RunOptions) =>
+        run(Speech.generate(input), options),
+      stream: <const M extends Model<"speech">>(input: PromiseRequest<SpeechRequestInput<M>>, options?: RunOptions) =>
+        iterate(Speech.stream(input), options),
     },
     transcription: {
-      request: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
-      ): PromiseRequest<TranscriptionRequest<Model>> => ({ ...Transcription.request(input), http: input.http }),
-      generate: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      request: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
+      ): PromiseRequest<TranscriptionRequest<M>> => ({ ...Transcription.request(input), http: input.http }),
+      generate: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Transcription.generate(input, { poll: options?.poll }), options),
-      stream: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      stream: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
       /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
+      start: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
         options?: RunOptions,
       ) => run(Transcription.start(input), options),
       /** One status read for a job ID. */
-      status: (
-        model: TranscriptionModel,
-        id: string,
-        options?: RunOptions & JobOptions,
-      ): Promise<TranscriptionStatus> =>
-        run(Transcription.status(model, id, options), options) as Promise<TranscriptionStatus>,
+      status: (model: Model<"transcription">, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+        run(Transcription.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished transcript; fails while the job is still running. */
-      result: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+      result: (model: Model<"transcription">, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.result(model, id, options), options),
-      cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+      cancel: (model: Model<"transcription">, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.cancel(model, id, options), options),
     },
     dispose,
@@ -511,7 +490,7 @@ const clientLayer = (options: ClientOptions) => {
 
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
-  middleware: FetchMiddleware | undefined,
+  middleware: HttpMiddleware | undefined,
 ) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
 
 const fileError = (message: string, cause: unknown) =>
@@ -539,7 +518,7 @@ export const tool = <
 export const ai: Omit<Client, "dispose" | typeof Symbol.asyncDispose> = /* @__PURE__ */ (() =>
   Struct.omit(make(), ["dispose", Symbol.asyncDispose]))()
 
-export type { FetchMiddleware } from "./fetch-middleware.js"
+export type { HttpMiddleware } from "./fetch-middleware.js"
 export type {
   PromiseExecutableTool as ExecutableTool,
   PromiseTool as Tool,

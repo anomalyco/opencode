@@ -11,10 +11,11 @@ use rune::{Color, Cx, El, Key, KeyEvent, TextStyle, Transition, Tx, col, el, ico
 use rune_kit::TextInput;
 use rune_theme_opencode::icons as ic;
 
-use opencode_kit::integration::{Connection, Integration};
+use opencode_kit::integration::{Connection, Integration, MethodKind};
 
 use crate::catalog;
 use crate::dialog::{self, BackTarget, Event, Frame};
+use crate::machine::{self as conn, Retry, Screen, Signin, State as Conn};
 use crate::ui::{self, BODY, BODY_MED, Fit};
 use crate::{AuthHost, ConnectHost, Open};
 
@@ -36,6 +37,17 @@ const LISTED_UNDER: [(&str, &str); 1] = [("claude-agent", "anthropic")];
 
 pub(crate) fn listed_under(id: &str) -> Option<&'static str> {
     LISTED_UNDER.iter().find(|(child, _)| *child == id).map(|(_, parent)| *parent)
+}
+
+/// Extra search terms for providers people look up by a related product name, without changing
+/// the displayed label.
+const SEARCH_TERMS: [(&str, &[&str]); 2] = [
+    ("opencode", &["console", "go", "zen", "plus", "account"]),
+    ("google-ai-plan", &["antigravity", "agy", "gemini"]),
+];
+
+fn search_terms(id: &str) -> &'static [&'static str] {
+    SEARCH_TERMS.iter().find(|(provider, _)| *provider == id).map_or(&[], |(_, terms)| *terms)
 }
 
 fn popular_rank(id: &str) -> usize {
@@ -74,9 +86,9 @@ fn row_of(i: &Integration, name: String, connections: &[&Connection]) -> Row {
 
 pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
     let open = host.connect().dialog();
-    let query = open.map_or(String::new(), |o| o.search.text.trim().to_owned());
+    let query = open.map_or("", |o| o.search.text.trim());
     let fold = ui::search_fold();
-    let list = catalog::integrations(host, crate::connect_dir(host)).unwrap_or_default();
+    let list = catalog::dialog_integrations(host).unwrap_or_default();
     let listed: Vec<&Integration> = list
         .iter()
         .map(|i| &**i)
@@ -101,29 +113,33 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
             .collect();
         return vec![("", rows)];
     }
-    let rows: Vec<Row> = listed
+    let rows: Vec<(Row, bool)> = listed
         .iter()
         .filter(|i| !listed_under(&i.id).is_some_and(|parent| listed.iter().any(|l| l.id == parent)))
         .filter_map(|i| {
             let of = members(&i.id);
-            let found = of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), &query));
-            found.then(|| row_of(i, i.name.clone(), &of.iter().flat_map(|m| m.connections.iter()).collect::<Vec<_>>()))
+            let direct = query.is_empty() || of.iter().any(|m| fold.contains(&format!("{} {}", m.id, m.name), query));
+            let via_term = !direct && of.iter().any(|m| search_terms(&m.id).iter().any(|term| fold.contains(term, query)));
+            (direct || via_term).then(|| (row_of(i, i.name.clone(), &of.iter().flat_map(|m| m.connections.iter()).collect::<Vec<_>>()), via_term))
         })
-        .collect();    let connected = |r: &Row| r.account.is_some();
-    let (mut connected_rows, rest): (Vec<Row>, Vec<Row>) = rows.into_iter().partition(connected);
-    // Popular providers keep their Popular order; the rest are alphabetical after them (opencode#66897).
-    connected_rows.sort_by(|a, b| {
-        popular_rank(&a.id)
-            .cmp(&popular_rank(&b.id))
+        .collect();
+    let (mut connected_rows, rest): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(r, _)| r.account.is_some());
+    // Direct name/ID matches stay ahead of extra search-term matches; within each, popular
+    // providers keep their Popular order and the rest are alphabetical (opencode#66897).
+    connected_rows.sort_by(|(a, a_term), (b, b_term)| {
+        a_term
+            .cmp(b_term)
+            .then_with(|| popular_rank(&a.id).cmp(&popular_rank(&b.id)))
             .then_with(|| rune::text::compare_names(&a.name, &b.name))
     });
-    let (mut popular, mut services): (Vec<Row>, Vec<Row>) = rest.into_iter().partition(|r| POPULAR.contains(&r.id.as_str()));
-    popular.sort_by_key(|r| POPULAR.iter().position(|p| *p == r.id));
-    services.sort_by(|a, b| rune::text::compare_names(&a.name, &b.name));
+    let (mut popular, mut services): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(r, _)| POPULAR.contains(&r.id.as_str()));
+    popular.sort_by_key(|(r, via_term)| (*via_term, popular_rank(&r.id)));
+    services.sort_by(|(a, a_term), (b, b_term)| a_term.cmp(b_term).then_with(|| rune::text::compare_names(&a.name, &b.name)));
+    let strip = |items: Vec<(Row, bool)>| -> Vec<Row> { items.into_iter().map(|(r, _)| r).collect() };
     [
-        (opencode_i18n::t!("dialog.provider.connected"), connected_rows),
-        (opencode_i18n::t!("dialog.provider.group.popular"), popular),
-        (opencode_i18n::t!("dialog.provider.group.services"), services),
+        (opencode_i18n::t!("dialog.provider.connected"), strip(connected_rows)),
+        (opencode_i18n::t!("dialog.provider.group.popular"), strip(popular)),
+        (opencode_i18n::t!("dialog.provider.group.services"), strip(services)),
     ]
     .into_iter()
     .filter(|(_, r)| !r.is_empty())
@@ -149,21 +165,27 @@ pub(crate) fn enter_group(host: &mut dyn ConnectHost) {
 pub fn picker_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ids = rows(host);
     let Some(open) = host.connect_mut().dialog_mut() else { return false };
-    match ev.key {
-        Key::Down | Key::Up if !ids.is_empty() => {
-            let at = open.active.as_ref().and_then(|a| ids.iter().position(|i| i == a));
-            let n = ids.len();
-            let next = match (at, ev.key == Key::Down) {
-                (None, true) => 0,
-                (None, false) => n - 1,
-                (Some(i), true) => (i + 1) % n,
-                (Some(i), false) => (i + n - 1) % n,
-            };
-            open.active = Some(ids[next].clone());
-            tx.instant();
-            tx.scroll_into_view_in("connect-list", format!("provider-{}", ids[next]));
-            true
+    if open.search.is_composing() {
+        return false;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if ids.is_empty() {
+            return false;
         }
+        let at = open.active.as_ref().and_then(|a| ids.iter().position(|i| i == a));
+        let n = ids.len();
+        let next = match (at, step > 0) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        open.active = Some(ids[next].clone());
+        tx.instant();
+        tx.scroll_into_view_in("connect-list", format!("provider-{}", ids[next]));
+        return true;
+    }
+    match ev.key {
         Key::Enter => {
             let Some(id) = open.active.clone() else { return false };
             pick(host, &id, tx);
@@ -195,7 +217,7 @@ fn pick(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
 }
 
 fn close_on_backdrop(host: &mut dyn ConnectHost, authorizing: bool, tx: &mut Tx) {
-    if crate::steps::accounts::close_menu(host, tx.by_keys(), tx) {
+    if crate::steps::close_menu(host, tx.by_keys(), tx) {
         return;
     }
     if !authorizing {
@@ -281,9 +303,26 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     }
     // A stray press beside it mustn't drop a sign-in the user is finishing in the browser.
     .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx));
-    // `<Dialog size="large" fit>` (`providers/connect/dialog.tsx`, `#64882`): every step fits its
-    // content within the large height, and the top edge stays put.
-    ui::sized_modal("connect", p, DialogSize::Large, Fit::Content, win, surface)
+    // Console's start/API-key steps and all browser sign-in steps use `DialogSize::Tall`: 480 pt
+    // wide while sharing `DialogSize::Large`'s fixed top edge so the dialog doesn't jump vertically
+    // between steps. Keep their `Busy` and `Failed` states at `Tall` too so starting or failing
+    // sign-in doesn't jump 480 -> 680 -> 480 pt. The picker and other steps stay `Large` (`#64882`).
+    let compact_flow = open.dialog.provider.as_ref().is_some_and(|pr| {
+        if pr.id == dialog::CONSOLE {
+            return true;
+        }
+        let Some(c) = pr.step.connect() else { return false };
+        match c {
+            Conn::Failed(_, _, Retry::Poll(s) | Retry::Refresh(s)) => matches!(s, Signin::Browser { .. }),
+            _ => conn::method(c).is_some_and(|m| m.kind == MethodKind::Oauth),
+        }
+    });
+    let size = match dialog::body(&open.dialog) {
+        dialog::Body::ConsoleStart { .. } | dialog::Body::Browser { .. } | dialog::Body::ConsoleKey { .. } => DialogSize::Tall,
+        dialog::Body::Screen(Screen::Busy | Screen::Failed) if compact_flow => DialogSize::Tall,
+        _ => DialogSize::Large,
+    };
+    ui::sized_modal("connect", p, size, Fit::Content, win, surface)
 }
 
 #[inline(never)]

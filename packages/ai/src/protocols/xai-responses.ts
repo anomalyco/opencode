@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
 import type { CompactOperation } from "../route/client.js"
-import type { AIError, LLMRequest } from "../schema/index.js"
+import type { AIError, TextRequest } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
@@ -56,7 +56,7 @@ const adapter = {
 } satisfies OpenResponses.ProviderAdapter
 
 const fromRequest = Effect.fn("XAIResponses.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<Body, AIError> {
   if (request.native?.contextManagement !== undefined)
     return yield* ProviderShared.unsupportedOperation({

@@ -43,6 +43,10 @@ static PROVIDER: std::sync::LazyLock<Provider> = std::sync::LazyLock::new(|| {
             crate::protocols::openai_images::OpenAiImageField::Image,
         ));
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::deepinfra());
+    }
     pb.build_builtin()
 });
 

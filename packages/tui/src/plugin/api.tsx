@@ -81,13 +81,16 @@ export type Registry = {
   active(): boolean
 }
 
+type PluginClient = { readonly api: Context["client"] }
+
 // The host services a plugin context adapts. Collected once by the provider
 // (hooks must run during component setup) and shared by every activation.
 export function usePluginHost() {
+  const client: PluginClient = useClient()
   return {
     owner: getOwner(),
     renderer: useRenderer(),
-    client: useClient(),
+    client,
     data: useData(),
     route: useRoute(),
     keymap: Keymap.use(),
@@ -169,11 +172,8 @@ export function createPluginContext(input: {
     input.owned.push(async () => unregister())
     return unregister
   }
-  const controller = new AbortController()
-  let client: Context["client"] | undefined
   let cleanups: Set<() => void> | undefined = new Set()
   input.owned.push(async () => {
-    controller.abort()
     const active = cleanups
     cleanups = undefined
     active?.forEach((dispose) => dispose())
@@ -185,8 +185,10 @@ export function createPluginContext(input: {
     },
     app: { version: host.app.version, channel: host.app.channel },
     renderer: host.renderer,
+    // The host replaces its API client when it reconnects to a restarted
+    // service, so read it on every access instead of capturing it once.
     get client() {
-      return (client ??= pluginClient(host.client.api, controller.signal))
+      return host.client.api
     },
     data: host.data,
     attention: host.attention,
@@ -351,8 +353,21 @@ export function createPluginContext(input: {
   return context
 }
 
-// Scope RPC subscriptions to this activation without closing other users of the shared event stream.
-function pluginClient(api: Context["client"], signal: AbortSignal): Context["client"] {
+// Every client used during one activation shares its lifetime, even across reconnects.
+export function createPluginClient(host: PluginClient, owned: Dispose[]): PluginClient {
+  const controller = new AbortController()
+  owned.push(async () => controller.abort())
+  let current: { api: Context["client"]; scoped: Context["client"] } | undefined
+  return {
+    get api() {
+      const api = host.api
+      if (current?.api !== api) current = { api, scoped: scopedApi(api, controller.signal) }
+      return current.scoped
+    },
+  }
+}
+
+function scopedApi(api: Context["client"], signal: AbortSignal): Context["client"] {
   const scope = (options?: { signal?: AbortSignal }) => ({
     signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
   })
