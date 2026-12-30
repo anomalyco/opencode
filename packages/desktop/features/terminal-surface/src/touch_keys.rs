@@ -483,8 +483,9 @@ fn ctrl_pill_shell(p: &Pal, latch: CtrlLatch) -> El {
         CtrlLatch::Locked => {
             // Use the filled-control accent instead of the text accent (pastel in dark mode).
             // Light-mode `contrast_hover`/`contrast_pressed` are white overlays that drop white ink
-            // on `bg_accent` below 4.5:1, so darken with `hover`/`pressed` in non-forced light mode.
-            let (hover, press) = if p.dark || p.forced {
+            // on `bg_accent` below 4.5:1 (including under `prefers-contrast: more`, where `p.forced`
+            // is true while normal theme colours stay), so darken with `hover`/`pressed` in light mode.
+            let (hover, press) = if p.dark {
                 (p.v2.contrast_hover, p.v2.contrast_pressed)
             } else {
                 (p.hover, p.pressed)
