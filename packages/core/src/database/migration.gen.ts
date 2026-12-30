@@ -80,7 +80,7 @@ import m77 from "./migration/20261211112203_session_asset.js"
 import m78 from "./migration/20261218030000_session_doorbell.js"
 import m79 from "./migration/20261220221803_clear_env_secret.js"
 import m80 from "./migration/20261228052453_tool_state.js"
-import m81 from "./migration/20261217171500_rehome_stranded_automations.js"
+import m81 from "./migration/20261230141255_rehome_stranded_automations.js"
 
 export const migrations = [
   m00,
