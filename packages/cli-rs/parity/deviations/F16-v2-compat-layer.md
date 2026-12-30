@@ -194,7 +194,8 @@ Solid's universal renderer into plain nodes, which each view reads into a contra
   not followed (opencode-sesh's menu draws over its sidebar section). Drawing over the whole screen from another slot
   would need the contract to let a mount place a node outside its room. The TS TUI's own `<spinner>` is the contract's spinner, in the host's frames,
   pace and color; its `frames`, `interval`, `color`, `backgroundColor` and `autoplay` are reported (CT-14).
-  `renderer.root` takes nothing, and `renderer.currentFocusedEditor` and `currentFocusedRenderable` are undefined,
+  `renderer.root` takes nothing and never emits: a listener on it (`layout-changed`) is kept nowhere and does not throw
+  (#72290: @slkiser/opencode-quota), and `renderer.currentFocusedEditor` and `currentFocusedRenderable` are undefined,
   each reported as it is read, so a plugin that checks they exist starts (CT-17: opencode-dollar-skills). What such a
   plugin then does with the composer's editor (opencode-vim-navigation's modal editing, dollar-skills' completion)
   would need the composer as a renderable a plugin edits, where the contract has only `ComposerEdit`. The root's
