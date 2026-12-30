@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { transpilerCache } from "./fixture/environment"
 import { renderHelp } from "./fixture/help"
 
 describe("debug paths command", () => {
@@ -54,7 +55,7 @@ describe("debug paths command", () => {
 async function cli(args: string[], env?: Record<string, string>) {
   const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "../src/index.ts"), ...args], {
     cwd: path.join(import.meta.dir, ".."),
-    env: { ...process.env, ...env },
+    env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache, ...env },
     stdout: "pipe",
     stderr: "pipe",
   })

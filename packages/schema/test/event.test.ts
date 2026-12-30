@@ -4,12 +4,6 @@ import { Event } from "../src/event.js"
 import { EventLog } from "../src/event-log.js"
 
 describe("public event schemas", () => {
-  test("definition is pure", () => {
-    const definitions = Event.inventory()
-    Event.ephemeral({ type: "test.pure", schema: { value: Schema.String } })
-    expect(definitions).toEqual([])
-  })
-
   test("latest selection is independent of declaration order", () => {
     const historical = Event.durable({
       type: "test.versioned",

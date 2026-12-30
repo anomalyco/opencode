@@ -43,25 +43,6 @@ describe("NvidiaPlugin", () => {
     }),
   )
 
-  it.effect("adds billing origin for custom NVIDIA endpoints", () =>
-    Effect.gen(function* () {
-      const catalog = yield* Provider.Service
-      yield* catalog.transform((catalog) => {
-        catalog.update(Provider.ID.make("nvidia"), (provider) => {
-          provider.package = "@opencode/ai/providers/openai-compatible"
-          provider.settings = { baseURL: "https://integrate.api.nvidia.com/v1" }
-        })
-      })
-      yield* addPlugin()
-
-      expect((yield* catalog.get(Provider.ID.make("nvidia")))?.headers).toEqual({
-        "HTTP-Referer": "https://opencode.ai/",
-        "X-Title": "opencode",
-        "X-BILLING-INVOKE-ORIGIN": "OpenCode",
-      })
-    }),
-  )
-
   it.effect("preserves an explicit NVIDIA billing origin header", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service

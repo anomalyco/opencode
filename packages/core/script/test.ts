@@ -1,4 +1,5 @@
 import fs from "fs/promises"
+import os from "os"
 import path from "path"
 import { leaksCredentials } from "../test/fixture/credentials"
 import { tmpdir } from "../test/fixture/tmpdir"
@@ -17,6 +18,10 @@ const singleProcess =
       arg.startsWith("--shards"),
   )
 
+// Share one Bun transpiler cache across isolated XDG_CACHE_HOME directories and shards.
+const transpilerCache =
+  process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH ?? path.join(os.tmpdir(), "opencode-test-transpiler-cache")
+
 async function createIsolatedEnv(prefix: string) {
   const directory = await tmpdir(prefix)
   const home = directory.path
@@ -25,6 +30,7 @@ async function createIsolatedEnv(prefix: string) {
 
   const environment = {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !leaksCredentials(name))),
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: transpilerCache,
     HOME: home,
     OPENCODE_TEST_HOME: home,
     XDG_CONFIG_HOME: path.join(home, ".config"),

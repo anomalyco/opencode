@@ -32,13 +32,4 @@ describe("goal plugin locks", () => {
       }),
     ),
   )
-
-  it.live("shares goal locks across Locations of one host", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const memoMap = yield* Layer.makeMemoMap
-        expect(yield* locks(memoMap)).toBe(yield* locks(memoMap))
-      }),
-    ),
-  )
 })

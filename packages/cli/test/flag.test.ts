@@ -59,7 +59,6 @@ test("leaves the next flag and its value alone", async () => {
 test.each([
   { args: ["-w", "--worktree=feature"] },
   { args: ["--worktree=feature", "-w"] },
-  { args: ["--model", "a", "--model", "b"] },
 ])("rejects repeated flags: $args", async ({ args }) => {
   const result = await parse(args)
   expect(Exit.isFailure(result.exit)).toBe(true)

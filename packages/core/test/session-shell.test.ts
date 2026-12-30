@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Stream, Tracer } from "effect"
@@ -18,9 +18,6 @@ import { location } from "./fixture/location"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-
-// Every test boots a real Location, so shell start waits for cold plugin activation before spawning.
-setDefaultTimeout(30_000)
 
 class ExecutionControl extends Context.Service<
   ExecutionControl,

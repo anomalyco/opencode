@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import path from "path"
 import { Bus } from "@opencode/core/bus"
@@ -16,9 +16,6 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-
-// Real Location boot with plugin discovery, so the first request races the initial plugin activation.
-setDefaultTimeout(30_000)
 
 const it = testEffect(
   AppNodeBuilder.build(

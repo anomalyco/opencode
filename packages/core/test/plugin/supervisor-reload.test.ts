@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout } from "bun:test"
+import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Deferred, Duration, Effect, Fiber, Layer, Logger, Schedule } from "effect"
@@ -30,9 +30,6 @@ import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
-
-// Real Location boot with plugin-directory discovery, so local plugin files are loaded and reloaded.
-setDefaultTimeout(30_000)
 
 // Package resolution can be held open so overlapping activations become observable.
 const npm = {

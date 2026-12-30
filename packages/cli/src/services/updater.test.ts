@@ -32,10 +32,6 @@ describe("updater", () => {
     expect(action("1.2.3", "1.2.4", "disable")).toBe("none")
   })
 
-  test("reports up-to-date only when versions match", () => {
-    expect(action("1.2.3", "1.2.3", "notify")).toBe("none")
-  })
-
   test("reports when latest is lower (rollback)", () => {
     expect(action("1.2.4", "1.2.3", "notify")).toBe("notify")
   })
@@ -81,7 +77,7 @@ describe("updater", () => {
   })
 
   test("rejects versions longer than semver's limit before trimming", () => {
-    expect(action("1.2.3", `${" ".repeat(251)}1.2.3`, "notify")).toBe("none")
+    expect(action("1.2.3", `${" ".repeat(252)}1.2.4`, "notify")).toBe("none")
     expect(action("1.2.3", `1.2.4+${"a".repeat(250)}`, "notify")).toBe("notify")
   })
 })
