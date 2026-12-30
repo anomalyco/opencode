@@ -1,5 +1,5 @@
 //! Serial write-lane execution: dispatches `Write` requests onto `Server`, hands off long-running
-//! `/shell` and `/command` POSTs so subsequent writes are not starved, and boxes `handle_write`
+//! `/shell`, `/command` and `/fork` POSTs so subsequent writes are not starved, and boxes `handle_write`
 //! so both the session write lane and disconnect fallback share one poll state machine.
 
 #![forbid(unsafe_code)]
@@ -20,8 +20,8 @@ use crate::async_task::{BoxFuture, spawn_async};
 use crate::wire_error::WireError;
 
 /// Official `SEQUENCE_HANDOFF_MS = 250` (`packages/client/src/solid/data.ts:329-348`): how long a
-/// session's serial write lane waits for a blocking `/shell` or `/command` execution POST before
-/// releasing the lane so subsequent writes are not starved while the command runs.
+/// session's serial write lane waits for a blocking `/shell`, `/command` or `/fork` POST before
+/// releasing the lane so subsequent writes are not starved while it runs.
 #[cfg(not(target_arch = "wasm32"))]
 const SEQUENCE_HANDOFF_MS: u64 = 250;
 
@@ -229,13 +229,13 @@ fn deliver_exec_result(result: Result<(), WireError>, prompt_id: Option<(String,
     wake();
 }
 
-/// Runs a long-running execution POST (`POST /shell` or `POST /command`) on its own task and
+/// Runs a long-running POST (`POST /shell`, `/command` or `/fork`) on its own task and
 /// releases the session write lane after `SEQUENCE_HANDOFF_MS` (250 ms) on native targets (or after
 /// the spawned task's first poll on `wasm32`), matching `packages/client/src/solid/data.ts:329-348`.
 ///
 /// Takes a type-erased `Pin<Box<dyn Future<Output = Result<(), WireError>>>>` (via [`BoxFuture`],
-/// `+ Send + 'static` on native and `!Send`-compatible `+ 'static` on `wasm32`) so all 4 `/shell`
-/// and `/command` handoff sites share one instantiation instead of 4 monomorphizations.
+/// `+ Send + 'static` on native and `!Send`-compatible `+ 'static` on `wasm32`) so every
+/// handoff site shares one instantiation instead of its own monomorphization.
 ///
 /// Returns `None` once handed off (the spawned task delivers `PromptAccepted` / `SendFailed` /
 /// `Failed` + `wake()` when it settles), or `Some(result)` if spawning failed and the work ran
@@ -347,7 +347,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Tracked { ticket, write } => (Some(ticket), *write),
         w => (None, w),
     };
-    let mut forked = None;
     let mut prompt_id = match &w {
         Write::Send { session, prompt }
         | Write::SendFromRevert { session, prompt }
@@ -522,13 +521,30 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             }
         },
         Write::SendFromRevert { session, prompt } => server.send_from_revert(&session, &prompt).await.map(|_| ()),
-        Write::Fork { session, before } => server.fork_session(&session, before.as_deref()).await.map(|session| forked = Some(session)),
+        Write::Fork { session, before } => {
+            // Copying a long history can take minutes, so the session's later writes don't wait for it.
+            let (srv, settled) = (server.clone(), inbox_tx.clone());
+            let work = Box::pin(async move {
+                let result = srv.fork_session(&session, before.as_deref()).await;
+                let Some(ticket) = ticket else { return result.map(|_| ()) };
+                settled.send(Incoming::Settled { ticket, result: result.map(Some) }).ok();
+                Ok(())
+            });
+            return match handoff_exec(work, None, &inbox_tx, &wake).await {
+                Some(Err(e)) => finish_msg(&inbox_tx, &wake, Incoming::Failed(e)),
+                Some(Ok(())) => {
+                    wake();
+                    ControlFlow::Continue(())
+                }
+                None => ControlFlow::Continue(()),
+            };
+        }
         Write::Tracked { .. } => Err("a tracked write can't track another".into()),
         #[cfg(not(target_arch = "wasm32"))]
         Write::Gated { .. } => Err("a gated write can't hold another".into()),
     };
     if let Some(ticket) = ticket {
-        return finish_msg(&inbox_tx, &wake, Incoming::Settled { ticket, result: result.map(|()| forked) });
+        return finish_msg(&inbox_tx, &wake, Incoming::Settled { ticket, result: result.map(|()| None) });
     }
     if result.is_ok() {
         if let Some(id) = &request_id { inbox_tx.send(Incoming::RequestReplied(id.clone())).ok(); }
