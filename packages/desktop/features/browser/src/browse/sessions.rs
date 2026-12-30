@@ -20,13 +20,12 @@ pub fn is_valid_session_id(sid: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
-/// Merged, sorted, deduplicated `(preferInApp, sessions, roots)` snapshot sent on `hello` and
-/// `sessions.sync`.
+/// Merged, sorted `(preferInApp, sessions)` snapshot (`sessionId -> rootScopeId`) sent on `hello`
+/// and `sessions.sync`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SessionSyncSnapshot {
     pub prefer_in_app: bool,
-    pub sessions: Vec<String>,
-    pub roots: BTreeMap<String, String>,
+    pub sessions: BTreeMap<String, String>,
 }
 
 impl SessionSyncSnapshot {
@@ -34,7 +33,6 @@ impl SessionSyncSnapshot {
         json!({
             "preferInApp": self.prefer_in_app,
             "sessions": self.sessions,
-            "roots": self.roots,
         })
     }
 }
@@ -68,17 +66,15 @@ impl SessionSyncTracker {
     }
 
     pub fn merged(&self) -> SessionSyncSnapshot {
-        let mut roots = BTreeMap::new();
+        let mut sessions = BTreeMap::new();
         for map in self.per_window.values() {
             for (sid, root) in map {
-                roots.entry(sid.clone()).or_insert_with(|| root.clone());
+                sessions.entry(sid.clone()).or_insert_with(|| root.clone());
             }
         }
-        let sessions = roots.keys().cloned().collect();
         SessionSyncSnapshot {
             prefer_in_app: self.prefer_in_app,
             sessions,
-            roots,
         }
     }
 

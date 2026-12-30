@@ -132,7 +132,7 @@ pub(super) fn handle_mail(app: &mut dyn BrowseHost, mail: WindowMail, now: Insta
             let _ = hub.unregister_tab(wid, tab_id);
             app.browse_mut().owned_tabs.remove(&tab_id);
             hold::release_now(app, tab_id);
-            fail_pending_cdp_for_tab(app, tab_id, "closed", "In-app browser tab was closed.");
+            fail_pending_cdp_for_tab(app, tab_id, "missing_tab", "In-app browser tab was closed.");
             app.close_browse_tab(&owned.server_key, &owned.root_sid, tab_id, tx);
             hub.reply_ok(rpc_id, json!({}));
             true
@@ -339,7 +339,7 @@ pub(super) fn step_pending_opens(app: &mut dyn BrowseHost, now: Instant, mut tx:
             });
             match tab_state {
                 None => {
-                    hub.reply_err(item.rpc_id, "closed", "In-app browser tab closed before opening.");
+                    hub.reply_err(item.rpc_id, "missing_tab", "In-app browser tab closed before opening.");
                     continue;
                 }
                 Some((_, Some(code))) => {
@@ -738,7 +738,7 @@ pub(super) fn sync_owned_tab_health(app: &mut dyn BrowseHost) {
     for tid in closed {
         app.browse_mut().owned_tabs.remove(&tid);
         hold::release_now(app, tid);
-        fail_pending_cdp_for_tab(app, tid, "closed", "In-app browser tab was closed.");
+        fail_pending_cdp_for_tab(app, tid, "missing_tab", "In-app browser tab was closed.");
         if let Some(target_id) = hub.unregister_tab(wid, tid) {
             hub.emit_event("tabs.closed", json!({ "targetId": target_id }));
         }

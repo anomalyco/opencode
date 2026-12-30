@@ -25,8 +25,7 @@ use super::remote_mcp::{FolderKey, RemoteMcpBridge, normalize_folder_key, reconc
 use super::sessions::SessionSyncTracker;
 
 const IN_APP_PATH: &str = "/in-app";
-const PROTOCOL_VERSION: u64 = 3;
-const DRIVER_VERSION: u64 = 1;
+const DRIVER_VERSION: u32 = 1;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const OUTBOUND_QUEUE_CAP: usize = 2_048;
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -602,13 +601,12 @@ impl BrowseHub {
                             let hello = json!({
                                 "method": "hello",
                                 "params": {
-                                    "protocolVersion": PROTOCOL_VERSION,
                                     "driverVersion": DRIVER_VERSION,
                                     "version": version,
-                                    "capabilities": ["tabs.focus"],
+                                    "capabilities": ["tabs-focus"],
+                                    "urlSource": "frame-tree",
                                     "preferInApp": hello_sync.prefer_in_app,
                                     "sessions": hello_sync.sessions,
-                                    "roots": hello_sync.roots,
                                 }
                             })
                             .to_string();

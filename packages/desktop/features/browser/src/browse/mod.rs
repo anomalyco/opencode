@@ -344,7 +344,6 @@ pub fn on_popup_opened(window_id: u64, opener_tab_id: u64, new_tab_id: u64, url:
             "targetId": target_id,
             "openerTargetId": opener_target,
             "url": url,
-            "lent": false,
         }),
     );
 }
