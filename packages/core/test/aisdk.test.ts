@@ -1,4 +1,4 @@
-import { APICallError } from "@ai-sdk/provider"
+import { APICallError, UnsupportedFunctionalityError } from "@ai-sdk/provider"
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
@@ -709,7 +709,7 @@ it.effect("sends AI SDK requests through the client's HTTP when the provider nam
   }),
 )
 
-it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
+it.effect("replaces only the audio and video an AI SDK package refuses to encode", () =>
   Effect.gen(function* () {
     const messages: unknown[] = []
     const aisdk = yield* AISDK.Service
@@ -724,16 +724,17 @@ it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
         },
       })
     })
-    const audio = (type: string, filename: string) =>
+    const media = (type: string, filename: string) =>
       ({ type: "media", media: Media.base64("AAAA", type), filename }) as const
     yield* ai
       .stream({
         model: yield* aisdk.model(model("test-audio-provider")),
         messages: [
           Message.user([
-            audio("audio/wav", "clip.wav"),
-            audio("audio/flac", "clip.flac"),
-            audio("audio/ogg", "clip.ogg"),
+            media("audio/wav", "clip.wav"),
+            media("audio/flac", "clip.flac"),
+            media("audio/ogg", "clip.ogg"),
+            media("video/mp4", "clip.mp4"),
           ]),
         ],
       })
@@ -753,9 +754,59 @@ it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
               type: "text",
               text: 'ERROR: Cannot read "clip.ogg" (the ai-sdk API does not support audio/ogg input). Inform the user.',
             },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.mp4" (the ai-sdk API does not support video/mp4 input). Inform the user.',
+            },
           ],
         },
       ],
+    ])
+  }),
+)
+
+it.effect("keeps audio when an AI SDK package refuses video without naming its type", () =>
+  Effect.gen(function* () {
+    const prompts: LanguageModelV3CallOptions["prompt"][] = []
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          ...streamModel([]),
+          doStream: (options: LanguageModelV3CallOptions) => {
+            prompts.push(options.prompt)
+            return prompts.length === 1
+              ? Promise.reject(new UnsupportedFunctionalityError({ functionality: "video understanding" }))
+              : streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }]).doStream(
+                  options,
+                )
+          },
+        }),
+      }
+    })
+    yield* ai
+      .stream({
+        model: yield* aisdk.model(model("test-video-provider")),
+        messages: [
+          Message.user([
+            { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
+            { type: "media", media: Media.base64("AAAA", "video/mp4") },
+          ]),
+        ],
+      })
+      .pipe(Stream.runDrain, Effect.provide(client))
+
+    expect(prompts[1]).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "file", mediaType: "audio/wav", data: "AAAA", filename: "clip.wav" },
+          {
+            type: "text",
+            text: "ERROR: Cannot read video (the ai-sdk API does not support video/mp4 input). Inform the user.",
+          },
+        ],
+      },
     ])
   }),
 )

@@ -312,7 +312,7 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
         Promise.try(() => callFetch.run(context.fetch, () => entry.language.doStream(options)))
       const sendReadable = (options: LanguageModelV3CallOptions): ReturnType<typeof send> =>
         send(options).catch((error) => {
-          const readable = withoutRefusedAudio(options, error)
+          const readable = withoutRefusedMedia(options, error)
           if (!readable) throw error
           return sendReadable(readable)
         })
@@ -340,9 +340,9 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
   })
 }
 
-// Each AI SDK package encodes audio itself, and some throw on types others send. The stored audio would fail every later
-// turn, so the types the package refused become a notice. Undefined when no audio is left to replace.
-function withoutRefusedAudio(
+// Each AI SDK package encodes audio and video itself, and some throw on types others send. The stored media would fail
+// every later turn, so the types the package refused become a notice. Undefined when no audio or video is left to replace.
+function withoutRefusedMedia(
   options: LanguageModelV3CallOptions,
   error: unknown,
 ): LanguageModelV3CallOptions | undefined {
@@ -351,13 +351,17 @@ function withoutRefusedAudio(
     options.prompt.flatMap((message) =>
       message.role === "user"
         ? message.content.flatMap((part) =>
-            part.type === "file" && part.mediaType.startsWith("audio/") ? [part.mediaType] : [],
+            part.type === "file" && /^(audio|video)\//.test(part.mediaType) ? [part.mediaType] : [],
           )
         : [],
     ),
   )
   if (types.size === 0) return
-  const named = [...types].filter((type) => error.functionality.includes(type))
+  const exact = [...types].filter((type) => error.functionality.includes(type))
+  // Some errors name only the kind, e.g. "video understanding" from @ai-sdk/openai.
+  const named = exact.length
+    ? exact
+    : [...types].filter((type) => error.functionality.includes(type.slice(0, type.indexOf("/"))))
   const refused = named.length ? new Set(named) : types
   return {
     ...options,
@@ -369,7 +373,7 @@ function withoutRefusedAudio(
               part.type === "file" && refused.has(part.mediaType)
                 ? {
                     type: "text" as const,
-                    text: `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : "audio"} (the ai-sdk API does not support ${part.mediaType} input). Inform the user.`,
+                    text: `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : part.mediaType.slice(0, part.mediaType.indexOf("/"))} (the ai-sdk API does not support ${part.mediaType} input). Inform the user.`,
                   }
                 : part,
             ),
