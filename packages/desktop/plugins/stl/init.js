@@ -34,6 +34,301 @@ const KEY_STRENGTH = 0.72;
 const FILL_STRENGTH = 0.3;
 const BASE_COLOR = [0.76, 0.78, 0.81];
 
+// GPU viewer page for `ui.embed` (desktop only). No external dependencies: the
+// mesh arrives in base64 chunks over `Embeds.PostMessage` and is drawn with
+// raw WebGL1. Kept free of backticks and `${` so it can live in a template literal.
+const VIEWER_HTML = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #2b2e33; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas.dragging { cursor: grabbing; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+         color: #c8ccd4; font: 14px system-ui, sans-serif; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="msg">Loading STL…</div>
+<script>
+'use strict';
+var canvas = document.getElementById('c');
+var msg = document.getElementById('msg');
+var gl = canvas.getContext('webgl', { antialias: true, alpha: false }) || canvas.getContext('experimental-webgl');
+if (!gl) { msg.textContent = 'WebGL is not available in this embed.'; }
+var MAX_TRIANGLES = 1000000;
+var OPENING = { yaw: Math.PI - 0.62, pitch: -0.38, zoom: 1, pan: [0, 0] };
+var pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: 1, pan: [0, 0] };
+var mesh = null; // { pos, nrm, count, radius }
+var program = null, vboPos = null, vboNrm = null, uni = {};
+var needsDraw = true;
+
+var VS = [
+  'attribute vec3 a_pos;',
+  'attribute vec3 a_nrm;',
+  'uniform float u_sinYaw, u_cosYaw, u_sinPitch, u_cosPitch;',
+  'uniform float u_fit, u_cx, u_cy, u_dist, u_radius, u_w, u_h;',
+  'varying vec3 v_nrm;',
+  'void main() {',
+  '  float x1 = a_pos.x * u_cosYaw + a_pos.z * u_sinYaw;',
+  '  float z1 = -a_pos.x * u_sinYaw + a_pos.z * u_cosYaw;',
+  '  vec3 r = vec3(-x1, a_pos.y * u_cosPitch - z1 * u_sinPitch, a_pos.y * u_sinPitch + z1 * u_cosPitch);',
+  '  float d = u_dist + r.z;',
+  '  float inv = 1.0 / d;',
+  '  gl_Position = vec4(r.x * inv * u_fit / (u_w * 0.5), r.y * inv * u_fit / (u_h * 0.5), (d - u_dist) / u_radius, 1.0);',
+  '  float nx1 = -a_nrm.x * u_sinYaw + a_nrm.z * u_cosYaw;',
+  '  v_nrm = vec3(-(a_nrm.x * u_cosYaw + a_nrm.z * u_sinYaw), a_nrm.y * u_cosPitch - nx1 * u_sinPitch, a_nrm.y * u_sinPitch + nx1 * u_cosPitch);',
+  '}'
+].join('\n');
+var FS = [
+  'precision mediump float;',
+  'varying vec3 v_nrm;',
+  'void main() {',
+  '  vec3 n = normalize(v_nrm);',
+  '  float light = 0.24 + 0.72 * max(0.0, dot(n, vec3(-0.5, 0.62, -0.6))) + 0.3 * max(0.0, dot(n, vec3(0.66, -0.36, -0.66)));',
+  '  vec3 base = vec3(0.76, 0.78, 0.81);',
+  '  gl_FragColor = vec4(clamp(base * light, 0.0, 1.0), 1.0);',
+  '}'
+].join('\n');
+
+function compile(type, src) {
+  var sh = gl.createShader(type);
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { throw new Error(gl.getShaderInfoLog(sh)); }
+  return sh;
+}
+function initGL() {
+  program = gl.createProgram();
+  gl.attachShader(program, compile(gl.VERTEX_SHADER, VS));
+  gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  var names = ['u_sinYaw', 'u_cosYaw', 'u_sinPitch', 'u_cosPitch', 'u_fit', 'u_cx', 'u_cy', 'u_dist', 'u_radius', 'u_w', 'u_h'];
+  for (var i = 0; i < names.length; i++) uni[names[i]] = gl.getUniformLocation(program, names[i]);
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(0.168, 0.180, 0.200, 1.0);
+  gl.clearDepth(1.0);
+}
+
+function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+
+function finish(pos) {
+  var count = pos.length / 9;
+  var i, k, v;
+  for (i = 0; i < pos.length; i += 3) { var y = pos[i + 1]; pos[i + 1] = pos[i + 2]; pos[i + 2] = -y; }
+  var min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity], volume = 0;
+  for (i = 0; i < pos.length; i += 9) {
+    for (k = 0; k < 9; k++) { min[k % 3] = Math.min(min[k % 3], pos[i + k]); max[k % 3] = Math.max(max[k % 3], pos[i + k]); }
+    volume += pos[i] * cross([pos[i + 3] - pos[i], pos[i + 4] - pos[i + 1], pos[i + 5] - pos[i + 2]],
+                             [pos[i + 6] - pos[i], pos[i + 7] - pos[i + 1], pos[i + 8] - pos[i + 2]])[0];
+  }
+  if (volume < 0) {
+    for (i = 0; i < pos.length; i += 9) for (k = 0; k < 3; k++) { var t = pos[i + 3 + k]; pos[i + 3 + k] = pos[i + 6 + k]; pos[i + 6 + k] = t; }
+  }
+  var center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+  var nrm = new Float32Array(count * 3), radius = 0;
+  for (i = 0; i < pos.length; i += 9) {
+    for (k = 0; k < 9; k++) pos[i + k] -= center[k % 3];
+    var n = cross([pos[i + 3] - pos[i], pos[i + 4] - pos[i + 1], pos[i + 5] - pos[i + 2]],
+                  [pos[i + 6] - pos[i], pos[i + 7] - pos[i + 1], pos[i + 8] - pos[i + 2]]);
+    var len = Math.hypot(n[0], n[1], n[2]);
+    if (len > 1e-12) { nrm[i / 3] = n[0] / len; nrm[i / 3 + 1] = n[1] / len; nrm[i / 3 + 2] = n[2] / len; }
+    for (v = 0; v < 3; v++) radius = Math.max(radius, Math.hypot(pos[i + v * 3], pos[i + v * 3 + 1], pos[i + v * 3 + 2]));
+  }
+  return { pos: pos, nrm: nrm, count: count, radius: radius };
+}
+
+function parseBinary(bytes) {
+  if (bytes.length < 84) return null;
+  var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  var count = view.getUint32(80, true);
+  if (84 + count * 50 !== bytes.length) return null;
+  if (count > MAX_TRIANGLES) throw new Error('too-large');
+  var pos = new Float32Array(count * 9);
+  for (var i = 0; i < count; i++) {
+    for (var j = 0; j < 9; j++) {
+      var f = view.getFloat32(84 + i * 50 + 12 + j * 4, true);
+      if (!isFinite(f)) throw new Error('malformed');
+      pos[i * 9 + j] = f;
+    }
+  }
+  return finish(pos);
+}
+
+function parseAscii(text) {
+  var pos = [], tris = 0, filled = 0;
+  var lines = text.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (line.slice(0, 6).toLowerCase() !== 'vertex') continue;
+    var vals = line.slice(6).trim().split(/\s+/).slice(0, 3).map(Number);
+    if (vals.length < 3 || !vals.every(isFinite)) throw new Error('malformed');
+    pos.push(vals[0], vals[1], vals[2]);
+    if (++filled === 3) { filled = 0; if (++tris > MAX_TRIANGLES) throw new Error('too-large'); }
+  }
+  if (tris === 0) throw new Error('malformed');
+  return finish(new Float32Array(pos));
+}
+
+function parse(bytes, kind) {
+  if (kind === 'ascii') return parseAscii(new TextDecoder().decode(bytes));
+  var m = parseBinary(bytes);
+  if (m) return m;
+  return parseAscii(new TextDecoder().decode(bytes));
+}
+
+function setMesh(m) {
+  mesh = m;
+  if (vboPos) gl.deleteBuffer(vboPos);
+  if (vboNrm) gl.deleteBuffer(vboNrm);
+  vboPos = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+  gl.bufferData(gl.ARRAY_BUFFER, mesh.pos, gl.STATIC_DRAW);
+  vboNrm = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vboNrm);
+  gl.bufferData(gl.ARRAY_BUFFER, mesh.nrm, gl.STATIC_DRAW);
+  pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: 1, pan: [0, 0] };
+  msg.style.display = 'none';
+  needsDraw = true;
+}
+
+function resize() {
+  var dpr = Math.min(2, window.devicePixelRatio || 1);
+  var w = Math.max(2, Math.round(canvas.clientWidth * dpr));
+  var h = Math.max(2, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; needsDraw = true; }
+}
+
+function draw() {
+  if (!gl || !mesh || !program) return;
+  resize();
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  var w = canvas.width, h = canvas.height, short = Math.min(w, h);
+  var dist = mesh.radius * 2.8 + 1e-3;
+  var half = mesh.radius / Math.sqrt(dist * dist - mesh.radius * mesh.radius);
+  var fit = (short / 2 - 0.06 * short) / half * pose.zoom;
+  gl.uniform1f(uni.u_sinYaw, Math.sin(pose.yaw));
+  gl.uniform1f(uni.u_cosYaw, Math.cos(pose.yaw));
+  gl.uniform1f(uni.u_sinPitch, Math.sin(pose.pitch));
+  gl.uniform1f(uni.u_cosPitch, Math.cos(pose.pitch));
+  gl.uniform1f(uni.u_fit, fit);
+  gl.uniform1f(uni.u_cx, w / 2 + pose.pan[0] * short);
+  gl.uniform1f(uni.u_cy, h / 2 + pose.pan[1] * short);
+  gl.uniform1f(uni.u_dist, dist);
+  gl.uniform1f(uni.u_radius, mesh.radius);
+  gl.uniform1f(uni.u_w, w);
+  gl.uniform1f(uni.u_h, h);
+  var aPos = gl.getAttribLocation(program, 'a_pos');
+  gl.bindBuffer(gl.ARRAY_BUFFER, vboPos);
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  var aNrm = gl.getAttribLocation(program, 'a_nrm');
+  gl.bindBuffer(gl.ARRAY_BUFFER, vboNrm);
+  gl.enableVertexAttribArray(aNrm);
+  gl.vertexAttribPointer(aNrm, 3, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, mesh.count * 3);
+  needsDraw = false;
+}
+
+function frame() {
+  if (needsDraw) draw();
+  requestAnimationFrame(frame);
+}
+
+var drag = null, lastDown = null;
+canvas.addEventListener('pointerdown', function (e) {
+  if (e.button !== 0) return;
+  var now = Date.now();
+  if (lastDown && now - lastDown.at < 400 && Math.abs(e.clientX - lastDown.x) < 6 && Math.abs(e.clientY - lastDown.y) < 6) {
+    lastDown = null;
+    pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: 1, pan: [0, 0] };
+    needsDraw = true;
+    return;
+  }
+  lastDown = { at: now, x: e.clientX, y: e.clientY };
+  drag = { mode: (e.metaKey || e.ctrlKey) ? 'pan' : 'turn', x: e.clientX, y: e.clientY };
+  canvas.classList.add('dragging');
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointermove', function (e) {
+  if (!drag) return;
+  var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.mode === 'turn') {
+    pose.yaw += dx * 0.008;
+    pose.pitch = Math.max(-1.5, Math.min(1.5, pose.pitch - dy * 0.008));
+  } else {
+    var short = Math.max(1, Math.min(canvas.clientWidth, canvas.clientHeight));
+    pose.pan[0] += dx / short;
+    pose.pan[1] += dy / short;
+  }
+  needsDraw = true;
+});
+function endDrag() { drag = null; canvas.classList.remove('dragging'); }
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('wheel', function (e) {
+  e.preventDefault();
+  if (e.deltaY === 0) return;
+  pose.zoom = Math.max(0.2, Math.min(40, pose.zoom * Math.exp(-e.deltaY * 0.002)));
+  needsDraw = true;
+}, { passive: false });
+window.addEventListener('resize', function () { needsDraw = true; });
+window.addEventListener('keydown', function (e) {
+  if (e.key === 'r' || e.key === 'R' || e.key === 'Escape') {
+    pose = { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: 1, pan: [0, 0] };
+    needsDraw = true;
+  }
+});
+
+// Chunked mesh transfer from the plugin: mesh-begin, mesh-chunk (base64), mesh-end.
+var chunks = null;
+window.addEventListener('opencode:message', function (e) {
+  var p = e.detail;
+  if (!p || !p.type) return;
+  if (p.type === 'mesh-begin') {
+    chunks = { kind: p.kind, total: p.total, parts: new Array(p.total), got: 0 };
+  } else if (p.type === 'mesh-chunk' && chunks) {
+    chunks.parts[p.index] = p.data;
+    if (++chunks.got === chunks.total) {
+      try {
+        var joined = chunks.parts.join('');
+        var bytes = chunks.kind === 'ascii'
+          ? new TextEncoder().encode(joined)
+          : b64decode(joined);
+        setMesh(parse(bytes, chunks.kind));
+      } catch (err) {
+        if (window.opencode) window.opencode.postMessage({ type: 'error', message: err && err.message ? err.message : 'parse failed' });
+      }
+      chunks = null;
+    }
+  }
+});
+function b64decode(b64) {
+  var bin = atob(b64);
+  var bytes = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+try {
+  initGL();
+  requestAnimationFrame(frame);
+  if (window.opencode) window.opencode.postMessage({ type: 'ready' });
+} catch (err) {
+  msg.textContent = 'WebGL setup failed: ' + (err && err.message ? err.message : String(err));
+  if (window.opencode) window.opencode.postMessage({ type: 'error', message: 'webgl: ' + (err && err.message ? err.message : String(err)) });
+}
+</script>
+</body>
+</html>
+`;
+
 // Yield to the draw loop so a long parse/render never blocks drawing for
 // longer than the host's ~250 ms watchdog ("Stopped drawing ... without
 // awaiting"). `task.wait(0)` resumes on the next frame.
@@ -274,6 +569,7 @@ async function render(mesh, pose, w, h) {
 module.exports = plugin.defineWindow((ctx) => {
     const Workspace = ctx.GetService("Workspace");
     const Images = ctx.GetService("Images");
+    const Embeds = ctx.GetService("Embeds");
     const changed = ctx.CreateSignal();
     const files = {};
 
@@ -281,6 +577,8 @@ module.exports = plugin.defineWindow((ctx) => {
         const key = `${directory}:${path}`;
         return files[key] || (files[key] = {
             key, path, directory, status: "idle", mesh: null, surface: null,
+            embedId: null, embedStatus: "idle", embedReady: false, embedSent: false,
+            pendingBytes: null, pendingKind: null,
             pose: { yaw: OPENING.yaw, pitch: OPENING.pitch, zoom: OPENING.zoom, pan: [0, 0] },
             drag: null, lastDown: null,
         });
@@ -317,7 +615,101 @@ module.exports = plugin.defineWindow((ctx) => {
         task.spawn(() => draw(entry, draft));
     }
 
+
+    const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    function base64Chunk(bytes, start, end) {
+        let out = "";
+        for (let i = start; i < end; i += 3) {
+            const b0 = bytes[i];
+            const b1 = i + 1 < end ? bytes[i + 1] : 0;
+            const b2 = i + 2 < end ? bytes[i + 2] : 0;
+            out += B64_ALPHABET[b0 >> 2];
+            out += B64_ALPHABET[((b0 & 3) << 4) | (b1 >> 4)];
+            out += i + 1 < end ? B64_ALPHABET[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+            out += i + 2 < end ? B64_ALPHABET[b2 & 63] : "=";
+        }
+        return out;
+    }
+
+    async function sendMeshToEmbed(entry) {
+        if (!entry.embedId || entry.embedSent || entry.pendingBytes == null) return;
+        entry.embedSent = true;
+        const CHUNK = 768 * 1024;
+        const total = Math.max(1, Math.ceil(entry.pendingBytes.length / CHUNK));
+        Embeds.PostMessage(entry.embedId, { type: "mesh-begin", kind: entry.pendingKind, total });
+        for (let index = 0; index < total; index++) {
+            const start = index * CHUNK;
+            const end = Math.min(entry.pendingBytes.length, start + CHUNK);
+            const data = entry.pendingKind === "ascii"
+                ? new TextDecoder().decode(entry.pendingBytes.subarray(start, end))
+                : base64Chunk(entry.pendingBytes, start, end);
+            Embeds.PostMessage(entry.embedId, { type: "mesh-chunk", index, data });
+            await yieldFrame();
+        }
+        Embeds.PostMessage(entry.embedId, { type: "mesh-end" });
+        entry.pendingBytes = null;
+    }
+
+    function loadViaEmbed(entry) {
+        if (entry.status === "loading" || entry.status === "ready" || entry.status === "error") return;
+        entry.status = "loading";
+        changed.Fire();
+        task.spawn(async () => {
+            const bytes = await Workspace.ReadBytesAsync(entry.path);
+            if (bytes == null) {
+                entry.status = "error";
+                entry.message = "Could not read this file.";
+                changed.Fire();
+                return;
+            }
+            const isBinary = bytes.length >= 84 && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true) * 50 + 84 === bytes.length;
+            entry.pendingBytes = bytes;
+            entry.pendingKind = isBinary ? "binary" : "ascii";
+            if (entry.embedReady) {
+                await sendMeshToEmbed(entry);
+                entry.status = "ready";
+            } else if (entry.embedStatus === "idle") {
+                entry.embedStatus = "creating";
+                entry.embedId = await Embeds.CreateAsync({ html: VIEWER_HTML, title: "STL model", width: 960, height: 720 });
+                if (entry.embedId == null) {
+                    entry.status = "error";
+                    entry.message = "The WebGL embed could not be created.";
+                }
+            }
+            changed.Fire();
+        });
+    }
+
+    if (Embeds) {
+        Embeds.Message.Connect((embedId, payload) => {
+            const entry = Object.values(files).find((e) => e.embedId === embedId);
+            if (!entry || !payload || typeof payload !== "object") return;
+            if (payload.type === "ready") {
+                entry.embedReady = true;
+                entry.embedStatus = "ready";
+                task.spawn(async () => {
+                    await sendMeshToEmbed(entry);
+                    if (entry.status === "loading") {
+                        entry.status = "ready";
+                        changed.Fire();
+                    }
+                });
+            } else if (payload.type === "error") {
+                entry.status = "error";
+                entry.embedStatus = "error";
+                entry.message = payload.message === "too-large"
+                    ? "This STL has too many triangles to preview."
+                    : "This file is not a readable STL mesh.";
+                changed.Fire();
+            }
+        });
+    }
+
     function load(entry) {
+        if (Embeds && Embeds.Available()) {
+            loadViaEmbed(entry);
+            return;
+        }
         // Errors are sticky too: re-reading on every render would loop parse and
         // only surface the message after a redraw.
         if (entry.status === "loading" || entry.status === "ready" || entry.status === "error") return;
@@ -353,6 +745,12 @@ module.exports = plugin.defineWindow((ctx) => {
         render(_view, props) {
             const entry = entryFor(props.path, props.directory);
             load(entry);
+            if (entry.embedId != null) {
+                if (entry.status === "error") {
+                    return ui.col({ w: "full", h: "full", center: true }, [ui.text(entry.message)]);
+                }
+                return ui.embed({ embed: entry.embedId, w: "full", h: "full" });
+            }
             if (entry.status === "error") {
                 return ui.col({ w: "full", h: "full", center: true }, [ui.text(entry.message)]);
             }
@@ -416,6 +814,7 @@ module.exports = plugin.defineWindow((ctx) => {
         for (const entry of Object.values(files)) {
             if (entry.surface != null) Images.Release(entry.surface);
             if (entry.draftSurface != null) Images.Release(entry.draftSurface);
+            if (entry.embedId != null && Embeds) Embeds.Close(entry.embedId);
         }
     });
 });
