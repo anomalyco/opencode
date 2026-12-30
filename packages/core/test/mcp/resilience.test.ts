@@ -211,6 +211,44 @@ describe("MCP reconnect", () => {
     }),
   )
 
+  it.effect("reconnects a server with retained tools on a later step without a call", () =>
+    Effect.gen(function* () {
+      const fake = fakeStdio()
+      const place = yield* open(fake)
+      yield* place.settled("fixture")
+      const tools = yield* place.mcp.tools()
+      fake.state.exit(1)
+      yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+
+      fake.state.broken = "still starting"
+      yield* echo(place).pipe(Effect.flip)
+      expect(fake.state.spawns).toBe(2)
+
+      fake.state.broken = undefined
+      const gate = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() => Deferred.succeed(gate, undefined))
+      fake.state.gate = gate
+      yield* TestClock.adjust("999 millis")
+      yield* place.mcpTool.flush
+      yield* drain
+      expect(fake.state.spawns).toBe(2)
+
+      // The step finishes with the retained tools while the reconnect is still held at the gate.
+      yield* TestClock.adjust("1 millis")
+      yield* place.mcpTool.flush
+      yield* until(
+        "the retry",
+        Effect.sync(() => fake.state.spawns),
+        (spawns) => spawns === 3,
+      )
+      expect(yield* place.mcp.tools()).toEqual(tools)
+
+      yield* Deferred.succeed(gate, undefined)
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect(fake.state.spawns).toBe(3)
+    }),
+  )
+
   it.effect("drops retained tools on an explicit disconnect but not a manual reconnect", () =>
     Effect.gen(function* () {
       const fake = fakeStdio()

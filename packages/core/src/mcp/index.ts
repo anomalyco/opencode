@@ -225,7 +225,7 @@ export interface Interface extends State.Transformable<Editor> {
   readonly tools: () => Effect.Effect<Tool[]>
   /**
    * Waits for servers that are still connecting, each until it settles or until its startup grace
-   * window ends. Servers past their window never wait.
+   * window ends. Servers past their window never wait. Also starts due reconnects, without waiting for them.
    */
   readonly awaitStartup: () => Effect.Effect<void>
   readonly callTool: (input: {
@@ -698,8 +698,8 @@ export const layer = (options?: Options) =>
         )
       })
 
-      // Reconnect only when a request needs the server. The caller holds the server lock, so concurrent requests
-      // share one attempt; a failed attempt leaves its backoff in place for the others to observe.
+      // Reconnect when a request needs the server or a step finds a retry due. The caller holds the server lock, so
+      // concurrent requests share one attempt; a failed attempt leaves its backoff in place for the others to observe.
       const revive = Effect.fnUntraced(function* (entry: ServerEntry) {
         const scheduled = McpLifecycle.retry(entry.phase)
         if (!scheduled || entry.connection.client) return
@@ -1472,11 +1472,11 @@ export const layer = (options?: Options) =>
         }),
         awaitStartup: Effect.fn("MCP.awaitStartup")(function* () {
           const now = yield* Clock.currentTimeMillis
-          // Servers without retained tools have nothing a call could revive, so a due cold-start retry runs here.
+          // Due retries run here in the background. A call to a retained tool also revives its server, but waiting for
+          // one would leave a server that is back shown as failed.
           for (const [name, entry] of entries) {
             const retry = McpLifecycle.retry(entry.phase)
-            if (!McpLifecycle.retained(entry.phase) && retry && now >= retry.retryAt)
-              fork(revive(entry).pipe(locks.withLock(name)))
+            if (retry && now >= retry.retryAt) fork(revive(entry).pipe(locks.withLock(name)))
           }
           yield* Effect.all(
             Array.from(entries.values()).flatMap((entry) => {
