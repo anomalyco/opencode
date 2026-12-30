@@ -83,7 +83,7 @@ export function displayRanges<Range extends FindRange>(
   sources: readonly FindRange[],
   ranges: readonly Range[],
 ): Range[] {
-  if (sources.length !== chunks.length) return []
+  if (sources.length !== chunks.length || ranges.length === 0) return []
   let length = 0
   const starts = chunks.map((chunk) => {
     const start = length
@@ -92,14 +92,34 @@ export function displayRanges<Range extends FindRange>(
   })
   // A chunk whose text differs in length from its source replaced concealed markup; it maps as a whole.
   const verbatim = (index: number) => chunks[index]!.text.length === sources[index]!.end - sources[index]!.start
+  // OpenTUI emits `sources` in non-decreasing source order, so binary search matches findIndex/findLastIndex.
   const startOf = (offset: number) => {
-    const index = sources.findIndex((source) => source.end > offset)
-    if (index === -1) return length
-    const source = sources[index]!
-    return starts[index]! + (offset > source.start && verbatim(index) ? offset - source.start : 0)
+    let low = 0
+    let high = sources.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (sources[mid]!.end > offset) {
+        high = mid
+        continue
+      }
+      low = mid + 1
+    }
+    if (low === sources.length) return length
+    const source = sources[low]!
+    return starts[low]! + (offset > source.start && verbatim(low) ? offset - source.start : 0)
   }
   const endOf = (offset: number) => {
-    const index = sources.findLastIndex((source) => source.start < offset)
+    let low = 0
+    let high = sources.length
+    while (low < high) {
+      const mid = (low + high) >>> 1
+      if (sources[mid]!.start < offset) {
+        low = mid + 1
+        continue
+      }
+      high = mid
+    }
+    const index = low - 1
     if (index === -1) return 0
     const source = sources[index]!
     return (
@@ -113,17 +133,23 @@ export function displayRanges<Range extends FindRange>(
   })
 }
 
-/** Splits chunks at the ranges, offsets into their joined text, and paints each covered piece. */
+/** Splits chunks at the sorted ranges, offsets into their joined text, and paints each covered piece. */
 export function paintChunks<Chunk extends { text: string }, Range extends FindRange>(
   chunks: readonly Chunk[],
   ranges: readonly Range[],
   paint: (chunk: Chunk, range: Range) => Chunk,
 ) {
+  if (ranges.length === 0) return chunks.slice()
   let offset = 0
+  let cursor = 0
   return chunks.flatMap((chunk) => {
     const start = offset
     offset += chunk.text.length
-    const covering = ranges.filter((range) => range.start < offset && range.end > start)
+    while (cursor < ranges.length && ranges[cursor]!.end <= start) cursor++
+    const covering: Range[] = []
+    for (let i = cursor; i < ranges.length && ranges[i]!.start < offset; i++) {
+      if (ranges[i]!.end > start) covering.push(ranges[i]!)
+    }
     if (covering.length === 0) return [chunk]
     const cuts = [
       start,
