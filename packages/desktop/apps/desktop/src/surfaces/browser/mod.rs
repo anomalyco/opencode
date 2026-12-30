@@ -418,6 +418,7 @@ mod native {
             side.active_pane_focus = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
             side.focus.focus();
             self.composer.focused = false;
+            crate::shell::focus_mode::on_browser_pressed(self);
         }
 
         /// Safe local workspace root for classifying local `file:///` paths into isolated

@@ -118,7 +118,9 @@ pub trait DockHost: ComposerHost {
     }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
-        ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
+        ["story-session", "panel", "window-main", "zoom"]
+            .into_iter()
+            .find_map(|k| rune::memo::layout_with(k, |r| r[3]))
     }
 }
 

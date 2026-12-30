@@ -109,6 +109,12 @@ struct ComposerBoxSpec<'a> {
     held: Option<f32>,
 }
 
+fn attach_flight(node: El, flight: &str, key: String, crop: bool) -> El {
+    let node = if crop { node.matched(key).matched_crop() } else { node.matched(key) };
+    let node = if flight.starts_with("focus-composer-flight:") { node } else { node.matched_in_place() };
+    node.matched_motion(opencode_ui::roll::SLIDE)
+}
+
 #[inline(never)]
 fn composer_box_shell(p: &Pal, spec: ComposerBoxSpec<'_>) -> El {
     let key = if spec.scope.is_empty() {
@@ -139,11 +145,7 @@ fn composer_box_shell(p: &Pal, spec: ComposerBoxSpec<'_>) -> El {
         spec.border_underlay,
     );
     let box_el = match spec.flight {
-        Some(f) => box_el
-            .matched(f.to_owned())
-            .matched_crop()
-            .matched_in_place()
-            .matched_motion(opencode_ui::roll::SLIDE),
+        Some(f) => attach_flight(box_el, f, f.to_owned(), true),
         None => box_el,
     };
     match spec.held {
@@ -305,11 +307,7 @@ fn editor_frame(
     // stops propagating through `Overflow::Scroll`.
     let editor = if held { editor.grow(1.0) } else { editor };
     match flight.filter(|_| flight_dest) {
-        Some(f) => editor
-            .matched(format!("{f}/editor"))
-            .matched_crop()
-            .matched_in_place()
-            .matched_motion(opencode_ui::roll::SLIDE),
+        Some(f) => attach_flight(editor, f, format!("{f}/editor"), true),
         None => editor,
     }
 }
@@ -325,10 +323,7 @@ fn toolbar_frame(
     let slot = submit.map(|b| {
         let s = el().key("submit-slot").size(28.0, 28.0).child(b);
         match flight {
-            Some(f) => s
-                .matched(format!("{f}/submit"))
-                .matched_in_place()
-                .matched_motion(opencode_ui::roll::SLIDE),
+            Some(f) => attach_flight(s, f, format!("{f}/submit"), false),
             None => s,
         }
     });
@@ -341,11 +336,7 @@ fn toolbar_frame(
             .children(trailing_items)
             .children(slot);
         match flight {
-            Some(f) => cluster
-                .matched(format!("{f}/trailing"))
-                .matched_crop()
-                .matched_in_place()
-                .matched_motion(opencode_ui::roll::SLIDE),
+            Some(f) => attach_flight(cluster, f, format!("{f}/trailing"), true),
             None => cluster,
         }
     });
@@ -363,11 +354,7 @@ fn toolbar_frame(
         // swaps land at once.
         .children(trailing);
     match flight {
-        Some(f) => bar
-            .matched(format!("{f}/toolbar"))
-            .matched_crop()
-            .matched_in_place()
-            .matched_motion(opencode_ui::roll::SLIDE),
+        Some(f) => attach_flight(bar, f, format!("{f}/toolbar"), true),
         None => bar,
     }
 }

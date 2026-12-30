@@ -909,5 +909,9 @@
   "rune.settings.followUp.unbound": "Choose whether to queue follow-ups or steer the current turn.",
   "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key, Enter, or a function key for prompt shortcuts.",
   "rune.settings.appearance.row.screenReader.title": "Screen reader",
-  "rune.settings.appearance.row.screenReader.description": "Announce chat status and enable screen reader support, or detect automatically"
+  "rune.settings.appearance.row.screenReader.description": "Announce chat status and enable screen reader support, or detect automatically",
+  "rune.focus.toggle": "Toggle expanded panel mode",
+  "rune.focus.toggleStream": "Toggle streaming overlay",
+  "rune.settings.experimental.row.fullPanel.title": "Full panel",
+  "rune.settings.experimental.row.fullPanel.description": "Let the side panel fill the window, with the composer and reply status floating over it."
 }

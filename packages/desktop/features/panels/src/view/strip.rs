@@ -152,6 +152,7 @@ fn prepare_tab_bar(
     shown_new_id: Option<&str>,
     live_new_len: usize,
     reserve_toggle: bool,
+    compact: bool,
     in_strip: bool,
     focused: bool,
 ) -> TabBarPrep {
@@ -162,7 +163,8 @@ fn prepare_tab_bar(
     // (`tab-strip-scroll.ts`).
     let keys = pane_keys(pane);
     let controls = pane == SessionPane::Bottom || reserve_toggle;
-    let room = pane_w - 24.0 - if controls { 36.0 } else { 0.0 } - 36.0;
+    let lead_inset = if pane == SessionPane::Side && !compact { host.panel_chrome().lead_inset } else { 0.0 };
+    let room = pane_w - 24.0 - lead_inset - if controls { 36.0 } else { 0.0 } - 36.0;
     let new_natural = new_tab_natural();
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
@@ -321,6 +323,7 @@ fn assemble_tab_bar(
     strip: El,
     add_btn: El,
     compact: bool,
+    lead_inset: f32,
     end_slots: Vec<El>,
     trailing: Option<El>,
 ) -> El {
@@ -383,7 +386,7 @@ fn assemble_tab_bar(
     row()
         .w_full()
         .h(bar_h)
-        .pl(pad_x)
+        .pl(pad_x + lead_inset)
         .pr(pad_x)
         .gap(gap)
         .center_y()
@@ -464,7 +467,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
 #[inline(never)]
 fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabBarInput<'_>) -> El {
     let TabBarInput { pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new, reserve_toggle, compact, in_strip, focused } = args;
-    let prep = prepare_tab_bar(host, p, pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new.len(), reserve_toggle, in_strip, focused);
+    let prep = prepare_tab_bar(host, p, pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new.len(), reserve_toggle, compact, in_strip, focused);
     let (slot, lead, scroll_key, total_tabs, overflowing) = (prep.slot, prep.lead, prep.scroll_key, prep.total_tabs, prep.overflowing);
     let (wheel_at, laid_at) = (prep.at.clone(), prep.at.clone());
     let sid: Rc<str> = Rc::from(session_id);
@@ -504,7 +507,8 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         None
     };
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
+    let lead_inset = if pane == SessionPane::Side && !compact { host.panel_chrome().lead_inset } else { 0.0 };
+    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, lead_inset, end_slots, trailing);
     if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 

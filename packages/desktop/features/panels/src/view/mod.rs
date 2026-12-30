@@ -108,8 +108,8 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     let in_strip = open && !crate::width::side_bar_hidden(host) && session_row_available(host, laid_w) > 0.0;
     // On the session header's and strip's centre line, 12 pt inside the card's end edge (`8 + 12 = 20`).
     // When the side region is open without a tab bar (sole-tab compact strip), slide inward on
-    // `SIDE_SPRING` along the chat panel's end edge.
-    let side_offset = if open && !in_strip {
+    // `SIDE_SPRING` along the chat panel's end edge (never when the timeline is hidden).
+    let side_offset = if open && !in_strip && !host.timeline_hidden() {
         side_slot_width(side_width(host, laid_w))
     } else {
         0.0
@@ -217,7 +217,7 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
         (e, t) => e.or(t),
     };
     // The left sidebar can resize the timeline without a mounted side region.
-    if !side_open(host) || zoomed_w <= 0.0 {
+    if host.timeline_hidden() || !side_open(host) || zoomed_w <= 0.0 {
         return markers;
     }
     let side_w = side_width(host, zoomed_w);

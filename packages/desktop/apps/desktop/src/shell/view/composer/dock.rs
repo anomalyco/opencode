@@ -453,7 +453,7 @@ fn composer_body_hash(
         (
             chrome_stamp,
             super::composer_body_submit_flags(s, is_session_route, busy || editing || shell_mode || touch),
-            composer_launch_token(s),
+            (composer_launch_token(s), super::composer_focus_flight_id(s)),
             composer_attachments_stamp(s),
             ghost_ver,
             ghost_active,
@@ -602,8 +602,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
+pub(crate) fn composer_dock(s: &App, p: &Pal) -> El {
     let stamp = composer_dock_hash(
         s,
         p,

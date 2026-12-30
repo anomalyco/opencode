@@ -245,6 +245,25 @@ pub struct PanelDrawnRects {
     pub menu: Cell<Option<[f32; 4]>>,
 }
 
+/// Last settled or shown open side-column geometry held across mode switches and closes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct OpenSnapshot {
+    pub w: f32,
+    pub expanded: bool,
+    pub bottom_reserve: f32,
+}
+
+/// Explicit state machine tracking the side column's departing geometry while sliding.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum SideTransition {
+    #[default]
+    Closed,
+    Open(OpenSnapshot),
+    SlidingOpen { shown: OpenSnapshot },
+    ModeSwitch { shown: OpenSnapshot, prev_expanded: bool },
+    Closing(OpenSnapshot),
+}
+
 pub struct SideState {
     /// Stable non-zero per-window slot identity used by retained presentation layers.
     pub(crate) window_id: u32,
@@ -267,6 +286,8 @@ pub struct SideState {
     pub drawn_rects: PanelDrawnRects,
     /// Whether a pane opened or closed since the last view commit, so same-frame poll passes keep it flying.
     pub pane_flight: Cell<flight::PaneFlight>,
+    /// Departing side-column snapshot held while sliding across mode switches or closes.
+    pub(crate) transition: Cell<SideTransition>,
     /// A tab dragged between panes.
     pub pane_drag: PaneDrag,
     /// Side/bottom region keyboard focus and composer-shortcut quiet state machine.
@@ -458,6 +479,7 @@ impl Default for SideState {
             laid_w: Cell::new(1280.0),
             drawn_rects: PanelDrawnRects::default(),
             pane_flight: Cell::new(flight::PaneFlight::Idle),
+            transition: Cell::new(SideTransition::Closed),
             pane_drag: Default::default(),
             focus: SideFocus::default(),
             active_pane_focus: SessionPane::Side,
