@@ -26,9 +26,27 @@ Hardening since the first pass:
 
 Live watcher hot-reloads edits (verified reload==write time, zero errors).
 
-## Registration is mandatory
+## Installation = registration (never skip this)
 
-The plugin dir is NOT auto-scanned. It must be listed in `opencode.jsonc` under `"plugins"` (plural — the schema's singular `"plugin"` key is deprecated), with an absolute path (`~` is not expanded). Config changes load on next opencode restart, not hot-reload. This plugin was on disk but unregistered until 2026-12-30, which is why a dead tool call went uncorrected. See `HANDOFF.md` for the cross-machine push procedure.
+**Copy the plugin dir AND wire it in — both steps, every time.** The plugin dir is NOT auto-scanned; an unregistered plugin is a dead plugin. This exact gap went unnoticed from Dec 23 to Dec 30, 2026: the plugin sat on disk, every session ran unprotected, and a tool call went uncorrected.
+
+Install procedure (both steps required):
+
+1. **Copy** the plugin dir to `~/.config/opencode/plugins/phantom-guard/` (or the project's `.opencode/plugins/`).
+2. **Register** it in `opencode.jsonc` under `"plugins"` (plural — the schema's singular `"plugin"` key is deprecated), with an **absolute path** (`~` is not expanded):
+
+```jsonc
+"plugins": [
+  "/home/openchamber/.config/opencode/plugins/phantom-guard"
+],
+```
+
+3. **Restart** opencode — config changes do NOT hot-reload.
+4. **Verify** registration is live:
+   - `grep -A2 '"plugins"' ~/.config/opencode/opencode.jsonc` — expect the absolute path
+   - `node --input-type=module -e "import('<plugin-dir>/index.js').then(m=>console.log('OK', m.default.id))"` — expect `OK phantom-guard`
+
+**Never-break checklist** (run after any install or config change): plugin dir exists at the registered path → `"plugins"` key present → module loads → opencode restarted since the config change. See `HANDOFF.md` for the cross-machine push procedure and the full checklist.
 
 ## Test suites
 
