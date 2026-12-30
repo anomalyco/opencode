@@ -149,6 +149,22 @@ fn obj(value: Value) -> Option<Map<String, Value>> {
     }
 }
 
+/// Claude 4.6+ pairs effort with adaptive thinking; earlier Claude models (such as
+/// `claude-opus-4-5`) are manual-only. Non-Claude models reusing `anthropic-messages` accept
+/// adaptive thinking.
+fn supports_adaptive_thinking(model_id: &str) -> bool {
+    #[cfg(proto_anthropic_messages)]
+    {
+        crate::protocols::anthropic_messages::claude_version(model_id)
+            .is_none_or(|v| v.major > 4 || (v.major == 4 && v.minor >= 6))
+    }
+    #[cfg(not(proto_anthropic_messages))]
+    {
+        let _ = model_id;
+        true
+    }
+}
+
 fn to_native(
     resolved: ResolvedReasoning<'_>,
     protocol_id: &str,
@@ -169,7 +185,12 @@ fn to_native(
         },
         "anthropic-messages" | "bedrock-converse" => match resolved {
             ResolvedReasoning::Disabled => json!({ "thinking": { "type": "disabled" } }),
-            ResolvedReasoning::Enabled => json!({ "thinking": { "type": "adaptive" } }),
+            ResolvedReasoning::Enabled => {
+                json!({ "thinking": { "type": "adaptive", "display": "summarized" } })
+            }
+            ResolvedReasoning::Effort(v) if supports_adaptive_thinking(model_id) => {
+                json!({ "thinking": { "type": "adaptive", "display": "summarized" }, "effort": v })
+            }
             ResolvedReasoning::Effort(v) => json!({ "effort": v }),
             ResolvedReasoning::Budget(t) => {
                 json!({ "thinking": { "type": "enabled", "budgetTokens": t } })
@@ -208,9 +229,29 @@ fn to_native(
         },
         "google-interactions" => match resolved {
             ResolvedReasoning::Disabled => json!({ "thinkingLevel": "minimal" }),
-            ResolvedReasoning::Enabled => json!({ "thinkingLevel": "high" }),
-            ResolvedReasoning::Effort(v) => json!({ "thinkingLevel": v }),
+            ResolvedReasoning::Enabled => {
+                json!({ "thinkingLevel": "high", "thinkingSummaries": "auto" })
+            }
+            ResolvedReasoning::Effort(v) => {
+                json!({ "thinkingLevel": v, "thinkingSummaries": "auto" })
+            }
             ResolvedReasoning::Budget(_) => return None,
+        },
+        "openai-responses"
+        | "open-responses"
+        | "openrouter-responses"
+        | "xai-responses"
+        | "meta-responses"
+        | "vercel-ai-gateway-responses" => match resolved {
+            ResolvedReasoning::Disabled | ResolvedReasoning::Effort("none") => {
+                json!({ "reasoningEffort": "none" })
+            }
+            ResolvedReasoning::Effort(v) => json!({
+                "reasoningEffort": v,
+                "reasoningSummary": "auto",
+                "include": ["reasoning.encrypted_content"],
+            }),
+            ResolvedReasoning::Enabled | ResolvedReasoning::Budget(_) => return None,
         },
         "openrouter-chat" => match resolved {
             ResolvedReasoning::Disabled => json!({ "reasoning": { "enabled": false } }),
@@ -407,7 +448,16 @@ mod tests {
                 "google-interactions",
                 ""
             ),
-            obj(json!({ "thinkingLevel": "high" }))
+            obj(json!({ "thinkingLevel": "high", "thinkingSummaries": "auto" }))
+        );
+        assert_eq!(
+            lower_reasoning(
+                &ReasoningEffort::Low,
+                Some(&toggle),
+                "anthropic-messages",
+                ""
+            ),
+            obj(json!({ "thinking": { "type": "adaptive", "display": "summarized" } }))
         );
         assert_eq!(
             lower_reasoning(&ReasoningEffort::High, Some(&toggle), "openai-chat", ""),
@@ -498,11 +548,103 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "openai", feature = "openrouter"))]
+    #[test]
+    fn enables_summaries_and_encrypted_content_for_effort() {
+        for protocol in [
+            "openai-responses",
+            "open-responses",
+            "openrouter-responses",
+            "xai-responses",
+            "meta-responses",
+            "vercel-ai-gateway-responses",
+        ] {
+            assert_eq!(
+                lower_reasoning(&ReasoningEffort::None, None, protocol, ""),
+                obj(json!({ "reasoningEffort": "none" })),
+                "{protocol} none"
+            );
+            assert_eq!(
+                lower_reasoning(&ReasoningEffort::Other("none".into()), None, protocol, ""),
+                obj(json!({ "reasoningEffort": "none" })),
+                "{protocol} other none"
+            );
+            assert_eq!(
+                lower_reasoning(&ReasoningEffort::High, None, protocol, ""),
+                obj(json!({
+                    "reasoningEffort": "high",
+                    "reasoningSummary": "auto",
+                    "include": ["reasoning.encrypted_content"],
+                })),
+                "{protocol} high"
+            );
+        }
+        assert_eq!(
+            lower_reasoning(&ReasoningEffort::High, None, "alibaba-responses", ""),
+            obj(json!({ "reasoningEffort": "high" }))
+        );
+        assert_eq!(
+            lower_reasoning(&ReasoningEffort::Low, None, "google-interactions", ""),
+            obj(json!({ "thinkingLevel": "low", "thinkingSummaries": "auto" }))
+        );
+        assert_eq!(
+            lower_reasoning(
+                &ReasoningEffort::High,
+                None,
+                "anthropic-messages",
+                "claude-opus-4-7"
+            ),
+            obj(json!({
+                "thinking": { "type": "adaptive", "display": "summarized" },
+                "effort": "high",
+            }))
+        );
+        assert_eq!(
+            lower_reasoning(
+                &ReasoningEffort::High,
+                None,
+                "anthropic-messages",
+                "MiniMax-M4"
+            ),
+            obj(json!({
+                "thinking": { "type": "adaptive", "display": "summarized" },
+                "effort": "high",
+            }))
+        );
+        #[cfg(proto_anthropic_messages)]
+        {
+            assert_eq!(
+                lower_reasoning(
+                    &ReasoningEffort::High,
+                    None,
+                    "anthropic-messages",
+                    "claude-opus-4-5"
+                ),
+                obj(json!({ "effort": "high" }))
+            );
+            assert_eq!(
+                lower_reasoning(
+                    &ReasoningEffort::High,
+                    None,
+                    "bedrock-converse",
+                    "us.anthropic.claude-opus-4-5-20251101-v1:0"
+                ),
+                obj(json!({ "effort": "high" }))
+            );
+        }
+    }
+
+    #[cfg(all(
+        feature = "openai",
+        feature = "openrouter",
+        feature = "anthropic",
+        feature = "google"
+    ))]
     #[test]
     fn merges_defaults_then_reasoning_then_native() {
         use crate::client::Client;
         use crate::provider::ModelDefinition;
+        use crate::providers::anthropic::{Anthropic, AnthropicOptions, AnthropicThinking};
+        use crate::providers::google::{Google, GoogleInteractionsOptions};
         use crate::providers::openai::{OpenAi, OpenAiResponsesOptions};
         use crate::providers::openrouter::{OpenRouter, OpenRouterOptions};
         use crate::schema::request::TextRequest;
@@ -513,7 +655,9 @@ mod tests {
             .model_with(
                 "custom-model",
                 ModelDefinition::default().native(
-                    OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Low),
+                    OpenAiResponsesOptions::default()
+                        .reasoning_effort(ReasoningEffort::Low)
+                        .include(["web_search_call.results"]),
                 ),
             )
             .unwrap();
@@ -522,20 +666,76 @@ mod tests {
                 &TextRequest::prompt(model.clone(), "hi").reasoning(ReasoningEffort::High),
             )
             .unwrap();
-        assert_eq!(over_default.body["reasoning"], json!({ "effort": "high" }));
+        assert_eq!(
+            over_default.body["reasoning"],
+            json!({ "effort": "high", "summary": "auto" })
+        );
+        assert_eq!(
+            over_default.body["include"],
+            json!(["web_search_call.results", "reasoning.encrypted_content"])
+        );
 
         let over_reasoning = client
             .compile_request(
                 &TextRequest::prompt(model, "hi")
                     .reasoning(ReasoningEffort::High)
                     .native(
-                        OpenAiResponsesOptions::default().reasoning_effort(ReasoningEffort::Medium),
+                        OpenAiResponsesOptions::default()
+                            .reasoning_effort(ReasoningEffort::Medium)
+                            .reasoning_summary("concise")
+                            .include(["web_search_call.results"]),
                     ),
             )
             .unwrap();
         assert_eq!(
             over_reasoning.body["reasoning"],
-            json!({ "effort": "medium" })
+            json!({ "effort": "medium", "summary": "concise" })
+        );
+        assert_eq!(
+            over_reasoning.body["include"],
+            json!(["web_search_call.results"])
+        );
+
+        let claude = Anthropic::from_env()
+            .api_key("test")
+            .model("claude-opus-4-7");
+        let claude_override = client
+            .compile_request(
+                &TextRequest::prompt(claude, "hi")
+                    .reasoning(ReasoningEffort::High)
+                    .native(
+                        AnthropicOptions::default()
+                            .thinking(AnthropicThinking::adaptive().display("omitted")),
+                    ),
+            )
+            .unwrap();
+        assert_eq!(
+            claude_override.body["thinking"],
+            json!({ "type": "adaptive", "display": "omitted" })
+        );
+        assert_eq!(
+            claude_override.body["output_config"],
+            json!({ "effort": "high" })
+        );
+
+        let interactions = Google::from_env()
+            .api_key("test")
+            .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
+            .unwrap();
+        let interactions_override = client
+            .compile_request(
+                &TextRequest::prompt(interactions, "hi")
+                    .reasoning(ReasoningEffort::High)
+                    .native(GoogleInteractionsOptions::default().thinking_summaries("none")),
+            )
+            .unwrap();
+        assert_eq!(
+            interactions_override.body["generation_config"]["thinking_level"],
+            json!("high")
+        );
+        assert_eq!(
+            interactions_override.body["generation_config"]["thinking_summaries"],
+            json!("none")
         );
 
         let or_model = OpenRouter::from_env().api_key("test").model("custom/model");
@@ -581,7 +781,10 @@ mod tests {
         );
         assert_eq!(
             fields(claude, ReasoningEffort::High),
-            json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "high" } })
+            json!({
+                "thinking": { "type": "adaptive", "display": "summarized" },
+                "output_config": { "effort": "high" },
+            })
         );
 
         let nova = bedrock.model("us.amazon.nova-2-lite-v1:0");

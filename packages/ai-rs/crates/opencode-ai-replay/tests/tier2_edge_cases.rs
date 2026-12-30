@@ -965,7 +965,10 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
                 .max_tokens(1024),
             )
             .await

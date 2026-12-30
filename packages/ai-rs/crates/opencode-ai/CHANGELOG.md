@@ -35,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Portable `reasoning`:** enabling `TextRequest::reasoning` now also requests visible reasoning summaries (`thinking: { type: "adaptive", display: "summarized" }` on Anthropic Messages and Bedrock Converse Claude 4.6+/compatible models, `thinkingSummaries: "auto"` on Google Interactions, and `reasoningSummary: "auto"` with `include: ["reasoning.encrypted_content"]` on OpenAI, Open, OpenRouter, xAI, Meta, and Vercel AI Gateway Responses); `TextRequest::native` still overrides them.
 - **Breaking: Renamed `Collected` to `LoopResponse` and `loop_runner` to `agent_loop`:** renamed `pub mod loop_runner` to `pub mod agent_loop` (matching `ai::agent_loop` and `Client::agent_loop`) and `Collected` (including its crate-root re-export) to `LoopResponse`, with no aliases.
 - **Breaking: Renamed `apis::google_interactions` to `apis::interactions`:** aligned the public wire API constructor with `@opencode/ai/apis` (`Interactions`) and models.dev, with no alias.
 - **Breaking: Unified `*Options` suffixes:** renamed `CachePolicyObject` to `CacheOptions`, `PollConfig` to `PollOptions`, and `TimeoutConfig` to `TimeoutOptions` (including crate-root re-exports) with no aliases, matching `HttpOptions`, `JobOptions`, `RunOptions`, `AwaitOptions`, and `NativeOptions`.

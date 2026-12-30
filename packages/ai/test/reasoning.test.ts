@@ -21,7 +21,15 @@ describe("portable reasoning", () => {
 
     const toggleable: Capabilities["reasoning"] = { supported: true, toggle: true, effort: ["low", "high", "max"] }
     expect(lowerReasoning("none", toggleable, "anthropic-messages", "")).toEqual({ thinking: { type: "disabled" } })
-    expect(lowerReasoning("medium", toggleable, "anthropic-messages", "")).toEqual({ effort: "high" })
+    expect(lowerReasoning("medium", toggleable, "anthropic-messages", "")).toEqual({
+      thinking: { type: "adaptive", display: "summarized" },
+      effort: "high",
+    })
+    // Pre-4.6 Claude models such as claude-opus-4-5 do not support adaptive thinking.
+    expect(lowerReasoning("medium", toggleable, "anthropic-messages", "claude-opus-4-5")).toEqual({ effort: "high" })
+    expect(
+      lowerReasoning("medium", toggleable, "bedrock-converse", "us.anthropic.claude-opus-4-5-20251101-v1:0"),
+    ).toEqual({ effort: "high" })
 
     // Non-standard catalog effort values like "default" are ignored on the portable ladder.
     const withDefault: Capabilities["reasoning"] = {
@@ -37,7 +45,7 @@ describe("portable reasoning", () => {
     expect(lowerReasoning("future-effort", capped, "openai-chat", "")).toEqual({ reasoningEffort: "future-effort" })
     expect(
       lowerReasoning("future-effort", { supported: true, budget: { min: 1024, max: 12000 } }, "anthropic-messages", ""),
-    ).toEqual({ effort: "future-effort" })
+    ).toEqual({ thinking: { type: "adaptive", display: "summarized" }, effort: "future-effort" })
     expect(lowerReasoning("future-effort", { supported: true, toggle: true }, "openai-chat", "")).toEqual({
       reasoningEffort: "future-effort",
     })
@@ -49,11 +57,15 @@ describe("portable reasoning", () => {
   test("lowers toggle-only models per protocol", () => {
     const cap: Capabilities["reasoning"] = { supported: true, toggle: true }
     const cases: ReadonlyArray<readonly [string, unknown, unknown, string?]> = [
-      ["anthropic-messages", { thinking: { type: "disabled" } }, { thinking: { type: "adaptive" } }],
+      [
+        "anthropic-messages",
+        { thinking: { type: "disabled" } },
+        { thinking: { type: "adaptive", display: "summarized" } },
+      ],
       [
         "bedrock-converse",
         { thinking: { type: "disabled" } },
-        { thinking: { type: "adaptive" } },
+        { thinking: { type: "adaptive", display: "summarized" } },
         "us.anthropic.claude-sonnet-4-6",
       ],
       [
@@ -81,13 +93,37 @@ describe("portable reasoning", () => {
         { thinkingConfig: { thinkingBudget: 0, includeThoughts: false } },
         { thinkingConfig: { thinkingBudget: -1 } },
       ],
-      ["google-interactions", { thinkingLevel: "minimal" }, { thinkingLevel: "high" }],
+      ["google-interactions", { thinkingLevel: "minimal" }, { thinkingLevel: "high", thinkingSummaries: "auto" }],
       ["openai-chat", { reasoningEffort: "none" }, undefined],
     ]
     for (const [protocol, off, on, modelID = ""] of cases) {
       expect(lowerReasoning("none", cap, protocol, modelID), `${protocol} ${modelID} none`).toEqual(off)
       expect(lowerReasoning("medium", cap, protocol, modelID), `${protocol} ${modelID} medium`).toEqual(on)
     }
+  })
+
+  test("enables summaries and encrypted content for Responses and Google Interactions effort", () => {
+    for (const protocol of [
+      "openai-responses",
+      "open-responses",
+      "openrouter-responses",
+      "xai-responses",
+      "meta-responses",
+      "vercel-ai-gateway-responses",
+    ]) {
+      expect(lowerReasoning("none", undefined, protocol, ""), `${protocol} none`).toEqual({ reasoningEffort: "none" })
+      expect(lowerReasoning("high", undefined, protocol, ""), `${protocol} high`).toEqual({
+        reasoningEffort: "high",
+        reasoningSummary: "auto",
+        include: ["reasoning.encrypted_content"],
+      })
+    }
+    expect(lowerReasoning("high", undefined, "alibaba-responses", "")).toEqual({ reasoningEffort: "high" })
+    expect(lowerReasoning("none", undefined, "google-interactions", "")).toEqual({ thinkingLevel: "minimal" })
+    expect(lowerReasoning("low", undefined, "google-interactions", "")).toEqual({
+      thinkingLevel: "low",
+      thinkingSummaries: "auto",
+    })
   })
 
   test("lowers budget-only models with defaults clamped to [min, max]", () => {
@@ -163,25 +199,52 @@ describe("portable reasoning", () => {
 
   it.effect("merges model.options.native < reasoning < request.native and composes sibling fields", () =>
     Effect.gen(function* () {
-      const withDefault = openai({ ...noKey, reasoningEffort: "low" }).model("custom-model")
+      const withDefault = openai({
+        ...noKey,
+        reasoningEffort: "low",
+        include: ["web_search_call.results"],
+      }).model("custom-model")
       const overDefault = yield* compileRequest(ai.request({ model: withDefault, prompt: "hi", reasoning: "high" }))
-      expect((overDefault.body as { reasoning: unknown }).reasoning).toEqual({ effort: "high" })
+      expect(overDefault.body).toMatchObject({
+        reasoning: { effort: "high", summary: "auto" },
+        include: ["web_search_call.results", "reasoning.encrypted_content"],
+      })
       const overReasoning = yield* compileRequest(
-        ai.request({ model: withDefault, prompt: "hi", reasoning: "high", native: { reasoningEffort: "medium" } }),
+        ai.request({
+          model: withDefault,
+          prompt: "hi",
+          reasoning: "high",
+          native: { reasoningEffort: "medium", reasoningSummary: "concise", include: ["web_search_call.results"] },
+        }),
       )
-      expect((overReasoning.body as { reasoning: unknown }).reasoning).toEqual({ effort: "medium" })
+      expect(overReasoning.body).toMatchObject({
+        reasoning: { effort: "medium", summary: "concise" },
+        include: ["web_search_call.results"],
+      })
 
       const composed = yield* compileRequest(
         ai.request({
           model: anthropic(noKey).model("claude-opus-4-7"),
           prompt: "hi",
           reasoning: "high",
-          native: { thinking: { type: "adaptive", display: "summarized" } },
+          native: { thinking: { type: "adaptive", display: "omitted" } },
         }),
       )
       expect(composed.body).toMatchObject({
         output_config: { effort: "high" },
-        thinking: { type: "adaptive", display: "summarized" },
+        thinking: { type: "adaptive", display: "omitted" },
+      })
+
+      const interactions = yield* compileRequest(
+        ai.request({
+          model: google(noKey).model("gemini-3.8-flash", { api: "interactions" }),
+          prompt: "hi",
+          reasoning: "high",
+          native: { thinkingSummaries: "none" },
+        }),
+      )
+      expect(interactions.body).toMatchObject({
+        generation_config: { thinking_level: "high", thinking_summaries: "none" },
       })
 
       const orComposed = yield* compileRequest(
@@ -230,7 +293,7 @@ describe("portable reasoning", () => {
       const claude = bedrock.model("us.anthropic.claude-sonnet-4-6")
       expect(yield* fields(claude, "none")).toEqual({ thinking: { type: "disabled" } })
       expect(yield* fields(claude, "high")).toEqual({
-        thinking: { type: "adaptive" },
+        thinking: { type: "adaptive", display: "summarized" },
         output_config: { effort: "high" },
       })
 
