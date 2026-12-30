@@ -709,7 +709,7 @@ it.effect("sends AI SDK requests through the client's HTTP when the provider nam
   }),
 )
 
-it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
+it.effect("replaces only the audio and video an AI SDK package refuses to encode", () =>
   Effect.gen(function* () {
     const messages: unknown[] = []
     const aisdk = yield* AISDK.Service
@@ -734,6 +734,7 @@ it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
             audio("audio/wav", "clip.wav"),
             audio("audio/flac", "clip.flac"),
             audio("audio/ogg", "clip.ogg"),
+            audio("video/mp4", "clip.mp4"),
           ]),
         ],
       })
@@ -752,6 +753,10 @@ it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
             {
               type: "text",
               text: 'ERROR: Cannot read "clip.ogg" (the ai-sdk API does not support audio/ogg input). Inform the user.',
+            },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.mp4" (the ai-sdk API does not support video/mp4 input). Inform the user.',
             },
           ],
         },

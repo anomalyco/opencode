@@ -312,7 +312,7 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
         Promise.try(() => callFetch.run(context.fetch, () => entry.language.doStream(options)))
       const sendReadable = (options: LanguageModelV3CallOptions): ReturnType<typeof send> =>
         send(options).catch((error) => {
-          const readable = withoutRefusedAudio(options, error)
+          const readable = withoutRefusedMedia(options, error)
           if (!readable) throw error
           return sendReadable(readable)
         })
@@ -340,9 +340,9 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
   })
 }
 
-// Each AI SDK package encodes audio itself, and some throw on types others send. The stored audio would fail every later
-// turn, so the types the package refused become a notice. Undefined when no audio is left to replace.
-function withoutRefusedAudio(
+// Each AI SDK package encodes audio and video itself, and some throw on types others send. The stored media would fail
+// every later turn, so the types the package refused become a notice. Undefined when none are left to replace.
+function withoutRefusedMedia(
   options: LanguageModelV3CallOptions,
   error: unknown,
 ): LanguageModelV3CallOptions | undefined {
@@ -351,7 +351,7 @@ function withoutRefusedAudio(
     options.prompt.flatMap((message) =>
       message.role === "user"
         ? message.content.flatMap((part) =>
-            part.type === "file" && part.mediaType.startsWith("audio/") ? [part.mediaType] : [],
+            part.type === "file" && /^(audio|video)\//.test(part.mediaType) ? [part.mediaType] : [],
           )
         : [],
     ),
@@ -365,14 +365,14 @@ function withoutRefusedAudio(
       message.role === "user"
         ? {
             ...message,
-            content: message.content.map((part) =>
-              part.type === "file" && refused.has(part.mediaType)
-                ? {
-                    type: "text" as const,
-                    text: `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : "audio"} (the ai-sdk API does not support ${part.mediaType} input). Inform the user.`,
-                  }
-                : part,
-            ),
+            content: message.content.map((part) => {
+              if (part.type !== "file" || !refused.has(part.mediaType)) return part
+              const modality = part.mediaType.slice(0, part.mediaType.indexOf("/"))
+              return {
+                type: "text" as const,
+                text: `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : modality} (the ai-sdk API does not support ${part.mediaType} input). Inform the user.`,
+              }
+            }),
           }
         : message,
     ),
