@@ -32,7 +32,6 @@ type Host = {
   readonly fileWrite: FileWrite.Interface
   readonly fileMutation: FileMutation.Interface
   readonly permission: Permission.Interface
-  readonly workingDirectory: Environment.Place
 }
 type Range = { readonly offset: number; readonly length: number }
 
@@ -56,19 +55,12 @@ const service = <I, S>(key: Context.Key<I, S>) =>
 // reports it; any other failure carries Node's `code`, `syscall` and `path`, so `e.code === "ENOENT"` works.
 const call = <A, E>(syscall: string, name: string, body: (host: Host) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    const location = yield* service(Location.Service)
-    const environment = yield* service(Environment.Service)
-    const workingDirectory = (yield* Environment.CurrentWorkingDirectory) ?? {
-      absolute: location.directory,
-      environment,
-    }
     return yield* body({
       context: yield* CodeModeExecution.Service,
       access: yield* service(FileAccess.Service),
       fileWrite: yield* service(FileWrite.Service),
       fileMutation: yield* service(FileMutation.Service),
       permission: yield* Permission.Service,
-      workingDirectory,
     })
   }).pipe(Effect.mapError((error) => nodeError(error, syscall, name)))
 
@@ -170,7 +162,6 @@ export const linkDestination = (
   host: {
     readonly context: FileAccess.Invocation
     readonly access: FileAccess.Interface
-    readonly workingDirectory: Environment.Place
   },
   target: FileAccess.Target,
 ) =>
@@ -183,7 +174,7 @@ export const linkDestination = (
     const resolved = yield* realpath(target.absolute).pipe(
       Effect.catchTag("Environment.NotFound", () => danglingDestination(target.environment, target.absolute)),
     )
-    const lexical = yield* mapToWorkingDirectory(target.environment, host.workingDirectory, resolved)
+    const lexical = yield* mapToWorkingDirectory(target.environment, resolved)
     const destination = yield* host.access.resolve({ path: lexical, kind: "file", base: target })
     const result = lexical === resolved ? destination : { ...destination, absolute: AbsolutePath.make(resolved) }
     if (result.externalDirectory?.resource !== target.externalDirectory?.resource)
@@ -195,12 +186,23 @@ export const linkDestination = (
 // FileAccess.resolve computes the expected internal flag and relative permission resource.
 const mapToWorkingDirectory = (
   environment: Environment.Interface,
-  workingDirectory: Environment.Place,
   resolved: string,
 ): Effect.Effect<string, Environment.NotFound | Environment.Failed> =>
   Effect.gen(function* () {
     const files = environment.files
-    if (!files.realpath || workingDirectory.environment.id !== environment.id) return resolved
+    if (!files.realpath) return resolved
+    // Environment.Service is optional in CodeModeTool.services; only remap when a session working directory is known.
+    const current = yield* Environment.CurrentWorkingDirectory
+    const workingDirectory =
+      current ??
+      Option.all({
+        location: yield* Effect.serviceOption(Location.Service),
+        environment: yield* Effect.serviceOption(Environment.Service),
+      }).pipe(
+        Option.map((found) => ({ absolute: found.location.directory, environment: found.environment })),
+        Option.getOrUndefined,
+      )
+    if (!workingDirectory || workingDirectory.environment.id !== environment.id) return resolved
     const rules = environment.path
     const canonical = yield* files
       .realpath(workingDirectory.absolute)

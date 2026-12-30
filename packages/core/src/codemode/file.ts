@@ -8,7 +8,6 @@ import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
 import { Instructions } from "../instructions/index.js"
-import { Location } from "../location.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
 import {
   decode,
@@ -37,7 +36,6 @@ type FileHost = {
   readonly access: FileAccess.Interface
   readonly fileWrite: FileWrite.Interface
   readonly fileMutation: FileMutation.Interface
-  readonly workingDirectory: Environment.Place
 }
 
 type Slice = { readonly start?: number; readonly end?: number }
@@ -70,13 +68,7 @@ const call = <A, E>(syscall: string, name: string, run: (host: FileHost) => Effe
     const access = yield* service(FileAccess.Service)
     const fileWrite = yield* service(FileWrite.Service)
     const fileMutation = yield* service(FileMutation.Service)
-    const location = yield* service(Location.Service)
-    const environment = yield* service(Environment.Service)
-    const workingDirectory = (yield* Environment.CurrentWorkingDirectory) ?? {
-      absolute: location.directory,
-      environment,
-    }
-    return yield* run({ context, access, fileWrite, fileMutation, workingDirectory })
+    return yield* run({ context, access, fileWrite, fileMutation })
   }).pipe(Effect.mapError((error) => nodeError(error, syscall, name)))
 
 const open = (input: unknown) => {
