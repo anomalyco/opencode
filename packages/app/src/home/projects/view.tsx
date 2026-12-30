@@ -1,4 +1,5 @@
 import { createMemo, For, type JSX, onCleanup, Show, splitProps } from "solid-js"
+import { useNavigate } from "@solidjs/router"
 import { createStore } from "solid-js/store"
 import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { Popover } from "@kobalte/core/popover"
@@ -31,6 +32,7 @@ import {
 } from "@/runtime/server/health-machine"
 import { ProjectMenuItems } from "./menu"
 import { CollapsedSidebarToggleSpace } from "@/shell/sidebar-toggle"
+import { useWebServerEnabled } from "@/web-server/enabled"
 import "./view.css"
 
 const HOME_PROJECT_NAV_LABEL = "min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
@@ -397,11 +399,25 @@ export function HomeUtilityNav(props: {
   automations?: HomeAutomationsEntry
   language: ReturnType<typeof useLanguage>
 }) {
+  const navigate = useNavigate()
+  const webServerEnabled = useWebServerEnabled()
+
   return (
     <div
       class={`${props.class ?? ""} min-w-0 flex-row justify-between gap-1 lg:flex-col lg:justify-start lg:pr-3 [&>button]:w-auto lg:[&>button]:w-full`}
       classList={props.classList}
     >
+      <Show when={webServerEnabled()}>
+        <HomeProjectNavButton
+          type="button"
+          data-action="home-web-server"
+          class="text-v2-text-text-faint [&>[data-slot=icon-svg]]:text-v2-icon-icon-muted"
+          onClick={() => navigate("/web-server")}
+        >
+          <Icon name="globe" size="small" />
+          <span class={HOME_PROJECT_NAV_LABEL}>{props.language.t("webServer.title")}</span>
+        </HomeProjectNavButton>
+      </Show>
       <Show when={props.automations}>
         <HomeProjectNavButton
           type="button"

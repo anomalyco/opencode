@@ -8,9 +8,12 @@ import { SpaceEndpoints } from "./space.js"
 import { MediaGetEndpoint } from "./media.js"
 import { PersistentPtyGroup } from "./persistent-pty.js"
 import { PushEndpoints } from "./push.js"
+import { Context } from "effect"
+import { HttpApiMiddleware } from "effect/http-api"
+import { makeWebServerEndpoints } from "./experimental/web-server.js"
 
 /** `server.experimental`: routes under /api/experimental, without compatibility guarantees. */
-export const ExperimentalGroup = PersistentPtyGroup.add(
+const existingEndpoints = [
   MediaGetEndpoint,
   ...BlobEndpoints,
   BrowserTunnelEndpoint,
@@ -20,4 +23,10 @@ export const ExperimentalGroup = PersistentPtyGroup.add(
   ...MachineEndpoints,
   ...PushEndpoints,
   ...SpaceEndpoints,
-)
+] as const
+
+export const ExperimentalGroup = PersistentPtyGroup.add(...existingEndpoints)
+
+export const makeExperimentalGroup = <LocationId extends HttpApiMiddleware.AnyId, LocationService>(
+  locationMiddleware: Context.Key<LocationId, LocationService>,
+) => ExperimentalGroup.add(...makeWebServerEndpoints(locationMiddleware))

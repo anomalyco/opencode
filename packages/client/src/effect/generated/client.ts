@@ -319,6 +319,20 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalWebServerDetectInput,
+  ExperimentalWebServerDetectOutput,
+  ExperimentalWebServerListInput,
+  ExperimentalWebServerListOutput,
+  ExperimentalWebServerStartInput,
+  ExperimentalWebServerStartOutput,
+  ExperimentalWebServerOutputInput,
+  ExperimentalWebServerOutputOutput,
+  ExperimentalWebServerStopInput,
+  ExperimentalWebServerStopOutput,
+  ExperimentalWebServerCloneInput,
+  ExperimentalWebServerCloneOutput,
+  ExperimentalWebServerUnzipInput,
+  ExperimentalWebServerUnzipOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2006,6 +2020,64 @@ const EndpointExperimentalSpaceUnsubscribe =
 const EndpointExperimentalSpaceReset = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalSpaceResetOutput>()(raw["space.reset"]({}).pipe(Effect.mapError(mapClientError)))
 
+const EndpointExperimentalWebServerDetect =
+  (raw: RawClient["server.experimental"]) => (input?: ExperimentalWebServerDetectInput) =>
+    preserveEffect<ExperimentalWebServerDetectOutput>()(
+      raw["webServer.detect"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalWebServerList =
+  (raw: RawClient["server.experimental"]) => (input?: ExperimentalWebServerListInput) =>
+    preserveEffect<ExperimentalWebServerListOutput>()(
+      raw["webServer.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalWebServerStart =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalWebServerStartInput) =>
+    preserveEffect<ExperimentalWebServerStartOutput>()(
+      raw["webServer.start"]({ query: { location: input["location"] }, payload: { script: input["script"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalWebServerOutput =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalWebServerOutputInput) =>
+    preserveEffect<ExperimentalWebServerOutputOutput>()(
+      raw["webServer.output"]({
+        params: { id: input["id"] },
+        query: { location: input["location"], cursor: input["cursor"], limit: input["limit"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalWebServerStop =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalWebServerStopInput) =>
+    preserveEffect<ExperimentalWebServerStopOutput>()(
+      raw["webServer.stop"]({ params: { id: input["id"] }, query: { location: input["location"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalWebServerClone =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalWebServerCloneInput) =>
+    preserveEffect<ExperimentalWebServerCloneOutput>()(
+      raw["webServer.clone"]({
+        query: { location: input["location"] },
+        payload: { remote: input["remote"], directory: input["directory"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+type ExperimentalWebServerUnzipRequest = Parameters<RawClient["server.experimental"]["webServer.unzip"]>[0] & {
+  readonly responseMode?: "decoded-only"
+}
+const EndpointExperimentalWebServerUnzip =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalWebServerUnzipInput) =>
+    preserveEffect<ExperimentalWebServerUnzipOutput>()(
+      raw["webServer.unzip"]({
+        query: { location: input["location"], directory: input["directory"] },
+        payload: input["payload"],
+      } as ExperimentalWebServerUnzipRequest).pipe(Effect.mapError(mapClientError)),
+    )
+
 const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   persistentPty: {
     read: EndpointExperimentalPersistentPtyRead(raw),
@@ -2070,6 +2142,15 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     subscribe: EndpointExperimentalSpaceSubscribe(raw),
     unsubscribe: EndpointExperimentalSpaceUnsubscribe(raw),
     reset: EndpointExperimentalSpaceReset(raw),
+  },
+  webServer: {
+    detect: EndpointExperimentalWebServerDetect(raw),
+    list: EndpointExperimentalWebServerList(raw),
+    start: EndpointExperimentalWebServerStart(raw),
+    output: EndpointExperimentalWebServerOutput(raw),
+    stop: EndpointExperimentalWebServerStop(raw),
+    clone: EndpointExperimentalWebServerClone(raw),
+    unzip: EndpointExperimentalWebServerUnzip(raw),
   },
 })
 

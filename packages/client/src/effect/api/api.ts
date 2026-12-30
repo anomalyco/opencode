@@ -2799,6 +2799,85 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
+export type ExperimentalWebServerDetectInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalWebServerDetectOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly directory: string; readonly script: string; readonly command: string } | null
+}
+export type ExperimentalWebServerDetectOperation<E = never> = (
+  input?: ExperimentalWebServerDetectInput,
+) => Effect.Effect<ExperimentalWebServerDetectOutput, E>
+
+export type ExperimentalWebServerListInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalWebServerListOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<Shell.Info>
+}
+export type ExperimentalWebServerListOperation<E = never> = (
+  input?: ExperimentalWebServerListInput,
+) => Effect.Effect<ExperimentalWebServerListOutput, E>
+
+export type ExperimentalWebServerStartInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly script: string
+}
+export type ExperimentalWebServerStartOutput = { readonly location: Location.PublicRef; readonly data: Shell.Info }
+export type ExperimentalWebServerStartOperation<E = never> = (
+  input: ExperimentalWebServerStartInput,
+) => Effect.Effect<ExperimentalWebServerStartOutput, E>
+
+export type ExperimentalWebServerOutputInput = {
+  readonly id: Shell.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly cursor?: number | undefined
+  readonly limit?: number | undefined
+}
+export type ExperimentalWebServerOutputOutput = {
+  readonly location: Location.PublicRef
+  readonly data: {
+    readonly output: string
+    readonly cursor: number
+    readonly size: number
+    readonly truncated: boolean
+  }
+}
+export type ExperimentalWebServerOutputOperation<E = never> = (
+  input: ExperimentalWebServerOutputInput,
+) => Effect.Effect<ExperimentalWebServerOutputOutput, E>
+
+export type ExperimentalWebServerStopInput = {
+  readonly id: Shell.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalWebServerStopOutput = void
+export type ExperimentalWebServerStopOperation<E = never> = (
+  input: ExperimentalWebServerStopInput,
+) => Effect.Effect<ExperimentalWebServerStopOutput, E>
+
+export type ExperimentalWebServerCloneInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly remote: string
+  readonly directory: string
+}
+export type ExperimentalWebServerCloneOutput = { readonly directory: string }
+export type ExperimentalWebServerCloneOperation<E = never> = (
+  input: ExperimentalWebServerCloneInput,
+) => Effect.Effect<ExperimentalWebServerCloneOutput, E>
+
+export type ExperimentalWebServerUnzipInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly directory: string
+  readonly payload: globalThis.Uint8Array
+}
+export type ExperimentalWebServerUnzipOutput = { readonly directory: string }
+export type ExperimentalWebServerUnzipOperation<E = never> = (
+  input: ExperimentalWebServerUnzipInput,
+) => Effect.Effect<ExperimentalWebServerUnzipOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -2866,6 +2945,15 @@ export interface ExperimentalApi<E = never> {
     readonly subscribe: ExperimentalSpaceSubscribeOperation<E>
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
+  }
+  readonly webServer: {
+    readonly detect: ExperimentalWebServerDetectOperation<E>
+    readonly list: ExperimentalWebServerListOperation<E>
+    readonly start: ExperimentalWebServerStartOperation<E>
+    readonly output: ExperimentalWebServerOutputOperation<E>
+    readonly stop: ExperimentalWebServerStopOperation<E>
+    readonly clone: ExperimentalWebServerCloneOperation<E>
+    readonly unzip: ExperimentalWebServerUnzipOperation<E>
   }
 }
 

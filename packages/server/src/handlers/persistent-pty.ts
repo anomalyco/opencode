@@ -1,5 +1,8 @@
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
+import { ProjectImport } from "@opencode/core/project-import"
+import { WebServer } from "@opencode/core/web-server"
+import { Flag } from "@opencode/core/flag"
 import {
   ForbiddenError,
   InvalidRequestError,
@@ -27,6 +30,7 @@ import { makeMediaGet } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
+import { response } from "../location"
 
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
   Effect.gen(function* () {
@@ -178,6 +182,61 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           return { data: yield* tickets.issue({ ptyID: ctx.params.ptyID }) }
         }),
       )
+      .handle("webServer.detect", () =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const webServer = yield* WebServer.Service
+          return yield* response(
+            webServer.detect().pipe(
+              mapWebServerError,
+              Effect.map((value) => value ?? null),
+            ),
+          )
+        }),
+      )
+      .handle("webServer.list", () =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const webServer = yield* WebServer.Service
+          return yield* response(webServer.list().pipe(mapWebServerError))
+        }),
+      )
+      .handle("webServer.start", (ctx) =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const webServer = yield* WebServer.Service
+          return yield* response(webServer.start(ctx.payload.script).pipe(mapWebServerError))
+        }),
+      )
+      .handle("webServer.output", (ctx) =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const webServer = yield* WebServer.Service
+          return yield* response(webServer.output(ctx.params.id, ctx.query).pipe(mapWebServerError))
+        }),
+      )
+      .handle("webServer.stop", (ctx) =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const webServer = yield* WebServer.Service
+          yield* webServer.stop(ctx.params.id).pipe(mapWebServerError)
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle("webServer.clone", (ctx) =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const importer = yield* ProjectImport.Service
+          return yield* importer.clone(ctx.payload.remote, ctx.payload.directory).pipe(mapWebServerError)
+        }),
+      )
+      .handle("webServer.unzip", (ctx) =>
+        Effect.gen(function* () {
+          yield* requireWebServer()
+          const importer = yield* ProjectImport.Service
+          return yield* importer.unzip(ctx.payload, ctx.query.directory).pipe(mapWebServerError)
+        }),
+      )
       .handleRaw(
         "persistentPty.connect",
         Effect.fn("PersistentPtyHandler.connect")(function* (ctx) {
@@ -284,6 +343,15 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
 
 const mapUnavailable = <A>(effect: Effect.Effect<A, PersistentPty.UnavailableError>) =>
   effect.pipe(Effect.catchTag("PersistentPty.UnavailableError", unavailable))
+
+const requireWebServer = Effect.fn("WebServer.requireEnabled")(function* () {
+  const flags = yield* Flag.Service
+  if (!(yield* flags.enabled("web_server")))
+    return yield* new InvalidRequestError({ message: "The web server feature is not enabled." })
+})
+
+const mapWebServerError = <A>(effect: Effect.Effect<A, WebServer.Error | ProjectImport.Error>) =>
+  effect.pipe(Effect.mapError((error) => new InvalidRequestError({ message: error.message })))
 
 const mapTerminalError = <A>(effect: Effect.Effect<A, PersistentPty.NotFoundError | PersistentPty.UnavailableError>) =>
   effect.pipe(

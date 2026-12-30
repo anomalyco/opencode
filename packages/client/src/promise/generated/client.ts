@@ -323,6 +323,20 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalWebServerDetectInput,
+  ExperimentalWebServerDetectOutput,
+  ExperimentalWebServerListInput,
+  ExperimentalWebServerListOutput,
+  ExperimentalWebServerStartInput,
+  ExperimentalWebServerStartOutput,
+  ExperimentalWebServerOutputInput,
+  ExperimentalWebServerOutputOutput,
+  ExperimentalWebServerStopInput,
+  ExperimentalWebServerStopOutput,
+  ExperimentalWebServerCloneInput,
+  ExperimentalWebServerCloneOutput,
+  ExperimentalWebServerUnzipInput,
+  ExperimentalWebServerUnzipOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -2117,6 +2131,96 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      webServer: {
+        detect: (input?: ExperimentalWebServerDetectInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerDetectOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/web-server/detect`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        list: (input?: ExperimentalWebServerListInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerListOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/web-server`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        start: (input: ExperimentalWebServerStartInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerStartOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/web-server/start`,
+              query: { location: input["location"] },
+              body: { script: input["script"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        output: (input: ExperimentalWebServerOutputInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerOutputOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/web-server/${encodeURIComponent(input.id)}/output`,
+              query: { location: input["location"], cursor: input["cursor"], limit: input["limit"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        stop: (input: ExperimentalWebServerStopInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerStopOutput>(
+            {
+              method: "DELETE",
+              path: `/api/experimental/web-server/${encodeURIComponent(input.id)}`,
+              query: { location: input["location"] },
+              successStatus: 204,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: true,
+            },
+            requestOptions,
+          ),
+        clone: (input: ExperimentalWebServerCloneInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerCloneOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/web-server/clone`,
+              query: { location: input["location"] },
+              body: { remote: input["remote"], directory: input["directory"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        unzip: (input: ExperimentalWebServerUnzipInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalWebServerUnzipOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/web-server/unzip`,
+              query: { location: input["location"], directory: input["directory"] },
+              body: input["payload"],
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+              binaryBody: true,
             },
             requestOptions,
           ),

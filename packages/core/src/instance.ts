@@ -37,6 +37,7 @@ import { PluginSupervisor } from "./plugin/supervisor.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
 import { Pty } from "./pty.js"
 import { Shell } from "./shell.js"
+import { WebServer } from "./web-server.js"
 import { ShellSelect } from "./shell/select.js"
 import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
@@ -90,6 +91,7 @@ const nodes = [
   ShellSelect.node,
   Pty.node,
   Shell.node,
+  WebServer.node,
   Skill.node,
   InstructionBuiltIns.node,
   InstructionDiscovery.node,
