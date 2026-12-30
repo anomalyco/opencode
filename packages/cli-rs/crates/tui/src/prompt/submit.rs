@@ -16,24 +16,41 @@ use super::editor::{Inner, Mode};
 
 use crate::prelude::*;
 
-pub fn submit(prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
-    let Some(tui) = prompt.tui.upgrade() else { return false };
+/// What one submit did, so `prompt.submit` leaves open a dialog a slash command opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Submitted {
+    /// Nothing ran, e.g. an empty prompt or an open completion.
+    Ignored,
+    /// A prompt, exit, or empty steer was handled.
+    Handled,
+    /// A built-in slash command ran.
+    Slash,
+}
+
+impl Submitted {
+    pub fn clears_dialogs(self) -> bool {
+        matches!(self, Self::Handled)
+    }
+}
+
+pub fn submit(prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> Submitted {
+    let Some(tui) = prompt.tui.upgrade() else { return Submitted::Ignored };
     // A second Enter while one submit runs must not send the cleared prompt.
     if prompt.submitting.replace(true) {
-        return false;
+        return Submitted::Ignored;
     }
     let handled = run(&tui, prompt, delivery);
     prompt.submitting.set(false);
     handled
 }
 
-fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
+fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> Submitted {
     // Submit after the staged worktree exists.
     if prompt.staging.creating() {
-        return false;
+        return Submitted::Ignored;
     }
     if prompt.autocomplete.get().is_some_and(|complete| complete.visible().is_some()) {
-        return false;
+        return Submitted::Ignored;
     }
     let text = prompt.textarea.text();
     let trimmed = text.trim();
@@ -42,27 +59,27 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     if trimmed.is_empty() && (prompt.session.is_none() || mode == Mode::Shell || queue) {
         // An empty Enter in a session steers its first queued prompt.
         return match (&prompt.session, queue) {
-            (Some(session), false) => steer_first_queued(tui, session),
-            _ => false,
+            (Some(session), false) if steer_first_queued(tui, session) => Submitted::Handled,
+            _ => Submitted::Ignored,
         };
     }
     let exit = matches!(trimmed, "exit" | "quit" | ":q");
     let text = super::paste::expanded_text(prompt);
-    let slash = argument_slash(tui, &text);
+    let slash = builtin_slash(tui, &text);
     if queue && (mode == Mode::Shell || exit || slash.is_some()) {
         warn(tui, "This prompt cannot be queued");
-        return false;
+        return Submitted::Ignored;
     }
     if exit {
         tui.keymap.dispatch("app.exit", None);
-        return true;
+        return Submitted::Handled;
     }
     if let Some((id, input)) = slash {
         prompt.clear(tui);
         tui.prompt.after_interrupts(tui, prompt.session.as_ref(), move |tui| {
-            tui.keymap.dispatch(&id, Some(&input));
+            tui.keymap.dispatch(&id, input.as_deref());
         });
-        return true;
+        return Submitted::Slash;
     }
     // Include editor context once, before the prompt.
     let editor = prompt
@@ -70,17 +87,17 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         .filter(|_| tui.prompt.editor.label_state() == super::editor_context::LabelState::Pending);
     if queue && editor.is_some() {
         warn(tui, "Editor context cannot be queued");
-        return false;
+        return Submitted::Ignored;
     }
 
     let Some(catalog) = prompt.catalog.borrow().clone() else {
         // Retry when catalogs load only if the prompt text still matches.
         *prompt.startup.borrow_mut() = Some((prompt.textarea.text(), delivery));
-        return true;
+        return Submitted::Handled;
     };
     prompt.startup.take();
     let session = prompt.session_info(tui);
-    let Some(selection) = crate::dialogs::model::prompt_selection(tui) else { return false };
+    let Some(selection) = crate::dialogs::model::prompt_selection(tui) else { return Submitted::Ignored };
     let Some(model) = selection.model.clone() else {
         tui.toasts.show(
             ToastOptions::new(Variant::Warning, "Connect an integration to send prompts")
@@ -89,7 +106,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         if !tui.local.connected() {
             crate::dialogs::integration::show(&tui.local, None);
         }
-        return false;
+        return Submitted::Ignored;
     };
     let uses_model = prompt.session.is_none() || mode != Mode::Shell;
     // A provider that uses an identity has no models while signed out; the server's answer asks for the sign-in.
@@ -109,7 +126,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
             )
             .title("Model unavailable"),
         );
-        return false;
+        return Submitted::Ignored;
     }
     let head = slash_head(&text);
     let command =
@@ -118,7 +135,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
     // Kept files still being read again go once they are read (`await readKeptAttachments`).
     if let Some((_, waiting)) = prompt.kept.borrow_mut().as_mut() {
         *waiting = Some(delivery);
-        return true;
+        return Submitted::Handled;
     }
     // Snapshot before starting the request so new typing survives and history records the sent content.
     let mut entry = prompt.snapshot();
@@ -179,7 +196,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
             }
         });
         if staged {
-            return true;
+            return Submitted::Handled;
         }
     }
     let agent = selection.agent.id.clone();
@@ -231,7 +248,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
                 steer_first_queued(&tui, &session);
             }
         });
-        return true;
+        return Submitted::Handled;
     }
 
     tui.prompt.history.append(&tui.app, entry.clone(), server.clone());
@@ -364,7 +381,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
             }
         }));
     }
-    true
+    Submitted::Handled
 }
 
 /// The selection a submit commits before it sends (`prepareAgent` and `commitModel`).
@@ -468,11 +485,14 @@ fn steer_first_queued(tui: &Tui, session: &SessionID) -> bool {
     true
 }
 
-fn argument_slash(tui: &Tui, text: &str) -> Option<(String, String)> {
+fn builtin_slash(tui: &Tui, text: &str) -> Option<(String, Option<String>)> {
     let (name, arguments) = slash_head(text)?;
+    // Commands without arguments run only on an exact `/name`, as when picked from the autocomplete.
+    let exact = arguments.trim().is_empty();
     tui.keymap.commands().into_iter().find_map(|command| {
-        let slash = command.slash.as_ref().filter(|slash| slash.arguments)?;
-        (slash.name == name || slash.aliases.contains(&name)).then(|| (command.id.clone(), arguments.clone()))
+        let slash = command.slash.as_ref().filter(|slash| slash.arguments || exact)?;
+        (slash.name == name || slash.aliases.contains(&name))
+            .then(|| (command.id.clone(), slash.arguments.then(|| arguments.clone())))
     })
 }
 

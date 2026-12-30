@@ -538,7 +538,7 @@ export function Prompt(props: PromptProps) {
           event?.stopPropagation()
           if (!input.focused) return
           const handled = await submit()
-          if (!handled) return
+          if (!handled || handled === "slash") return
 
           dialog.clear()
         },
@@ -553,7 +553,7 @@ export function Prompt(props: PromptProps) {
           if (!input.focused) return
           if (auto()?.visible && !auto()?.completeQueueableCommand()) return
           const handled = await submit("queue")
-          if (!handled) return
+          if (!handled || handled === "slash") return
           dialog.clear()
         },
       },
@@ -1329,7 +1329,7 @@ export function Prompt(props: PromptProps) {
     if (slash) {
       clearPrompt()
       await slash.command.run(slash.input)
-      return true
+      return "slash"
     }
     const slashHead = parseSlashHead(inputText, /\s/)
     const isCommand =
