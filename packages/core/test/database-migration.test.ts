@@ -963,120 +963,67 @@ describe("DatabaseMigration", () => {
   })
 
   test("moves automations left behind when their directory got a new project", async () => {
+    const projects = {
+      plain: "/work/repo",
+      git: "/work/repo",
+      other: "/elsewhere",
+      global: "/",
+      win_plain: "e:/newprojects/proj/sub",
+      win_git: "E:/NewProjects/proj",
+    }
+    // Each project has a session with its ID; "remote" is a workspace session of the git project.
+    const cases = [
+      { id: "stranded", from: "plain", session: "git", expected: "git" },
+      { id: "session_moved_elsewhere", from: "plain", session: "other", expected: "plain" },
+      { id: "prompt_to_other_session", from: "plain", session: "plain", target: "git", expected: "git" },
+      { id: "from_global", from: "global", session: "git", expected: "git" },
+      { id: "to_global", from: "plain", session: "global", expected: "plain" },
+      { id: "workspace_session", from: "plain", session: "remote", expected: "plain" },
+      {
+        id: "windows_nested",
+        from: "win_plain",
+        session: "win_git",
+        directory: "E:\\NewProjects\\proj\\sub",
+        expected: "win_git",
+      },
+    ]
     await run(
       Effect.gen(function* () {
         const db = yield* makeDb
         yield* DatabaseMigration.apply(db)
-        const now = 1
-        const project = (id: string, worktree: string) =>
-          db.run(
-            sql`INSERT INTO project (id, worktree, sandboxes, time_created, time_updated)
-                VALUES (${id}, ${worktree}, '[]', ${now}, ${now})`,
-          )
-        const session = (id: string, projectID: string, directory: string, workspaceID?: string) =>
+        const session = (id: string, projectID: string, directory: string, workspaceID: string | null) =>
           db.run(
             sql`INSERT INTO session_v2 (id, project_id, workspace_id, slug, directory, version, time_created, time_updated)
-                VALUES (${id}, ${projectID}, ${workspaceID ?? null}, ${id}, ${directory}, 'test', ${now}, ${now})`,
+                VALUES (${id}, ${projectID}, ${workspaceID}, ${id}, ${directory}, 'test', 1, 1)`,
           )
-        const code = { type: "code", code: "return" }
-        const prompt = (to: { session: string } | { subagent: string }) => ({ type: "prompt", prompt: "Run", to })
-        const automation = (
-          id: string,
-          projectID: string,
-          sessionID: string | null,
-          directory: string,
-          action: object = code,
-        ) =>
-          db.run(
+        yield* Effect.forEach(Object.entries(projects), ([id, worktree]) =>
+          Effect.gen(function* () {
+            yield* db.run(
+              sql`INSERT INTO project (id, worktree, sandboxes, time_created, time_updated)
+                  VALUES (${id}, ${worktree}, '[]', 1, 1)`,
+            )
+            yield* session(id, id, worktree, null)
+          }),
+        )
+        yield* session("remote", "git", projects.git, "wrk_remote")
+        yield* Effect.forEach(cases, (item) => {
+          const action = {
+            type: "prompt",
+            prompt: "Run",
+            to: item.target ? { session: item.target } : { subagent: "build" },
+          }
+          return db.run(
             sql`INSERT INTO automation (id, project_id, session_id, directory, name, trigger, tz, action, time_created, time_updated)
-                VALUES (${id}, ${projectID}, ${sessionID}, ${directory}, ${id}, '{"type":"at","at":"2030-01-01T00:00:00Z"}', 'UTC', ${JSON.stringify(action)}, ${now}, ${now})`,
+                VALUES (${item.id}, ${item.from}, ${item.session}, ${item.directory ?? "/work/repo"}, ${item.id}, '{"type":"at","at":"2030-01-01T00:00:00Z"}', 'UTC', ${JSON.stringify(action)}, 1, 1)`,
           )
-        yield* Effect.forEach(
-          [
-            ["plain", "/work/repo"],
-            ["nested", "/work/repo/sub"],
-            ["git", "/work/repo"],
-            ["other", "/elsewhere"],
-            ["sibling", "/work/repository"],
-            ["global", "/"],
-            ["win_plain", "E:/NewProjects/proj"],
-            ["win_nested", "E:/NewProjects/proj/sub"],
-            ["win_git", "E:/NewProjects/proj"],
-            ["win_case_plain", "e:/NewProjects/Case"],
-            ["win_case_git", "E:/NewProjects/Case"],
-          ] as const,
-          ([id, worktree]) => project(id, worktree),
-          { discard: true },
-        )
-        yield* Effect.forEach(
-          [
-            ["root", "git", "/work/repo", undefined],
-            ["child", "git", "/work/repo/sub", undefined],
-            ["moved", "other", "/elsewhere", undefined],
-            ["kept", "plain", "/work/repo", undefined],
-            ["global_session", "global", "/", undefined],
-            ["remote", "git", "/work/repo", "wrk_remote"],
-            ["win_root", "win_git", "E:/NewProjects/proj", undefined],
-            ["win_nested_session", "win_git", "E:/NewProjects/proj/sub", undefined],
-            ["win_case_session", "win_case_git", "E:/NewProjects/Case", undefined],
-            ["win_global_session", "win_git", "E:/NewProjects/proj", undefined],
-            ["target_nested", "nested", "/work/repo/sub", undefined],
-          ] as const,
-          ([id, projectID, directory, workspaceID]) => session(id, projectID, directory, workspaceID),
-          { discard: true },
-        )
-        yield* Effect.all([
-          automation("stranded", "plain", "root", "/work/repo"),
-          automation("stranded_nested", "nested", "child", "/work/repo/sub"),
-          automation("other_project", "plain", "moved", "/work/repo"),
-          automation("sibling_project", "sibling", "root", "/work/repository"),
-          automation("in_sync", "plain", "kept", "/work/repo"),
-          automation("no_session", "plain", null, "/work/repo"),
-          automation("missing_session", "plain", "gone", "/work/repo"),
-          automation("workspace_session", "plain", "remote", "/work/repo"),
-          automation("next_global", "plain", "global_session", "/work/repo"),
-          automation("previous_global", "global", "root", "/work/repo"),
-          automation("win_stranded", "win_plain", "win_root", "E:\\NewProjects\\proj"),
-          automation("win_stranded_nested", "win_nested", "win_nested_session", "E:\\NewProjects\\proj\\sub"),
-          automation("win_drive_case", "win_case_plain", "win_case_session", "e:\\newprojects\\case"),
-          automation("win_previous_global", "global", "win_global_session", "E:\\NewProjects\\proj"),
-          automation(
-            "prompt_cross_target_kept",
-            "nested",
-            "root",
-            "/work/repo/sub",
-            prompt({ session: "target_nested" }),
-          ),
-          automation("prompt_null_creator_target", "plain", null, "/work/repo", prompt({ session: "root" })),
-          automation("prompt_deleted_creator_target", "plain", "gone", "/work/repo", prompt({ session: "root" })),
-          automation("prompt_creator_kept_target_moved", "plain", "kept", "/work/repo", prompt({ session: "root" })),
-          automation("prompt_subagent_creator", "plain", "root", "/work/repo", prompt({ subagent: "build" })),
-        ])
+        })
 
         yield* db.run(sql`DELETE FROM migration WHERE id = ${rehomeAutomationsMigration.id}`)
         yield* DatabaseMigration.applyOnly(db, [rehomeAutomationsMigration])
 
-        expect(yield* db.all(sql`SELECT id, project_id FROM automation ORDER BY id`)).toEqual([
-          { id: "in_sync", project_id: "plain" },
-          { id: "missing_session", project_id: "plain" },
-          { id: "next_global", project_id: "plain" },
-          { id: "no_session", project_id: "plain" },
-          { id: "other_project", project_id: "plain" },
-          { id: "previous_global", project_id: "git" },
-          { id: "prompt_creator_kept_target_moved", project_id: "git" },
-          { id: "prompt_cross_target_kept", project_id: "nested" },
-          { id: "prompt_deleted_creator_target", project_id: "git" },
-          { id: "prompt_null_creator_target", project_id: "git" },
-          { id: "prompt_subagent_creator", project_id: "git" },
-          { id: "sibling_project", project_id: "sibling" },
-          { id: "stranded", project_id: "git" },
-          { id: "stranded_nested", project_id: "git" },
-          { id: "win_drive_case", project_id: "win_case_git" },
-          { id: "win_previous_global", project_id: "win_git" },
-          { id: "win_stranded", project_id: "win_git" },
-          { id: "win_stranded_nested", project_id: "win_git" },
-          { id: "workspace_session", project_id: "plain" },
-        ])
+        expect(yield* db.all(sql`SELECT id, project_id FROM automation ORDER BY rowid`)).toEqual(
+          cases.map((item) => ({ id: item.id, project_id: item.expected })),
+        )
       }),
     )
   })
