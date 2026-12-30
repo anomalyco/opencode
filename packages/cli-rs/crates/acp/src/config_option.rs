@@ -32,11 +32,25 @@ pub fn current_model(catalog: &Catalog, selection: &Selection) -> ModelRef {
     selection.model.clone().unwrap_or_else(|| catalog.default_model.clone())
 }
 
+pub fn configured_default_variant(model: &ModelInfo) -> Option<&str> {
+    let candidate = model
+        .experimental
+        .as_ref()
+        .and_then(|experimental| experimental.default_variant.as_deref())
+        .or_else(|| {
+            model.settings.as_ref().and_then(|settings| settings.extra.get("reasoningEffort")).and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|variant| !variant.is_empty() && *variant != DEFAULT_VARIANT);
+    candidate.filter(|variant| model.variants.iter().any(|item| item.id == *variant))
+}
+
 pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
     let model = current_model(catalog, selection);
-    let variants: Vec<String> = find_model(&catalog.models, &model)
-        .map(|item| item.variants.iter().map(|variant| variant.id.clone()).collect())
-        .unwrap_or_default();
+    let model_info = find_model(&catalog.models, &model);
+    let variants: Vec<String> =
+        model_info.map(|item| item.variants.iter().map(|variant| variant.id.clone()).collect()).unwrap_or_default();
+    let configured_default = model_info.and_then(configured_default_variant);
     // Grouped by provider; inside a provider the server's order, newest first (deviation C11-acp-model-order).
     let mut models: Vec<&ModelInfo> = catalog.models.iter().collect();
     models.sort_by(|a, b| a.provider_id.0.cmp(&b.provider_id.0));
@@ -60,10 +74,13 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
     })];
     if !variants.is_empty() {
         let mut values: Vec<String> = Vec::new();
-        for variant in variants.iter().cloned().chain([DEFAULT_VARIANT.to_owned()]) {
-            if !values.contains(&variant) {
-                values.push(variant);
+        for variant in &variants {
+            if !values.contains(variant) {
+                values.push(variant.clone());
             }
+        }
+        if configured_default.is_none() && !values.iter().any(|variant| variant == DEFAULT_VARIANT) {
+            values.push(DEFAULT_VARIANT.to_owned());
         }
         options.push(json!({
             "id": "effort",
@@ -71,7 +88,7 @@ pub fn config_options(catalog: &Catalog, selection: &Selection) -> Vec<Value> {
             "description": "Available effort levels for this model",
             "category": "thought_level",
             "type": "select",
-            "currentValue": select_variant(model.variant.as_deref(), &variants),
+            "currentValue": select_variant(model.variant.as_deref(), &variants, configured_default),
             "options": values
                 .iter()
                 .map(|value| json!({ "value": value, "name": title_case(value) }))
@@ -154,7 +171,12 @@ pub fn resolve_change(
             if !known {
                 return Err(Failure::InvalidEffort { effort: value.to_owned() });
             }
-            Ok(Change::Model(ModelRef { variant: Some(value.to_owned()), ..current }))
+            let resolved = if value == DEFAULT_VARIANT {
+                model.and_then(configured_default_variant).unwrap_or(DEFAULT_VARIANT)
+            } else {
+                value
+            };
+            Ok(Change::Model(ModelRef { variant: Some(resolved.to_owned()), ..current }))
         }
         "mode" => catalog
             .modes
@@ -215,7 +237,8 @@ fn require_model(catalog: &Catalog, value: &str, current: &ModelRef) -> Result<M
         .is_some_and(|variant| variant == DEFAULT_VARIANT || model.variants.iter().any(|item| item.id == variant));
     let variant = selected_variant
         .map(|variant| variant.id.clone())
-        .or_else(|| (same && keeps).then(|| current.variant.clone()).flatten());
+        .or_else(|| (same && keeps).then(|| current.variant.clone()).flatten())
+        .or_else(|| configured_default_variant(model).map(str::to_owned));
     Ok(ModelRef { id: model.id.clone(), provider_id: model.provider_id.clone(), variant })
 }
 
@@ -223,12 +246,15 @@ fn advertised(provider_id: &str, id: &str) -> String {
     format!("{provider_id}/{id}")
 }
 
-fn select_variant(variant: Option<&str>, variants: &[String]) -> String {
+fn select_variant(variant: Option<&str>, variants: &[String], configured_default: Option<&str>) -> String {
     let Some(variant) = variant.filter(|variant| !variant.is_empty() && *variant != DEFAULT_VARIANT) else {
-        return DEFAULT_VARIANT.to_owned();
+        return configured_default.unwrap_or(DEFAULT_VARIANT).to_owned();
     };
     if variants.iter().any(|item| item == variant) {
         return variant.to_owned();
+    }
+    if let Some(default) = configured_default {
+        return default.to_owned();
     }
     if variants.iter().any(|item| item == DEFAULT_VARIANT) {
         return DEFAULT_VARIANT.to_owned();

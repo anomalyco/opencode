@@ -19,9 +19,20 @@ export function currentModel(catalog: Catalog, selection: Selection) {
   return selection.model ?? catalog.defaultModel
 }
 
+export function configuredDefaultVariant(model: Model.Info): Model.VariantID | undefined {
+  const fromExperimental = model.experimental?.defaultVariant
+  const fromSettings = typeof model.settings?.reasoningEffort === "string" ? model.settings.reasoningEffort : undefined
+  const raw = (fromExperimental ?? fromSettings)?.trim()
+  if (!raw || raw === DEFAULT_VARIANT_VALUE) return undefined
+  return model.variants.find((item) => item.id === raw)?.id
+}
+
 export function configOptions(catalog: Catalog, selection: Selection): SessionConfigOption[] {
   const model = currentModel(catalog, selection)
-  const variants = findModel(catalog.models, model)?.variants.map((variant) => variant.id) ?? []
+  const modelInfo = findModel(catalog.models, model)
+  const variants = modelInfo?.variants.map((variant) => variant.id) ?? []
+  const configuredDefault = modelInfo ? configuredDefaultVariant(modelInfo) : undefined
+  const effortValues = [...new Set(configuredDefault ? variants : [...variants, DEFAULT_VARIANT_VALUE])]
   return [
     {
       id: "model",
@@ -44,8 +55,8 @@ export function configOptions(catalog: Catalog, selection: Selection): SessionCo
             description: "Available effort levels for this model",
             category: "thought_level",
             type: "select",
-            currentValue: selectVariant(model.variant, variants),
-            options: [...new Set([...variants, DEFAULT_VARIANT_VALUE])].map((variant) => ({
+            currentValue: selectVariant(model.variant, variants, configuredDefault),
+            options: effortValues.map((variant) => ({
               value: variant,
               name: variant
                 .split(/[_-]/)
@@ -108,7 +119,9 @@ export const resolveChange = Effect.fnUntraced(function* (
       const model = findModel(catalog.models, current)
       if (!model || (value !== DEFAULT_VARIANT_VALUE && !model.variants.some((variant) => variant.id === value)))
         return yield* new ACPError.InvalidEffortError({ effort: value })
-      return { model: { ...current, variant: Model.VariantID.make(value) } }
+      const resolved =
+        value === DEFAULT_VARIANT_VALUE ? (configuredDefaultVariant(model) ?? DEFAULT_VARIANT_VALUE) : value
+      return { model: { ...current, variant: Model.VariantID.make(resolved) } }
     }
     case "mode": {
       const mode = catalog.modes.find((item) => item.id === value)
@@ -147,7 +160,8 @@ const requireModel = Effect.fnUntraced(function* (catalog: Catalog, value: strin
     current.id === model.id &&
     (current.variant === DEFAULT_VARIANT_VALUE || model.variants.some((variant) => variant.id === current.variant))
       ? current.variant
-      : undefined)
+      : undefined) ??
+    configuredDefaultVariant(model)
   return { providerID: model.providerID, id: model.id, variant } satisfies Model.Ref
 })
 
@@ -155,9 +169,10 @@ function advertisedModel(model: { readonly providerID: string; readonly id: stri
   return `${model.providerID}/${model.id}`
 }
 
-function selectVariant(variant: string | undefined, variants: readonly string[]) {
-  if (!variant || variant === DEFAULT_VARIANT_VALUE) return DEFAULT_VARIANT_VALUE
+function selectVariant(variant: string | undefined, variants: readonly string[], configuredDefault?: string) {
+  if (!variant || variant === DEFAULT_VARIANT_VALUE) return configuredDefault ?? DEFAULT_VARIANT_VALUE
   if (variants.includes(variant)) return variant
+  if (configuredDefault) return configuredDefault
   if (variants.includes(DEFAULT_VARIANT_VALUE)) return DEFAULT_VARIANT_VALUE
   return variants[0] ?? DEFAULT_VARIANT_VALUE
 }

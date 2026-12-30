@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use opencode_acp::catalog::{Catalog, Mode};
-use opencode_acp::config_option::{Selection, config_options, parse_model_selection};
+use opencode_acp::config_option::{Change, Selection, config_options, parse_model_selection, resolve_change};
 use opencode_api::generated::{ModelInfo, ModelRef, ProviderID};
 use serde_json::json;
 
@@ -89,4 +89,52 @@ fn parses_the_model_selection_preferring_exact_slash_containing_model_ids() {
     for (value, expected) in rows {
         assert_eq!(parse_model_selection(value, &models), expected, "{value}");
     }
+}
+
+#[test]
+fn uses_configured_default_effort_and_omits_synthetic_default_option() {
+    let mut configured_settings = crate::wire::model("kimi", "Kimi", &["low", "high", "max"], 100_000);
+    configured_settings["providerID"] = json!("nvidia");
+    configured_settings["settings"] = json!({ "reasoningEffort": "max" });
+
+    let mut configured_exp = crate::wire::model("glm", "GLM", &["low", "high", "max"], 100_000);
+    configured_exp["providerID"] = json!("nvidia");
+    configured_exp["experimental"] = json!({ "defaultVariant": "high" });
+
+    let mut cat = catalog();
+    cat.models.push(serde_json::from_value(configured_settings).expect("kimi"));
+    cat.models.push(serde_json::from_value(configured_exp).expect("glm"));
+
+    let kimi_unset = Selection { model: Some(model_ref("nvidia", "kimi", None)), mode_id: None };
+    let kimi_effort = config_options(&cat, &kimi_unset).into_iter().find(|option| option["id"] == "effort").unwrap();
+    assert_eq!(kimi_effort["currentValue"], json!("max"));
+    assert_eq!(
+        kimi_effort["options"],
+        json!([
+            { "value": "low", "name": "Low" },
+            { "value": "high", "name": "High" },
+            { "value": "max", "name": "Max" },
+        ])
+    );
+
+    let glm_unset = Selection { model: Some(model_ref("nvidia", "glm", None)), mode_id: None };
+    let glm_effort = config_options(&cat, &glm_unset).into_iter().find(|option| option["id"] == "effort").unwrap();
+    assert_eq!(glm_effort["currentValue"], json!("high"));
+    assert_eq!(
+        glm_effort["options"],
+        json!([
+            { "value": "low", "name": "Low" },
+            { "value": "high", "name": "High" },
+            { "value": "max", "name": "Max" },
+        ])
+    );
+
+    // Explicit user choice is preserved without re-forcing the configured default.
+    let glm_low = Selection { model: Some(model_ref("nvidia", "glm", Some("low"))), mode_id: None };
+    let glm_low_effort = config_options(&cat, &glm_low).into_iter().find(|option| option["id"] == "effort").unwrap();
+    assert_eq!(glm_low_effort["currentValue"], json!("low"));
+
+    // Switching models resolves to the target model's configured default variant when no suffix is passed.
+    let switched = resolve_change(&cat, &kimi_unset, "model", "nvidia/glm").unwrap();
+    assert_eq!(switched, Change::Model(model_ref("nvidia", "glm", Some("high"))));
 }

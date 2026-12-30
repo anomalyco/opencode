@@ -157,4 +157,41 @@ describe("acp catalog and config options over the wire", () => {
     )
     expect(currentValue(selected, "model")).toBe("test/second-model")
   })
+
+  test("honors model configured default effort on new sessions and model switches", async () => {
+    await using acp = await startWire()
+    const [first] = acp.server.catalog.models
+    if (!first) throw new Error("missing first model")
+    acp.server.catalog.models[0] = {
+      ...first,
+      variants: [{ id: "low" }, { id: "high" }],
+      settings: { reasoningEffort: "high" },
+    }
+    acp.server.catalog.models[1] = { ...secondModel, experimental: { defaultVariant: "medium" } }
+    await acp.initialize()
+
+    const session = await acp.newSession()
+    const initialEffort = session.configOptions?.find((option) => option.id === "effort")
+    expect(initialEffort).toMatchObject({
+      currentValue: "high",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    })
+
+    const switched = await acp.request("session/set_config_option", {
+      sessionId: session.sessionId,
+      configId: "model",
+      value: "test/second-model",
+    })
+    const switchedEffort = switched.configOptions?.find((option) => option.id === "effort")
+    expect(switchedEffort).toMatchObject({
+      currentValue: "medium",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+      ],
+    })
+  })
 })

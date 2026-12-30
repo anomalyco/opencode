@@ -6,6 +6,7 @@ import type { Provider } from "@opencode/schema/provider"
 import type { Skill } from "@opencode/schema/skill"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Cause, Deferred, Effect, Exit, Schedule, Semaphore, Stream, SubscriptionRef } from "effect"
+import { configuredDefaultVariant } from "./config-option"
 import { ACPError } from "./error"
 
 export const builtinCommands = new Map([
@@ -172,7 +173,9 @@ const read = Effect.fnUntraced(function* (client: OpenCodeClient, cwd: string) {
   const defaultModel = agentModel ?? (preferred ? findModel(models, preferred) : models[0])
   if (!defaultModel) return yield* new ACPError.CatalogNotReadyError({ reason: "models" })
   const defaultVariant =
-    (agentModel && defaultAgent.model?.variant) ?? defaultModel.variants.find((variant) => variant.id === "default")?.id
+    (agentModel && defaultAgent.model?.variant) ??
+    configuredDefaultVariant(defaultModel) ??
+    defaultModel.variants.find((variant) => variant.id === "default")?.id
   const commands = commandResult.data.filter((command) => !builtinCommands.has(command.name))
   const commandNames = new Set(commands.map((command) => command.name))
   return {

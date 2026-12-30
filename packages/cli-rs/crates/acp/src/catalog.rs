@@ -18,6 +18,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{event_type, subscribe};
+use crate::config_option::configured_default_variant;
 use crate::error::{Failure, NotReady};
 use crate::paths::fs_resolve;
 
@@ -281,8 +282,10 @@ async fn read(client: &Client, cwd: &str) -> Result<Catalog, Failure> {
         (None, None) => models.first(),
     }
     .ok_or(Failure::CatalogNotReady(NotReady::Models))?;
-    let default_variant =
-        agent_model.and_then(|_| default_agent.model.as_ref().and_then(|model| model.variant.clone())).or_else(|| {
+    let default_variant = agent_model
+        .and_then(|_| default_agent.model.as_ref().and_then(|model| model.variant.clone()))
+        .or_else(|| configured_default_variant(default_model).map(str::to_owned))
+        .or_else(|| {
             default_model.variants.iter().find(|variant| variant.id == "default").map(|variant| variant.id.clone())
         });
     let default_model = ModelRef {

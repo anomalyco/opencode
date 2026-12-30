@@ -236,3 +236,51 @@ async fn updated_events_refresh_an_open_session() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn new_session_and_model_switch_use_configured_default_effort_without_synthetic_default() {
+    let acp = start_wire(WireOptions::default()).await;
+    {
+        let mut state = acp.server.state();
+        let mut primary = crate::wire::model("kimi", "Kimi", &["low", "high", "max"], 100_000);
+        primary["providerID"] = json!("nvidia");
+        primary["settings"] = json!({ "reasoningEffort": "max" });
+        let mut secondary = crate::wire::model("glm", "GLM", &["low", "high", "max"], 100_000);
+        secondary["providerID"] = json!("nvidia");
+        secondary["experimental"] = json!({ "defaultVariant": "high" });
+        state.models = vec![primary, secondary];
+    }
+    acp.initialize(json!({})).await;
+
+    let session = acp.new_session("/workspace", json!([])).await.unwrap();
+    let session_id = session["sessionId"].as_str().unwrap().to_owned();
+    let effort = session["configOptions"].as_array().unwrap().iter().find(|option| option["id"] == "effort").unwrap();
+    assert_eq!(effort["currentValue"], json!("max"));
+    assert_eq!(
+        effort["options"],
+        json!([
+            { "value": "low", "name": "Low" },
+            { "value": "high", "name": "High" },
+            { "value": "max", "name": "Max" },
+        ])
+    );
+
+    let switched = acp
+        .request(
+            "session/set_config_option",
+            json!({ "sessionId": session_id, "configId": "model", "value": "nvidia/glm" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(current_value(&switched, "effort"), json!("high"));
+    assert_eq!(
+        acp.server.state().selections.last().cloned(),
+        Some(json!({ "sessionID": session_id, "model": { "providerID": "nvidia", "id": "glm", "variant": "high" } }))
+    );
+
+    let explicit_low = acp
+        .request("session/set_config_option", json!({ "sessionId": session_id, "configId": "effort", "value": "low" }))
+        .await
+        .unwrap();
+    assert_eq!(current_value(&explicit_low, "effort"), json!("low"));
+}
