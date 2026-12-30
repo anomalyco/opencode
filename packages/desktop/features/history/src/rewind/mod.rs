@@ -147,6 +147,7 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn format_wire_error(&self, err: &WireError) -> String { err.to_string() }
     fn touch_peer(&mut self) {}
     fn toast_rewound(&mut self, undo: UndoRewind) -> u64;
+    fn toast_rewind_failed(&mut self, title: String, description: String) -> u64;
     fn toast_dismiss_id(&mut self, id: u64);
     fn dismiss_rewound_toast(&mut self, session: &str);
     fn popup_open_at(&self, _anchor: &str) -> bool { false }
@@ -344,9 +345,7 @@ pub fn undo_rewind(host: &mut dyn RewindHost, undo: UndoRewind, _tx: &mut Tx) {
 fn step_revert(host: &mut dyn RewindHost, session: &str, event: Event) {
     let key = (host.rewind_server().to_owned(), session.to_owned());
     let effects = host.rewind_mut().sessions.entry(key).or_default().step(event);
-    for effect in effects {
-        revert_effect(host, session, effect);
-    }
+    for effect in effects { revert_effect(host, session, effect); }
     host.touch_peer();
 }
 
@@ -383,7 +382,9 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
                 }
             }
             let why = why.split_once(": ").map_or(why.as_str(), |(_, why)| why).to_owned();
-            host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), why);
+            let id = host.toast_rewind_failed(opencode_i18n::t!("common.requestFailed").to_owned(), why);
+            let key = (host.rewind_server().to_owned(), session.to_owned());
+            if let Some(r) = host.rewind_mut().sessions.get_mut(&key) { r.set_doubt_toast(id); }
         }
         // `revert.ts` `restore`: the withdrawn prompt replaces the draft.
         Effect::RestoreMessage { message, draft } => {
@@ -397,14 +398,12 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
         // prompt comes back unless something was typed over the rolled-back draft since.
         Effect::Land { attempt, boundary, rolled_back, restored } => {
             host.set_session_revert(session, Some(boundary));
-            if host.owns_draft(session) && host.capture_draft(session).same_words(&rolled_back) {
-                host.exit_shell();
-                host.apply_draft(session, restored);
-            }
+            if host.owns_draft(session) && host.capture_draft(session).same_words(&rolled_back) { host.exit_shell(); host.apply_draft(session, restored); }
             let server = host.rewind_server().to_owned();
             let _ = host.toast_rewound(UndoRewind { server, session: session.to_owned(), attempt });
         }
         Effect::DismissToast => host.dismiss_rewound_toast(session),
+        Effect::DismissToastId(id) => host.toast_dismiss_id(id),
     }
 }
 

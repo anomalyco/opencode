@@ -330,7 +330,8 @@ function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info
   return {
     ...diff,
     file: target,
-    patch: trimDiff(diff.patch),
+    // A deleted file's patch is the only record of its text once it is gone, so keep its indentation.
+    patch: change.type === "delete" ? diff.patch : trimDiff(diff.patch),
   }
 }
 

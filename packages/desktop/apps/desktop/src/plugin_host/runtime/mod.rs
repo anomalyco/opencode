@@ -1,4 +1,4 @@
-//! Plugin runtime: VM loading, app halves, lifecycle, dormancy, hot reload, trust, memory, and sources.
+//! Plugin runtime: VM loading, app halves, lifecycle, dormancy, hot reload, memory, and sources.
 
 pub mod app_half;
 pub(crate) mod boot;
@@ -21,7 +21,6 @@ mod redraw;
 pub(crate) mod sidecar;
 pub mod sources;
 mod sources_host;
-pub mod trust;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod types;
 pub(crate) mod vm;

@@ -2,7 +2,6 @@ export * as CancelTool from "./cancel.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema } from "effect"
-import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import type { JobList } from "../../job/list.js"
 import { Session } from "../../session.js"
@@ -16,13 +15,10 @@ export const name = "cancel"
 export const Input = Schema.Struct({
   ids: Schema.Array(Schema.String)
     .check(Schema.isMinLength(1))
-    .annotate({ description: "Ids of the background work to cancel." }),
+    .annotate({ description: "Job or subagent IDs to cancel." }),
 })
 
-const description = [
-  "Cancel background work by the id from its <background-result> tag or the call that started it.",
-  "A cancelled job sends no <background-result>; this call's result is the last word on it.",
-].join(" ")
+const description = "Cancel running background jobs or subagents by ID."
 
 const lines = {
   cancelled: (id: string) => `Cancelled ${id}.`,
@@ -36,7 +32,6 @@ export const Plugin = {
   effect: Effect.fn("CancelTool.Plugin")(function* (ctx: Context) {
     const jobs = yield* Job.Service
     const sessions = yield* Session.Service
-    const flags = yield* Flag.Service
     const { stopTree } = SessionStopTree.make(sessions, jobs)
 
     // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
@@ -91,7 +86,6 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!flags.current().full_codemode.enabled) return
         editor.add({
           name,
           description,

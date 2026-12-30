@@ -221,6 +221,23 @@ impl SettingsHost for App {
         let _ = (server, enabled, tx);
     }
 
+    fn server_uses_remote_gui_plugins(&self, server: &ServerKey) -> bool {
+        cfg!(target_arch = "wasm32") || !crate::servers::runtime::is_local_sidecar(server)
+    }
+
+    fn remote_gui_plugins_flag(&self, server: &ServerKey) -> Option<bool> {
+        crate::session::meta::flags::server_flag_present(self, server, "remote_gui_plugins")
+    }
+
+    fn on_remote_gui_plugins_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        if let Some(on) = enabled {
+            crate::session::meta::flags::set_cached_server_flag(self, server, "remote_gui_plugins", on);
+        }
+        crate::session::meta::flags::connection_replaced(self, server);
+        crate::plugin_host::runtime::poll_state::mark_dirty(self);
+        tx.instant();
+    }
+
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }
@@ -356,6 +373,10 @@ impl SettingsHost for App {
 
     fn plugin_sections_for_page(&self, p: &Pal, page_id: &str) -> Vec<El> {
         split::plugin_sections_for_page(self, p, page_id)
+    }
+
+    fn gui_plugin_rows(&self, p: &Pal) -> Vec<GuiPluginRow> {
+        split::gui_plugin_rows(self, p)
     }
 
     fn plugin_extensions_section(&self, p: &Pal) -> Option<El> {

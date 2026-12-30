@@ -517,7 +517,10 @@ async fn main() -> Result<(), AnyError> {
             cache.insert(spec.cassette.clone(), loaded);
         }
         let stub = stub_for(&cache[&spec.cassette], spec)?;
-        let client = Client::builder().transport(Arc::new(stub)).build()?;
+        let client = Client::builder()
+            .transport(Arc::new(stub))
+            .no_retry()
+            .build()?;
         let result = run_call(&client, spec)
             .await
             .map_err(|e| format!("{}: {e}", spec.id))?;

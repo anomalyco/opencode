@@ -27,7 +27,8 @@ enum ResolvedReasoning<'a> {
 }
 
 /// Lower a portable `reasoning` setting into the target protocol's internal `native` option map
-/// using only `capabilities` and `protocol_id`.
+/// using `capabilities`, `protocol_id`, and `model_id` (for multi-family protocols such as
+/// `bedrock-converse`).
 ///
 /// Returns `None` when nothing should be emitted (non-reasoning models or unsupported control
 /// shapes).
@@ -35,8 +36,13 @@ pub(crate) fn lower_reasoning(
     requested: &ReasoningEffort,
     capabilities: Option<&ReasoningCapabilities>,
     protocol_id: &str,
+    model_id: &str,
 ) -> Option<Map<String, Value>> {
-    to_native(resolve_reasoning(requested, capabilities)?, protocol_id)
+    to_native(
+        resolve_reasoning(requested, capabilities)?,
+        protocol_id,
+        model_id,
+    )
 }
 
 fn resolve_reasoning<'a>(
@@ -143,8 +149,24 @@ fn obj(value: Value) -> Option<Map<String, Value>> {
     }
 }
 
-fn to_native(resolved: ResolvedReasoning<'_>, protocol_id: &str) -> Option<Map<String, Value>> {
+fn to_native(
+    resolved: ResolvedReasoning<'_>,
+    protocol_id: &str,
+    model_id: &str,
+) -> Option<Map<String, Value>> {
     let value = match protocol_id {
+        "bedrock-converse" if !model_id.contains("anthropic") => match resolved {
+            ResolvedReasoning::Effort(v) => json!({ "effort": v }),
+            ResolvedReasoning::Budget(_) => return None,
+            ResolvedReasoning::Disabled if model_id.contains("amazon.nova") => {
+                json!({ "reasoningConfig": { "type": "disabled" } })
+            }
+            ResolvedReasoning::Enabled if model_id.contains("amazon.nova") => {
+                json!({ "reasoningConfig": { "type": "enabled" } })
+            }
+            ResolvedReasoning::Disabled => json!({ "effort": "none" }),
+            ResolvedReasoning::Enabled => json!({ "effort": "high" }),
+        },
         "anthropic-messages" | "bedrock-converse" => match resolved {
             ResolvedReasoning::Disabled => json!({ "thinking": { "type": "disabled" } }),
             ResolvedReasoning::Enabled => json!({ "thinking": { "type": "adaptive" } }),
@@ -286,15 +308,20 @@ mod tests {
             None,
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::None, Some(&always_on), "openai-chat"),
+            lower_reasoning(&ReasoningEffort::None, Some(&always_on), "openai-chat", ""),
             obj(json!({ "reasoningEffort": "low" }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::Medium, Some(&always_on), "openai-chat"),
+            lower_reasoning(
+                &ReasoningEffort::Medium,
+                Some(&always_on),
+                "openai-chat",
+                ""
+            ),
             obj(json!({ "reasoningEffort": "high" }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::XHigh, Some(&always_on), "openai-chat"),
+            lower_reasoning(&ReasoningEffort::XHigh, Some(&always_on), "openai-chat", ""),
             obj(json!({ "reasoningEffort": "max" }))
         );
 
@@ -309,7 +336,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::Max, Some(&capped), "openai-chat"),
+            lower_reasoning(&ReasoningEffort::Max, Some(&capped), "openai-chat", ""),
             obj(json!({ "reasoningEffort": "high" }))
         );
 
@@ -323,30 +350,32 @@ mod tests {
             lower_reasoning(
                 &ReasoningEffort::None,
                 Some(&toggleable),
-                "anthropic-messages"
+                "anthropic-messages",
+                ""
             ),
             obj(json!({ "thinking": { "type": "disabled" } }))
         );
 
         let off = caps(Some(false), None, None, None);
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::High, Some(&off), "openai-chat"),
+            lower_reasoning(&ReasoningEffort::High, Some(&off), "openai-chat", ""),
             None
         );
         assert_eq!(
             lower_reasoning(
                 &ReasoningEffort::Other("future-effort".into()),
                 Some(&capped),
-                "openai-chat"
+                "openai-chat",
+                ""
             ),
             obj(json!({ "reasoningEffort": "future-effort" }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::XHigh, None, "openai-chat"),
+            lower_reasoning(&ReasoningEffort::XHigh, None, "openai-chat", ""),
             obj(json!({ "reasoningEffort": "xhigh" }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::None, None, "meta-messages"),
+            lower_reasoning(&ReasoningEffort::None, None, "meta-messages", ""),
             None
         );
     }
@@ -355,23 +384,33 @@ mod tests {
     fn lowers_toggle_and_budget_only_models() {
         let toggle = caps(Some(true), Some(true), None, None);
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::None, Some(&toggle), "alibaba-chat"),
+            lower_reasoning(&ReasoningEffort::None, Some(&toggle), "alibaba-chat", ""),
             obj(json!({ "enableThinking": false }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::High, Some(&toggle), "alibaba-chat"),
+            lower_reasoning(&ReasoningEffort::High, Some(&toggle), "alibaba-chat", ""),
             obj(json!({ "enableThinking": true }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::None, Some(&toggle), "google-interactions"),
+            lower_reasoning(
+                &ReasoningEffort::None,
+                Some(&toggle),
+                "google-interactions",
+                ""
+            ),
             obj(json!({ "thinkingLevel": "minimal" }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::Low, Some(&toggle), "google-interactions"),
+            lower_reasoning(
+                &ReasoningEffort::Low,
+                Some(&toggle),
+                "google-interactions",
+                ""
+            ),
             obj(json!({ "thinkingLevel": "high" }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::High, Some(&toggle), "openai-chat"),
+            lower_reasoning(&ReasoningEffort::High, Some(&toggle), "openai-chat", ""),
             None
         );
 
@@ -385,20 +424,49 @@ mod tests {
             }),
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::None, Some(&budget), "anthropic-messages"),
+            lower_reasoning(
+                &ReasoningEffort::None,
+                Some(&budget),
+                "anthropic-messages",
+                ""
+            ),
             obj(json!({ "thinking": { "type": "disabled" } }))
         );
         assert_eq!(
             lower_reasoning(
                 &ReasoningEffort::Medium,
                 Some(&budget),
-                "anthropic-messages"
+                "anthropic-messages",
+                ""
             ),
             obj(json!({ "thinking": { "type": "enabled", "budgetTokens": 8192 } }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::Max, Some(&budget), "anthropic-messages"),
+            lower_reasoning(
+                &ReasoningEffort::Max,
+                Some(&budget),
+                "anthropic-messages",
+                ""
+            ),
             obj(json!({ "thinking": { "type": "enabled", "budgetTokens": 12_000 } }))
+        );
+        assert_eq!(
+            lower_reasoning(
+                &ReasoningEffort::High,
+                Some(&budget),
+                "bedrock-converse",
+                "deepseek.v3.2"
+            ),
+            None
+        );
+        assert_eq!(
+            lower_reasoning(
+                &ReasoningEffort::High,
+                Some(&budget),
+                "bedrock-converse",
+                "amazon.nova-2-lite-v1:0"
+            ),
+            None
         );
 
         let always_on_budget = caps(
@@ -411,11 +479,21 @@ mod tests {
             }),
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::None, Some(&always_on_budget), "gemini"),
+            lower_reasoning(
+                &ReasoningEffort::None,
+                Some(&always_on_budget),
+                "gemini",
+                ""
+            ),
             obj(json!({ "thinkingConfig": { "thinkingBudget": 128 } }))
         );
         assert_eq!(
-            lower_reasoning(&ReasoningEffort::High, Some(&always_on_budget), "gemini"),
+            lower_reasoning(
+                &ReasoningEffort::High,
+                Some(&always_on_budget),
+                "gemini",
+                ""
+            ),
             obj(json!({ "thinkingConfig": { "thinkingBudget": 16_384 } }))
         );
     }
@@ -473,6 +551,77 @@ mod tests {
             json!({ "effort": "high", "exclude": true })
         );
     }
+    #[cfg(all(feature = "amazon-bedrock", feature = "catalog"))]
+    #[test]
+    fn lowers_bedrock_converse_reasoning_toggles_per_model_family() {
+        use crate::client::Client;
+        use crate::provider::ModelDefinition;
+        use crate::providers::AmazonBedrock;
+        use crate::schema::options::Capabilities;
+        use crate::schema::request::TextRequest;
+
+        let client = Client::default();
+        let bedrock = AmazonBedrock::builder()
+            .region("us-east-1")
+            .api_key("test")
+            .build()
+            .unwrap();
+        let fields = |model, level| {
+            client
+                .compile_request(&TextRequest::prompt(model, "hi").reasoning(level))
+                .unwrap()
+                .body["additionalModelRequestFields"]
+                .clone()
+        };
+
+        let claude = bedrock.model("us.anthropic.claude-sonnet-4-6");
+        assert_eq!(
+            fields(claude.clone(), ReasoningEffort::None),
+            json!({ "thinking": { "type": "disabled" } })
+        );
+        assert_eq!(
+            fields(claude, ReasoningEffort::High),
+            json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "high" } })
+        );
+
+        let nova = bedrock.model("us.amazon.nova-2-lite-v1:0");
+        assert_eq!(
+            fields(nova.clone(), ReasoningEffort::None),
+            json!({ "reasoningConfig": { "type": "disabled" } })
+        );
+        assert_eq!(
+            fields(nova, ReasoningEffort::High),
+            json!({ "reasoningConfig": { "type": "enabled", "maxReasoningEffort": "high" } })
+        );
+        let nova_toggle = bedrock
+            .model_with(
+                "amazon.nova-2-lite-v1:0",
+                ModelDefinition::default().capabilities(Capabilities {
+                    reasoning: Some(caps(Some(true), Some(true), None, None)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            fields(nova_toggle, ReasoningEffort::High),
+            json!({ "reasoningConfig": { "type": "enabled" } })
+        );
+
+        for id in ["deepseek.v3.2", "qwen.qwen3-32b-v1:0"] {
+            let model = bedrock.model(id);
+            assert_eq!(
+                fields(model.clone(), ReasoningEffort::None),
+                json!({ "reasoning_effort": "none" }),
+                "{id} none"
+            );
+            assert_eq!(
+                fields(model, ReasoningEffort::High),
+                json!({ "reasoning_effort": "high" }),
+                "{id} high"
+            );
+        }
+    }
+
     #[cfg(all(feature = "catalog", feature = "all-providers"))]
     #[test]
     fn every_bundled_catalog_language_model_compiles_with_reasoning() {

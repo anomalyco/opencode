@@ -122,6 +122,7 @@ fn client_with_sse(body: String) -> (Client, Arc<Mutex<Vec<HttpRequest>>>) {
     let (transport, captured) = FixedTransport::sse(body);
     let client = Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap();
     (client, captured)
@@ -131,6 +132,7 @@ fn compile_client() -> Client {
     let (transport, _) = FixedTransport::sse(String::new());
     Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -1844,6 +1846,7 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
     );
     let client = Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap();
     let err = client.generate(base_request()).await.unwrap_err();
@@ -2931,6 +2934,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
             delay_headers: Duration::from_secs(60),
             delay_chunk: Duration::ZERO,
         }))
+        .no_retry()
         .build()
         .unwrap();
     let req = base_request().http(HttpOptions::default().timeout(TimeoutOptions {
@@ -2953,6 +2957,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
             delay_headers: Duration::ZERO,
             delay_chunk: Duration::from_secs(60),
         }))
+        .no_retry()
         .build()
         .unwrap();
     let req = base_request().http(HttpOptions::default().timeout(TimeoutOptions {

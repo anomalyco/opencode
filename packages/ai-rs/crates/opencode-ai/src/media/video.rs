@@ -504,20 +504,28 @@ impl<'a> VideoClient<'a> {
         )?);
         let body = protocol.encode_start(&request)?;
         let path = protocol.start_path(&request);
-        let response =
-            submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
         let model = request.model.clone();
-        let started = protocol
-            .decode_start(
-                response,
-                DecodeContext {
-                    request,
-                    body,
-                    mode: MediaMode::Generate,
-                    clock: self.client.clock().clone(),
-                },
-            )
-            .await?;
+        let started = crate::retry::retry_future(
+            self.client.retry_for(run_options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                let response =
+                    submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
+                protocol
+                    .decode_start(
+                        response,
+                        DecodeContext {
+                            request: request.clone(),
+                            body: body.clone(),
+                            mode: MediaMode::Generate,
+                            clock: self.client.clock().clone(),
+                        },
+                    )
+                    .await
+            },
+        )
+        .await?;
         let route = build_video_generation_route(
             self.client.clone(),
             model,

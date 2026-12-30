@@ -69,7 +69,7 @@ import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useClient } from "../../context/client"
 import { useEditorContext } from "../../context/editor"
 import { useDialog } from "../../ui/dialog"
-import { clickedLink, plainClick } from "../../ui/link"
+import { clickedLink, Link, plainClick } from "../../ui/link"
 import { DialogSelect } from "../../ui/dialog-select"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
 import { TodoItem } from "../../component/todo-item"
@@ -3219,14 +3219,25 @@ function QueuedPromptDock(props: { prompts: { id: string; text: string }[]; onOp
   )
 }
 
+const FREE_LIMIT_GO_URL =
+  "https://opencode.ai/go?utm_source=opencode-tui&utm_medium=app&utm_campaign=free-limit-notice"
+
 // OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is not a reset time to show.
 function FreeLimitNotice() {
   const theme = useTheme()
   return (
     <box paddingLeft={3} flexDirection="column">
-      <text fg={theme.text.muted}>You've used today's free messages.</text>
-      <text fg={theme.text.muted}>
-        Upgrade to OpenCode Go → <span style={{ fg: theme.text.base }}>/connect</span> · Switch model →{" "}
+      <text fg={theme.text.muted} wrapMode="word">
+        You've used today's free messages.
+      </text>
+      <box flexDirection="row" flexWrap="wrap" columnGap={1}>
+        <text fg={theme.text.muted}>Upgrade to OpenCode Go →</text>
+        <Link href={FREE_LIMIT_GO_URL} fg={theme.text.base} wrapMode="none">
+          opencode.ai/go
+        </Link>
+      </box>
+      <text fg={theme.text.muted} wrapMode="word">
+        Sign in → <span style={{ fg: theme.text.base }}>/connect</span> → OpenCode · Switch model →{" "}
         <span style={{ fg: theme.text.base }}>/models</span>
       </text>
     </box>

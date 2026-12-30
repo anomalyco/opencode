@@ -80,6 +80,7 @@ fn client_for(cassette: &str, options: ReplayOptions) -> (Client, CassetteTransp
     let transport = CassetteTransport::load(cassette, options).expect("cassette loads");
     let client = Client::builder()
         .transport(Arc::new(transport.clone()))
+        .no_retry()
         .build()
         .unwrap();
     (client, transport)
@@ -116,6 +117,7 @@ fn static_bytes_client(bytes: Vec<u8>, chunk_size: Option<usize>) -> Client {
     }
     Client::builder()
         .transport(Arc::new(FixedBytes { bytes, chunk_size }))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -149,6 +151,7 @@ fn capture_client(response_bytes: Vec<u8>) -> (Client, Arc<std::sync::Mutex<Vec<
             seen: seen.clone(),
             body: response_bytes,
         }))
+        .no_retry()
         .build()
         .unwrap();
     (client, seen)
@@ -997,6 +1000,30 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
         )["additionalModelRequestFields"],
         json!({ "reasoning": { "effort": "low" } })
     );
+    assert_eq!(
+        fields(
+            "us.amazon.ergo-1.0",
+            BedrockConverseOptions::new().effort(ReasoningEffort::Low),
+            64
+        )["additionalModelRequestFields"],
+        json!({ "reasoning": { "effort": "low" } })
+    );
+    for id in [
+        "us.moonshotai.kimi-k3.1",
+        "us.zai.glm-5.3",
+        "deepseek.v3.2",
+        "qwen.qwen3-32b-v1:0",
+    ] {
+        assert_eq!(
+            fields(
+                id,
+                BedrockConverseOptions::new().effort(ReasoningEffort::High),
+                64
+            )["additionalModelRequestFields"],
+            json!({ "reasoning_effort": "high" }),
+            "{id}"
+        );
+    }
     let nova_med = fields(
         "us.amazon.nova-2-lite-v1:0",
         BedrockConverseOptions::new().effort(ReasoningEffort::Medium),
@@ -2433,6 +2460,7 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
     }
     let client = Client::builder()
         .transport(Arc::new(HangingChunkTransport))
+        .no_retry()
         .build()
         .unwrap();
     let req = TextRequest::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
@@ -2769,6 +2797,7 @@ async fn replays_bedrock_mantle_responses_streams_text() {
             .expect("cassette loads");
     let client = Client::builder()
         .transport(Arc::new(transport.clone()))
+        .no_retry()
         .build()
         .unwrap();
     let model = amazon_bedrock::AmazonBedrock::builder()

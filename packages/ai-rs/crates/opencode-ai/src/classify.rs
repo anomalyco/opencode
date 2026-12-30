@@ -190,6 +190,8 @@ const QUOTA_CODES: &[&str] = &[
     "insufficient_quota",
     "usage_not_included",
     "billing_error",
+    "contract_spend_limit_reached",
+    "enforced_spend_limit_reached",
     "gousagelimiterror",
     "budgetlimiterror",
     "freeusagelimiterror",
@@ -266,10 +268,16 @@ fn push_error_object_codes(err: &serde_json::Map<String, Value>, out: &mut Vec<S
     push_str(err.get("type"), out);
     push_str(err.get("status"), out);
     push_str(err.get("error_type"), out);
-    if let Some(details) = err.get("details").and_then(Value::as_array) {
-        for detail in details {
-            push_str(detail.as_object().and_then(|d| d.get("reason")), out);
+    match err.get("details") {
+        Some(Value::Array(details)) => {
+            for detail in details {
+                push_str(detail.as_object().and_then(|d| d.get("reason")), out);
+            }
         }
+        Some(Value::Object(details)) => {
+            push_str(details.get("error_code"), out);
+        }
+        _ => {}
     }
     if let Some(inner) = err.get("innererror").and_then(Value::as_object) {
         push_str(inner.get("code"), out);

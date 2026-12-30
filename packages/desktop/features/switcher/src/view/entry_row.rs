@@ -72,14 +72,14 @@ fn entry_row_shell(
         }
         // A project's avatar, as its sessions show it (`SessionTabAvatarView`), plus a check when active in the picker.
         Action::Project { server, id, .. } => (
-            Some(s.session_avatar(p, project_of(s, server, &e.project), &e.title, false, false)),
+            Some(s.session_avatar(p, project_of(s, server, &e.project), &e.title, false, None)),
             (crate::scope::picking(s) && crate::scope::is_checked(s, server, id)).then(|| (icon(&ic::CHECK, 16.0).color(p.icon_muted).key("check"), 16.0)),
         ),
         Action::AllProjects => (
             Some(icon(&ic::FOLDER, 16.0).color(p.icon_muted)),
             (crate::scope::picking(s) && sw.filter.is_none()).then(|| (icon(&ic::CHECK, 16.0).color(p.icon_muted).key("check"), 16.0)),
         ),
-        Action::NewSession { server, .. } => (Some(s.session_avatar(p, project_of(s, server, &e.project), &e.description, false, false)), None),
+        Action::NewSession { server, .. } => (Some(s.session_avatar(p, project_of(s, server, &e.project), &e.description, false, None)), None),
         Action::Command(_) => (None, command_keys(p, e, active)),
         Action::File(_) | Action::Setting(_) => (None, None),
     };

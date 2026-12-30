@@ -44,7 +44,7 @@ const CERTIFICATE_HINT =
   "Set the CA with `opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then run `opencode service restart`."
 
 // Keep the typed cause available to the runner while showing the note before the resolved failure.
-export class ToolFailureWithNote extends ToolFailure {
+export class ToolFailureWithNote extends Tool.Error {
   readonly sessionError: SessionError.Error
 
   constructor(failure: Tool.Error, note: string) {

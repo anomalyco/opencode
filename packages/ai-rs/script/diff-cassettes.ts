@@ -655,7 +655,7 @@ async function main() {
     })
   }) as unknown as typeof globalThis.fetch
 
-  const client = AI.make({ fetch: stubFetch })
+  const client = AI.make({ fetch: stubFetch, retry: false })
   const tsResults = new Map<string, unknown>()
   for (const spec of specs) {
     currentStub = stubFor(cassettes.get(spec.cassette)!, spec)

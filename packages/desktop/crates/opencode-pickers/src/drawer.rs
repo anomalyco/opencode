@@ -72,7 +72,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .pr(8.0)
         .center_y()
         .radius(6.0)
-        .fill(p.bg_base)
+        .fill(if opencode_ui::glass::is_active() { p.hover } else { p.bg_base })
         .elevate(p.raised)
         .child(field);
     let searching = !s.pickers().search.text.trim().is_empty();
@@ -194,7 +194,7 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
     let n = items.len();
     let card = open.then(|| {
         items.iter().enumerate().fold(
-            col().key("card").w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+            col().key("card").w_full().radius(8.0).fill(if opencode_ui::glass::is_active() { p.hover } else { p.layer1 }).box_shadow(Pal::ring_in(p.border_muted)),
             |card, (i, item)| {
                 let pick = item.key.clone();
                 let starred = s.pickers().prefs.is_favorite(&item.key);
@@ -328,7 +328,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
         .shrink()
         .min_h(0.0)
         .radius(6.0)
-        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .fill(if opencode_ui::glass::is_active() { p.hover } else if p.dark { p.layer1 } else { p.bg_base })
         .elevate(p.raised)
         .child(opencode_ui::scroller::scroller(menu_scroll_key(kind)).hidden(viewport, list))
 }

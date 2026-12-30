@@ -99,7 +99,7 @@ describe("apiKey: false", () => {
         region: "us-west-2",
         headers: { authorization: "Bearer identity-token" },
       }).model("anthropic.claude-local")
-      await ai.generate({ model, prompt: "hi" }).catch(() => undefined)
+      await ai.generate({ model, prompt: "hi" }, { retry: false }).catch(() => undefined)
       expect(lastHeaders().get("authorization")).toBe("Bearer identity-token")
       expect(lastHeaders().get("x-amz-date")).toBeNull()
     } finally {
@@ -121,7 +121,7 @@ describe("apiKey: false with the caller's authorization header", () => {
   const headers = { authorization: "Bearer identity-token" }
   // Only the headers matter here, so a response the API can't decode is fine.
   const send = (model: Parameters<typeof ai.generate>[0]["model"]) =>
-    ai.generate({ model, prompt: "hi" }).catch(() => undefined)
+    ai.generate({ model, prompt: "hi" }, { retry: false }).catch(() => undefined)
 
   test.each(["responses", "chat-completions", "messages"])("Azure %s keeps it and sends no key", async (api) => {
     await send(Azure.azure({ apiKey: false, baseURL: baseURL(), headers }).model("gpt-local", { api }))

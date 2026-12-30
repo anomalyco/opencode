@@ -1,6 +1,6 @@
-//! `ui.shader` host node: applies a custom WGSL fragment shader (desktop, requires `shaders`)
+//! `ui.shader` host node: applies a custom WGSL fragment shader (desktop)
 //! and/or a `ColorMatrix` filter (desktop and `wasm32`) to its child subtree.
-//! On `wasm32`, returns the filtered subtree before any native shader capability check or branch.
+//! On `wasm32`, returns the filtered subtree without applying a native shader.
 
 #![forbid(unsafe_code)]
 
@@ -41,21 +41,6 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
         };
         let plugin = crate::plugin_host::cx::rendering()
             .ok_or("ui.shader draws only while a plugin renders")?;
-        let allowed = crate::plugin_host::cx::with_app(|app| {
-            rune::Tracked::untracked(&app.plugins)
-                .list
-                .iter()
-                .find(|p| p.manifest.id == *plugin)
-                .is_some_and(|p| p.half.allows(opencode_plugin_spec::Capability::Shaders))
-        })
-        .unwrap_or(false);
-        if !allowed {
-            return Err(opencode_plugin_runtime::capabilities::denied_error(
-                &plugin,
-                "ui.shader",
-                opencode_plugin_spec::Capability::Shaders,
-            ));
-        }
         let static_uniforms = a.data("uniforms").as_ref().and_then(parse_uniform_vec);
         let uniform_id = a.string("uniformId").filter(|s| !s.is_empty()).map(str::to_owned);
         let clock = a.flag("clock");

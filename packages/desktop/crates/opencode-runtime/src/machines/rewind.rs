@@ -84,8 +84,8 @@ pub enum State<D = SavedDraft> {
     Running { attempt: Attempt, operation: Operation<D>, due: f64, echoed: bool },
     /// A rewind landed and its toast can undo it.
     Restored { attempt: Attempt, boundary: String, prior: Option<String>, draft: D },
-    /// A failed request the server may still act on, until `due`.
-    Doubtful { attempt: Attempt, doubt: Doubt<D>, due: f64 },
+    /// A failed request the server may still act on, until `due`, and the failure toast it showed.
+    Doubtful { attempt: Attempt, doubt: Doubt<D>, due: f64, toast: Option<u64> },
 }
 
 #[derive(Clone, Debug)]
@@ -141,6 +141,8 @@ pub enum Effect<D = SavedDraft> {
     RestoreDraft { draft: D },
     /// The Rewound toast of this session goes: a newer boundary replaced its rewind.
     DismissToast,
+    /// Dismisses the failure toast a rolled-back request showed once the server confirms it landed.
+    DismissToastId(u64),
     /// A rolled-back rewind landed after all: its boundary shows, and its prompt replaces the
     /// draft the rollback put back, if that's still what the composer holds; its toast shows again.
     Land { attempt: Attempt, boundary: String, rolled_back: D, restored: D },
@@ -160,6 +162,13 @@ impl<D> SessionRevert<D> {
     /// Whether a failed request may still land, which a fresh read of the session can settle.
     pub fn doubtful(&self) -> bool {
         matches!(self.state, State::Doubtful { .. })
+    }
+
+    /// Records the failure toast shown for the current doubtful request so a late landing clears it.
+    pub fn set_doubt_toast(&mut self, id: u64) {
+        if let State::Doubtful { toast, .. } = &mut self.state {
+            *toast = Some(id);
+        }
     }
 
     /// The attempt the next request will run under.
@@ -250,10 +259,15 @@ impl<D: Clone> SessionRevert<D> {
                 self.restored_replaced()
             }
             Event::Withdrawn { message } => match &self.state {
-                State::Doubtful { doubt: Doubt::Withdraw { message: m, draft }, .. } if *m == message => {
-                    let draft = draft.clone();
+                State::Doubtful { doubt: Doubt::Withdraw { message: m, draft }, toast, .. } if *m == message => {
+                    let (draft, toast) = (draft.clone(), *toast);
                     self.state = State::Idle;
-                    Effects::one(Effect::RestoreMessage { message, draft })
+                    let mut effects = Effects::none();
+                    if let Some(id) = toast {
+                        effects.push(Effect::DismissToastId(id));
+                    }
+                    effects.push(Effect::RestoreMessage { message, draft });
+                    effects
                 }
                 _ => Effects::none(),
             },
@@ -262,15 +276,20 @@ impl<D: Clone> SessionRevert<D> {
 
     /// The server reports the boundary a rolled-back rewind asked for: it landed after all.
     fn landed_late(&mut self, boundary: &Option<String>) -> Option<Effects<Effect<D>>> {
-        let State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: b, prior, draft, restored }, .. } = &self.state else {
+        let State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: b, prior, draft, restored }, toast, .. } = &self.state else {
             return None;
         };
         if boundary.as_deref() != Some(b.as_str()) {
             return None;
         }
-        let (attempt, boundary, rolled_back, restored) = (*attempt, b.clone(), draft.clone(), restored.clone());
+        let (attempt, boundary, rolled_back, restored, toast) = (*attempt, b.clone(), draft.clone(), restored.clone(), *toast);
         self.state = State::Restored { attempt, boundary: boundary.clone(), prior: prior.clone(), draft: rolled_back.clone() };
-        Some(Effects::one(Effect::Land { attempt, boundary, rolled_back, restored }))
+        let mut effects = Effects::none();
+        if let Some(id) = toast {
+            effects.push(Effect::DismissToastId(id));
+        }
+        effects.push(Effect::Land { attempt, boundary, rolled_back, restored });
+        Some(effects)
     }
 
     // Claims the session synchronously, so a second request before the first settles is refused.
@@ -332,11 +351,11 @@ impl<D: Clone> SessionRevert<D> {
         let due = now + DOUBT_SECS;
         let rollback = match operation {
             Operation::Rewind { message, prior, draft, restored, rollback } => {
-                self.state = State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: message, prior, draft, restored }, due };
+                self.state = State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: message, prior, draft, restored }, due, toast: None };
                 Some(rollback)
             }
             Operation::Withdraw { message, draft } => {
-                self.state = State::Doubtful { attempt, doubt: Doubt::Withdraw { message, draft }, due };
+                self.state = State::Doubtful { attempt, doubt: Doubt::Withdraw { message, draft }, due, toast: None };
                 None
             }
             Operation::Redo { rollback } | Operation::UndoRewind { rollback, .. } => Some(rollback),

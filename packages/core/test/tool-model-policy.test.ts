@@ -309,6 +309,32 @@ describe("SessionContext.select model tool policy", () => {
       }),
   )
 
+  codeModeIt.effect("guides the tools each model offers, unless the agent has its own system prompt", () =>
+    Effect.gen(function* () {
+      const { select } = yield* setupContext
+      const agents = yield* Agent.Service
+      const guidance = (providerID: string, id: string) =>
+        select(providerID, id).pipe(
+          Effect.flatMap((selected) => readInitial(selected.instructions)),
+          Effect.map((initial) => String(initial.values["core/tool-guidance"] ?? "")),
+        )
+
+      const deepseek = yield* guidance("deepseek", "deepseek-reasoner")
+      for (const text of ["Prefer dedicated tools", "Use the write tool", "Use the edit tool"])
+        expect(deepseek).toContain(text)
+      const gpt = yield* guidance("openai", "gpt-5")
+      expect(gpt).toContain("Prefer dedicated tools")
+      expect(gpt).not.toMatch(/write tool|edit tool|patch/)
+
+      yield* agents.transform((editor) =>
+        editor.update(Agent.defaultID, (agent) => {
+          agent.system = "Custom agent prompt"
+        }),
+      )
+      expect(yield* guidance("deepseek", "deepseek-reasoner")).toBe("")
+    }),
+  )
+
   defaultIt.effect("keeps the explore agent's tools direct with execute when full_codemode is off", () =>
     Effect.gen(function* () {
       const selected = yield* selectExplore

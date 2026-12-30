@@ -305,6 +305,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     let t_503 = ScriptedTransport::new(|_, _| json_resp(503, json!({ "error": "HTTP 503" })));
     let c_503 = Client::builder()
         .transport(Arc::new(t_503.clone()))
+        .no_retry()
         .build()
         .unwrap();
     let err = c_503

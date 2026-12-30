@@ -61,6 +61,8 @@ interface Input {
   readonly endsTurnTool?: string
   /** Final step of the agent's step allowance: refuse other tool calls and end the turn. */
   readonly lastStep?: boolean
+  /** Whether background work owned by this session (or a descendant) was running when the step started. */
+  readonly hasBackgroundWork?: boolean
   /** The runner owns compaction policy; the attempt invokes it only before durable output. */
   readonly recoverOverflow: Effect.Effect<boolean>
   /** Tightens learned media bounds after a media-limit or payload-too-large rejection before durable output. */
@@ -148,7 +150,7 @@ export const make = Effect.gen(function* () {
     // A local execution starts only after its Tool.Called publication completes.
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
-    const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+    const providerStream = llm.stream(input.prepared.request, { ...input.prepared.options, retry: false }).pipe(
       Stream.provideContext(input.prepared.context ?? Context.empty()),
       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
       Stream.runForEach((event) =>
@@ -393,7 +395,10 @@ export const make = Effect.gen(function* () {
         const record = publisher.record()
         if (record.finish || record.failure) {
           const startSnapshot = yield* Fiber.join(pendingStartSnapshot)
-          const snapshot = yield* snapshots.capture()
+          // Skip a second full git tree capture only when no local tools ran and no background work was active
+          // when the step started; a job finishing mid-step may still write files that revert must record.
+          const snapshot =
+            toolRuns.length === 0 && !input.hasBackgroundWork ? startSnapshot : yield* snapshots.capture()
           const files =
             startSnapshot && snapshot
               ? startSnapshot === snapshot

@@ -2,7 +2,7 @@ export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
-import { APICallError } from "@ai-sdk/provider"
+import { APICallError, UnsupportedFunctionalityError } from "@ai-sdk/provider"
 import type {
   JSONSchema7,
   JSONValue,
@@ -308,9 +308,15 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
       const options = await Promise.try(() => callOptions(request, entry.packageName, modelID, optionKey)).catch(
         invalid,
       )
-      const result = await Promise.try(() =>
-        callFetch.run(context.fetch, () => entry.language.doStream(options)),
-      ).catch(failure)
+      const send = (options: LanguageModelV3CallOptions) =>
+        Promise.try(() => callFetch.run(context.fetch, () => entry.language.doStream(options)))
+      const sendReadable = (options: LanguageModelV3CallOptions): ReturnType<typeof send> =>
+        send(options).catch((error) => {
+          const readable = withoutRefusedAudio(options, error)
+          if (!readable) throw error
+          return sendReadable(readable)
+        })
+      const result = await sendReadable(options).catch(failure)
       const state: StreamState = { toolNames: {}, open: {} }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
@@ -332,6 +338,45 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
     capabilities:
       info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
   })
+}
+
+// Each AI SDK package encodes audio itself, and some throw on types others send. The stored audio would fail every later
+// turn, so the types the package refused become a notice. Undefined when no audio is left to replace.
+function withoutRefusedAudio(
+  options: LanguageModelV3CallOptions,
+  error: unknown,
+): LanguageModelV3CallOptions | undefined {
+  if (!UnsupportedFunctionalityError.isInstance(error)) return
+  const types = new Set(
+    options.prompt.flatMap((message) =>
+      message.role === "user"
+        ? message.content.flatMap((part) =>
+            part.type === "file" && part.mediaType.startsWith("audio/") ? [part.mediaType] : [],
+          )
+        : [],
+    ),
+  )
+  if (types.size === 0) return
+  const named = [...types].filter((type) => error.functionality.includes(type))
+  const refused = named.length ? new Set(named) : types
+  return {
+    ...options,
+    prompt: options.prompt.map((message) =>
+      message.role === "user"
+        ? {
+            ...message,
+            content: message.content.map((part) =>
+              part.type === "file" && refused.has(part.mediaType)
+                ? {
+                    type: "text" as const,
+                    text: `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : "audio"} (the ai-sdk API does not support ${part.mediaType} input). Inform the user.`,
+                  }
+                : part,
+            ),
+          }
+        : message,
+    ),
+  }
 }
 
 function invalid(cause: unknown): never {

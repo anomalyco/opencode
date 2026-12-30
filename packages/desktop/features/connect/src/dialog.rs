@@ -50,10 +50,18 @@ pub enum ClaudePhase {
     TimedOut { check: u32 },
 }
 
+/// What the user most recently copied during a Console device sign-in attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopiedKind {
+    Link,
+    LinkFailed,
+    Code,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Accounts { action: AccountAction, connect: Conn },
-    Connect { back: ReturnTo, copied: Option<(String, bool)>, connect: Conn },
+    Connect { back: ReturnTo, copied: Option<(String, CopiedKind)>, connect: Conn },
     Claude { back: ReturnTo, phase: ClaudePhase, connect: Conn },
     /// A Console workspace with no models yet; `pending` when its providers hadn't loaded.
     NoModels { back: ReturnTo, pending: bool, connect: Conn },
@@ -143,7 +151,7 @@ pub enum Event {
     ClaudeStatus { problem: bool, models: bool },
     ClaudeTimedOut { session: u32, check: u32 },
     ClaudeConfirmed { session: u32, check: u32, problem: bool, has_models: bool },
-    LinkCopied { session: u32, attempt_id: String, copied: bool },
+    Copied { session: u32, attempt_id: String, kind: CopiedKind },
     ModelConfirmed(String),
     Navigate(BackTarget),
     Disposed,
@@ -263,10 +271,10 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
             Step::Claude { back, phase, connect } => claude(d, p, *back, phase, connect, e),
             Step::Models => models(d, p, e),
             Step::Connect { back, connect, .. } => match e {
-                Event::LinkCopied { session, attempt_id, copied }
+                Event::Copied { session, attempt_id, kind }
                     if session == d.session && conn::authorization(connect).is_some_and(|a| a.attempt == attempt_id) =>
                 {
-                    let step = Step::Connect { back: *back, copied: Some((attempt_id, copied)), connect: connect.clone() };
+                    let step = Step::Connect { back: *back, copied: Some((attempt_id, kind)), connect: connect.clone() };
                     (with_step(d, p, step), vec![])
                 }
                 _ => same(vec![]),

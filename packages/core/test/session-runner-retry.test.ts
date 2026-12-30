@@ -100,7 +100,7 @@ describe("SessionRunnerRetry.policy", () => {
 
   it.effect("doesn't retry a certificate failure even when the transport marks it retryable", () =>
     Effect.gen(function* () {
-      expect(certificate.isRetryable).toBe(true)
+      expect(certificate.isRetryable).toBe(false)
       const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
       expect((yield* policy({ ...input(certificate), retry: true })).retry).toBe(false)
     }),
