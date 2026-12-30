@@ -13,6 +13,7 @@ import { Cause, Deferred, Duration, Effect, Exit, Option, Schema, Scope, Semapho
 import { EgressPolicy } from "./egress-policy.js"
 import { BrowserMachine } from "./machine.js"
 import { Browser } from "./rpc.js"
+import { BrowserSkill } from "./skill.js"
 import { StreamMux } from "./stream-mux.js"
 import { BrowserTunnel } from "./tunnel.js"
 import { BrowserTunnelHost } from "./tunnel-host.js"
@@ -100,16 +101,19 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
     ...(configured.get(agent ?? session.agent ?? "") ?? [{ action: "*", resource: "*", effect: "deny" as const }]),
     ...(session.permissions ?? []).filter((rule) => !BrowserMachine.isGrant(rule)),
   ]
-  // The attachment's grant is a session rule, evaluated after every agent rule, so core resolves every browser call to
-  // allow, and lists the browser tools and their skill to every agent of an attached session, one whose own rules
-  // deny the browser included. This hook alone refuses such an agent's calls, by the rules from config, the agent's
+  // The attachment's grant is a session rule, evaluated after every agent rule, so core resolves every browser call
+  // and load of the browser skill to allow, and lists both to every agent of an attached session, one whose own rules
+  // deny them included. This hook alone refuses such an agent's calls, by the rules from config, the agent's
   // definition and the session itself: a deny refuses the call. An ask rule is not applied in an attached session, as
   // on dev, and no matching rule leaves the call allowed.
   yield* ctx.permission.hook("evaluate", (event) => {
-    if (event.action !== "browser" || event.effect === "deny") return Effect.void
+    if (event.effect === "deny") return Effect.void
+    const browserSkills = event.action === "skill" ? event.resources.filter(isBrowserSkill) : undefined
+    if (event.action !== "browser" && (!browserSkills || browserSkills.length === 0)) return Effect.void
     return ctx.session.get({ sessionID: event.sessionID }).pipe(
       Effect.map((session) => {
-        const denied = denial(rulesFor(session, event.agent), event.resources)
+        const rules = rulesFor(session, event.agent)
+        const denied = browserSkills ? skillDenial(rules, browserSkills) : denial(rules, event.resources)
         if (denied) {
           event.effect = "deny"
           event.message = denied
@@ -594,6 +598,16 @@ export const make = Effect.fn("BrowserConnection.make")(function* (
     }),
   }
 })
+
+const isBrowserSkill = (resource: string) =>
+  process.platform === "win32" ? resource.toLowerCase() === BrowserSkill.id.toLowerCase() : resource === BrowserSkill.id
+
+/** The refusal when the rules deny loading the browser skill, or undefined when they do not. */
+function skillDenial(rules: readonly Permission.Rule[], resources: readonly string[]) {
+  const denied = resources.some((resource) => BrowserMachine.selectRule(rules, "skill", resource)?.effect === "deny")
+  if (!denied) return undefined
+  return `[browser.denied] The ${BrowserSkill.id} skill is denied for this agent by configuration; no action ran. Do not retry it.`
+}
 
 /** The refusal for the first operation the rules deny, or undefined when they deny none. */
 function denial(rules: readonly Permission.Rule[], operations: readonly string[]) {

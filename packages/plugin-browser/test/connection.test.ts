@@ -45,6 +45,7 @@ function plugin(input: {
   const tools: ToolDefinition[] = []
   const asserts: AssertCall[] = []
   const controls: Control[] = []
+  let sessionGets = 0
   const agents = Object.entries(input.agents ?? { build: [] }).map(([id, permissions]) => ({ id, permissions: [...permissions] }))
   const rpc: { handlers?: Record<string, (input: object, call: object) => Effect.Effect<unknown, unknown>> } = {}
   const call = { error: (code: string, message: string) => new Error(`${code}: ${message}`) }
@@ -63,6 +64,7 @@ function plugin(input: {
     },
     session: {
       get: (request: { sessionID: string }) => {
+        sessionGets++
         const row = sessions.get(request.sessionID)
 
         return row ? Effect.succeed(row) : Effect.fail(new Error(`Session not found: ${request.sessionID}`))
@@ -124,6 +126,7 @@ function plugin(input: {
     asserts,
     invoke: (name: string, input: object) => rpc.handlers![name](input, call),
     commands: () => controls.filter((control) => control.type === "command").length,
+    sessionGets: () => sessionGets,
     evaluate: (event: PermissionEvaluation) => Effect.forEach(hooks, (hook) => hook(event), { discard: true }).pipe(Effect.as(event)),
     prompt: (sessionID: string) => Effect.forEach(prompts, (hook) => hook({ sessionID }), { discard: true }),
     /** Attaches a desktop to `sessionID` and reports one open tab; interrupting the fiber detaches it. */
@@ -206,6 +209,21 @@ test("a browser call is refused when the session's rules cannot be read", async 
   expect(evaluated.message).toBe("Browser permissions could not be read; no action ran.")
 })
 
+test("loading the browser skill is refused when the session's rules cannot be read", async () => {
+  const fake = plugin({ directory: "/workspace" })
+  const evaluated = await Effect.runPromise(
+    Effect.gen(function* () {
+      yield* BrowserConnection.make(fake.context)
+
+      // SAFETY: the hook passes the ID to `session.get` and reads nothing of it.
+      return yield* fake.evaluate({ sessionID: "ses_unreadable" as PermissionEvaluation["sessionID"], action: "skill", resources: ["browser"], effect: "allow" })
+    }).pipe(Effect.scoped),
+  )
+
+  expect(evaluated.effect).toBe("deny")
+  expect(evaluated.message).toBe("Browser permissions could not be read; no action ran.")
+})
+
 // The agent's rules from config and its definition, then the session's own rules without the grant, decide; the
 // grant alone allows. The hook only ever refuses: an ask rule leaves the call allowed.
 describe("the evaluate hook", () => {
@@ -233,6 +251,25 @@ describe("the evaluate hook", () => {
     { name: "an agent no config defines", agent: "ghost", effect: "deny" },
     { name: "the file route, preview denied", agents: { build: [rule("preview", "deny")] }, resources: ["tabs.open", "preview"], effect: "deny" },
     { name: "another action, the browser denied", agents: { build: [rule("*", "deny")] }, action: "read", effect: "allow" },
+    { name: "browser skill denied directly", agents: { build: [rule("browser", "deny", "skill")] }, action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "all skills denied", agents: { build: [rule("*", "deny", "skill")] }, action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "every tool denied, browser skill", agents: { build: [rule("*", "deny", "*")] }, action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "browser skill resource wildcard denied", agents: { build: [rule("bro*", "deny", "skill")] }, action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "browser skill action wildcard denied", agents: { build: [rule("browser", "deny", "sk*")] }, action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "browser skill denied then allowed", agents: { build: [rule("browser", "deny", "skill"), rule("browser", "allow", "skill")] }, action: "skill", resources: ["browser"], effect: "allow" },
+    { name: "browser skill allowed then all skills denied", agents: { build: [rule("browser", "allow", "skill"), rule("*", "deny", "skill")] }, action: "skill", resources: ["browser"], effect: "deny" },
+    // With synthetic effect "allow" representing an attached session's grant, an ask rule leaves it allowed.
+    { name: "browser skill set to ask", agents: { build: [rule("browser", "ask", "skill")] }, action: "skill", resources: ["browser"], effect: "allow" },
+    { name: "browser skill denied in session rules before grant", session: [rule("browser", "deny", "skill"), ...grant], action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "subagent denies browser skill", agents: { build: [], reviewer: [rule("browser", "deny", "skill")] }, agent: "reviewer", action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "parent agent beside subagent denying browser skill", agents: { build: [], reviewer: [rule("browser", "deny", "skill")] }, agent: "build", action: "skill", resources: ["browser"], effect: "allow" },
+    { name: "unknown agent loading browser skill", agent: "ghost", action: "skill", resources: ["browser"], effect: "deny" },
+    { name: "browser denied only leaves browser skill allowed", agents: { build: [rule("*", "deny")] }, action: "skill", resources: ["browser"], effect: "allow" },
+    // Multi-resource hook isolation with synthetic effect "allow": only BrowserSkill.id is re-evaluated.
+    { name: "browser skill denied alongside another skill", agents: { build: [rule("browser", "deny", "skill")] }, action: "skill", resources: ["other", "browser"], effect: "deny" },
+    { name: "only another skill denied alongside browser skill", agents: { build: [rule("other", "deny", "skill")] }, action: "skill", resources: ["other", "browser"], effect: "allow" },
+    { name: "browser skill denied alongside versioned id", agents: { build: [rule("browser", "deny", "skill")] }, action: "skill", resources: ["browser", "browser@1.0.0"], effect: "deny" },
+    { name: "only versioned id denied alongside browser skill", agents: { build: [rule("browser@1.0.0", "deny", "skill")] }, action: "skill", resources: ["browser", "browser@1.0.0"], effect: "allow" },
   ]
 
   test.each(cases)("$name: $effect", async (row) => {
@@ -249,6 +286,43 @@ describe("the evaluate hook", () => {
     expect(evaluated.effect).toBe(row.effect)
 
     if (row.effect === "deny") expect(evaluated.message).toStartWith("[browser.denied]")
+  })
+
+  test("missing event agent falls back to an unknown session agent and denies browser skill", async () => {
+    const fake = plugin({ directory: "/workspace", agents: { build: [] }, sessions: [session("ses_a", "/workspace", { agent: "ghost", permissions: grant })] })
+    const evaluated = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* BrowserConnection.make(fake.context)
+
+        // SAFETY: test ID.
+        return yield* fake.evaluate({ sessionID: "ses_a" as PermissionEvaluation["sessionID"], action: "skill", resources: ["browser"], effect: "allow" })
+      }).pipe(Effect.scoped),
+    )
+
+    expect(evaluated.effect).toBe("deny")
+    expect(evaluated.message).toStartWith("[browser.denied]")
+  })
+
+  test("unrelated skills and actions skip reading the session", async () => {
+    const fake = plugin({ directory: "/workspace", agents: { build: [rule("browser", "deny", "skill")] }, sessions: [session("ses_a", "/workspace", { permissions: grant })] })
+    const results = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* BrowserConnection.make(fake.context)
+
+        // SAFETY: test IDs.
+        const otherSkill = yield* fake.evaluate({ sessionID: "ses_a" as PermissionEvaluation["sessionID"], agent: "build" as PermissionEvaluation["agent"], action: "skill", resources: ["pdf"], effect: "allow" })
+        const otherAction = yield* fake.evaluate({ sessionID: "ses_a" as PermissionEvaluation["sessionID"], agent: "build" as PermissionEvaluation["agent"], action: "read", resources: ["browser"], effect: "allow" })
+        const alreadyDenied = yield* fake.evaluate({ sessionID: "ses_a" as PermissionEvaluation["sessionID"], agent: "build" as PermissionEvaluation["agent"], action: "skill", resources: ["browser"], effect: "deny", message: "Blocked by policy" })
+        return [otherSkill, otherAction, alreadyDenied]
+      }).pipe(Effect.scoped),
+    )
+
+    expect(results.map((item) => [item.effect, item.message])).toEqual([
+      ["allow", undefined],
+      ["allow", undefined],
+      ["deny", "Blocked by policy"],
+    ])
+    expect(fake.sessionGets()).toBe(0)
   })
 
   test("a deny another hook or core already made stays as it is", async () => {
