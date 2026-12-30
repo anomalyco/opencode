@@ -24,10 +24,10 @@ Returns: nothing
 ## Types
 
 - `Job.CodeMode`: `{ kind: "codemode"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress }`
-- `Job.Image`: `{ kind: "image"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress; path: string; model: string }`
+- `Job.Image`: `{ kind: "image"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress; path: string; model: string; callID?: string }`
 - `Job.Info`: `Job.Shell | Job.Subagent | Job.Image | Job.Video | Job.CodeMode`
 - `Job.Progress`: `{ progress?: number; total?: number; message?: string; phase?: string; etaSeconds?: number; previews?: string[] }`
 - `Job.Shell`: `{ kind: "shell"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress; shellID: string; command: string; persistent?: boolean }`
 - `Job.Subagent`: `{ kind: "subagent"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress; childSessionID: string; agent: string; description: string }`
 - `Job.Time`: `{ started: number; completed?: number }`
-- `Job.Video`: `{ kind: "video"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress; path: string }`
+- `Job.Video`: `{ kind: "video"; id: string; sessionID: string; status: "running" | "completed" | "error" | "cancelled"; title?: string; time: Job.Time; progress?: Job.Progress; path: string; callID?: string }`
