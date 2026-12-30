@@ -843,6 +843,47 @@ describe("acp edit previews over the wire", () => {
     expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([undefined])
     expect(JSON.stringify(acp.permissions)).not.toContain("top secret contents")
   })
+
+  test.each(["cwd", "additional directory"])(
+    "previews files when the session's %s is a filesystem root",
+    async (kind) => {
+      await using dir = await tmpdir()
+      await using other = await tmpdir()
+      const file = path.join(other.path, "file.txt")
+      const root = path.parse(file).root
+      await fs.writeFile(file, "contents\n")
+      await using acp = await startWire({
+        onPrompt: ({ sessionID, id }) =>
+          turn(
+            sessionID,
+            id,
+            toolStarted(sessionID, "call_delete", "patch"),
+            toolCalled(sessionID, "call_delete", {
+              patchText: ["*** Begin Patch", `*** Delete File: ${file}`, "*** End Patch"].join("\n"),
+            }),
+            permissionAsked(sessionID, "perm_delete", {
+              action: "edit",
+              metadata: {},
+              source: { type: "tool", messageID: "msg_edit", id: "call_delete" },
+            }),
+          ),
+        permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+      })
+      acp.server.catalog.projectDirectory = root
+      await acp.initialize()
+      const session = await acp.request("session/new", {
+        cwd: kind === "cwd" ? root : dir.path,
+        additionalDirectories: kind === "cwd" ? [] : [root],
+        mcpServers: [],
+      })
+
+      await acp.prompt(session.sessionId, "hello")
+
+      expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([
+        [{ type: "diff", path: file, oldText: "contents\n", newText: "" }],
+      ])
+    },
+  )
 })
 
 function untilWithdrawn(_request: unknown, signal: AbortSignal) {

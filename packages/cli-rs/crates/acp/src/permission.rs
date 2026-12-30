@@ -287,7 +287,8 @@ async fn preview_roots(client: &Client, client_session_id: &str, cwd: &str) -> V
                 })
                 .await
                 .ok()?;
-            Some(location.project.directory.0)
+            let root = fs_resolve(&location.project.directory.0);
+            (root != Flavor::NATIVE.root(&root)).then_some(root)
         },
         async {
             let session_id = decode_session_id(client_session_id).ok()?;
@@ -295,13 +296,9 @@ async fn preview_roots(client: &Client, client_session_id: &str, cwd: &str) -> V
             Some(directories::list(&session))
         },
     );
-    let mut roots: Vec<String> = Vec::new();
-    for directory in [Some(cwd.to_owned()), project].into_iter().flatten().chain(additional.unwrap_or_default()) {
-        let resolved = fs_resolve(&directory);
-        if resolved != Flavor::NATIVE.root(&resolved) && !roots.contains(&resolved) {
-            roots.push(resolved);
-        }
-    }
+    let mut roots = vec![fs_resolve(cwd)];
+    roots.extend(additional.unwrap_or_default().iter().map(|directory| fs_resolve(directory)));
+    roots.extend(project);
     roots
 }
 

@@ -677,6 +677,41 @@ async fn does_not_treat_a_filesystem_root_project_directory_as_a_preview_root() 
     assert!(!serde_json::to_string(&permissions).unwrap().contains("top secret contents"));
 }
 
+#[tokio::test]
+async fn previews_files_when_the_sessions_cwd_or_additional_directory_is_a_filesystem_root() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let other = opencode_util::temp::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_owned();
+    let root = Flavor::NATIVE.root(&cwd);
+    let file = resolve_from(other.path().to_str().unwrap(), "file.txt");
+    std::fs::write(&file, "contents\n").unwrap();
+    for (cwd, additional) in [(root.clone(), json!([])), (cwd, json!([root]))] {
+        let target = file.clone();
+        let acp = start_wire(WireOptions {
+            on_prompt: Some(events(move |call| {
+                let session = call.session_id.as_str();
+                let input = json!({ "patchText": patch(&[&format!("*** Delete File: {target}")]) });
+                turn(session, &call.id, edit(session, "call_delete", "patch", input, json!({})))
+            })),
+            permission: Some(Arc::new(|_| reject_request())),
+            ..WireOptions::default()
+        })
+        .await;
+        acp.server.state().project_directory = Some(root.clone());
+        acp.initialize(json!({})).await;
+        let params = json!({ "cwd": cwd, "additionalDirectories": additional, "mcpServers": [] });
+        let session = acp.request("session/new", params).await.unwrap();
+        acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+        let permissions = lock(&acp.permissions).clone();
+        assert_eq!(permissions.len(), 1);
+        assert_eq!(
+            permissions[0]["toolCall"]["content"],
+            json!([{ "type": "diff", "path": file, "oldText": "contents\n", "newText": "" }])
+        );
+    }
+}
+
 // completed-diffs.test.ts
 #[tokio::test]
 async fn leaves_a_scripts_changes_alone_some_have_no_diff_and_a_file_can_change_more_than_once() {

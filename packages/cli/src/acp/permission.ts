@@ -196,7 +196,8 @@ const previewRoots = Effect.fnUntraced(function* (input: Input) {
   const [project, additional] = yield* Effect.all(
     [
       input.client.location.get({ location: { directory: AbsolutePath.make(input.cwd) } }).pipe(
-        Effect.map((location) => [location.project.directory]),
+        Effect.flatMap((location) => resolveRoot(location.project.directory)),
+        Effect.map((root) => (root === parse(root).root ? [] : [root])),
         Effect.orElseSucceed((): string[] => []),
       ),
       ACPClient.decodeSessionID(input.clientSessionID).pipe(
@@ -207,10 +208,8 @@ const previewRoots = Effect.fnUntraced(function* (input: Input) {
     ],
     { concurrency: "unbounded" },
   )
-  const directories = yield* Effect.forEach([input.cwd, ...project, ...additional], resolveRoot, {
-    concurrency: "unbounded",
-  })
-  return [...new Set(directories)].filter((root) => root !== parse(root).root)
+  const directories = yield* Effect.forEach([input.cwd, ...additional], resolveRoot, { concurrency: "unbounded" })
+  return [...new Set([...directories, ...project])]
 })
 
 function resolveRoot(directory: string) {
