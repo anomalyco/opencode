@@ -192,7 +192,6 @@
         "@opencode/ai": "workspace:*",
         "@opencode/codemode": "workspace:*",
         "@opencode/plugin": "workspace:*",
-        "@opencode/plugin-browser": "workspace:*",
         "@opencode/pty": "0.6.1",
         "@opencode/schema": "workspace:*",
         "@opencode/util": "workspace:*",
@@ -433,22 +432,6 @@
         "@opentui/solid",
         "solid-js",
       ],
-    },
-    "packages/plugin-browser": {
-      "name": "@opencode/plugin-browser",
-      "version": "2.7.0",
-      "dependencies": {
-        "@opencode/plugin": "workspace:*",
-        "@opencode/schema": "workspace:*",
-        "@opencode/util": "workspace:*",
-        "effect": "catalog:",
-      },
-      "devDependencies": {
-        "@tsconfig/bun": "catalog:",
-        "@types/bun": "catalog:",
-        "@typescript/native": "catalog:",
-        "typescript": "catalog:",
-      },
     },
     "packages/plugins/cloudflare-artifacts": {
       "name": "@opencode/plugin-cloudflare-artifacts",
@@ -1515,8 +1498,6 @@
     "@opencode/nav-menus": ["@opencode/nav-menus@workspace:packages/nav-menus"],
 
     "@opencode/plugin": ["@opencode/plugin@workspace:packages/plugin"],
-
-    "@opencode/plugin-browser": ["@opencode/plugin-browser@workspace:packages/plugin-browser"],
 
     "@opencode/plugin-cloudflare-artifacts": ["@opencode/plugin-cloudflare-artifacts@workspace:packages/plugins/cloudflare-artifacts"],
 

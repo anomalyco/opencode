@@ -4,7 +4,11 @@ import { constants } from "node:fs"
 import { open } from "node:fs/promises"
 import { isIP, type Socket } from "node:net"
 import path from "node:path"
-import type { Browser } from "./rpc.js"
+
+export interface TunnelTarget {
+  readonly host: string
+  readonly port: number
+}
 
 export type AddressClass = "public" | "loopback" | "private" | "metadata" | "reserved"
 export type PinnableAddressClass = "public" | "loopback" | "private"
@@ -227,7 +231,7 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
      * enforces single-class answers and sticky process-wide class pins (never admitting a host
      * without recording its class), and returns the complete verified list.
      */
-    async resolveTarget(target: Browser.TunnelTarget, signal?: AbortSignal): Promise<readonly ResolvedAddress[]> {
+    async resolveTarget(target: TunnelTarget, signal?: AbortSignal): Promise<readonly ResolvedAddress[]> {
       const normalized = normalizeHost(target.host)
       if (!normalized) throw new EgressDeniedError("Target blocked by egress policy: empty target host.")
       if (isMetadataHost(normalized)) {
@@ -301,7 +305,7 @@ export function makePolicy(options: AttachmentPolicyOptions = {}) {
  * Connects only to verified IPs. The socket selects a reachable address when a host has several.
  */
 export async function resolveAndConnect(
-  target: Browser.TunnelTarget,
+  target: TunnelTarget,
   policy: AttachmentPolicy,
   options: { readonly signal?: AbortSignal; readonly timeoutMs?: number } = {},
 ): Promise<Socket> {

@@ -1318,6 +1318,18 @@ declare module "opencode:plugin" {
     durationMs?: number | null
   }
 
+  export type BrowserTunnelTarget = {
+    host: string
+    port: number
+  }
+
+  export type BrowserTunnelToken = {
+    ticket: string
+    expiresIn: number
+    protocol: 1
+    path: "/api/experimental/browser/tunnel"
+  }
+
   export type CommandInfo = {
     name: string
     description?: string
@@ -1492,7 +1504,6 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
-      browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
@@ -5096,7 +5107,18 @@ declare module "opencode:plugin" {
         }) => Promise<BlobInfo>
       }
       browser: {
-        tunnel: (input?: {}) => Promise<boolean>
+        tunnel: {
+          grant: (input: {
+            connectionID: unknown
+            target: BrowserTunnelTarget
+            ports?: number[] | null
+          }) => Promise<void>
+          token: (input: {
+            "x-opencode-ticket"?: string
+            connectionID: unknown
+            protocol: 1
+          }) => Promise<BrowserTunnelToken>
+        }
       }
       config: {
         update: (input?: {
