@@ -3,6 +3,13 @@ const ascii = (bytes: Uint8Array, start: number, end: number) => String.fromChar
 const startsWith = (bytes: Uint8Array, prefix: ReadonlyArray<number>) =>
   bytes.length >= prefix.length && prefix.every((value, index) => bytes[index] === value)
 
+// Callers sniff short prefixes (48–64 bytes), so cap `ftyp` size instead of requiring the full box to be present.
+// 1024 bytes allows 252 compatible brands, forces two leading NUL bytes (rejecting plain text), and bounds scans.
+const MAX_FTYP_BOX_SIZE = 1024
+
+const isMp4Brand = (brand: string) =>
+  brand.startsWith("mp4") || /^iso[m2-9]$/.test(brand) || ["avc1", "M4V ", "dash", "f4v "].includes(brand)
+
 /**
  * Sniff a media type from leading magic bytes. Covers the containers media routes commonly return; anything else is
  * `undefined` so callers can fall back to a provider-declared type or `application/octet-stream`.
@@ -10,7 +17,8 @@ const startsWith = (bytes: Uint8Array, prefix: ReadonlyArray<number>) =>
 export const detectMediaType = (bytes: Uint8Array): string | undefined => {
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png"
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return "image/jpeg"
-  if (startsWith(bytes, [0x47, 0x49, 0x46, 0x38])) return "image/gif"
+  const gif = ascii(bytes, 0, 6)
+  if (gif === "GIF87a" || gif === "GIF89a") return "image/gif"
   if (bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF") {
     const riffType = ascii(bytes, 8, 12)
     if (riffType === "WEBP") return "image/webp"
@@ -19,26 +27,29 @@ export const detectMediaType = (bytes: Uint8Array): string | undefined => {
   }
   if (bytes.length >= 12 && ascii(bytes, 0, 4) === "FORM" && ["AIFF", "AIFC"].includes(ascii(bytes, 8, 12)))
     return "audio/aiff"
-  if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46])) return "application/pdf"
+  if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf"
   if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp") {
-    // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
-    // list `avif`/`avis` among the compatible brands that follow the minor version.
-    const brand = ascii(bytes, 8, 12)
-    const boxEnd = Math.min(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0), bytes.length)
-    const compatible = Array.from({ length: Math.floor((boxEnd - 16) / 4) }, (_, index) =>
-      ascii(bytes, 16 + index * 4, 20 + index * 4),
-    )
-    const generic = brand === "mif1" || brand === "msf1"
-    if (
-      brand === "avif" ||
-      brand === "avis" ||
-      (generic && (compatible.includes("avif") || compatible.includes("avis")))
-    )
-      return "image/avif"
-    if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
-    if (brand === "qt  ") return "video/quicktime"
-    if (brand === "M4A ") return "audio/mp4"
-    return "video/mp4"
+    const boxSize = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0)
+    if (boxSize >= 12 && boxSize % 4 === 0 && boxSize <= MAX_FTYP_BOX_SIZE) {
+      // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
+      // list `avif`/`avis` among the compatible brands that follow the minor version.
+      const brand = ascii(bytes, 8, 12)
+      const boxEnd = Math.min(boxSize, bytes.length)
+      const compatible = Array.from({ length: Math.max(0, Math.floor((boxEnd - 16) / 4)) }, (_, index) =>
+        ascii(bytes, 16 + index * 4, 20 + index * 4),
+      )
+      const generic = brand === "mif1" || brand === "msf1"
+      if (
+        brand === "avif" ||
+        brand === "avis" ||
+        (generic && (compatible.includes("avif") || compatible.includes("avis")))
+      )
+        return "image/avif"
+      if (generic || ["heic", "heix", "hevc", "hevx"].includes(brand)) return "image/heic"
+      if (brand === "qt  ") return "video/quicktime"
+      if (brand === "M4A ") return "audio/mp4"
+      if (isMp4Brand(brand) || compatible.some(isMp4Brand)) return "video/mp4"
+    }
   }
   // EBML header; its DocType element (ID 0x4282) names WebM or Matroska within the first few dozen bytes.
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3]))
@@ -63,7 +74,16 @@ export const detectMediaType = (bytes: Uint8Array): string | undefined => {
   // An Ogg page; a Theora identification header in the first packet marks video.
   if (startsWith(bytes, [0x4f, 0x67, 0x67, 0x53, 0x00]))
     return ascii(bytes, 28, 35) === "\x80theora" ? "video/ogg" : "audio/ogg"
-  if (startsWith(bytes, [0x66, 0x4c, 0x61, 0x43])) return "audio/flac"
+  // FLAC stream marker followed by the mandatory 34-byte STREAMINFO metadata block header (RFC 9639 §8.1).
+  if (
+    bytes.length >= 8 &&
+    startsWith(bytes, [0x66, 0x4c, 0x61, 0x43]) &&
+    (bytes[4] & 0x7f) === 0 &&
+    bytes[5] === 0x00 &&
+    bytes[6] === 0x00 &&
+    bytes[7] === 0x22
+  )
+    return "audio/flac"
   return undefined
 }
 
@@ -95,8 +115,13 @@ const EXTENSIONS: Readonly<Record<string, string>> = {
   csv: "text/csv",
 }
 
-const extensionMediaType = (path: string): string | undefined =>
-  EXTENSIONS[path.slice(path.lastIndexOf(".") + 1).toLowerCase()]
+const extensionMediaType = (path: string): string | undefined => {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1)
+  const dot = name.lastIndexOf(".")
+  if (dot <= 0 || dot === name.length - 1) return undefined
+  const ext = name.slice(dot + 1).toLowerCase()
+  return Object.hasOwn(EXTENSIONS, ext) ? EXTENSIONS[ext] : undefined
+}
 
 /** Media type of a file's contents: sniffed magic bytes, then the path's extension. */
 export const fileMediaType = (bytes: Uint8Array, path: string) => detectMediaType(bytes) ?? extensionMediaType(path)
@@ -113,5 +138,6 @@ const EXTENSION_ALIASES: Readonly<Record<string, string>> = {
 
 export const mediaTypeExtension = (mediaType: string): string | undefined => {
   const type = mediaType.split(";", 1)[0].trim().toLowerCase()
-  return EXTENSION_ALIASES[type] ?? Object.entries(EXTENSIONS).find(([, known]) => known === type)?.[0]
+  if (Object.hasOwn(EXTENSION_ALIASES, type)) return EXTENSION_ALIASES[type]
+  return Object.entries(EXTENSIONS).find(([, known]) => known === type)?.[0]
 }

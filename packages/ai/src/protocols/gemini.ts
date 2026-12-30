@@ -138,6 +138,7 @@ const Options = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 export type GeminiBody = {
+  readonly cacheControl?: { readonly mode: "OFF" }
   readonly cachedContent?: string
   readonly contents: ReadonlyArray<GeminiContent>
   readonly labels?: Readonly<Record<string, string>>
@@ -192,6 +193,7 @@ type GeminiUsage = Schema.Schema.Type<typeof GeminiUsage>
 const GeminiCandidate = Schema.Struct({
   content: optionalNull(GeminiResponseContent),
   finishReason: optionalNull(Schema.String),
+  finishMessage: optionalNull(Schema.String),
 })
 
 const GeminiPromptFeedback = Schema.StructWithRest(
@@ -225,6 +227,7 @@ interface ParserState {
   readonly route: string
   readonly metadataKey: string
   readonly finishReason?: string
+  readonly finishMessage?: string
   readonly hasToolCalls: boolean
   readonly promptFeedback?: GeminiPromptFeedback
   readonly usage?: GeminiUsage
@@ -440,6 +443,10 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   }
 
   return {
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cacheControl.
+    ...(request.cache === "none" && request.model.provider === "google"
+      ? { cacheControl: { mode: "OFF" as const } }
+      : {}),
     cachedContent: options.cachedContent,
     contents: yield* lowerMessages(request),
     safetySettings: options.safetySettings,
@@ -577,6 +584,7 @@ const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
   Lifecycle.finish(lifecycle, events, {
     reason: promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
     raw: finishReason,
+    ...(state.finishMessage ? { detail: state.finishMessage } : {}),
     usage:
       state.continuedUsage === undefined
         ? mapUsage(state.usage, state.metadataKey)
@@ -596,6 +604,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       {
         ...state,
         finishReason: undefined,
+        finishMessage: undefined,
         promptFeedback: undefined,
         usage: undefined,
         continuedUsage: [...(state.continuedUsage ?? []), state.usage ?? {}],
@@ -621,6 +630,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     promptFeedback: event.promptFeedback ?? state.promptFeedback,
     usage: event.usageMetadata ?? state.usage,
     finishReason: finishReason ?? state.finishReason,
+    finishMessage: candidate?.finishMessage || state.finishMessage,
   }
   if (finishReason && mapFinishReason(finishReason, state.hasToolCalls) === "error") {
     const details = {

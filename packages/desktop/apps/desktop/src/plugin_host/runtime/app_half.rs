@@ -190,8 +190,7 @@ pub fn ensure(
     if HALVES.with_borrow(|h| h.iter().any(|a| *a.half.id == *manifest.id)) {
         return;
     }
-    let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(manifest, tier);
-    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance, server);
+    let half = Half::new(&manifest.id, Kind::App, tier, options, provenance, server);
     *half.catalogs.borrow_mut() = catalogs;
     let options = vm::options(half.clone()).with_ui(false);
     let compiled = match compiled {
@@ -293,7 +292,7 @@ pub fn runs(id: &str) -> bool {
     HALVES.with_borrow(|h| h.iter().any(|a| &*a.half.id == id))
 }
 
-/// Stops plugin `id`'s app half (it turned off, slept, or lost trust).
+/// Stops plugin `id`'s app half (it turned off or slept).
 pub fn stop(id: &str) {
     if has_running() && let Some(eng) = engine::ready_any() { (eng.stop_app_half)(id); }
 }
@@ -554,7 +553,7 @@ pub(super) fn poll_impl(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 if !removed_ws.is_empty()
                     && let Some(sig) = a.half.signal(vm, "Workspace.Removed")
                 {
-                    for (server, directory) in removed_ws.into_iter().filter(|(s, _)| services::origin_allows_server(a.half.server.as_deref(), s)) {
+                    for (server, directory) in removed_ws {
                         fired.push((
                             sig.clone(),
                             services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),
@@ -764,7 +763,7 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         if runs(id)
             || found.error.is_some()
             || !opencode_plugin_runtime::boot::runs_here(&found.manifest, services::app::channel())
-            || app_ref.plugins.disabled.contains(id)
+            || (found.tier != Tier::Bundled && app_ref.plugins.disabled.contains(id))
             || !super::sources::contributions(id).contains(&"MenubarItem")
             || (!found.manifest.stores.is_empty() && !crate::plugin_host::stores::answers_for(id))
         {

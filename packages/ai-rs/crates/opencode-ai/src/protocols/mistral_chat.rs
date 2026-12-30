@@ -1059,6 +1059,10 @@ fn map_usage(value: &Value) -> Option<Usage> {
         _ => None,
     };
     let output = obj.get("completion_tokens").and_then(Value::as_u64);
+    let reasoning = obj
+        .get("completion_tokens_details")
+        .and_then(|details| details.get("reasoning_tokens"))
+        .and_then(Value::as_u64);
     let non_cached = subtract_tokens(input, cached);
     let total = obj
         .get("total_tokens")
@@ -1073,7 +1077,7 @@ fn map_usage(value: &Value) -> Option<Usage> {
         non_cached_input_tokens: non_cached,
         cache_read_input_tokens: cached,
         cache_write_input_tokens: None,
-        reasoning_tokens: None,
+        reasoning_tokens: reasoning,
         total_tokens: total,
         native: Some(native),
         ..Usage::default()
@@ -1083,6 +1087,19 @@ fn map_usage(value: &Value) -> Option<Usage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_reasoning_within_completion_tokens() {
+        let usage = map_usage(&json!({
+            "prompt_tokens": 7,
+            "completion_tokens": 12,
+            "completion_tokens_details": { "reasoning_tokens": 9 }
+        }))
+        .unwrap();
+        assert_eq!(usage.output_tokens, Some(12));
+        assert_eq!(usage.reasoning_tokens, Some(9));
+        assert_eq!(usage.total_tokens, Some(19));
+    }
 
     #[test]
     fn mistral_tool_id_validation_and_hashing() {

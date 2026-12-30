@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Gemini (Google provider):** mapped `CachePolicy::None` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
+- **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
+- **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `FinishReason::ContentFilter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 - **Bundled catalogs for all first-class providers:** added models.dev catalogs (behind the `catalog` feature and each provider's own feature) for the remaining 30 first-class providers present in models.dev (33 total, excluding `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` / `anthropic-compatible` adapters), and added `CloudflareAiGateway::models()`.
 - **Request body compression (`HttpOptions::encoding`):** implemented `RequestEncoding::Gzip` (always available via `flate2`, using level 1 above 2 MiB to match `@opencode/ai`) and `RequestEncoding::Zstd` (behind the new opt-in `zstd` Cargo feature; returns `AiErrorReason::InvalidRequest` when disabled) for non-empty JSON `POST` bodies across language, compaction, continuation, and media routes, applied before `AuthSource::apply_custom` / SigV4 signing and omitted from WebSocket upgrade handshakes unless explicitly set.
 - **Google Vertex AI:** added `GoogleVertexBuilder::no_auth()` to send no authentication header and disable Express Mode routing (including ambient `GOOGLE_VERTEX_API_KEY`), matching `GoogleVertex::no_auth()` and rejecting combination with `api_key`.
@@ -52,12 +55,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Removed
 
 - **Breaking: `testing` Cargo feature and `opencode_ai::testing`:** removed the opt-in `testing` feature and `pub mod testing` (`TestLlm`, `TestLlmBuilder`, `TestLlmOptions`, `TestClient`, `TestClientBuilder`, `TestImageOps`, `TestVideoOps`, `TestSpeechOps`, `TestTranscriptionOps`, `TestResponse`, `TestGate`, and standalone `compile_request`). Use a custom `Transport` via `Client::builder().transport(...)` (or a custom `Api`) for offline tests, and `Client::compile_request` to inspect wire payloads without sending.
-- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Breaking: `ClientTls` and `HttpOptions::tls`:** removed the unread `ClientTls` struct (and its crate-root re-export) and `HttpOptions::tls` field. Configure mutual TLS on a custom `reqwest::Client` (with redirects disabled) passed to `ReqwestTransport::new(client)`.
 - **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
 
 ### Fixed
 
+- **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
+- **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
+- **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, and ignore dotless and leading-dot filenames (as well as dots in parent directories) when resolving extensions.
+- **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
+- **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.
+- **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.
+- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
 - **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.

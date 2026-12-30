@@ -997,6 +997,30 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
         )["additionalModelRequestFields"],
         json!({ "reasoning": { "effort": "low" } })
     );
+    assert_eq!(
+        fields(
+            "us.amazon.ergo-1.0",
+            BedrockConverseOptions::new().effort(ReasoningEffort::Low),
+            64
+        )["additionalModelRequestFields"],
+        json!({ "reasoning": { "effort": "low" } })
+    );
+    for id in [
+        "us.moonshotai.kimi-k3.1",
+        "us.zai.glm-5.3",
+        "deepseek.v3.2",
+        "qwen.qwen3-32b-v1:0",
+    ] {
+        assert_eq!(
+            fields(
+                id,
+                BedrockConverseOptions::new().effort(ReasoningEffort::High),
+                64
+            )["additionalModelRequestFields"],
+            json!({ "reasoning_effort": "high" }),
+            "{id}"
+        );
+    }
     let nova_med = fields(
         "us.amazon.nova-2-lite-v1:0",
         BedrockConverseOptions::new().effort(ReasoningEffort::Medium),

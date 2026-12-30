@@ -13,9 +13,9 @@ use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
 use crate::{Settings, list};
 
-/// Explicit save state machine for the server-backed `mcp_apps` toggle.
+/// Explicit save state machine for a server-backed boolean feature-flag toggle.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum McpAppsState {
+pub enum ServerFlagState {
     #[default]
     Idle,
     Saving {
@@ -24,19 +24,19 @@ pub enum McpAppsState {
     },
 }
 
-pub enum McpAppsEvent {
+pub enum ServerFlagEvent {
     Toggle { server: ServerKey, value: bool },
     Saved { server: ServerKey },
 }
 
-pub fn step_mcp_apps(state: &mut McpAppsState, event: McpAppsEvent) {
+pub fn step_server_flag(state: &mut ServerFlagState, event: ServerFlagEvent) {
     match event {
-        McpAppsEvent::Toggle { server, value } => {
-            *state = McpAppsState::Saving { server, optimistic: value };
+        ServerFlagEvent::Toggle { server, value } => {
+            *state = ServerFlagState::Saving { server, optimistic: value };
         }
-        McpAppsEvent::Saved { server } => {
-            if matches!(state, McpAppsState::Saving { server: s, .. } if *s == server) {
-                *state = McpAppsState::Idle;
+        ServerFlagEvent::Saved { server } => {
+            if matches!(state, ServerFlagState::Saving { server: s, .. } if *s == server) {
+                *state = ServerFlagState::Idle;
             }
         }
     }
@@ -56,7 +56,7 @@ pub fn mcp_apps_visible(s: &dyn SettingsHost) -> bool {
 }
 
 fn mcp_apps_checked(s: &dyn SettingsHost, server: &ServerKey) -> bool {
-    if let McpAppsState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
+    if let ServerFlagState::Saving { server: saving, optimistic } = &s.settings_pages().mcp_apps
         && *saving == *server
     {
         return *optimistic;
@@ -70,9 +70,9 @@ fn toggle_mcp_apps(host: &mut dyn SettingsHost) {
     }
     let server = host.active_server_key();
     let next = !mcp_apps_checked(host, &server);
-    step_mcp_apps(
+    step_server_flag(
         &mut host.settings_pages_mut().mcp_apps,
-        McpAppsEvent::Toggle { server: server.clone(), value: next },
+        ServerFlagEvent::Toggle { server: server.clone(), value: next },
     );
     host.spawn_job(SettingsJob::ForServer {
         server: server.clone(),
@@ -103,6 +103,7 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     exp_switch("settings-sources", "sources-switch", key!("rune.settings.experimental.row.sources.title"), key!("rune.settings.experimental.row.sources.description"), Settings::sources, |x, on| x.sources = Some(on), "sources web search citations pages links"),
     exp_switch("settings-find-previews", "find-previews-switch", key!("rune.settings.experimental.row.findPreviews.title"), key!("rune.settings.experimental.row.findPreviews.description"), Settings::find_previews, |x, on| x.find_previews = Some(on), "find search preview matches results wheel marker rail jump"),
     exp_switch("settings-unified-search", "unified-search-switch", key!("rune.settings.experimental.row.unifiedSearch.title"), key!("rune.settings.experimental.row.unifiedSearch.description"), Settings::unified_search, |x, on| x.unified_search = Some(on), "unified search palette sessions projects commands archived tabs filter"),
+    exp_switch("settings-full-panel", "full-panel-switch", key!("rune.settings.experimental.row.fullPanel.title"), key!("rune.settings.experimental.row.fullPanel.description"), Settings::full_panel, |x, on| x.full_panel = Some(on), "full panel focus mode expanded side browser floating composer hide chat"),
     exp_switch("settings-home-folder", "home-folder-switch", key!("rune.settings.experimental.row.homeFolder.title"), key!("rune.settings.experimental.row.homeFolder.description"), Settings::home_folder, |x, on| x.home_folder = Some(on), "home folder directory no project default new session pin"),
     exp_switch("settings-sidebar-needs-attention", "sidebar-needs-attention-switch", key!("rune.settings.experimental.row.sidebarNeedsAttention.title"), key!("rune.settings.experimental.row.sidebarNeedsAttention.description"), |s| s.new_navigation.needs_attention_only, |x, on| x.new_navigation.needs_attention_only = on, "sidebar unread needs attention status group recent ordering"),
     exp_switch("settings-catalog-mentions", "catalog-mentions-switch", key!("rune.settings.experimental.row.catalogMentions.title"), key!("rune.settings.experimental.row.catalogMentions.description"), Settings::catalog_mentions, |x, on| x.catalog_mentions = Some(on), "composer @ mention project model provider folder autocomplete"),

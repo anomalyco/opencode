@@ -177,7 +177,6 @@ function makeManifest(id, title, entry, contractVersion, schemaRef) {
     `description = ${JSON.stringify(`${title} plugin for OpenCode (Rune)`)}`,
     `contract = ${JSON.stringify(contractVersion)}`,
     `entry = ${JSON.stringify(entry)}`,
-    `capabilities = []`,
   ].join("\n");
 }
 
