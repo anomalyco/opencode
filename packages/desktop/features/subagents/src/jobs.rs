@@ -205,6 +205,20 @@ fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Rc<[CachedScriptCall]
     SCRIPT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_script_calls))
 }
 
+/// Prefetches transcripts for sessions in `id`'s tree that own a running Code Mode script, so
+/// script calls and labels resolve even when the owning subagent has never been opened.
+pub fn prefetch_script_owners(host: &dyn SubagentsHost, id: &str) -> bool {
+    let mut requested = false;
+    for job in owned_by(host, id).filter(|j| j.is_codemode()) {
+        let session = job.session_id.as_str();
+        if host.transcript(session).is_none() {
+            host.prefetch_session(session);
+            requested = true;
+        }
+    }
+    requested
+}
+
 /// Code Mode scripts running in the session's tree in the background, oldest first
 /// (`requests/background.ts`'s `scripts`). Each completed `execute` call carrying `metadata.jobID`
 /// names the job by the first non-blank line of `input.code`; a script started by a subagent
