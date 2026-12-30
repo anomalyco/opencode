@@ -851,51 +851,63 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
-      return llm.stream(request, prepared.options).pipe(
-        Stream.provideContext(prepared.context ?? Context.empty()),
-        Stream.runFoldEffect(
-          (): Streamed => ({ text: "" }),
-          (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
-            if (event.type === "text-delta") {
-              const next = { ...streamed, text: streamed.text + event.text }
-              if (background) return Effect.succeed(next)
-              return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
-            }
+      const run = (current: TextRequest): Effect.Effect<Streamed, AIError | Failure> =>
+        llm.stream(current, prepared.options).pipe(
+          Stream.provideContext(prepared.context ?? Context.empty()),
+          Stream.runFoldEffect(
+            (): Streamed => ({ text: "" }),
+            (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
+              if (event.type === "text-delta") {
+                const next = { ...streamed, text: streamed.text + event.text }
+                if (background) return Effect.succeed(next)
+                return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
+              }
 
-            if (event.type !== "finish") return Effect.succeed(streamed)
-            return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-              Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
-                switch (event.reason) {
-                  case "unknown":
-                    return Effect.fail(
-                      new AIError({
-                        reason: new AIError.Provider({
-                          message: "The provider response ended with an unknown finish reason.",
-                          problem: "incomplete-stream",
+              if (event.type !== "finish") return Effect.succeed(streamed)
+              return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+                Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
+                  switch (event.reason) {
+                    case "unknown":
+                      return Effect.fail(
+                        new AIError({
+                          reason: new AIError.Provider({
+                            message: "The provider response ended with an unknown finish reason.",
+                            problem: "incomplete-stream",
+                          }),
                         }),
-                      }),
-                    )
-                  case "error":
-                    return Effect.fail(
-                      new AIError({
-                        reason: new AIError.Provider({ message: "Compaction generation failed", problem: "unknown" }),
-                      }),
-                    )
-                  case "length":
-                    return unusable({
-                      type: "compaction.failed",
-                      message: "Compaction summary reached the output token limit",
-                    })
-                  case "content-filter":
-                    return unusable(contentFilterError("Compaction summary was blocked by the provider", event.detail))
-                  default:
-                    return Effect.succeed(streamed)
-                }
-              }),
-            )
-          },
-        ),
-      )
+                      )
+                    case "error":
+                      return Effect.fail(
+                        new AIError({
+                          reason: new AIError.Provider({
+                            message: "Compaction generation failed",
+                            problem: "unknown",
+                          }),
+                        }),
+                      )
+                    case "length":
+                      // A reasoning model can spend the whole output budget thinking and never reach the
+                      // summary, so retry once without reasoning to give the budget to the summary itself.
+                      if (current.reasoning !== undefined)
+                        return unusable({
+                          type: "compaction.failed",
+                          message: "Compaction summary reached the output token limit",
+                        })
+                      return run({ ...current, reasoning: "none" })
+                    case "content-filter":
+                      return unusable(
+                        contentFilterError("Compaction summary was blocked by the provider", event.detail),
+                      )
+                    default:
+                      return Effect.succeed(streamed)
+                  }
+                }),
+              )
+            },
+          ),
+        )
+
+      return run(request)
     }
 
     /**

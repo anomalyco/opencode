@@ -51,6 +51,10 @@ let requests: TextRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: TextRequest) => boolean) | undefined
+/** Overrides the mock reply for the 1-based attempt number; undefined keeps the default reply. */
+let reply:
+  | ((request: TextRequest, attempt: number) => { text?: string; reason?: "stop" | "length" } | undefined)
+  | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -76,13 +80,15 @@ const client = TestAI.layer({
         }),
       )
     }
+    const override = reply?.(request, requests.length)
+    const text = override?.text ?? "## Objective\n- manual summary"
     return Stream.fromEffect(beforeResponse).pipe(
       Stream.drain,
       Stream.concat(
         Stream.make(
-          StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          ...(text === "" ? [] : [StreamEvent.textDelta({ id: "summary", text })]),
           StreamEvent.finish({
-            reason: "stop",
+            reason: override?.reason ?? "stop",
             usage: {
               inputTokens: 15,
               outputTokens: 6,
@@ -1300,6 +1306,41 @@ it.effect("summary measured recovery shrinks from the rejected measured size", (
     // The retained exchange fits the 85% and 70% targets; 50% of the measured input forces truncation.
     expect(requests).toHaveLength(4)
     expect(JSON.stringify(requests.at(-1)?.messages)).toContain("characters omitted")
+  }),
+)
+
+it.effect("summary at the output limit retries once without reasoning", () =>
+  Effect.gen(function* () {
+    const fixture = yield* summaryFixture([textUser("Earlier question"), textUser("Latest question")])
+    // The first attempt spends its whole budget on reasoning; the retry gets the budget for the summary.
+    reply = (_request, attempt) => (attempt === 1 ? { text: "", reason: "length" } : undefined)
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reply = undefined
+      }),
+    )
+    expect(yield* fixture.run()).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(2)
+    expect(requests[0].reasoning).toBeUndefined()
+    expect(requests[1].reasoning).toBe("none")
+  }),
+)
+
+it.effect("summary still at the output limit without reasoning fails", () =>
+  Effect.gen(function* () {
+    const fixture = yield* summaryFixture([textUser("Earlier question"), textUser("Latest question")])
+    reply = () => ({ text: "", reason: "length" })
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reply = undefined
+      }),
+    )
+    expect(yield* fixture.run()).toEqual({
+      status: "failed",
+      error: { type: "compaction.failed", message: "Compaction summary reached the output token limit" },
+    })
+    expect(requests).toHaveLength(2)
+    expect(requests[1].reasoning).toBe("none")
   }),
 )
 
