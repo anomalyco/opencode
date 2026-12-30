@@ -232,6 +232,7 @@ impl BrowserSurfaceHost for App {
     }
     fn panes_shown(&self) -> (bool, bool) { crate::panels::panes_shown(self) }
     fn side_closing_active(&self) -> bool { self.kernel.slots.untracked(&SIDE).closing.session().is_some() }
+    fn side_reveals_from_end(&self) -> bool { self.kernel.slots.untracked(&SIDE).reveals_from_end() }
     fn note_panel_moved(&self) { crate::panels::state::flight::note_moved(self); }
     fn side_version(&self) -> u64 { self.kernel.slots.version(&SIDE) }
     fn side_structural_version(&self) -> u64 { crate::panels::structural_version(self).1 }

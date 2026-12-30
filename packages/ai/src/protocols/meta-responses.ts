@@ -56,8 +56,11 @@ interface ParserState extends OpenResponses.ParserState {
 const adapter = {
   id: ADAPTER,
   name: NAME,
-  lowerMedia: ({ part, media }) =>
-    part.media.kind === "audio" && media ? { type: "input_audio", audio_url: media.dataUrl } : undefined,
+  lowerMedia: ({ part, media }) => {
+    if (part.media.kind !== "audio") return undefined
+    const url = media?.dataUrl ?? ProviderShared.mediaUrl(part.media)
+    return url === undefined ? undefined : { type: "input_audio", audio_url: url }
+  },
   nativeTool: (native) => ProviderShared.validateWith(Schema.decodeUnknownEffect(NativeTool))(native.meta),
   restoreHostedToolItem: (item: unknown) => (Schema.is(ImageItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter

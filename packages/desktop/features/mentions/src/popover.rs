@@ -100,8 +100,12 @@ pub fn view<H: MentionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El>
     let active = s.mention_active();
     let attached_map: HashMap<&str, &AttachedItem> =
         attachments.iter().map(|a| (a.id.as_str(), a)).collect();
-    let ink = if p.dark { Color::WHITE } else { Color::BLACK };
-    let info = rune::color::hex(if p.dark { "#fabbff" } else { "#912a9a" }).unwrap_or(p.info);
+    let ink = p.icon;
+    let info = if opencode_ui::glass::is_active() {
+        p.accent
+    } else {
+        rune::color::hex(if p.dark { "#fabbff" } else { "#912a9a" }).unwrap_or(p.info)
+    };
     Some(popup_with(
         p,
         spec,

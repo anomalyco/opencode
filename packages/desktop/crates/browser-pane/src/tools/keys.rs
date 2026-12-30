@@ -8,6 +8,7 @@ pub struct CdpKeySpec {
     pub text: Option<String>,
     pub modifiers: u32,
     pub windows_virtual_key_code: u32,
+    pub commands: &'static [&'static str],
 }
 
 /// Refuses clipboard and native context-menu shortcuts before a CDP key event reaches Blink
@@ -109,5 +110,12 @@ pub fn parse_key_chord(raw: &str) -> Result<CdpKeySpec, String> {
     if let Some(msg) = agent_key_refusal(&key, modifiers, vk) {
         return Err(msg.into());
     }
-    Ok(CdpKeySpec { key, code, text, modifiers, windows_virtual_key_code: vk })
+    // On macOS, Blink delegates Cmd+A to AppKit's menu instead of mapping it in
+    // `editing_behavior.cc`, so synthetic CDP key events need `selectAll` attached.
+    let commands: &'static [&'static str] = if cfg!(target_os = "macos") && modifiers == 4 && vk == 65 {
+        &["selectAll"]
+    } else {
+        &[]
+    };
+    Ok(CdpKeySpec { key, code, text, modifiers, windows_virtual_key_code: vk, commands })
 }

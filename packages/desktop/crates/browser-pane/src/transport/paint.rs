@@ -49,10 +49,22 @@ impl WirePaintBytes<'_> {
                 self.bgra_b64,
                 (!surface.is_cpu_pixels_mode()).then_some(cpu_slots),
             )
-            && frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id, self.downscaled, recycler)
         {
-            paint_event(PaintEvent::Frame);
-            return true;
+            let stride = (self.width as usize).saturating_mul(4);
+            let pending_luma = surface.luma().measure_bgra(
+                &bytes,
+                self.width as usize,
+                self.height as usize,
+                stride,
+                true,
+            );
+            if frame::push_bgra(&surface, self.width, self.height, bytes, self.frame_id, self.downscaled, recycler) {
+                if let Some(luma) = pending_luma && surface.luma().store(luma) {
+                    surface.wake_if_set();
+                }
+                paint_event(PaintEvent::Frame);
+                return true;
+            }
         }
         false
     }

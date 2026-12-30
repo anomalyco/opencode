@@ -575,6 +575,9 @@
   "rune.settings.experimental.row.styledMenus.title": "Styled menus",
   "rune.settings.experimental.row.timelineTiles.description": "Show subagents, background scripts, shells, and notices with 22 pt outline icon tiles and corner status pips.",
   "rune.settings.experimental.row.timelineTiles.title": "Timeline icon tiles",
+  "rune.settings.extensions.remoteGuiPlugins.description": "Let this server's plugins show their UI on the web and other devices.",
+  "rune.settings.extensions.remoteGuiPlugins.overridden": "OPENCODE_FLAGS or a project's config sets Allow remote plugins, so this setting has no effect.",
+  "rune.settings.extensions.remoteGuiPlugins.title": "Allow remote plugins",
   "rune.settings.general.row.closeToTray.description": "Hide the last window when you close it. Click the tray icon to reopen it or right-click to quit OpenCode.",
   "rune.settings.general.row.closeToTray.title": "Close to system tray",
   "rune.settings.general.row.terminalMarks.description": "Starts {{shell}} with a script that marks each command, how it ended and the folder it ran in, so you can jump between them. Your profile isn't changed.",
@@ -829,8 +832,6 @@
   "rune.plugins.trust.description": "{{name}} {{version}} overrides a built-in plugin with full host access (files, programs, and network). Only enable overrides you trust.",
   "rune.plugins.trust.descriptionScoped": "{{name}} {{version}} requests the capabilities below. Only enable plugins you trust.",
   "rune.plugins.trust.descriptionReadOnly": "{{name}} {{version}} only requests UI and read-only access. Only enable plugins you trust.",
-  "rune.plugins.trust.descriptionRemoteScoped": "{{name}} {{version}} comes from {{server}} and runs on this computer with the capabilities below. Only enable plugins from servers you trust.",
-  "rune.plugins.trust.descriptionRemoteReadOnly": "{{name}} {{version}} comes from {{server}} and runs on this computer. It only requests UI and read-only access scoped to that server. Only enable plugins from servers you trust.",
   "rune.plugins.trust.source": "Source",
   "rune.plugins.trust.overrideFullAccess": "Built-in override: full host access across files, processes, network, and app services.",
   "rune.plugins.trust.overrideNotice": "Overrides always receive all host privileges (including when capabilities is empty) and inherit the replaced built-in plugin's host hooks.",
@@ -912,5 +913,13 @@
   "rune.settings.followUp.unbound": "Choose whether to queue follow-ups or steer the current turn.",
   "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key, Enter, or a function key for prompt shortcuts.",
   "rune.settings.appearance.row.screenReader.title": "Screen reader",
-  "rune.settings.appearance.row.screenReader.description": "Announce chat status and enable screen reader support, or detect automatically"
+  "rune.settings.appearance.row.screenReader.description": "Announce chat status and enable screen reader support, or detect automatically",
+  "rune.focus.toggle": "Toggle expanded panel mode",
+  "rune.focus.toggleStream": "Toggle streaming overlay",
+  "rune.settings.experimental.row.fullPanel.title": "Full panel",
+  "rune.settings.experimental.row.fullPanel.description": "Let the side panel fill the window, with the composer and reply status floating over it. Hover the panel button to switch layouts.",
+  "rune.panel.toggle": "Toggle side panel",
+  "rune.panel.chatOnly": "Chat only",
+  "rune.panel.split": "Split view",
+  "rune.panel.full": "Full panel"
 }

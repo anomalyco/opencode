@@ -199,7 +199,7 @@ pub(super) fn steer_button_face(
                 .inert()
                 .a11y_hidden()
                 .font(UI_MED)
-                .color(p.faint),
+                .color(if p.bg_base.a < 1.0 { p.muted } else { p.faint }),
         )
         .child(marker(format!("steer-{index}")));
     if busy {
@@ -271,7 +271,9 @@ pub(super) fn build_full_slot(
             launch
         }
         (None, _) => {
-            let full_backing = if plain_backing {
+            let full_backing = if p.bg_base.a < 1.0 {
+                Color::TRANSPARENT
+            } else if plain_backing {
                 p.bg_base.alpha(0.0)
             } else {
                 p.bg_base
@@ -362,7 +364,9 @@ pub(super) fn build_left_column(
         .card
         .as_deref()
         .filter(|_| prep.has_card && prep.pending_key.is_none());
-    let words_backing = if st.editing || st.lifted {
+    let words_backing = if p.bg_base.a < 1.0 {
+        Color::TRANSPARENT
+    } else if st.editing || st.lifted {
         p.bg_base.alpha(0.0)
     } else {
         p.bg_base
@@ -593,7 +597,7 @@ pub(super) fn marker(key: String) -> El {
 
 #[inline(never)]
 pub(super) fn handle_face(p: &Pal, index: usize) -> El {
-    let c = p.q.layer4;
+    let c = if p.bg_base.a < 1.0 { p.icon_muted } else { p.q.layer4 };
     let dots = Shape::with_capacity(6)
         .rect([4.0, 4.0, 2.0, 2.0], c)
         .rect([4.0, 8.25, 2.0, 2.0], c)

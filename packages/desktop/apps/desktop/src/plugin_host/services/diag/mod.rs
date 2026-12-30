@@ -51,7 +51,6 @@ pub fn debug_build() -> bool {
 
 struct DiagnosticsHost {
     own: Rc<str>,
-    is_privileged: bool,
 }
 
 impl binding::Service for DiagnosticsHost {
@@ -89,9 +88,6 @@ impl binding::Service for DiagnosticsHost {
     }
 
     fn plugins(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<String>>> {
-        if !self.is_privileged {
-            return Ok(vec![self.own.to_string()].into());
-        }
         with_app("Diagnostics.Plugins", |app| {
             let ids: Vec<String> =
                 app.plugins.running().map(|(_, p)| p.manifest.id.clone()).collect();
@@ -105,9 +101,6 @@ impl binding::Service for DiagnosticsHost {
     }
 
     fn set(&self, ctx: &mut HostCtx<'_>, name: String, value: Val) -> JsResult<()> {
-        if !self.is_privileged {
-            return Ok(());
-        }
         let value = Data::from_val(ctx, value);
         if name == "memoryLog" {
             let now_ms = with_app("Diagnostics.Set", |app| Ok(*app.now_ms))?;
@@ -126,13 +119,6 @@ impl binding::Service for DiagnosticsHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
-        if !self.is_privileged {
-            done.resolve(spec::SaveResult {
-                path: None,
-                error: Some("HeapSnapshotAsync requires a privileged or dev plugin tier".into()),
-            });
-            return Ok(());
-        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             heap::heap_snapshot(done)
@@ -155,14 +141,6 @@ impl binding::Service for DiagnosticsHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<spec::SaveResult>,
     ) -> JsResult<()> {
-        let denied = || spec::SaveResult {
-            path: None,
-            error: Some("PerfExportAsync requires a privileged or dev plugin tier".into()),
-        };
-        if !self.is_privileged {
-            done.resolve(denied());
-            return Ok(());
-        }
         let ran = cx::with_app(|app| {
             crate::shell::perf::start_export(app, done.into_raw());
         });
@@ -175,12 +153,11 @@ impl binding::Service for DiagnosticsHost {
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     let is_window_half = vmx.half.kind == crate::plugin_host::plugin::Kind::Window;
-    let is_privileged = is_window_half && opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     binding::register(
         ctx,
         obj,
         spec_half(vmx.half.kind),
-        Rc::new(DiagnosticsHost { own: vmx.half.id.clone(), is_privileged }),
+        Rc::new(DiagnosticsHost { own: vmx.half.id.clone() }),
     )?;
     // Available on EVERY build channel (local, dev, beta, prod); targets a window half only.
     method(ctx, obj, binding::KEY_PERF.as_str(), move |ctx, _| {
@@ -213,13 +190,9 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     });
     #[cfg(feature = "perf-monitor")]
     let perf_plugin = vmx.half.id.clone();
-    let perf_privileged = opencode_plugin_runtime::capabilities::is_privileged_tier(vmx.half.tier);
     method(ctx, obj, binding::KEY_PERF_CONTROL.as_str(), move |ctx, args| {
         if !is_window_half {
             return Ok(ctx.new_str("noWindow"));
-        }
-        if !perf_privileged {
-            return Ok(ctx.new_str("denied"));
         }
         if cx::with_app(|_| ()).is_none() {
             return Ok(ctx.new_str("noWindow"));

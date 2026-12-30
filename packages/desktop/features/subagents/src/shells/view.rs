@@ -681,7 +681,7 @@ fn build_detail_sections(host: &dyn SubagentsHost, p: &Pal, content: DetailConte
         None => (text(content.empty_label).key("empty").font(UI).color(p.muted), 16.0),
         Some(code) => {
             let h = rune::text::measure(&code, &[], COMMAND, Some(code_width())).1;
-            (text(code).key("tail").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).wrap_anywhere().w_full(), h)
+            (text(code).key("tail").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).wrap_anywhere().selectable(true).selection_color(p.timeline_selection).w_full(), h)
         }
     };
     // Keep the vertical padding outside the scroll area so the top line isn't cut in half

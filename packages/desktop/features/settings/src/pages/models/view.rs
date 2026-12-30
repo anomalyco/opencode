@@ -414,7 +414,7 @@ fn models_digest(s: &dyn SettingsHost, models: &[&Model]) -> u64 {
     let mut h = DefaultHasher::new();
     models.len().hash(&mut h);
     for m in models {
-        (&*m.key, &*m.name, s.model_visible(m)).hash(&mut h);
+        (&*m.key, &*m.name, m.latest(), s.model_visible(m)).hash(&mut h);
     }
     h.finish()
 }
@@ -649,7 +649,7 @@ fn build_group<H: ModelsHost>(
 #[inline(never)]
 fn model_row<H: ModelsHost>(host: &dyn SettingsHost, p: &Pal, m: &Model) -> El {
     let shown = host.model_visible(m);
-    let version = (&*m.key, &*m.name, shown, pages::pal_key(p), opencode_i18n::locale().id());
+    let version = (&*m.key, &*m.name, m.latest(), shown, pages::pal_key(p), opencode_i18n::locale().id());
     with_prefixed_key("settings-model-", &m.key, |key| {
         rune::memo(key, version, || build_model_row::<H>(p, m, shown))
     })
@@ -659,17 +659,23 @@ fn model_row<H: ModelsHost>(host: &dyn SettingsHost, p: &Pal, m: &Model) -> El {
 fn build_model_row<H: ModelsHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let key: Rc<str> = Rc::from(m.key.as_ref());
     let (press_key, layout_key, drag_key) = (key.clone(), key.clone(), key.clone());
+    let latest = m.latest();
+    let label = if latest {
+        format!("{}, {}", m.name, t!("model.tag.latest"))
+    } else {
+        m.name.to_string()
+    };
     // Rune delivers the drag to the innermost press target. Cover the switch itself as
     // well as its row, like the delegated pointerdown in packages/app/src/providers/models/paint.ts.
     let drag = DragHandler::new(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
         <H as ModelsHost>::with_host_mut(s, |h| paint_model_drag(h, &drag_key, shown, d, tx));
     });
-    let switch = Switch::new(shown).web().label(m.name.to_string()).hide_label()
+    let switch = Switch::new(shown).web().label(label).hide_label()
         .on_toggle_tx(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &key, !shown, tx)))
         .build(&kit(p))
         .on_drag_handler(drag.clone())
         .touch_drag_axis(true);
-    model_row_frame(p, &m.name, switch)
+    model_row_frame(p, &m.name, latest, switch)
         .on_layout_tx(move |s: &mut H, rect: [f32; 4], tx: &mut Tx| <H as ModelsHost>::with_host(&*s, |h| record_model_rect(h, &layout_key, rect, tx)))
         .on_drag_handler(drag)
         .touch_drag_axis(true)

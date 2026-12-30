@@ -13,6 +13,8 @@
 //! deferred, so tab close (after transcript eviction), cross-server tab switches, window
 //! hide/close, and app quit (even mid-stream) flush them immediately without reading live state.
 
+pub mod meta;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -644,6 +646,8 @@ fn store_or_defer_with_sig(host: &mut dyn RestoreHost, server: &ServerKey, id: &
         copies.step_slot(entry.clone(), CopyEvent::Clear);
         copies.written.insert(entry, stamp);
         prune_maps(host, &norm, id);
+        #[cfg(not(target_arch = "wasm32"))]
+        meta::sync_from_host(host, &norm, id);
         // Intentionally skip bumping `rune.copies/index` on byte-identical payloads to avoid an
         // extra 16 KiB SQLite page write on unchanged revisits (matching the `written` fast path).
         return;
@@ -763,32 +767,9 @@ fn write_to_storage(
     prune_maps(host, &server, id);
     if unchanged {
         // See comment in `store_or_defer`: skip LRU index bump to avoid an extra SQLite write.
+        #[cfg(not(target_arch = "wasm32"))]
+        meta::sync_from_host(host, &server, id);
         return;
     }
-    let (server, id) = (server.as_str().to_owned(), id.to_owned());
-    let data: Arc<[u8]> = bytes.into();
-    // The index's namespace is read lazily: it's updated on the storage thread once it's in.
-    host.with_storage(Box::new(move |s| {
-        s.caches().put(&key(&server, &id), i64::from(preview::VERSION), data);
-        let store = s.clone();
-        s.state().load(
-            &[INDEX.0],
-            Some(Box::new(move || {
-                let mut index: VecDeque<(String, String)> = store.state().json(INDEX.0, INDEX.1).unwrap_or_default();
-                if index.front().is_some_and(|(s, i)| *s == server && *i == id)
-                    && index.len() <= KEEP
-                    && !index.iter().skip(1).any(|(s, i)| *s == server && *i == id)
-                {
-                    return;
-                }
-                index.retain(|(s, i)| !(*s == server && *i == id));
-                index.push_front((server, id));
-                let evicted = index.split_off(index.len().min(KEEP));
-                store.state().set_json(INDEX.0, INDEX.1, &index);
-                for (s, i) in evicted {
-                    store.caches().discard(&key(&s, &i));
-                }
-            })),
-        );
-    }));
+    meta::persist_copy(host, &server, id, bytes);
 }
