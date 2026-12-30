@@ -1,59 +1,10 @@
 const plugin = require("@opencode/plugin")
 
 const ARCHIVE_PATH = "/api/session?parentID=null&archived=true&order=desc&limit=200"
-const HIDDEN_ANCHOR_KEY = "simple-archive-hidden-anchor"
-const HOUR = 60 * 60 * 1000
-const DAY = 24 * HOUR
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-const TIMED_CHOICES = [
-  { id: "hide-1h", title: "Hide for 1 hour", menuTitle: "For 1 hour", icon: "clock", mode: "timed", ms: HOUR },
-  { id: "hide-4h", title: "Hide for 4 hours", menuTitle: "For 4 hours", icon: "clock", mode: "timed", ms: 4 * HOUR },
-  { id: "hide-1d", title: "Hide for 1 day", menuTitle: "For 1 day", icon: "clock", mode: "timed", ms: DAY },
-  { id: "hide-1w", title: "Hide for 1 week", menuTitle: "For 1 week", icon: "clock", mode: "timed", ms: 7 * DAY },
-]
-const GROUP_PROPS = Object.freeze({ w: "full", px: 8, py: 4, gap: 2 })
-const ROW_PROPS = Object.freeze({
-  w: "full",
-  gap: 6,
-  px: 0,
-  py: 3,
-  align: "center",
-  justify: "between",
-  hover: "surface-hover",
-  radius: 6,
-})
-const LEFT_PROPS = Object.freeze({ gap: 0, grow: 1, minW: 0, shrink: true })
-const RIGHT_PROPS = Object.freeze({ gap: 2, align: "center", shrink: true })
-const TITLE_LABEL = Object.freeze({ size: 12, truncate: true, noWrap: true })
-const DIRECTORY_LABEL = Object.freeze({ size: 10, color: "text-weak", truncate: true, noWrap: true })
-const UNTIL_LABEL = Object.freeze({
-  size: 10,
-  color: "text-weak",
-  noWrap: true,
-  tabular: true,
-  textAlign: "end",
-  w: 72,
-})
 
 function normalizeServer(server) {
   if (!server || server === "sidecar") return "local"
   return server
-}
-
-function projectName(directory) {
-  if (!directory) return ""
-  const parts = directory.replace(/\/+$/, "").split("/")
-  return parts[parts.length - 1] || ""
-}
-
-function toMs(value) {
-  if (typeof value === "number") return value
-  if (typeof value === "string") {
-    const parsed = Date.parse(value)
-    return Number.isNaN(parsed) ? 0 : parsed
-  }
-  return 0
 }
 
 function eventSessionId(event) {
@@ -69,52 +20,16 @@ function eventSessionId(event) {
   )
 }
 
-function pad2(value) {
-  return value < 10 ? "0" + value : String(value)
-}
-
 module.exports = plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Sessions = ctx.GetService("Sessions")
   const Store = ctx.GetService("Store")
   const System = ctx.GetService("System")
   const Toast = ctx.GetService("Toast")
-  const Menu = ctx.GetService("Menu")
-  const Commands = ctx.GetService("Commands")
   const changed = ctx.CreateSignal()
   const hidden = Store.Value("hidden", {})
-  const expanded = Store.Value("hidden-expanded", false)
   const owned = new Set()
   const archivedOwned = new Set()
-
-  const localParts = (ms) => {
-    const date = new Date(ms + System.UtcOffset(ms) * 1000)
-    return {
-      year: date.getUTCFullYear(),
-      month: date.getUTCMonth(),
-      day: date.getUTCDate(),
-      weekday: date.getUTCDay(),
-      hours: date.getUTCHours(),
-      minutes: date.getUTCMinutes(),
-    }
-  }
-
-  const formatClock = (hours, minutes) => {
-    const suffix = hours >= 12 ? "pm" : "am"
-    const hour = hours % 12 === 0 ? 12 : hours % 12
-    return minutes === 0 ? hour + suffix : hour + ":" + pad2(minutes) + suffix
-  }
-
-  const formatUntil = (until, now) => {
-    const target = localParts(until)
-    const current = localParts(now)
-    const dayDiff = Math.round(
-      (Date.UTC(target.year, target.month, target.day) - Date.UTC(current.year, current.month, current.day)) / DAY,
-    )
-    if (dayDiff === 0) return "until " + formatClock(target.hours, target.minutes)
-    if (dayDiff > 0 && dayDiff < 7) return "until " + WEEKDAYS[target.weekday]
-    return "until " + target.day + " " + MONTHS[target.month]
-  }
 
   const readRecords = () => hidden.Get() || {}
 
@@ -145,12 +60,16 @@ module.exports = plugin.defineWindow((ctx) => {
     try {
       const res = await Server.RequestAsync("GET", ARCHIVE_PATH)
       if (!res.ok) return
+      const next = new Set()
       for (const session of res.json?.data || []) {
-        if (session?.parentID == null && session?.id) archivedOwned.add(session.id)
+        if (session?.parentID == null && session?.id) next.add(session.id)
       }
+      archivedOwned.clear()
+      for (const id of next) archivedOwned.add(id)
       syncOwners()
+      changed.Fire()
     } catch {
-      // The server is offline. The next archive event or refresh retries.
+      // The server is offline; Server.Connected or the next archive event retries.
     }
   }
 
@@ -171,27 +90,6 @@ module.exports = plugin.defineWindow((ctx) => {
     if (!(id in readRecords())) return
     updateRecords((next) => {
       delete next[id]
-    })
-  }
-
-  const hideSession = (sessionId, choice) => {
-    const session = Sessions.Get(sessionId)
-    const now = System.Now()
-    const record = {
-      id: sessionId,
-      server: normalizeServer(session?.serverId),
-      title: session?.title || "Untitled session",
-      directory: session?.directory || "",
-      mode: choice.mode,
-      hiddenAt: now,
-    }
-    if (choice.mode === "timed") record.until = now + (choice.ms || HOUR)
-    if (choice.mode === "reply") {
-      record.messagesVersion = typeof session?.messagesVersion === "number" ? session.messagesVersion : 0
-      record.sawBusy = !!session?.busy
-    }
-    updateRecords((next) => {
-      next[sessionId] = record
     })
   }
 
@@ -216,41 +114,17 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  const restoreItem = async (item) => {
-    if (item.kind === "hidden") {
-      unhide(item.id)
-    } else {
-      await setArchived(item.id, false)
-    }
-  }
-
-  const openTimedHideMenu = (sessionId) => {
-    task.spawn(async () => {
-      try {
-        const picked = await Menu.OpenAsync({
-          anchorKey: HIDDEN_ANCHOR_KEY,
-          label: "Hide",
-          minWidth: 160,
-          items: TIMED_CHOICES.map((choice) => ({ id: choice.id, title: choice.menuTitle })),
-        })
-        if (!picked) return
-        const choice = TIMED_CHOICES.find((item) => item.id === picked)
-        if (choice) hideSession(sessionId, choice)
-      } catch (err) {
-        Toast.Error("Could not open the hide menu", String(err))
-      }
-    })
-  }
-
   pruneExpired(System.Now())
   syncOwners()
   task.spawn(() => loadArchivedOwners())
+  Server.Connected.Connect((connected) => {
+    if (connected) task.spawn(() => loadArchivedOwners())
+  })
 
   hidden.Changed.Connect(() => {
     syncOwners()
     changed.Fire()
   })
-  expanded.Changed.Connect(() => changed.Fire())
 
   Sessions.Changed.Connect((session) => {
     if (!session) return
