@@ -226,7 +226,7 @@ function previewText(file: string, roots: readonly string[]) {
     if (!roots.some((root) => FSUtil.contains(root, target)))
       throw new Error("preview target is outside the session directories")
     // Open once without following a leaf symlink, then stat and read a bounded amount from that descriptor.
-    const flags = constants.O_RDONLY | constants.O_NONBLOCK | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW)
+    const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK | constants.O_NOFOLLOW)
     const handle = await open(target, flags)
     try {
       const info = await handle.stat()
