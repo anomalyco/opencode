@@ -183,33 +183,38 @@ seq_visitor!('de, WirePermissions, WirePermissions(BrowserGrant::Free), |seq| {
 });
 
 #[derive(Default)]
-struct WireCodemodeAgent(Option<Box<str>>);
+struct WireCodemodeAgent {
+    child_id: Option<Box<str>>,
+    run_id: Option<Box<str>>,
+}
 
-map_visitor!('de, WireCodemodeAgent, WireCodemodeAgent(None), |map| {
-    let mut run = None;
+map_visitor!('de, WireCodemodeAgent, WireCodemodeAgent::default(), |map| {
+    let mut marker = WireCodemodeAgent::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        if &*k == "runID" {
-            run = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|id| !id.is_empty());
-        } else {
-            map.next_value::<IgnoredAny>()?;
+        match &*k {
+            "childID" => marker.child_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|id| !id.is_empty()),
+            "runID" => marker.run_id = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|id| !id.is_empty()),
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
         }
     }
-    Ok(WireCodemodeAgent(run))
+    Ok(marker)
 });
 
 #[derive(Default)]
-struct WireMetadata(Option<Box<str>>);
+struct WireMetadata(Option<WireCodemodeAgent>);
 
 map_visitor!('de, WireMetadata, WireMetadata(None), |map| {
-    let mut run = None;
+    let mut marker = None;
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         if &*k == "codemodeAgent" {
-            run = map.next_value::<WireCodemodeAgent>()?.0;
+            marker = Some(map.next_value::<WireCodemodeAgent>()?);
         } else {
             map.next_value::<IgnoredAny>()?;
         }
     }
-    Ok(WireMetadata(run))
+    Ok(WireMetadata(marker))
 });
 
 #[derive(Default)]
@@ -241,7 +246,7 @@ struct SessionFields {
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
     fork_source: OptParentId,
-    codemode_run: OptParentId,
+    codemode_agent: Option<WireCodemodeAgent>,
     browser: BrowserGrant,
 }
 
@@ -261,7 +266,7 @@ impl Default for SessionFields {
             custom_outcome: None,
             revert: None,
             fork_source: OptParentId::NONE,
-            codemode_run: OptParentId::NONE,
+            codemode_agent: None,
             browser: BrowserGrant::Free,
         }
     }
@@ -318,7 +323,7 @@ impl SessionFields {
                 self.fork_source = map.next_value::<WireFork>()?.0;
             }
             "metadata" => {
-                self.codemode_run = intern_parent_opt(map.next_value::<WireMetadata>()?.0.as_deref());
+                self.codemode_agent = map.next_value::<WireMetadata>()?.0;
             }
             "permissions" => {
                 self.browser = map.next_value::<WirePermissions>()?.0;
@@ -331,6 +336,13 @@ impl SessionFields {
     }
 
     fn finish(self) -> SessionInfo {
+        let codemode_run = intern_parent_opt(
+            self.codemode_agent
+                .as_ref()
+                .filter(|m| m.child_id.as_deref() == Some(self.id.as_str()))
+                .and_then(|m| m.run_id.as_deref())
+                .filter(|run| !run.is_empty()),
+        );
         let mut info = SessionInfo {
             id: self.id,
             parent: self.parent,
@@ -346,7 +358,7 @@ impl SessionFields {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source, self.codemode_run),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source, codemode_run),
             browser: self.browser,
         };
         info.set_workspace_id(self.location.1);
