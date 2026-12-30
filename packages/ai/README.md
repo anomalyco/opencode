@@ -387,8 +387,8 @@ the default predicate caps `Timeout` retries at 3.
   `loop` step gets its own budget.
 - Billed one-shot calls (`image`, `video`, `speech`, `transcription`, `decide`) retry only when the provider clearly
   did not run the request (`RateLimit`, HTTP `503`/`529`, `x-should-retry`, or `Network` failures with
-  `delivery: "not-sent"` or `ECONNREFUSED`/`ENOTFOUND`/`EAI_AGAIN`; never `ContentFilter`). Queued media calls retry
-  only submission, never polling, and `status`/`result`/`cancel` are not retried.
+  `delivery: "not-sent"` or `ECONNREFUSED`/`ENOTFOUND`/`EAI_AGAIN`; never `ContentFilter`). Queued media calls apply
+  `retry` only to submission (not polling or `cancel`); `status` and `result` keep their own transient-read retry.
 
 Pass `retry` as `boolean | RetryOptions` (`{ maxRetries?, maxDelay?, shouldRetry?, onRetry? }`) to `AI.make({ retry })`
 or per call in the second-argument options (`{ retry: false }` disables retries; `maxDelay` is milliseconds in
