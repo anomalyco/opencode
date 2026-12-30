@@ -631,6 +631,7 @@ function App() {
   const args = useArgs()
   // Explicit --session (existing or new) takes precedence over --continue.
   const shouldContinue = Boolean(args.continue && !args.sessionID && !args.newSessionID)
+  const shouldResume = Boolean(args.resume && !args.sessionID && !args.newSessionID && !args.continue)
   const startupText = args.sessionID || shouldContinue ? args.takePrompt() : undefined
   const startupPrompt = startupText ? { text: startupText, files: [], agents: [], pasted: [] } : undefined
   // Only --fork with --session, or --continue without an explicit --session, waits on the server before mounting.
@@ -729,6 +730,14 @@ function App() {
     })
   })
 
+  let resumed = false
+  createEffect(() => {
+    if (resumed || !shouldResume) return
+    resumed = true
+    route.navigate({ type: "home" })
+    dialog.replace(() => <DialogSessionList />)
+  })
+
   let continued = false
   createEffect(() => {
     if (continued || !shouldContinue) return
@@ -788,7 +797,7 @@ function App() {
     const items = app.highlights ?? []
     if (config.data.highlights === false) return
     if (route.data.type !== "home" || dialog.stack.length > 0 || promptRef.current?.current.text) return
-    if (args.prompt || args.continue || args.sessionID || args.newSessionID) return
+    if (args.prompt || args.continue || args.resume || args.sessionID || args.newSessionID) return
     if (process.env.OPENCODE_DRIVE || process.env.OPENCODE_STORY || process.env.OPENCODE_ROUTE) return
     void claim(storage, {
       version: app.version,

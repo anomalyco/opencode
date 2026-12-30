@@ -85,7 +85,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       Flag.withDefault(false),
     ),
     resume: Flag.Boolean("resume").pipe(
-      Flag.withDescription("Resume the last session (alias for --continue)"),
+      Flag.withDescription("Open the session picker to resume a session"),
       Flag.withDefault(false),
     ),
     session: Flag.String("session").pipe(
