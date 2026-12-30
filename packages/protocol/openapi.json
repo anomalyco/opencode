@@ -29056,6 +29056,17 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "commandContext": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Whether session.command accepts experimental.context and experimental.metadata."
                   }
                 },
                 "additionalProperties": false

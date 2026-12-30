@@ -3245,6 +3245,7 @@ declare module "opencode:plugin" {
     }
     capabilities?: {
       persistentPty?: boolean | null
+      commandContext?: boolean | null
     } | null
   }
 

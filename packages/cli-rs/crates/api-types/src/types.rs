@@ -14,6 +14,8 @@ pub struct ServerInfoPaths {
 pub struct ServerInfoCapabilities {
     #[serde(rename = "persistentPty", default, skip_serializing_if = "Option::is_none")]
     pub persistent_pty: Option<bool>,
+    #[serde(rename = "commandContext", default, skip_serializing_if = "Option::is_none")]
+    pub command_context: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
