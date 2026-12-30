@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { BlobStore } from "@opencode/core/blob-store"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -36,7 +37,9 @@ describe("SessionRecentText.messageToText", () => {
     )
   })
 
-  test("keeps the original URI of a file attachment instead of naming the stored copy", () => {
+  test("names the original path of a file attachment instead of naming the stored copy", () => {
+    const uri = pathToFileURL("/project/My Photo.png").href
+    const location = fileURLToPath(uri)
     const fromUri = SessionStored.User.make({
       id: SessionMessage.ID.make("msg_recent_text_uri"),
       type: "user",
@@ -46,13 +49,14 @@ describe("SessionRecentText.messageToText", () => {
         {
           uri: `media:${hash}`,
           mime: "image/png",
-          name: "Photo.png",
-          source: { type: "uri", uri: "file:///project/Photo.png" },
+          name: "My Photo.png",
+          source: { type: "uri", uri },
         },
+        { uri: `media:${hash}`, mime: "image/png", source: { type: "uri", uri } },
       ],
     })
     expect(SessionRecentText.messageToText(fromUri, (ref) => `/blobs/${SessionStored.refHash(ref)}`)).toBe(
-      "[User]: Here is a file.\n[Attached image/png: Photo.png]",
+      `[User]: Here is a file.\n[Attached image/png: My Photo.png, from "${location}"]\n[Attached image/png: "${location}"]`,
     )
   })
 

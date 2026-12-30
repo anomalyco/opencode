@@ -1,5 +1,7 @@
 export * as SessionRecentText from "./recent-text.js"
 
+import type { FileAttachment } from "@opencode/schema/prompt"
+import { fileURLToPath } from "url"
 import type { SessionMessage } from "./message.js"
 import type { SessionStored } from "./stored.js"
 
@@ -15,10 +17,22 @@ export const kept = (message: SessionMessage.CompactionCompleted) =>
 /** Where a stored attachment's read-only file is, by its `media:` ref; undefined when there is none to name. */
 export type StoredPath = (ref: SessionStored.Ref) => string | undefined
 
+/** The original path of an attachment that came from a file on disk; undefined for any other source. */
+export const attachmentLocation = (file: Pick<FileAttachment, "source">) => {
+  if (file.source.type !== "uri") return undefined
+  const url = URL.parse(file.source.uri)
+  if (url?.protocol !== "file:") return undefined
+  try {
+    return fileURLToPath(url)
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out.
  * With `storedPath`, a user attachment stored as a blob from inline data names its read-only file, since the text
- * drops its bytes. Attachments that came from a file URI keep the original path, as live messages show it.
+ * drops its bytes. An attachment that came from a file on disk names its original path instead, as live messages do.
  */
 export const messageToText = (message: SessionMessage.Info | SessionStored.User, storedPath?: StoredPath): string => {
   switch (message.type) {
@@ -34,6 +48,9 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User,
         ) ?? []
       const files =
         message.files?.map((file) => {
+          const location = attachmentLocation(file)
+          if (location !== undefined)
+            return `[Attached ${file.mime}: ${file.name === undefined ? "" : `${file.name}, from `}"${location}"]`
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
           const saved = storedPath && "uri" in file && file.source.type === "inline" ? storedPath(file.uri) : undefined
           if (saved === undefined) return `[Attached ${file.mime}: ${name}]`
