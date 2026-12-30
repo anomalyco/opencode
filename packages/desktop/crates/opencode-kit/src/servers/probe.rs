@@ -473,7 +473,7 @@ const _: () = assert!(std::mem::size_of::<RequestError>() == 24);
 /// `401`/`403` or an SSO/proxy redirect / HTML login wall (recorded via [`note_intercepted`]),
 /// unreachable otherwise. Only a transport failure tries again, within [`PROBE_TIMEOUT`].
 pub async fn probe(http: &HttpBase) -> ProbeResult {
-    probe_with(http, PROBE_TIMEOUT, PROBE_RETRIES, PROBE_RETRY_DELAY).await
+    probe_with(http, PROBE_TIMEOUT, PROBE_RETRIES, PROBE_RETRY_DELAY).await.0
 }
 
 enum ProbeStep {
@@ -534,17 +534,19 @@ fn finish_fetch_info(
     res.map_err(RequestError::from)
 }
 
-pub async fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Duration) -> ProbeResult {
+/// [`probe`] with its own limits, and the pid a healthy server reports.
+pub async fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Duration) -> (ProbeResult, Option<u32>) {
     let deadline = Instant::now() + timeout;
     let mut count = 0;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return ProbeResult::Unreachable;
+            return (ProbeResult::Unreachable, None);
         }
         let res = fetch_info(http, left).await;
+        let pid = res.as_ref().ok().and_then(|i| i.as_ref()?.pid).and_then(|p| u32::try_from(p).ok());
         match classify_probe_attempt(&http.url, res, &mut count, retries, delay, deadline) {
-            ProbeStep::Done(result) => return result,
+            ProbeStep::Done(result) => return (result, pid),
             ProbeStep::Retry(wait) => crate::async_task::sleep_async(wait).await,
         }
     }
