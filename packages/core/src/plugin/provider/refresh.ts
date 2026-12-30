@@ -33,21 +33,33 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const scope = yield* Effect.scope
     const refreshes = new Map<string, Effect.Effect<void>>()
-    const pending = new Map<string, Latch.Latch>()
+    const pending = new Map<string, Set<Latch.Latch>>()
     return Service.of({
       beginDiscovery: (providerID) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             const latch = Latch.makeUnsafe()
-            pending.set(providerID, latch)
+            const latches = pending.get(providerID) ?? new Set()
+            latches.add(latch)
+            pending.set(providerID, latches)
+            const ref = { released: false }
             return Effect.sync(() => {
-              if (pending.get(providerID) === latch) pending.delete(providerID)
+              if (ref.released) return
+              ref.released = true
+              latches.delete(latch)
+              if (latches.size === 0 && pending.get(providerID) === latches) pending.delete(providerID)
               latch.openUnsafe()
             })
           }),
           (done) => done,
         ),
-      pendingDiscovery: (providerID) => Effect.sync(() => pending.get(providerID)?.await),
+      pendingDiscovery: (providerID) =>
+        Effect.sync(() => {
+          const latches = pending.get(providerID)
+          return latches === undefined || latches.size === 0
+            ? undefined
+            : Effect.raceAll(Array.from(latches, (latch) => latch.await))
+        }),
       register: (integrationID, refresh) =>
         Effect.acquireRelease(
           Effect.sync(() => {

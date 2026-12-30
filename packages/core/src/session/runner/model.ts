@@ -107,19 +107,23 @@ const layer = Layer.effect(
       waitForDiscovery?: boolean,
     ) {
       const find = Effect.fnUntraced(function* (ref: Model.Ref) {
-        const pending = waitForDiscovery && (yield* refreshes.pendingDiscovery(ref.providerID))
         const lookup = Effect.suspend(available).pipe(
           Effect.map((models) => models.find((model) => model.providerID === ref.providerID && model.id === ref.id)),
         )
-        const info = yield* lookup
-        if (info || !pending) return info
-        return yield* bus.subscribe(Model.Event.Updated).pipe(
-          Stream.mapEffect(() => lookup),
-          Stream.filter((model) => model !== undefined),
-          Stream.runHead,
-          Effect.map(Option.getOrUndefined),
-          Effect.race(pending.pipe(Effect.andThen(lookup))),
-        )
+        let found: Model.Info | undefined
+        while (found === undefined) {
+          const pending = waitForDiscovery && (yield* refreshes.pendingDiscovery(ref.providerID))
+          found = yield* lookup
+          if (found || !pending) return found
+          found = yield* bus.subscribe(Model.Event.Updated).pipe(
+            Stream.mapEffect(() => lookup),
+            Stream.filter((model) => model !== undefined),
+            Stream.runHead,
+            Effect.map(Option.getOrUndefined),
+            Effect.race(pending.pipe(Effect.andThen(lookup))),
+          )
+        }
+        return found
       })
       if (session.model) {
         const ref = session.model
