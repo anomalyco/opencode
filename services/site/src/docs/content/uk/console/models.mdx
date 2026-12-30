@@ -143,6 +143,7 @@ OpenCode. В інших клієнтах використовуйте платн
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -313,6 +314,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Модель                              | Вхід            | Вихід             | Читання з кешу     | Запис у кеш  |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
+| Crux-Alpha Free                     | Безкоштовно            | Безкоштовно              | Безкоштовно               | -            |
 | Tidepool Alpha Free                 | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | Iceman Free                         | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
 | DeepSeek V4.1 Flash 1214 Free            | Безкоштовно     | Безкоштовно       | Безкоштовно        | -            |
@@ -482,6 +484,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - MiMo-V2.6-Flash Free доступна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки.
 - Nemotron 3.5 Lightning Free доступна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
 - Nemotron 3.5 Super VL Free доступна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
+- Crux-Alpha Free — стелс-модель, безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель, а ваші дані можуть використовуватися для навчання.
 - Big Pickle — стелс-модель, безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
 - Tidepool Alpha Free — стелс-модель, безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
 - Iceman Free — стелс-модель, безкоштовна в OpenCode протягом обмеженого часу. Команда використовує цей час, щоб зібрати відгуки й покращити модель.
@@ -533,9 +536,10 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 ## Приватність
 
-Усі наші моделі розміщено в США та ЄС. Наші провайдери дотримуються політики нульового збереження й не використовують
+Усі наші моделі розміщено в США та ЄС, окрім випадків, зазначених нижче. Наші провайдери дотримуються політики нульового збереження й не використовують
 ваші дані для навчання моделей, за такими винятками:
 
+- Crux-Alpha Free: лише для пробного використання — не надсилайте персональних або конфіденційних даних. Протягом безкоштовного періоду зібрані дані можуть зберігатися й використовуватися для покращення моделі. Розміщено поза межами США та ЄС; недоступно в США.
 - Big Pickle: протягом безкоштовного періоду зібрані дані можуть використовуватися для покращення моделі.
 - Tidepool Alpha Free: протягом безкоштовного періоду зібрані дані зберігаються й використовуються для покращення моделі.
 - Iceman Free: протягом безкоштовного періоду зібрані дані зберігаються й використовуються для покращення моделі.

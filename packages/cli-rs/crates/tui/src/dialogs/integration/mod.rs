@@ -5,7 +5,7 @@ mod form;
 use opencode_api::error::Error;
 use opencode_api::generated::{
     ConnectionCredentialInfo, ConnectionInfo, ConnectionStatus, CredentialActivateInput, CredentialID,
-    CredentialRemoveInput, CredentialUpdateInput, FormAnswer, IntegrationAttempt, IntegrationAttemptMode,
+    CredentialRemoveInput, CredentialUpdateInput, FormAnswer, FormValue, IntegrationAttempt, IntegrationAttemptMode,
     IntegrationAttemptStatus, IntegrationAttemptTime, IntegrationCommandAttempt, IntegrationCommandAttemptStatus,
     IntegrationCommandCancelInput, IntegrationCommandConnectInput, IntegrationCommandMethod,
     IntegrationCommandStatusInput, IntegrationConnectExternalInput, IntegrationConnectKeyInput,
@@ -1270,8 +1270,17 @@ fn oauth_starting(
     flow: &Flow,
     integration: IntegrationInfo,
     method: IntegrationOAuthMethod,
-    answer: Option<FormAnswer>,
+    mut answer: Option<FormAnswer>,
 ) {
+    if integration.id.0 == "opencode"
+        && method.id.0 == "device"
+        && method
+            .form
+            .as_deref()
+            .is_some_and(|fields| fields.iter().any(|field| crate::routes::session::form::key(field) == "client_id"))
+    {
+        answer.get_or_insert_default().insert("client_id".to_owned(), FormValue::String("opencode-tui".to_owned()));
+    }
     let title = method.label.clone();
     let (closed, handed_off) = flow
         .starting(DialogOptions::default(), move |cx| oauth_view(cx, &title, None, "Starting authorization…", None));

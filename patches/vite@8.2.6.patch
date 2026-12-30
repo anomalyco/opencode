@@ -1,8 +1,8 @@
 diff --git a/dist/client/bundledDevClient.mjs b/dist/client/bundledDevClient.mjs
-index 4c4a3f6f884795001ffbae43cd3c3d6bf84169dc..b5e80b68140824e7460439b125eec8ec3fa14e8a 100644
+index 64b3b85769cfe86474829122c2a8e3a9e8608c63..daed2d3bdd259968addf621f30dfe1e717420af6 100644
 --- a/dist/client/bundledDevClient.mjs
 +++ b/dist/client/bundledDevClient.mjs
-@@ -1796,6 +1796,13 @@ function injectQuery(url, queryToInject) {
+@@ -1837,6 +1837,13 @@ function injectQuery(url, queryToInject) {
  if (typeof DevRuntime !== "undefined") {
  	var _ref;
  	class ViteDevRuntime extends DevRuntime {
@@ -17,10 +17,10 @@ index 4c4a3f6f884795001ffbae43cd3c3d6bf84169dc..b5e80b68140824e7460439b125eec8ec
  			const ctx = new BundledDevHMRContext(bundledDevHmrClient, moduleId);
  			ctx._internal = {
 diff --git a/dist/node/chunks/node.js b/dist/node/chunks/node.js
-index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d502929fa2 100644
+index 761c28ddd3368b03b65cc4fd490a8a2c2b03511f..84581ff0534b1f01c8fc533d8adef07ebada5a3e 100644
 --- a/dist/node/chunks/node.js
 +++ b/dist/node/chunks/node.js
-@@ -26479,7 +26479,6 @@ function memoryFilesMiddleware(server) {
+@@ -26296,7 +26296,6 @@ function memoryFilesMiddleware(server) {
  			const mime = lookup(filePath);
  			if (mime) res.setHeader("Content-Type", mime);
  			for (const name in headers) res.setHeader(name, headers[name]);
@@ -28,7 +28,7 @@ index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d5
  			return res.end(file.source);
  		}
  		next();
-@@ -26509,7 +26508,6 @@ function triggerLazyBundlingMiddleware(server) {
+@@ -26325,7 +26324,6 @@ function triggerLazyBundlingMiddleware(server) {
  		}
  		if (result == null) return next();
  		res.setHeader("Content-Type", "application/javascript");
@@ -36,7 +36,7 @@ index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d5
  		return res.end(result.code);
  	};
  }
-@@ -35325,6 +35323,9 @@ var BundledDev = class {
+@@ -35074,6 +35072,9 @@ var BundledDev = class {
  			this.clients.setupIfNeeded(client, payload.clientId);
  			this.devEngine.registerClient(payload.clientId);
  		});
@@ -46,7 +46,7 @@ index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d5
  		this.environment.hot.on("vite:client:connect", (_payload, client) => {
  			if (this.lastBuildError) {
  				debug$1?.("REPLAY: replaying last build error to newly connected client");
-@@ -35457,12 +35458,11 @@ var BundledDev = class {
+@@ -35206,12 +35207,11 @@ var BundledDev = class {
  		debug$1?.(`TRIGGER-LAZY: trigger lazy bundling for module ${moduleId} for client ${clientId}`);
  		const result = await this.devEngine.compileEntry(moduleId, clientId);
  		this.pendingPayloadFilenames.add(result.filename);
@@ -62,7 +62,7 @@ index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d5
  	*
  	* Note: the payload filename is unique across all clients.
  	*/
-@@ -35534,7 +35534,7 @@ var BundledDev = class {
+@@ -35283,7 +35283,7 @@ var BundledDev = class {
  			code: typeof hmrOutput.code === "string" ? "[code]" : hmrOutput.code
  		});
  		this.pendingPayloadFilenames.add(hmrOutput.filename);
@@ -71,7 +71,7 @@ index 1e4dd039288a2e89a586b0838875acd271d5b01e..7497bdeaf3404871c05ea64eec1889d5
  		if (hmrOutput.sourcemapFilename && hmrOutput.sourcemap) this.memoryFiles.set(hmrOutput.sourcemapFilename, { source: hmrOutput.sourcemap });
  		client.send({
  			type: "bundled-dev-update",
-@@ -35577,6 +35577,10 @@ var Clients = class {
+@@ -35326,6 +35326,10 @@ var Clients = class {
  		}
  	}
  };

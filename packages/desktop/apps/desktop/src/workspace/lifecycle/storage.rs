@@ -626,17 +626,17 @@ pub fn boot_packet() -> Option<Arc<BootPacket>> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn boot_bytes() -> Option<(usize, usize)> { BOOT_BYTES.get().copied() }
 
-/// Every plugin's enabled override and trusted files: from memory, or the boot packet when it
-/// knows them; none until stage B when it doesn't (the plugin files weren't imported yet).
-pub fn plugin_records() -> Option<(BTreeMap<String, bool>, BTreeMap<String, String>)> {
+/// Every plugin's enabled override: from memory, or the boot packet when it knows them; none until
+/// stage B when it doesn't (the plugin files weren't imported yet).
+pub fn plugin_records() -> Option<BTreeMap<String, bool>> {
     with_phase!(
-        |s| Some((s.plugins().overrides().into_iter().collect(), s.plugins().trusted_all().into_iter().collect())),
-        |boot, _| boot.plugins_covered().then(|| (boot.plugins().map(|(id, on)| (id.to_owned(), on)).collect(), boot.trusted().map(|(id, sha)| (id.to_owned(), sha.to_owned())).collect())),
+        |s| Some(s.plugins().overrides().into_iter().collect()),
+        |boot, _| boot.plugins_covered().then(|| boot.plugins().map(|(id, on)| (id.to_owned(), on)).collect()),
     )
 }
 
-/// Writes plugin `id`'s enabled override and trust in one durable commit; `done` runs on the
-/// storage thread once it is (or with why not).
+/// Writes plugin `id`'s enabled override in one durable commit; `done` runs on the storage thread
+/// once it is (or with why not).
 pub fn plugin_record(id: &str, record: PluginRecord, done: opencode_storage::Done) {
     let id = id.to_owned();
     with_storage(move |s| s.plugins().record(&id, record, Some(done)));

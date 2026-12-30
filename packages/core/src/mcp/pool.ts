@@ -162,6 +162,7 @@ interface Slot {
   readonly outcome: Deferred.Deferred<Outcome>
   start?: Fiber.Fiber<void>
   connected: boolean
+  failure?: McpConnection.Failure
 }
 
 type Mode =
@@ -173,8 +174,8 @@ type Mode =
       readonly released: Latch.Latch
       readonly holder: Holder
       readonly connection: McpConnection.Connection
-      readonly raw: McpClient.Connection | undefined
-      readonly client: McpClient.Connection | undefined
+      readonly raw: McpClient.Connection
+      readonly client: McpClient.Connection
     }
   | { readonly _tag: "Private"; readonly connection: McpConnection.Connection }
 
@@ -259,6 +260,7 @@ export const layer = Layer.effect(
             settled: Effect.void,
             closed: (failure) =>
               Effect.gen(function* () {
+                slot.failure = failure
                 detach(key, slot)
                 const holders = Array.from(slot.holders)
                 slot.holders.clear()
@@ -373,7 +375,7 @@ export const layer = Layer.effect(
       })
 
       const unwrap = (client: McpClient.Connection) =>
-        mode._tag === "Shared" && client === mode.client && mode.raw ? mode.raw : client
+        mode._tag === "Shared" && client === mode.client ? mode.raw : client
 
       // Resolves false when the key can't be shared, leaving the start to the Location's own connection.
       const join = (selected: Selection, refresh: boolean) =>
@@ -405,17 +407,15 @@ export const layer = Layer.effect(
           if (refresh && outcome.reused) {
             // Re-list before announcing connected so an explicit reconnect picks up server changes (even
             // without list_changed) and notifies every holder without closing their in-flight requests.
-            const failure = yield* outcome.slot.connection.refresh.pipe(
-              outcome.slot.lock.withPermit,
-              Effect.onInterrupt(() => clear),
-            )
-            if (failure) {
-              yield* clear
-              yield* input.events.failed(failure)
-              return true
-            }
+            yield* outcome.slot.connection.refresh.pipe(Effect.onInterrupt(() => clear))
           }
           const raw = outcome.slot.connection.client
+          // A refusal from any holder can close the slot while we re-list. Its callback waits on this Location's lock.
+          if (!raw) {
+            yield* clear
+            yield* input.events.failed(outcome.slot.failure ?? { status: "failed", error: "MCP connection closed" })
+            return true
+          }
           mode = {
             _tag: "Shared",
             claim,
@@ -423,7 +423,7 @@ export const layer = Layer.effect(
             holder,
             connection: outcome.slot.connection,
             raw,
-            client: raw ? bind(raw, released) : undefined,
+            client: bind(raw, released),
           }
           yield* input.events.connected
           return true

@@ -922,6 +922,51 @@ fn connecting_says_who_signed_in_unless_named_after_the_integration() {
 }
 
 #[test]
+fn opencode_device_sign_in_sends_tui_client_id_only_when_declared() {
+    for (form, want) in [
+        (
+            json!([
+                { "key": "server", "type": "string", "format": "uri", "hidden": true, "default": "https://opencode.ai/console" },
+                { "key": "client_id", "type": "string", "hidden": true, "default": "opencode-cli" },
+            ]),
+            json!({
+                "methodID": "device",
+                "answer": { "server": "https://opencode.ai/console", "client_id": "opencode-tui" },
+            }),
+        ),
+        (
+            json!([
+                { "key": "server", "type": "string", "format": "uri", "hidden": true, "default": "https://opencode.ai/console" },
+            ]),
+            json!({
+                "methodID": "device",
+                "answer": { "server": "https://opencode.ai/console" },
+            }),
+        ),
+    ] {
+        let mut list = integrations();
+        list[0]["connections"] = json!([]);
+        list[0]["methods"][0]["form"] = form;
+        let kit = Kit::with(list.clone(), "auto");
+        opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("opencode".into()), None);
+        kit.wait_for("Waiting for authorization");
+        assert_eq!(
+            kit.writes(),
+            [write("POST", &format!("/api/integration/opencode/connect/oauth?{QUERY}"), want.clone())]
+        );
+
+        let upsell = Kit::with(list, "auto");
+        opencode_tui::dialogs::go_upsell::show(
+            &upsell.tui.local,
+            opencode_tui::dialogs::go_upsell::Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
+        );
+        upsell.app.press("return");
+        upsell.wait_for("Waiting for authorization");
+        assert_eq!(upsell.writes(), [write("POST", &format!("/api/integration/opencode/connect/oauth?{QUERY}"), want)]);
+    }
+}
+
+#[test]
 fn an_mcp_sign_in_goes_straight_to_its_method() {
     let kit = Kit::new();
     opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("mcp_notion".into()), None);

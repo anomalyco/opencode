@@ -1,5 +1,4 @@
 import { Effect, Option, Schema, SchemaGetter, SchemaIssue } from "effect"
-import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { HttpTransport } from "../route/transport/http.js"
@@ -16,6 +15,7 @@ import {
   type MediaPart,
   type ReasoningPart,
   type ToolCallPart,
+  type ToolContent,
   type ToolDefinition,
   type ToolMessage,
   type UserMessage,
@@ -632,7 +632,7 @@ const lowerToolMessages = Effect.fnUntraced(function* (message: ToolMessage, opt
       )
       continue
     }
-    const content: ReadonlyArray<Tool.Content> = part.result.value
+    const content: ReadonlyArray<ToolContent> = part.result.value
     const text = content.filter((item) => item.type === "text").map((item) => item.text)
     messages.push(
       toolMessage(options.toolCallID?.(part.id) ?? part.id, text.join("\n"), options.cacheControl?.(part.cache)),

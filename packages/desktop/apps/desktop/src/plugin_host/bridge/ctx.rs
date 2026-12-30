@@ -12,7 +12,7 @@ use opencode_plugin_runtime::js::{
     arg_str, arg_val, call_fn_val, json_to_val, method,
 };
 use opencode_plugin_spec::{
-    self as spec, Capability, ContributionKind, Half as SpecHalf, ServiceName, SlotName,
+    self as spec, ContributionKind, Half as SpecHalf, ServiceName, SlotName,
 };
 use opencode_ui::virtual_key::with_stack_key_parts;
 
@@ -299,11 +299,6 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
 
 fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: Val) -> JsResult<Val> {
     let half = &vmx.half;
-    match kind {
-        ContributionKind::ServerSource => half.require(Capability::Servers, "ctx.AddServerSource")?,
-        ContributionKind::Window => half.require(Capability::Windows, "ctx.AddWindow")?,
-        _ => {}
-    }
     let id_key = ctx.key(if kind == ContributionKind::McpTool { "name" } else { "id" });
     let id = ctx
         .obj_get(spec_val, id_key)

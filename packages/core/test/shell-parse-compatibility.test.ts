@@ -5,7 +5,7 @@ import path from "path"
 import { ShellParse } from "../src/shell/parse.js"
 
 describe("portable shell parser compatibility", () => {
-const compatibilityCases: Array<[string, string, Record<string, string>, ShellParse.Result]> = [
+  const compatibilityCases: Array<[string, string, Record<string, string>, ShellParse.Result]> = [
     ["bash", "echo $((1+1))", {}, { commands: [{ resource: "echo $((1+1))", save: "echo *" }], directories: [] }],
     [
       "bash",
@@ -172,6 +172,114 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
           { resource: "pwd", save: "pwd *" },
         ],
         directories: [],
+      },
+    ],
+    [
+      "bash",
+      "pushd +1; pushd '+1'; pushd \\+1; pushd -- +1; cd +1",
+      {},
+      {
+        commands: [
+          { resource: "pushd +1", save: "pushd *" },
+          { resource: "pushd '+1'", save: "pushd *" },
+          { resource: "pushd \\+1", save: "pushd *" },
+        ],
+        directories: ["+1", "+1"],
+      },
+    ],
+    [
+      "bash",
+      "pushd ++1; pushd '+1 '; pushd '+ 1'",
+      {},
+      {
+        commands: [
+          { resource: "pushd ++1", save: "pushd *" },
+          { resource: "pushd '+1 '", save: "pushd *" },
+          { resource: "pushd '+ 1'", save: "pushd *" },
+        ],
+        directories: [],
+      },
+    ],
+    [
+      "zsh",
+      "pushd +0; cd +1; cd -- +1; pushd -- +1; chdir +1; chdir -- +1; cd -- -0; pushd -- -0; cd -q -- +1",
+      {},
+      {
+        commands: [
+          { resource: "pushd +0", save: "pushd *" },
+          { resource: "cd +1", save: "cd *" },
+          { resource: "cd -- +1", save: "cd *" },
+          { resource: "pushd -- +1", save: "pushd *" },
+          { resource: "chdir +1", save: "chdir *" },
+          { resource: "chdir -- +1", save: "chdir *" },
+          { resource: "cd -- -0", save: "cd *" },
+          { resource: "pushd -- -0", save: "pushd *" },
+          { resource: "cd -q -- +1", save: "cd *" },
+        ],
+        directories: [],
+      },
+    ],
+    [
+      "zsh",
+      "cd +foo/../../outside; cd +1/../../outside; pushd +foo/../../outside; pushd +1/../../outside; cd +link; cd ++1; cd +1/",
+      {},
+      {
+        commands: [],
+        directories: [
+          "+foo/../../outside",
+          "+1/../../outside",
+          "+foo/../../outside",
+          "+1/../../outside",
+          "+link",
+          "++1",
+          "+1/",
+        ],
+      },
+    ],
+    [
+      "bash",
+      "cd -- -; pushd -- -",
+      {},
+      {
+        commands: [
+          { resource: "cd -- -", save: "cd *" },
+          { resource: "pushd -- -", save: "pushd *" },
+        ],
+        directories: [],
+      },
+    ],
+    [
+      "zsh",
+      "cd -- -; pushd -- -",
+      {},
+      {
+        commands: [
+          { resource: "cd -- -", save: "cd *" },
+          { resource: "pushd -- -", save: "pushd *" },
+        ],
+        directories: [],
+      },
+    ],
+    [
+      "sh",
+      "cd -- -",
+      {},
+      {
+        commands: [{ resource: "cd -- -", save: "cd *" }],
+        directories: [],
+      },
+    ],
+    [
+      "bash",
+      "pushd -n +1; pushd -0 sub; pushd +1 sub",
+      {},
+      {
+        commands: [
+          { resource: "pushd -n +1", save: "pushd *" },
+          { resource: "pushd -0 sub", save: "pushd *" },
+          { resource: "pushd +1 sub", save: "pushd *" },
+        ],
+        directories: ["sub", "sub"],
       },
     ],
     [
@@ -412,7 +520,8 @@ describe("scanner behavior on former tree-sitter gaps", () => {
     {
       name: "retains unresolved PowerShell stack, history, and dot-wildcard directory commands",
       shell: "pwsh",
-      command: "Set-Location -StackName old; Set-Location -; Set-Location +; Set-Location .[.] ; Set-Location -LiteralPath '.[.]'",
+      command:
+        "Set-Location -StackName old; Set-Location -; Set-Location +; Set-Location .[.] ; Set-Location -LiteralPath '.[.]'",
       expected: {
         commands: [
           { resource: "Set-Location -StackName old", save: "Set-Location *" },

@@ -535,7 +535,6 @@ fn status_meta(p: &Pal, life: &Life) -> (&'static str, &'static str, rune::Color
         Life::Errored { .. } | Life::Refused(_) => ("failed", t!("rune.plugins.inspector.status.error"), p.danger),
         Life::Dormant => ("disabled", t!("rune.plugins.inspector.status.dormant"), p.muted),
         Life::Loading | Life::Discovered => ("needs_auth", t!("rune.plugins.inspector.status.loading"), p.muted),
-        Life::AwaitingTrust => ("needs_auth", t!("rune.plugins.inspector.status.trust"), p.warning),
         Life::Disabled => ("disabled", t!("rune.plugins.inspector.status.off"), p.muted),
     }
 }
