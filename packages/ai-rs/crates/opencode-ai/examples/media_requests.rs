@@ -3,6 +3,7 @@
 #[cfg(all(
     feature = "openai",
     feature = "assemblyai",
+    feature = "deepgram",
     feature = "xai",
     feature = "image",
     feature = "speech",
@@ -13,7 +14,7 @@
 ))]
 mod example {
     use bytes::Bytes;
-    use opencode_ai::providers::{assemblyai, openai, xai};
+    use opencode_ai::providers::{assemblyai, deepgram, openai, xai};
     use opencode_ai::{
         ApiKind, DecisionPart, DecisionQuestion, DecisionRequest, EmbeddingRequest, ImageRequest,
         MediaAsset, SpeechRequest, TranscriptionRequest, VideoRequest,
@@ -24,7 +25,10 @@ mod example {
         let provider = openai::OpenAi::from_env();
         // #region requests
         let image = ImageRequest::new(provider.image("gpt-image-2"), "A lighthouse").aspect("16:9");
-        let speech = SpeechRequest::new(provider.speech("gpt-4o-mini-tts"), "Hello").voice("coral");
+        let speech = SpeechRequest::new(
+            deepgram::Deepgram::from_env().speech("aura-2-thalia-en"),
+            "Hello",
+        );
         let transcription = TranscriptionRequest::new(
             assemblyai::AssemblyAi::from_env().transcription("universal-3-5-pro"),
             MediaAsset::from_bytes(Bytes::from_static(&[0xff, 0xfb, 0x90, 0x00]), "audio/mpeg"),
@@ -61,6 +65,7 @@ mod example {
 #[cfg(all(
     feature = "openai",
     feature = "assemblyai",
+    feature = "deepgram",
     feature = "xai",
     feature = "image",
     feature = "speech",
@@ -77,6 +82,7 @@ fn main() -> opencode_ai::Result<()> {
 #[cfg(not(all(
     feature = "openai",
     feature = "assemblyai",
+    feature = "deepgram",
     feature = "xai",
     feature = "image",
     feature = "speech",
@@ -91,6 +97,7 @@ fn main() {}
     test,
     feature = "openai",
     feature = "assemblyai",
+    feature = "deepgram",
     feature = "xai",
     feature = "image",
     feature = "speech",
