@@ -20,6 +20,29 @@ on:
     branches:
       - dev
       - production
+    paths:
+      - services/legacy/**
+      - services/data/**
+      - packages/data/**
+      - packages/ui/**
+      - packages/util/**
+      - packages/nav-menus/**
+      - packages/locale/**
+      - bun.lock
+      - package.json
+      - bunfig.toml
+      - patches/**
+      - .github/actions/setup-bun/**
+      - .github/release/deploy-legacy.sh
+      - .github/release/deploy-data.sh
+      - .github/release/cloudflare-token.sh
+      - .github/release/lib.sh
+      - .github/release/cf/**
+      - .github/release/targets/legacy/**
+      - .github/release/targets/data/**
+      - .github/release/upload/**
+      - .github/release/download/**
+      - .github/workflows/deploy.yml
   workflow_dispatch:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}

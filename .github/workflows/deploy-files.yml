@@ -17,6 +17,21 @@ on:
     branches:
       - dev
       - production
+    paths:
+      - services/files/**
+      - bun.lock
+      - package.json
+      - bunfig.toml
+      - patches/**
+      - .github/actions/setup-bun/**
+      - .github/release/deploy-files.sh
+      - .github/release/cloudflare-token.sh
+      - .github/release/lib.sh
+      - .github/release/wrangler/**
+      - .github/release/targets/files/**
+      - .github/release/upload/**
+      - .github/release/download/**
+      - .github/workflows/deploy-files.yml
   workflow_dispatch:
 
 concurrency:

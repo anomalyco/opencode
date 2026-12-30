@@ -17,6 +17,32 @@ on:
     branches:
       - dev
       - production
+    paths:
+      - services/site/**
+      - packages/ui/**
+      - packages/util/**
+      - packages/nav-menus/**
+      - packages/locale/**
+      - packages/theme/**
+      - packages/schema/**
+      - packages/ai/examples/**
+      - packages/protocol/openapi.json
+      - packages/cli/script/schema.ts
+      - packages/cli/src/config/**
+      - CHANGELOG.md
+      - bun.lock
+      - package.json
+      - bunfig.toml
+      - patches/**
+      - .github/actions/setup-bun/**
+      - .github/release/deploy-site.sh
+      - .github/release/cloudflare-token.sh
+      - .github/release/lib.sh
+      - .github/release/cf/**
+      - .github/release/targets/site/**
+      - .github/release/upload/**
+      - .github/release/download/**
+      - .github/workflows/deploy-site.yml
   workflow_dispatch:
 
 concurrency:
