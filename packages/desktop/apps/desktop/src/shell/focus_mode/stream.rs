@@ -248,6 +248,7 @@ pub(super) fn tool_chip(p: &Pal, tool: &ToolSnap, idx: usize, selected: bool) ->
     };
     let fill = match (selected, matches!(tool.status, ToolStatus::Error)) {
         (false, _) => p.bg_base.alpha(0.0),
+        (true, true) if opencode_ui::glass::is_active() => p.danger_bg,
         (true, _) => p.row_active,
     };
     row()
@@ -272,7 +273,12 @@ pub(super) fn tool_chip(p: &Pal, tool: &ToolSnap, idx: usize, selected: bool) ->
 
 /// Standard floating surface styling with crisp elevation and outer contrast ring over any webpage.
 pub(super) fn card_surface(p: &Pal, radius: f32) -> El {
-    col().corners([radius; 4]).clip_soft(0.0).fill(if p.dark { p.layer1 } else { p.bg_base }).border(1.0, p.border).elevate(p.floating)
+    let base = col().corners([radius; 4]).clip_soft(0.0);
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(if p.dark { p.layer1 } else { p.bg_base }).border(1.0, p.border).elevate(p.floating)
+    }
 }
 
 /// Tiny 24×24 icon button used in overlay headers.

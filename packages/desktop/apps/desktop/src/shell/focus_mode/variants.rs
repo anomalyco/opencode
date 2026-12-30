@@ -2,6 +2,7 @@
 
 use opencode_ui::drum::Drum;
 use opencode_ui::focus::FocusExt;
+use opencode_ui::glass::{self, GlassTier};
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::roll::{EDGE_X, HEADING_STAGGER, SLIDE, WORD_PAD};
 use opencode_ui::style::{COMPOSER_RADIUS, UI, UI_SMALL, activity_ring_sized, composer_fill};
@@ -218,9 +219,17 @@ pub(super) fn render_pill(s: &App, p: &Pal, cue: &ReelCue, card_w: f32) -> El {
         .on_press(|app: &mut App, tx: &mut Tx| { super::dispatch(app, Event::Expand, tx); })
         .child(inner);
 
-    shell = shell.fill(composer_fill(p)).box_shadow(Pal::ring_out(p.bg_base)).elevate(p.raised);
+    shell = if glass::is_active() {
+        glass::apply(shell, GlassTier::Pill)
+    } else {
+        shell.fill(composer_fill(p)).box_shadow(Pal::ring_out(p.bg_base)).elevate(p.raised)
+    };
     if is_err {
-        shell = shell.box_shadow(Pal::ring_out(p.danger_border));
+        shell = if glass::is_active() {
+            shell.outline(1.0, 0.0, p.danger_border)
+        } else {
+            shell.box_shadow(Pal::ring_out(p.danger_border))
+        };
     }
     if !quiet {
         shell = shell.animate_layout().motion(SLIDE).width_leads().animated_changes();

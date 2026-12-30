@@ -1632,6 +1632,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-ui",
  "rune",
  "rune-kit-core",
  "rune-knobs",

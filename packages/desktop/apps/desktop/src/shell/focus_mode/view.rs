@@ -204,6 +204,7 @@ fn render_expanded_card(
             p.forced,
             p.readable,
             opencode_ui::readability::stamp(),
+            opencode_ui::glass::stamp(),
         ),
         content_w.to_bits(),
         quiet,
@@ -247,7 +248,7 @@ fn render_expanded_card(
 /// The card opens as one surface out of the pill's place: it grows up from its bottom-left
 /// corner (where the pill sits), rises 6 pt and turns opaque in the first half of its open,
 /// on critically damped springs (0.34 s open, 0.28 s close). Closing shrinks it back toward
-/// that corner while it fades.
+/// that corner while it fades. The surface's own opacity keeps its glass blur sampling the page.
 fn card_transition(quiet: bool) -> Transition {
     if quiet {
         return Transition::none();
