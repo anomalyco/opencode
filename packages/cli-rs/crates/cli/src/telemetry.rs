@@ -2,6 +2,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -146,11 +148,15 @@ struct Logger {
 
 impl Logger {
     fn new(options: Options) -> Self {
-        let path = options
-            .dir
-            .as_ref()
-            .and_then(|dir| std::fs::create_dir_all(dir).ok().map(|()| dir.join(file_name(&options.channel))));
-        let file = path.as_ref().and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
+        let path = options.dir.as_ref().and_then(|dir| {
+            std::fs::create_dir_all(dir).ok()?;
+            // Logs can contain secrets, such as command arguments, so only the owner may read them. A failure to
+            // tighten an existing path must not disable logging.
+            #[cfg(unix)]
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            Some(dir.join(file_name(&options.channel)))
+        });
+        let file = path.as_ref().and_then(|path| open_log(path).ok());
         let otlp = options
             .endpoint
             .and_then(|endpoint| opencode_api::js::parse_url(&format!("{endpoint}/v1/logs")).ok())
@@ -167,6 +173,21 @@ impl Logger {
             let _ = wait.recv_timeout(OTLP_SHUTDOWN);
         }
     }
+}
+
+/// Opens the log for appending, creating it private to the owner. Existing logs are tightened too; the file may
+/// be a symlink to a device such as /dev/null, whose mode is not ours to change.
+fn open_log(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    if file.metadata().is_ok_and(|meta| meta.is_file()) {
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(file)
 }
 
 impl Log for Logger {
@@ -691,6 +712,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "a\nb\nc\n");
         trim(&path, 1, 1).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_directory_and_file_are_private_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let existing_dir = dir.path().join("existing");
+        let existing = existing_dir.join("opencode-local.log");
+        std::fs::create_dir(&existing_dir).unwrap();
+        std::fs::write(&existing, "earlier\n").unwrap();
+        std::fs::set_permissions(&existing_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for log in [dir.path().join("created"), existing_dir] {
+            let logger = Logger::new(Options {
+                level: LevelFilter::Info,
+                dir: Some(log.clone()),
+                channel: "local".into(),
+                print: false,
+                endpoint: None,
+                headers: None,
+                resource: json!({}),
+            });
+            logger
+                .log(&Record::builder().level(Level::Info).target("opencode_cli").args(format_args!("entry")).build());
+            let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&log), 0o700);
+            let file = log.join("opencode-local.log");
+            assert_eq!(mode(&file), 0o600);
+            assert!(std::fs::read_to_string(&file).unwrap().contains("message=entry"));
+        }
+        assert!(std::fs::read_to_string(&existing).unwrap().starts_with("earlier\n"));
     }
 
     #[test]
