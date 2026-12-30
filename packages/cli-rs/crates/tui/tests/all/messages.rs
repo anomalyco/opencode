@@ -972,3 +972,43 @@ fn an_open_groups_rows_follow_its_calls_in_place() {
     assert!(h.app.wait_until(WAIT, || !waits(&h.app.text())), "{}", h.app.text());
     in_order(&h.app.text(), &["alpha.rs", "beta.rs", "gamma.rs"]);
 }
+
+#[test]
+fn side_thread_notice_hides_copied_history_and_stops_paging() {
+    use opencode_tui::routes::session::messages::list::{has_more_history, side_thread_notice_index};
+    let page = vec![
+        user("msg_4", 4, "Own question"),
+        json!({ "id": "msg_3", "type": "synthetic", "text": "<side-thread/>", "description": "/btw side thread", "metadata": { "notice": "side-thread" }, "time": { "created": 3 } }),
+        json!({ "id": "msg_2", "type": "synthetic", "text": "Note", "description": "copied note", "time": { "created": 2 } }),
+        user("msg_1", 1, "Copied earlier"),
+    ];
+    let pending = json!([{
+        "id": "msg_5", "sessionID": ID, "type": "synthetic", "delivery": "steer", "time": { "created": 5 },
+        "payload": { "text": "<side-thread/>", "description": "pending notice", "metadata": { "notice": "side-thread" } },
+    }]);
+    let fake = Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+        ("GET", "/api/session/ses_m") => (200, json!({ "data": session(json!({})) })),
+        ("GET", "/api/session/ses_m/message") => (200, json!({ "data": page, "cursor": { "next": "older" } })),
+        ("GET", "/api/session/ses_m/inbox") => (200, json!({ "data": pending })),
+        _ => support::not_found(),
+    });
+    let log = fake.log();
+    let deps = Deps {
+        config: support::config(Info { animations: Some(false), ..Info::default() }),
+        route: Route::Session { id: SessionID(ID.into()) },
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(100, 30, deps);
+    h.wait_for("Own question");
+    assert!(h.app.wait_until(WAIT, || h.tui.data.read(|s| !s.pending(&SessionID(ID.into())).is_empty())));
+    let screen = h.app.render().text();
+    for hidden in ["Copied earlier", "copied note", "/btw side thread", "pending notice"] {
+        assert!(!screen.contains(hidden), "leaked {hidden}:\n{screen}");
+    }
+    let sid = SessionID(ID.into());
+    assert!(h.tui.data.read(|s| {
+        side_thread_notice_index(s.messages(&sid)) == Some(2) && s.has_more_messages(&sid) && !has_more_history(s, &sid)
+    }));
+    assert_eq!(log.lock().unwrap().iter().filter(|r| r.path == "/api/session/ses_m/message").count(), 1);
+}

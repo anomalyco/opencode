@@ -31,7 +31,9 @@ use crate::schema::events::{
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, ToolCallPart, UserContentPart};
-use crate::schema::options::{NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer};
+use crate::schema::options::{
+    CachePolicy, NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer,
+};
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::sse::{SseOptions, SseStream};
@@ -728,6 +730,10 @@ pub(crate) fn encode_gemini_body(request: &TextRequest) -> Result<Map<String, Va
     }
 
     let mut body = Map::new();
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cacheControl.
+    if matches!(request.cache, Some(CachePolicy::None)) && request.model.provider() == "google" {
+        body.insert("cacheControl".into(), json!({ "mode": "OFF" }));
+    }
     if let Some(cc) = cached_content {
         body.insert("cachedContent".into(), Value::String(cc));
     }
@@ -1365,6 +1371,7 @@ struct ParserState {
     metadata_key: String,
     http: HttpContext,
     finish_reason: Option<String>,
+    finish_message: Option<String>,
     has_tool_calls: bool,
     prompt_feedback: Option<Map<String, Value>>,
     usage: Option<RawGeminiUsage>,
@@ -1385,6 +1392,7 @@ impl ParserState {
             metadata_key,
             http,
             finish_reason: None,
+            finish_message: None,
             has_tool_calls: false,
             prompt_feedback: None,
             usage: None,
@@ -1405,6 +1413,7 @@ impl ParserState {
             .get_or_insert_with(Vec::new)
             .push(prev_usage);
         self.finish_reason = None;
+        self.finish_message = None;
         self.prompt_feedback = None;
     }
 
@@ -1509,6 +1518,21 @@ impl ParserState {
         };
         if let Some(r) = finish_reason {
             self.finish_reason = Some(r.to_owned());
+        }
+        match candidate.get("finishMessage") {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => {
+                if !s.is_empty() {
+                    self.finish_message = Some(s.clone());
+                }
+            }
+            _ => {
+                return Err(invalid_stream_event(
+                    &self.route,
+                    Some(raw_str.to_owned()),
+                    Some(self.http.clone()),
+                ));
+            }
         }
 
         if let Some(r) = finish_reason
@@ -1706,6 +1730,9 @@ impl ParserState {
         if let Some(raw) = finish_reason {
             finish = finish.with_raw(raw);
         }
+        if let Some(detail) = self.finish_message.take() {
+            finish = finish.with_detail(detail);
+        }
 
         let usage = if let Some(mut hops) = self.continued_usage.take() {
             hops.push(self.usage.take().unwrap_or_default());
@@ -1841,5 +1868,109 @@ mod tests {
                 "hop {i} signature mismatch"
             );
         }
+    }
+
+    #[test]
+    fn maps_policy_finish_reasons_and_finish_message() {
+        let http = || HttpContext {
+            url: "https://example.test".to_owned(),
+            status: 200,
+            headers: BTreeMap::new(),
+        };
+        let parse = |frame: Value| {
+            let raw = frame.to_string();
+            let mut state = ParserState::new(
+                "google/generate-content".to_owned(),
+                "google".to_owned(),
+                http(),
+            );
+            state.step(&frame, &raw).unwrap();
+            let events = state.finish();
+            match events.into_iter().last() {
+                Some(StreamEvent::Finish(f)) => f.finish,
+                other => panic!("expected finish event, got {other:?}"),
+            }
+        };
+
+        for raw in ["ESCALATION", "PUP_LIMITED_DISABLED"] {
+            let finish = parse(serde_json::json!({
+                "candidates": [{ "finishReason": raw, "finishMessage": "Blocked by policy." }]
+            }));
+            assert_eq!(finish.reason, FinishReason::ContentFilter);
+            assert_eq!(finish.raw.as_deref(), Some(raw));
+            assert_eq!(finish.detail.as_deref(), Some("Blocked by policy."));
+        }
+
+        let empty = parse(serde_json::json!({
+            "candidates": [{ "finishReason": "SAFETY", "finishMessage": "" }]
+        }));
+        assert_eq!(empty.reason, FinishReason::ContentFilter);
+        assert_eq!(empty.detail, None);
+
+        let null_msg = parse(serde_json::json!({
+            "candidates": [{ "finishReason": "SAFETY", "finishMessage": null }]
+        }));
+        assert_eq!(null_msg.detail, None);
+
+        // Continuation hop resets finish_message from the prior request.
+        let mut state = ParserState::new(
+            "google/generate-content".to_owned(),
+            "google".to_owned(),
+            http(),
+        );
+        let hop1 = serde_json::json!({
+            "candidates": [{ "finishReason": "CONTINUATION", "finishMessage": "Continuing." }]
+        });
+        state.step(&hop1, &hop1.to_string()).unwrap();
+        state.begin_next_request();
+        let hop2 = serde_json::json!({
+            "candidates": [{ "finishReason": "STOP" }]
+        });
+        state.step(&hop2, &hop2.to_string()).unwrap();
+        let Some(StreamEvent::Finish(f)) = state.finish().into_iter().last() else {
+            panic!("expected finish event");
+        };
+        assert_eq!(f.finish.detail, None);
+    }
+
+    #[test]
+    fn maps_cache_none_to_top_level_cache_control_on_google_only() {
+        use crate::providers::google::Google;
+
+        let client = Client::default();
+        let model = Google::from_env()
+            .api_key("test")
+            .gemini("gemini-2.5-flash");
+
+        let disabled = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert_eq!(
+            disabled.body.get("cacheControl"),
+            Some(&json!({ "mode": "OFF" }))
+        );
+        assert!(!disabled.body.contains_key("generationConfig"));
+
+        let auto = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Auto))
+            .unwrap();
+        assert!(!auto.body.contains_key("cacheControl"));
+
+        let unset = client
+            .compile_request(&TextRequest::prompt(model, "hi"))
+            .unwrap();
+        assert!(!unset.body.contains_key("cacheControl"));
+
+        let other = Provider::builder("opencode")
+            .base_url("https://example.test/v1beta")
+            .api(api())
+            .build()
+            .unwrap()
+            .try_model("gemini-2.5-flash")
+            .unwrap();
+        let other_req = client
+            .compile_request(&TextRequest::prompt(other, "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert!(!other_req.body.contains_key("cacheControl"));
     }
 }

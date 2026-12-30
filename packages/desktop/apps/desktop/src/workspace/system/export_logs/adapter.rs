@@ -156,7 +156,6 @@ mod imp {
                     let (status, enabled, has_error) = match &p.life {
                         Life::Discovered => ("discovered", true, false),
                         Life::Refused(_) => ("refused", false, true),
-                        Life::AwaitingTrust => ("awaiting_trust", false, false),
                         Life::Disabled => ("disabled", false, false),
                         Life::Dormant => ("dormant", true, false),
                         Life::Loading => ("loading", true, false),

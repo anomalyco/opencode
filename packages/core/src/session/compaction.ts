@@ -921,6 +921,7 @@ export const layer = Layer.effect(
         tools: context.tools,
         system: base.system,
         messages: base.messages,
+        messageSeqs: context.messageSeqs,
         webSocket,
         inputTokens: { measured: Math.min(budget, summaryRoom(context.model.limit)), estimated: 0 },
       })
@@ -1362,7 +1363,9 @@ const estimateTool = (tool: ToolEntry): number => {
   )
 }
 
-const estimateMessage = (message: Message) => message.content.reduce((sum, part) => sum + estimatePart(part), 0)
+const estimateMessage = (message: Message) =>
+  message.content.reduce((sum, part) => sum + estimatePart(part), 0) +
+  (message.role === "system" ? (message.tools?.add ?? []).reduce((sum, tool) => sum + estimateTool(tool), 0) : 0)
 
 export const estimatePart = (part: ContentPart): number => {
   // An encrypted native compaction has no locally measurable size.

@@ -103,10 +103,13 @@ const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) =>
 const isMediaLimit = (message: string) => mediaLimitPatterns.some((pattern) => pattern.test(message))
 
 // OpenCode Zen reports account caps as typed 429/402 errors that are not throttles.
+// Anthropic reports contract and tier spend limits as 429 `error.details.error_code` values.
 const QUOTA_CODES = new Set([
   "insufficient_quota",
   "usage_not_included",
   "billing_error",
+  "contract_spend_limit_reached",
+  "enforced_spend_limit_reached",
   "gousagelimiterror",
   "budgetlimiterror",
   "freeusagelimiterror",

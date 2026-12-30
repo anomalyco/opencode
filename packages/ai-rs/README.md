@@ -862,15 +862,10 @@ let bytes = client.media().bytes(&response.videos[0]).await?;
 
 <!-- example: media_speech#speech -->
 ```rust
-// The whole file.
+// The whole file, MP3 unless `format` says otherwise.
 let response = client
     .speech()
-    .generate(
-        SpeechRequest::new(model.clone(), "Hello from OpenCode.")
-            .voice("coral")
-            .format("mp3")
-            .instructions("Warm and unhurried."),
-    )
+    .generate(SpeechRequest::new(model.clone(), "Hello from OpenCode."))
     .await?;
 let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
 
@@ -878,11 +873,7 @@ let _audio = &response.audio; // a MediaAsset; save it with client.media().write
 let mut received = 0usize;
 let mut stream = client
     .speech()
-    .stream(
-        SpeechRequest::new(model, "Hello from OpenCode.")
-            .voice("coral")
-            .format("pcm"),
-    )
+    .stream(SpeechRequest::new(model, "Hello from OpenCode.").format("pcm"))
     .await?;
 while let Some(event) = stream.next().await {
     if let SpeechEvent::AudioDelta { chunk } = event? {

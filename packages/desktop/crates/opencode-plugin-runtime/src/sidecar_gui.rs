@@ -63,6 +63,8 @@ pub enum UnavailableReason {
     NoLocalSidecar,
     /// The user's absolute home directory could not be resolved; refusing unscoped discovery.
     NoHomeDir,
+    /// Remote/web GUI plugin loading is disabled by the server's `remote_gui_plugins` flag.
+    FlagDisabled,
 }
 
 /// Explicit manual reload request keyed to an adopted `Tier::Package` plugin's identity and

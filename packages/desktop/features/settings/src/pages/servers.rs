@@ -309,11 +309,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let single = servers.len() <= 1;
     let sections = if single {
         match servers.first() {
-            Some(own) => {
-                let conn = connection_row(s, p, own, false);
-                let shells = own.availability.pages_connection().is_some().then(|| shell_row(s, p, own, "settings-shell"));
-                servers_single_sections(p, conn, shells)
-            }
+            Some(own) => servers_single_sections(p, connection_row(s, p, own, false), None),
             None => Vec::new(),
         }
     } else {
@@ -325,13 +321,21 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     servers_page_frame(s, p, single, add, sections)
 }
 
-fn shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, target: &str) -> Vec<El> {
+/// Terminal shell row for the currently selected reachable server, rendered on Settings › Terminal.
+pub(crate) fn selected_shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<(&'static str, El)> {
+    let server = inventory::selected(s);
+    server.availability.pages_connection()?;
     let st = s.settings_pages().servers.shells.get(&server.key).cloned().unwrap_or_default();
     let key = server.key.clone();
     let control = with_prefixed_key("settings-shell-select-", server.key.as_str(), |anchor| {
         select_cb(s, p, anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value))
     });
-    super::rows(s, p, 20.0, vec![(target, setting(p, target, t!("settings.general.row.shell.title"), t!("settings.general.row.shell.description"), control))])
+    let desc = if count(s) > 1 {
+        format!("{} ({})", t!("settings.general.row.shell.description"), server.name)
+    } else {
+        t!("settings.general.row.shell.description").to_owned()
+    };
+    Some(("settings-shell", setting(p, "settings-shell", t!("rune.settings.terminal.row.shell"), &desc, control)))
 }
 
 fn card(p: &Pal, rows: Vec<El>) -> El {

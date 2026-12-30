@@ -4,6 +4,7 @@
 
 pub mod about;
 pub mod appearance;
+pub mod chat;
 pub mod console_link;
 pub mod experimental;
 pub mod extensions;
@@ -21,6 +22,8 @@ mod route;
 pub mod servers;
 pub mod shortcuts;
 pub mod sidebar_nav;
+pub(crate) mod subtabs;
+pub mod terminal;
 pub mod theme_picker;
 
 pub mod timeline;
@@ -85,7 +88,9 @@ pub struct State {
     /// A project's own pages.
     pub project: project::State,
     /// Explicit save state machine for the server-backed Settings › Experimental › MCP Apps toggle.
-    pub mcp_apps: experimental::McpAppsState,
+    pub mcp_apps: experimental::ServerFlagState,
+    /// Explicit save state machine for the server-backed Settings › Extensions › Allow remote plugins toggle.
+    pub remote_gui_plugins: experimental::ServerFlagState,
 }
 
 impl State {
@@ -94,7 +99,8 @@ impl State {
     pub fn has_background_work(&self) -> bool {
         self.worktrees.has_pending_work()
             || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
-            || matches!(self.mcp_apps, experimental::McpAppsState::Saving { .. })
+            || matches!(self.mcp_apps, experimental::ServerFlagState::Saving { .. })
+            || matches!(self.remote_gui_plugins, experimental::ServerFlagState::Saving { .. })
     }
 
     /// Takes focus out of every field on the pages.
@@ -130,7 +136,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     } else {
         page
     };
-    if host.settings_pages().page == Page::Appearance {
+    if matches!(host.settings_pages().page, Page::Appearance | Page::Terminal) {
         appearance::commit_terminal_font_on_leave(host);
     }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
@@ -169,6 +175,11 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             host.refresh_custom_themes();
             #[cfg(target_arch = "wasm32")]
             opencode_ui::themes::retry_load();
+        }
+        Page::Terminal => {
+            let fields = appearance::Fields::from(host.settings());
+            host.settings_pages_mut().fonts = fields;
+            servers::load(host);
         }
         #[cfg(target_arch = "wasm32")]
         Page::About => about::request_brush_on_open(host.waker()),
@@ -691,7 +702,7 @@ pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
 }
 
 /// Whether `page` embeds plugin-contributed surfaces whose internal revisions live outside
-/// `SettingsHost`'s tracked cells (`General`, `Servers`, `Extensions`, `Plugin`).
+/// `SettingsHost`'s tracked cells (`System`, `Servers`, `Extensions`, `Plugin`).
 pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
     matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
 }
@@ -727,8 +738,10 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Worktrees => worktrees::view(s, p),
         Page::General => general::view(s, p),
         Page::Appearance => appearance::view(s, p),
+        Page::Chat => chat::view(s, p),
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
+        Page::Terminal => terminal::view(s, p),
         Page::Servers => servers::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),

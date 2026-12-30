@@ -542,6 +542,7 @@ export const preview = Effect.fn("SessionHistory.preview")(function* (
       return {
         initial: assembled.initial,
         messages: settled.map((entry) => entry.message),
+        messageSeqs: new Map<string, number>(settled.map((entry) => [entry.message.id, entry.seq])),
         instructionUpdate: assembled.update,
       }
     }),

@@ -420,62 +420,59 @@ describe("Code Mode session jobs", () => {
     return { h, state, release: Deferred.succeed(release, undefined), idle: h.sessions.wait(h.parent.id) }
   })
 
-  for (const [name, enabled] of [
-    ["a fast script returns normally", true],
-    ["a slow script stays in the foreground with the flag off", false],
-  ] as const) {
-    e2e.effect(name, () =>
-      Effect.gen(function* () {
-        const s = yield* launch(enabled)
-        if (!enabled) {
-          yield* TestClock.adjust("121 seconds")
-          expect(yield* s.state).toMatchObject({ state: { status: "running" } })
-        }
-        yield* s.release
-        yield* s.idle
-        expect(yield* s.state).toMatchObject({
-          state: { status: "completed", content: [{ type: "text", text: "result: done" }] },
-        })
-        expect(yield* s.h.jobs.pendingBackground).toEqual([])
-      }),
-    )
-  }
-
-  e2e.effect("a slow script returns a receipt, then wakes its session with the result", () =>
+  e2e.effect("a fast script returns normally", () =>
     Effect.gen(function* () {
       const s = yield* launch(true)
-      yield* TestClock.adjust("2 minutes")
-      yield* s.idle
-      const [job] = yield* s.h.jobs.pendingBackground
-      expect(job).toMatchObject({ status: "running", recovery: { kind: "codemode", sessionID: s.h.parent.id } })
-      expect(yield* s.state).toMatchObject({
-        state: {
-          status: "completed",
-          content: [
-            {
-              type: "text",
-              text: expect.stringContaining(job.id),
-            },
-          ],
-        },
-      })
-      const delivered = yield* Context.get(s.h.context, Bus.Service)
-        .subscribe(SessionEvent.InboxDelivered)
-        .pipe(
-          Stream.filter((event) => event.data.inboxID === job.notificationID),
-          Stream.runHead,
-          Effect.forkScoped({ startImmediately: true }),
-        )
       yield* s.release
-      yield* Fiber.join(delivered)
       yield* s.idle
+      expect(yield* s.state).toMatchObject({
+        state: { status: "completed", content: [{ type: "text", text: "result: done" }] },
+      })
       expect(yield* s.h.jobs.pendingBackground).toEqual([])
-      const text = `<background-result kind="codemode" id="${job.id}" state="completed">\nresult: done\n</background-result>`
-      expect((yield* s.h.llm.requests()).at(-1)?.messages).toContainEqual(
-        expect.objectContaining({ content: expect.arrayContaining([expect.objectContaining({ type: "text", text })]) }),
-      )
     }),
   )
+
+  for (const enabled of [false, true]) {
+    e2e.effect(
+      `a slow script returns a receipt, then wakes its session with the result (full_codemode: ${enabled})`,
+      () =>
+        Effect.gen(function* () {
+          const s = yield* launch(enabled)
+          yield* TestClock.adjust("2 minutes")
+          yield* s.idle
+          const [job] = yield* s.h.jobs.pendingBackground
+          expect(job).toMatchObject({ status: "running", recovery: { kind: "codemode", sessionID: s.h.parent.id } })
+          expect(yield* s.state).toMatchObject({
+            state: {
+              status: "completed",
+              content: [
+                {
+                  type: "text",
+                  text: expect.stringContaining(job.id),
+                },
+              ],
+            },
+          })
+          const delivered = yield* Context.get(s.h.context, Bus.Service)
+            .subscribe(SessionEvent.InboxDelivered)
+            .pipe(
+              Stream.filter((event) => event.data.inboxID === job.notificationID),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+          yield* s.release
+          yield* Fiber.join(delivered)
+          yield* s.idle
+          expect(yield* s.h.jobs.pendingBackground).toEqual([])
+          const text = `<background-result kind="codemode" id="${job.id}" state="completed">\nresult: done\n</background-result>`
+          expect((yield* s.h.llm.requests()).at(-1)?.messages).toContainEqual(
+            expect.objectContaining({
+              content: expect.arrayContaining([expect.objectContaining({ type: "text", text })]),
+            }),
+          )
+        }),
+    )
+  }
 })
 
 describe("subagent idle reports end to end", () => {
