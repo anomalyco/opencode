@@ -34,6 +34,7 @@ use crate::types::{HardwareGpu, ReduceMotion, Renderer, RendererOverride, TextRe
 pub struct GuiPluginRow {
     pub id: String,
     pub server_id: Option<String>,
+    pub local_dir: Option<String>,
     pub name: String,
     pub description: Option<String>,
     pub error: Option<String>,

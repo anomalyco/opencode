@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 
 use opencode_i18n::t;
 use opencode_kit::integration::McpServer;
-use opencode_kit::model::{PluginInfo, SkillInfo};
+use opencode_kit::model::{PluginInfo, PluginSource, SkillInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
@@ -726,11 +726,13 @@ fn plugins_body(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal, has_extr
         Some(Ok(list)) => {
             let can_update = plugin_update::supported(&st.updates);
             for pl in list.iter().filter(|pl| !pl.is_builtin()) {
-                let matched = pl
-                    .id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
+                let local_path = match &pl.source {
+                    PluginSource::Local { path } if !path.is_empty() => Some(opencode_kit::path::trim(path)),
+                    _ => None,
+                };
+                let matched = pl.id.as_deref().filter(|id| !id.is_empty())
                     .and_then(|pid| gui_rows.iter().position(|g| g.server_id.as_deref() == Some(pid)))
+                    .or_else(|| local_path.and_then(|lp| gui_rows.iter().position(|g| g.local_dir.as_deref().is_some_and(|d| opencode_kit::path::same(opencode_kit::path::trim(d), lp)))))
                     .map(|pos| gui_rows.swap_remove(pos));
                 if let Some(g) = matched {
                     let update = can_update.then(|| plugin_update_button(st, ops, p, pl, &g.name)).flatten();

@@ -169,7 +169,7 @@ pub fn has_more_mobile_views(host: &dyn PluginBootHost) -> bool {
         return true;
     }
     host.boot(ReadMode::Untracked).later().iter().any(|f| {
-        !host.query(HostQuery::IsDisabled { id: &f.manifest.id, mode: ReadMode::Untracked })
+        (f.tier == Tier::Bundled || !host.query(HostQuery::IsDisabled { id: &f.manifest.id, mode: ReadMode::Untracked }))
             && f.error.is_none()
             && (f.tier != Tier::Bundled || MOBILE_MORE_BUILTINS.contains(&f.manifest.id.as_str()))
     })

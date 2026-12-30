@@ -9,6 +9,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;

@@ -122,6 +122,7 @@ pub fn gui_plugin_rows(s: &App, p: &Pal) -> Vec<GuiPluginRow> {
         return Vec::new();
     }
     let target = server.as_str().trim_end_matches('/');
+    let is_local_sidecar = !cfg!(target_arch = "wasm32") && crate::servers::runtime::is_local_sidecar(server);
     plugins
         .iter()
         .filter(|lp| listed_in_settings(lp) && belongs_to(lp, is_own, own_base.as_deref(), target))
@@ -148,11 +149,15 @@ pub fn gui_plugin_rows(s: &App, p: &Pal) -> Vec<GuiPluginRow> {
                     })
                 })
                 .flatten();
+            let local_dir = (is_local_sidecar && lp.tier != Tier::Package)
+                .then(|| lp.origin.dir().map(|d| d.to_string_lossy().into_owned()))
+                .flatten();
             let reveal = with_prefixed_key("plugin-", &lp.manifest.id, |k| crate::settings::reveal_of_app(s, k));
             let controls = controls(s, p, lp, &name);
             GuiPluginRow {
                 id: lp.manifest.id.clone(),
                 server_id,
+                local_dir,
                 name,
                 description,
                 error: lp.life.why().map(str::to_owned),
