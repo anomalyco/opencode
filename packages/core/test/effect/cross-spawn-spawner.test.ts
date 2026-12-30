@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -526,6 +526,42 @@ describe("cross-spawn spawner", () => {
         if (Exit.isSuccess(exit)) return
         expect(Cause.hasDies(exit.cause)).toBe(false)
         expect(PlatformError.isPlatformError(Cause.squash(exit.cause))).toBe(true)
+      }),
+    )
+
+    test("recognizes the cmd command lines that must not be requoted", () => {
+      for (const [file, args] of [
+        ["cmd", ["/c", 'echo "hello world"']],
+        ["C:\\WINDOWS\\system32\\cmd.exe", ["/c", 'powershell -NoProfile -Command "Get-Date"']],
+        ["C:/WINDOWS/system32/cmd.exe", ["/c", "more"]],
+        ["cmd.exe", ["/d", "/s", "/c", 'echo "hi"']],
+        ["cmd.exe", ["/C", 'echo "hi"']],
+      ] as const)
+        expect(CrossSpawnSpawner.isCmdCommandLine(file, args)).toBe(true)
+
+      for (const [file, args] of [
+        // Separate arguments still need Node's quoting.
+        ["cmd.exe", ["/c", "git", "status"]],
+        ["cmd.exe", ["/k", "echo hi"]],
+        ["cmd.exe", ["/c"]],
+        ["cmd.exe", ["/q", "/c", "echo hi"]],
+        ["powershell.exe", ["-NoProfile", "-Command", "echo hi"]],
+        ["/bin/sh", ["-c", 'echo "hi"']],
+        // Only a whole name counts, not a prefix of one.
+        ["C:\\tools\\cmdlet.exe", ["/c", "echo hi"]],
+      ] as const)
+        expect(CrossSpawnSpawner.isCmdCommandLine(file, args)).toBe(false)
+    })
+
+    fx.effect(
+      "keeps the quotes inside a cmd command line on Windows",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+
+        const out = yield* ChildProcessSpawner.ChildProcessSpawner.use((svc) =>
+          svc.string(ChildProcess.make("cmd", ["/c", 'echo "hello world"'])),
+        )
+        expect(out.trim()).toBe('"hello world"')
       }),
     )
 
