@@ -1222,6 +1222,7 @@ fn prepare_request(request: &TextRequest, protocol: Option<&dyn LanguageProtocol
             reasoning,
             request.model.capabilities().reasoning.as_ref(),
             protocol.id(),
+            request.model.id(),
         )
     {
         deep_merge_json(&mut effective_native, lowered);

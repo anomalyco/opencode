@@ -179,7 +179,7 @@ const resolveRequestOptions = (request: TextRequest): TextRequest => {
   const protocol = httpApi(normalized.model)?.protocol
   const lowered =
     normalized.reasoning !== undefined && protocol !== undefined
-      ? lowerReasoning(normalized.reasoning, capabilities?.reasoning, protocol.id)
+      ? lowerReasoning(normalized.reasoning, capabilities?.reasoning, protocol.id, normalized.model.id)
       : undefined
   return {
     ...normalized,

@@ -18,17 +18,19 @@ const DEFAULT_BUDGETS: Record<Exclude<KnownReasoningEffort, "none">, number> = {
 }
 
 /**
- * Lower a portable `reasoning` level into the target protocol's `native` options using only
- * `model.capabilities.reasoning` and `protocolID`. Returns `undefined` when nothing should be emitted
- * (non-reasoning models or unsupported control shapes).
+ * Lower a portable `reasoning` level into the target protocol's `native` options using
+ * `model.capabilities.reasoning`, `protocolID`, and `modelID` (for multi-family protocols such as
+ * `bedrock-converse`). Returns `undefined` when nothing should be emitted (non-reasoning models or
+ * unsupported control shapes).
  */
 export const lowerReasoning = (
   requested: ReasoningEffort,
   capabilities: Capabilities["reasoning"],
   protocolID: string,
+  modelID: string,
 ): NativeOptions | undefined => {
   const resolved = resolveReasoning(requested, capabilities)
-  return resolved === undefined ? undefined : toNative(resolved, protocolID)
+  return resolved === undefined ? undefined : toNative(resolved, protocolID, modelID)
 }
 
 const resolveReasoning = (
@@ -74,14 +76,19 @@ const clampBudget = (tokens: number, budget: { readonly min?: number; readonly m
   return budget.max === undefined ? floored : Math.min(budget.max, floored)
 }
 
-const toNative = (resolved: ResolvedReasoning, protocolID: string): NativeOptions | undefined => {
+const toNative = (resolved: ResolvedReasoning, protocolID: string, modelID: string): NativeOptions | undefined => {
   switch (protocolID) {
     case "anthropic-messages":
-    case "bedrock-converse":
       if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
       if (resolved.type === "enabled") return { thinking: { type: "adaptive" } }
       if (resolved.type === "effort") return { effort: resolved.value }
       return { thinking: { type: "enabled", budgetTokens: resolved.tokens } }
+    case "bedrock-converse":
+      if (modelID.includes("anthropic")) return toNative(resolved, "anthropic-messages", modelID)
+      if (resolved.type === "effort") return { effort: resolved.value }
+      if (resolved.type === "budget") return undefined
+      if (modelID.includes("amazon.nova")) return { reasoningConfig: { type: resolved.type } }
+      return { effort: resolved.type === "disabled" ? "none" : "high" }
     case "meta-messages":
       // Meta's /v1/messages rejects `thinking: { type: "disabled" }` with HTTP 400.
       if (resolved.type === "disabled") return undefined
