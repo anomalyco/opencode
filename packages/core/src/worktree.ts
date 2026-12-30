@@ -207,11 +207,13 @@ const layer = Layer.effect(
     })
 
     const create = Effect.fn("Worktree.create")(function* (input: CreateInput, current?: WorktreeStrategies.Interface) {
+      if (!local) return yield* unavailable()
       const row = yield* project(input.projectID)
-      const settings = yield* load(row.worktree, current)
+      const override = input.from !== undefined ? yield* source(input.projectID, input.from) : undefined
+      const settings = override !== undefined && current ? current.get() : yield* load(row.worktree, current)
       const selected = yield* getStrategy(settings.selected, settings.strategies)
       const directory = input.directory ?? settings.directory
-      const sourceDirectory = yield* source(input.projectID, input.from ?? row.worktree)
+      const sourceDirectory = override ?? (yield* source(input.projectID, row.worktree))
       yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
       const name = input.name ?? Slug.create()
       let suffix = 1

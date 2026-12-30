@@ -175,6 +175,76 @@ const worktreeIt = testEffect(
   ),
 )
 
+worktreeIt.live("creates worktrees from the session repository when ProjectTable.worktree points to another clone", () =>
+  Effect.gen(function* () {
+    approvals.rejectEdit = false
+    approvals.assertions.length = 0
+    const plugins = yield* Plugin.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    const strategies = yield* WorktreeStrategies.Service
+    const database = yield* Database.Service
+    const canonical = yield* tmpdirScoped()
+    const canonicalDir = AbsolutePath.make(canonical.path)
+    const parent = yield* tmpdirScoped()
+
+    yield* Effect.promise(() => initRepo(canonical.path))
+    yield* Effect.promise(async () => {
+      await $`git clone ${canonical.path} .`.cwd(location.directory).quiet()
+      await Bun.write(path.join(location.directory, "session-only.txt"), "from session clone\n")
+      await $`git add session-only.txt`.cwd(location.directory).quiet()
+      await $`git -c user.name=Test -c user.email=test@example.com commit -m "session marker"`
+        .cwd(location.directory)
+        .quiet()
+    })
+
+    yield* database.db
+      .insert(ProjectTable)
+      .values({
+        id: location.project.id,
+        worktree: canonicalDir,
+        sandboxes: [],
+        time_created: 1,
+        time_updated: 1,
+      })
+      .onConflictDoUpdate({ target: ProjectTable.id, set: { worktree: canonicalDir } })
+      .run()
+      .pipe(Effect.orDie)
+    yield* database.db
+      .insert(WorktreeTable)
+      .values([
+        { project_id: location.project.id, directory: canonicalDir },
+        { project_id: location.project.id, directory: location.directory },
+      ])
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+
+    yield* strategies.transform((editor) => editor.configure({ directory: AbsolutePath.make(parent.path) }))
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const session = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+    const registry = yield* Tool.Service
+    const result = yield* executeTool(registry, {
+      sessionID: session.id,
+      ...toolIdentity,
+      call: {
+        type: "tool-call",
+        id: "call-worktree-create-session",
+        name: "execute",
+        input: { code: `return await tools.opencode.worktree_create({ name: "session-wt" })` },
+      },
+    })
+    const directory = path.join(parent.path, "session-wt")
+    expect(JSON.parse(result.content?.[0]?.type === "text" ? result.content[0].text : "")).toEqual({ directory })
+    expect(yield* Effect.promise(() => Bun.file(path.join(directory, "session-only.txt")).exists())).toBe(true)
+
+    const sessionList = yield* Effect.promise(() => $`git worktree list --porcelain`.cwd(location.directory).text())
+    const canonicalList = yield* Effect.promise(() => $`git worktree list --porcelain`.cwd(canonical.path).text())
+    expect(sessionList).toContain(directory)
+    expect(canonicalList).not.toContain(directory)
+  }),
+)
+
 worktreeIt.live("creates, lists, and removes worktrees for the plugin's project", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
