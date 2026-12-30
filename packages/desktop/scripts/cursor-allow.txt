@@ -102,6 +102,7 @@ features/files/src/markdown/index/fences.rs | selectable | 1 | a Markdown file's
 features/files/src/table_view.rs | selectable | 1 | a table file's cells: packages/gui-plugins/src/file/artifact-view.css:171 user-select: text
 features/office/src/pages.rs | selectable | 1 | a slide's notes: packages/gui-plugins/src/microsoft-office/presentation.tsx:247 select-text
 apps/desktop/src/plugin_host/ui/office_nodes.rs | selectable | 1 | an Office file's failure reason: packages/ui/src/components/error-details.css:23 user-select: text
+apps/desktop/src/plugin_host/ui/view.rs | selectable | 1 | a plugin's error details: packages/ui/src/components/error-details.css:23 user-select: text
 apps/desktop/src/shell/view/move_recovery.rs | selectable | 1 | an error's text: packages/ui/src/components/error-details.css:23 user-select: text
 features/mcp/src/view.rs | selectable | 1 | a server's error text: packages/ui/src/components/error-details.css:23 user-select: text
 features/connect/src/steps/auth.rs | selectable | 2 | the code and the command's output a person copies: packages/app/src/servers/connect/screen.css:106 user-select: all
