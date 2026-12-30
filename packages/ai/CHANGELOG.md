@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [2.7.0] - 2026-12-29
 
-Covers changes since `2.5.1`. Breaking changes are marked **Breaking** under Changed and Removed.
+Covers changes since `2.5.1` (including changes first released in `2.6.0`–`2.6.7`, before this changelog was split per release). Breaking changes are marked **Breaking** under Changed and Removed.
 
 ### Added
 
