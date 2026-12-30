@@ -79,13 +79,13 @@ pub(crate) fn hold_layout_rects(keys: &[&str]) -> bool {
 
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline]
-pub(super) fn files_col_bucket<S: TimelineHost>(s: &S) -> Option<u32> {
-    inner::files_col_bucket(s)
+pub(super) fn files_col_bucket<S: TimelineHost>(s: &S, session: &str) -> Option<u32> {
+    inner::files_col_bucket(s, session)
 }
 
 #[inline]
-pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> LayoutInfo {
-    inner::layout(s, p, scroll_key)
+pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str, primary: bool) -> LayoutInfo {
+    inner::layout(s, p, scroll_key, primary)
 }
 
 thread_local! {
