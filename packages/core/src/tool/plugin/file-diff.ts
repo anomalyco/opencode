@@ -1,5 +1,6 @@
 import { FileDiff } from "@opencode/schema/file-diff"
-import { formatPatch, OMIT_HEADERS, structuredPatch } from "diff"
+import { LineDiff } from "@opencode/util/line-diff"
+import { formatPatch, OMIT_HEADERS } from "diff"
 
 export function fileDiff(
   file: string,
@@ -8,7 +9,7 @@ export function fileDiff(
   status: typeof FileDiff.Info.Type.status = "modified",
 ): typeof FileDiff.Info.Type {
   if (before === "" || after === "") return whole(file, before, after, status)
-  const patch = structuredPatch(file, file, before, after)
+  const patch = LineDiff.bounded(file, before, after)
   let additions = 0
   let deletions = 0
   for (const hunk of patch.hunks)
