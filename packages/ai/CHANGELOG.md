@@ -29,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
 - **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
 - **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
+- **Trace propagation:** a request that already carries a `traceparent` header, from `http.headers` or middleware, now keeps it instead of having it replaced (and a `b3` header added) with the client span's trace context.
 
 ## [2.7.0] - 2026-12-29
 
@@ -105,7 +106,6 @@ Covers changes since `2.5.1` (including changes first released in `2.6.0`–`2.6
 
 ### Fixed
 
-- **Trace propagation:** a request that already carries a `traceparent` header, from `http.headers` or middleware, now keeps it instead of having it replaced (and a `b3` header added) with the client span's trace context.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.
 - **HTTP SSE connection reuse:** drain trailing raw response body bytes in the background (up to 1 s / 64 KiB) after a terminal SSE frame instead of cancelling immediately, so HTTP/1.1 keep-alive connections return to the pool when the final `0\r\n\r\n` chunk arrives late (WebSocket streams and pre-terminal aborts are unchanged).
 - **Anthropic Messages:** fold mid-conversation `Message.tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.
