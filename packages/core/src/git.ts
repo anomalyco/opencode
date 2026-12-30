@@ -992,6 +992,9 @@ const layer = Layer.effect(
       patchBudget: number,
     ) {
       const args = ["--no-renames", input.from, input.to, "--", ...(input.paths ?? [])]
+      // Trees hold raw bytes, so a file Git rewrote from CRLF to LF would count every line as changed. The name list
+      // stays exact: undo restores the files it names, including those where only line endings changed.
+      const content = ["--ignore-cr-at-eol", ...args]
       // Patch headers have no -z form: unquoted paths keep chunksByFile matching non-ASCII names.
       const [names, numbers, patch] = yield* Effect.all(
         [
@@ -1002,7 +1005,7 @@ const layer = Layer.effect(
             "-z",
             ...args,
           ]),
-          repositoryOperation("diff", input.repository, ["--literal-pathspecs", "diff", "--numstat", "-z", ...args]),
+          repositoryOperation("diff", input.repository, ["--literal-pathspecs", "diff", "--numstat", "-z", ...content]),
           patchBudget > 0
             ? repositoryOperation(
                 "diff",
@@ -1014,7 +1017,7 @@ const layer = Layer.effect(
                   "diff",
                   "--no-ext-diff",
                   `--unified=${input.context ?? 3}`,
-                  ...args,
+                  ...content,
                 ],
                 { maxOutputBytes: patchBudget },
               )
