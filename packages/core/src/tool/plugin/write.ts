@@ -9,6 +9,7 @@ export * as WriteTool from "./write.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
+import { Environment } from "../../environment/index.js"
 import { FileWrite } from "../../file-write.js"
 import { Flag } from "../../flag.js"
 
@@ -60,7 +61,12 @@ export const Plugin = {
                 output: `${written.existed ? "Wrote" : "Created"} file successfully: ${written.resource}`,
                 metadata: { files: [written.diff] },
               })),
-              Effect.mapError((error) => new ToolFailure({ message: `Unable to write ${input.path}`, error })),
+              Effect.mapError((error) =>
+                new ToolFailure({
+                  message: `Unable to write ${input.path}${error instanceof Environment.Failed ? `: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}` : ""}`,
+                  error,
+                }),
+              ),
             ),
         }),
       )

@@ -2,25 +2,37 @@ import { Locale } from "./locale"
 import { stringWidth } from "./string-width"
 
 export function collapseToolOutput(output: string, maxLines: number, maxChars: number) {
-  const lines = output.split("\n")
-  if (lines.length <= maxLines && Array.from(output).length <= maxChars) {
-    return { output, overflow: false }
+  if (Array.from(output).length <= maxChars) {
+    const newlineIndex = output.indexOf("\n")
+    if (newlineIndex === -1 || output.split("\n", maxLines + 1).length <= maxLines) {
+      return { output, overflow: false }
+    }
   }
 
-  const visible = lines.slice(0, maxLines)
-  if (lines.length > maxLines && visible.length > 0) visible[visible.length - 1] += "…"
-  const preview = visible.join("\n")
-  if (Array.from(preview).length > maxChars) {
+  let lineCount = 1
+  let charIndex = 0
+  for (let i = 0; i < output.length; i++) {
+    if (output.charCodeAt(i) === 10) {
+      lineCount++
+      if (lineCount > maxLines) {
+        charIndex = i
+        break
+      }
+    }
+  }
+
+  const visibleText = lineCount > maxLines ? output.slice(0, charIndex) + "…" : output
+  if (Array.from(visibleText).length > maxChars) {
     return {
       output:
-        Array.from(preview)
+        Array.from(visibleText)
           .slice(0, Math.max(0, maxChars - 1))
           .join("") + "…",
       overflow: true,
     }
   }
 
-  return { output: preview, overflow: true }
+  return { output: visibleText, overflow: true }
 }
 
 export function collapseShellOutput(input: string, output: string, maxLines: number, maxChars: number) {
