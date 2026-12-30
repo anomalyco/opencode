@@ -62,8 +62,9 @@ pub(super) struct ResolvedTransition {
     /// A slide into, out of or across Full panel: the card's trailing edge stays put while
     /// `side-region-clip` uncovers or covers its leading side.
     pub hold_end: bool,
-    /// Leaving Full panel for Split view: the card's leading edge follows the slot's, so the card
-    /// stays whole while its contents lay out at its live width.
+    /// Crossing between Split and Full panel: the card's leading edge follows the slot's, so the
+    /// card stays whole while its contents lay out at its live width instead of snapping to the
+    /// destination layout and being revealed under a clip.
     pub follow_slot: bool,
 }
 
@@ -125,9 +126,10 @@ pub(super) fn step(state: &mut SideTransition, input: TransitionInput) -> Resolv
         }
         (true, true, prev) => match last_snapshot(prev) {
             Some(snap) if snap.expanded != input.expanded => {
-                // On `Expanded -> Split`, hold the departing full width while `side-region-clip`
-                // sweeps shut so embedded panes skip mid-flight resize churn; `Split -> Expanded`
-                // adopts `input.w` immediately and reveals right-to-left.
+                // Hold the full-width snapshot for layout metadata while the card itself follows
+                // the side slot's live spring width in `finish_side_region` (`follow_slot`), so a
+                // `Split <-> Expanded` switch resizes its contents smoothly instead of snapping to
+                // the destination layout and revealing it under a clip.
                 SideTransition::ModeSwitch {
                     shown: OpenSnapshot {
                         w: held_w(snap, snap.expanded),
@@ -175,7 +177,7 @@ pub(super) fn step(state: &mut SideTransition, input: TransitionInput) -> Resolv
             bottom_reserve: shown.bottom_reserve,
             allow_follow_sidebar: false,
             hold_end: true,
-            follow_slot: !shown.expanded,
+            follow_slot: true,
         },
         SideTransition::Closing(snap) => ResolvedTransition {
             w: snap.w,

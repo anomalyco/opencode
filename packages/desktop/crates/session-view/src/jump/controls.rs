@@ -76,13 +76,21 @@ pub(super) fn wrap_timeline_scroll(
     fade.child(stage).children(top_fade).children(bottom_fade)
 }
 
+fn with_scoped_key<R>(primary: bool, base: &str, prefix: &str, id: &str, f: impl FnOnce(&str) -> R) -> R {
+    if primary {
+        f(base)
+    } else {
+        with_prefixed_key(prefix, id, f)
+    }
+}
+
 #[inline(never)]
 pub(super) fn controls_counted_inner(
     ends: &Ends,
     knobs: &rune_knobs::Knobs,
     p: &Pal,
     id: &str,
-    (pill_count, pills, quiet): (usize, Vec<El>, bool),
+    (pill_count, pills, quiet, primary): (usize, Vec<El>, bool, bool),
     hooks: &ControlsHooks<'_>,
 ) -> (El, Option<El>) {
     let shown = ends.is_far_untracked(id);
@@ -147,7 +155,7 @@ pub(super) fn controls_counted_inner(
     let landing = room != Fit::Measuring && was_lane == LiftSlot::Unmounted;
     let base_fade = knobs.get(&crate::knobs::COMPOSER_FADE);
     look.footer.sync(base_fade.max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet || landing);
-    let build_button = || rune::region_with("jump-rise", btn_key, || {
+    let build_button = || with_scoped_key(primary, "jump-rise", "jump-rise-", id, |k| rune::region_with(k, btn_key, || {
         let (enter, leave) = (crate::knobs::jump(knobs, true), crate::knobs::jump(knobs, false));
         let mut button = styles::face_styled(p, style, knobs, executing, quiet, shown, rim_attached)
             .live_offset(look.rise_out.smooth_with(leave));
@@ -157,10 +165,11 @@ pub(super) fn controls_counted_inner(
             button = button.inert().a11y_hidden();
         }
         el().shrink_by(0.0).live_opacity(look.fade.smooth_with(enter).rest_with(leave)).live_offset(look.rise_in.smooth_with(enter)).child(button)
-    });
+    }));
     let inline_btn = matches!(placement, styles::Placement::Floating { .. }) && offset.is_none();
     let build_lane = |pill_group: Option<El>| {
-        let mut activity = row().key("activity-lane").w_full().max_w(dock_w).min_h(chip_height()).center_y();
+        let mut activity = with_scoped_key(primary, "activity-lane", "activity-lane-", id, |k| row().key(k))
+            .w_full().max_w(dock_w).min_h(chip_height()).center_y();
         if !quiet { activity = activity.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
         let mut activity = match align {
             Align::Start => activity.children(pill_group).child(spacer()),
