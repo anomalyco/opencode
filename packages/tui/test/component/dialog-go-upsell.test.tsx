@@ -45,11 +45,20 @@ async function waitForText(app: Awaited<ReturnType<typeof renderLocal>>, match: 
   return frame
 }
 
-function signedInFetch(state: { go: boolean; order?: string[] }): FetchHandler {
+function signedInFetch(state: { go: boolean; listed?: boolean; order?: string[] }): FetchHandler {
+  const meter = { limited: false, percent: 3, resetsAt: Date.now() + 60_000 }
   return (url) => {
     if (url.pathname === "/api/experimental/usage/limits") {
       state.order?.push("usage")
-      return json({ location, data: null })
+      if (!state.go) return json({ location, data: null })
+      return json({
+        location,
+        data: {
+          workspace: { id: "wrk_1", name: "Personal", usageURL: "https://example.test/usage" },
+          budgets: [],
+          go: { rolling: meter, weekly: meter, monthly: meter },
+        },
+      })
     }
     if (url.pathname === "/api/provider") {
       return json({
@@ -62,7 +71,7 @@ function signedInFetch(state: { go: boolean; order?: string[] }): FetchHandler {
     }
     if (url.pathname === "/api/model") {
       state.order?.push("model")
-      return json({ location, data: state.go ? [goModel, freeModel] : [freeModel] })
+      return json({ location, data: state.go && state.listed !== false ? [goModel, freeModel] : [freeModel] })
     }
     if (url.pathname === "/api/integration") return opencodeIntegration({ connected: true })
     return undefined
@@ -100,6 +109,53 @@ describe("component.dialog-go-upsell", () => {
     expect(app.dialog.stack).toHaveLength(0)
     expect(app.local.model.current()).toMatchObject({ providerID: "opencode-go", modelID: "glm-5-go" })
     await waitForGoUpsellConnect()
+  })
+
+  test("offers the model picker without resending when a manual check finds Go active but no Go model", async () => {
+    using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+    const state = { go: false, listed: false }
+    let subscribed = 0
+    await using app = await renderLocal({ config, fetch: signedInFetch(state) })
+    app.dialog.replace(() => <DialogGoUpsellConnect pollIntervalMs={0} onSubscribed={() => subscribed++} />)
+    await waitForText(app, (frame) => frame.includes("Finish subscribing"))
+
+    state.go = true
+    app.mockInput.pressKey("r")
+    await waitForGoUpsellConnect()
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("OpenCode Go is active")
+    expect(frame).toContain("No Go model")
+    expect(frame).toContain("check again r")
+    expect(frame).toContain("browse models enter")
+    expect(frame).not.toContain("No active Go subscription")
+    expect(frame).not.toContain(GO_URL)
+
+    app.mockInput.pressEnter()
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Big Pickle")
+    state.listed = true
+    app.data.location.model.invalidate(location)
+    await app.data.location.model.sync(location)
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(subscribed).toBe(0)
+  })
+
+  test("keeps polling after Go activates and resends only once a Go model is available", async () => {
+    const state = { go: true, listed: false }
+    await using app = await renderLocal({ config, fetch: signedInFetch(state) })
+    const sent: ReturnType<typeof app.local.model.current>[] = []
+    app.dialog.replace(() => (
+      <DialogGoUpsellConnect pollIntervalMs={10} onSubscribed={() => sent.push(app.local.model.current())} />
+    ))
+    await waitForText(app, (frame) => frame.includes("check again r"))
+    expect(sent).toHaveLength(0)
+
+    state.listed = true
+    await until(() => sent.length > 0)
+    await waitForGoUpsellConnect()
+    expect(sent).toEqual([{ providerID: "opencode-go", modelID: "glm-5-go" }])
+    expect(app.dialog.stack).toHaveLength(0)
   })
 
   test("backs off polling, pauses after 10 minutes, restarts on r, and clears its timer on close", async () => {
