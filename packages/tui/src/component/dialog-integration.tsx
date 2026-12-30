@@ -1694,11 +1694,11 @@ function syncCatalog(location: LocationRef, data: ReturnType<typeof useData>) {
   data.location.model.invalidate(location)
   data.location.provider.invalidate(location)
   data.location.usage.invalidate(location)
+  void data.location.usage.sync(location).catch(() => undefined)
   return Promise.all([
     data.location.integration.sync(location),
     data.location.model.sync(location),
     data.location.provider.sync(location),
-    data.location.usage.sync(location).catch(() => undefined),
   ])
 }
 
