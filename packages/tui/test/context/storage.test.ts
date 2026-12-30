@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import * as fs from "fs"
-import { mkdtempSync, rmSync, writeFileSync } from "fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import path from "path"
 import { createStorage } from "../../src/context/storage"
@@ -55,6 +55,32 @@ test("createStorage keeps state in memory when its directory cannot be created",
     await result.storage.flush()
     result.close()
   } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.each([true, false])("a failed update can be ignored by its caller (usable directory: %p)", async (usable) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "storage-test-"))
+  // A directory where the value belongs makes its write fail on every platform.
+  if (usable) mkdirSync(path.join(dir, "next", "tui", "kv.json"), { recursive: true })
+  if (!usable) writeFileSync(path.join(dir, "next"), "")
+  const unhandled: unknown[] = []
+  const listener = (error: unknown) => unhandled.push(error)
+  process.on("unhandledRejection", listener)
+
+  try {
+    const result = createStorage(dir, "next")
+    const [, update] = result.storage.store("kv", { initial: { count: 0 } })
+    void update((draft) => {
+      if (!usable) throw new Error("mutation failed")
+      draft.count += 1
+    })
+    await expect(result.storage.flush()).rejects.toThrow()
+    await Bun.sleep(10)
+    expect(unhandled).toEqual([])
+    result.close()
+  } finally {
+    process.off("unhandledRejection", listener)
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -72,24 +72,25 @@ export function createStorage(root: string, channel: string, serverKey?: string)
       const [store, setStore] = createStore(load())
       const merge = (next: Value) => reconcile(next, { key: options.key })
       const reload = () => batch(() => setStore(merge(load())))
-      const update = async (mutation: (draft: Value) => void) => {
-        if (!persistent) {
-          const draft = clone<Value>(store)
-          mutation(draft)
-          batch(() => setStore(merge(clone(draft))))
-          return
-        }
-        const operation = Flock.withLock(
-          file,
-          async () => {
-            const draft = load()
-            mutation(draft)
-            const next = clone(draft)
-            await writeJsonAtomic(file, next)
-            batch(() => setStore(merge(next)))
-          },
-          { dir: locks },
-        )
+      const updateMemory = async (mutation: (draft: Value) => void) => {
+        const draft = clone<Value>(store)
+        mutation(draft)
+        batch(() => setStore(merge(clone(draft))))
+      }
+      const update = (mutation: (draft: Value) => void) => {
+        const operation = persistent
+          ? Flock.withLock(
+              file,
+              async () => {
+                const draft = load()
+                mutation(draft)
+                const next = clone(draft)
+                await writeJsonAtomic(file, next)
+                batch(() => setStore(merge(next)))
+              },
+              { dir: locks },
+            )
+          : updateMemory(mutation)
         pending.add(operation)
         operation.then(
           () => pending.delete(operation),
