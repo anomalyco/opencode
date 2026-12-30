@@ -38,6 +38,9 @@ fn negation_sets_a_boolean_to_false() {
     assert_eq!(command!(&["mini", "--no-replay"], Command::Mini(args) => args.replay()), Some(false));
     assert_eq!(command!(&["mini", "--replay"], Command::Mini(args) => args.replay()), Some(true));
     assert_eq!(command!(&["mini"], Command::Mini(args) => args.replay()), None);
+    assert_eq!(command!(&["run", "--no-stdin", "hi"], Command::Run(args) => args.stdin), Some(false));
+    assert_eq!(command!(&["run", "--stdin", "hi"], Command::Run(args) => args.stdin), Some(true));
+    assert_eq!(command!(&["run", "hi"], Command::Run(args) => args.stdin), None);
     assert!(!command!(&["run", "--no-thinking", "hi"], Command::Run(args) => args.thinking));
     assert!(!parse(&["--no-print-logs"]).unwrap().cli.global.print_logs);
 }

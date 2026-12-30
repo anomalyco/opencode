@@ -267,6 +267,26 @@ impl StderrRedirect {
     }
 }
 
+/// What kind of kernel object backs a Windows handle (`GetFileType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandleKind {
+    Disk,
+    Pipe,
+    Other,
+}
+
+/// The kind of kernel object behind `handle` (`GetFileType`). Note that Windows classifies both
+/// pipes and Winsock sockets as [`HandleKind::Pipe`].
+pub fn handle_kind(handle: BorrowedHandle<'_>) -> HandleKind {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+    // SAFETY: plain query on an open handle; an invalid handle returns `FILE_TYPE_UNKNOWN`.
+    match unsafe { GetFileType(handle.as_raw_handle()) } {
+        FILE_TYPE_DISK => HandleKind::Disk,
+        FILE_TYPE_PIPE => HandleKind::Pipe,
+        _ => HandleKind::Other,
+    }
+}
+
 /// How many bytes wait in the pipe `read`, without reading them (`PeekNamedPipe`). An error once every write end is
 /// closed and nothing waits (`ERROR_BROKEN_PIPE`).
 pub fn pipe_available(read: BorrowedHandle<'_>) -> io::Result<u32> {
@@ -934,6 +954,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::os::windows::io::AsHandle;
         let (read, write) = pipe().unwrap();
+        assert_eq!(handle_kind(read.as_handle()), HandleKind::Pipe);
         assert_eq!(pipe_available(read.as_handle()).unwrap(), 0);
         std::fs::File::from(write).write_all(b"line\n").unwrap();
         assert_eq!(pipe_available(read.as_handle()).unwrap(), 5);
@@ -941,5 +962,9 @@ mod tests {
         std::fs::File::from(read.try_clone().unwrap()).read_to_string(&mut text).unwrap();
         assert_eq!(text, "line\n");
         assert!(pipe_available(read.as_handle()).is_err());
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(handle_kind(file.as_handle()), HandleKind::Disk);
+        let nul = std::fs::File::open("NUL").unwrap();
+        assert_eq!(handle_kind(nul.as_handle()), HandleKind::Other);
     }
 }

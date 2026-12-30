@@ -1,4 +1,3 @@
-import { once } from "node:events"
 import { fstatSync } from "node:fs"
 import { text } from "node:stream/consumers"
 
@@ -23,29 +22,45 @@ export async function readStdin(signal?: AbortSignal) {
 }
 
 /**
- * Reads a shell pipe or redirected file in full, however slow its producer. Any other stdin (the socket
- * that spawn's default stdio gives a child) is read only if it has data or ends within `grace`
- * milliseconds; otherwise it is closed unread.
+ * Reads a redirected regular file in full. Any other non-TTY stdin (pipes, FIFOs, sockets, or special
+ * devices) is read in full only if data or EOF arrives within `grace` milliseconds; otherwise it is
+ * closed unread so an open, silent stdin pipe from a parent process or SSH session does not hang `run`.
  */
 export async function readStdinIfReady(grace: number, signal?: AbortSignal) {
   if (signal?.aborted) {
     process.stdin.destroy()
     return undefined
   }
-  const stat = fstatSync(0)
-  const ready =
-    stat.isFIFO() || stat.isFile()
-      ? true
-      : await once(process.stdin, "readable", {
-          signal: signal ? AbortSignal.any([AbortSignal.timeout(grace), signal]) : AbortSignal.timeout(grace),
-        }).then(
-          () => true,
-          () => false,
-        )
+  const ready = fstatSync(0).isFile() ? true : await waitForStdinReady(grace, signal)
   if (!ready || signal?.aborted) {
     process.stdin.destroy()
     return undefined
   }
   const value = await readStdin(signal)
   return signal?.aborted ? undefined : value
+}
+
+function waitForStdinReady(grace: number, signal?: AbortSignal) {
+  if (process.stdin.readableLength > 0) return Promise.resolve(true)
+  if (process.stdin.readableEnded || process.stdin.destroyed) return Promise.resolve(false)
+  return new Promise<boolean>((resolve) => {
+    const onReady = () => finish(true)
+    const onDone = () => finish(false)
+    const timer = setTimeout(onDone, grace)
+    const finish = (ready: boolean) => {
+      clearTimeout(timer)
+      process.stdin.off("readable", onReady)
+      process.stdin.off("end", onDone)
+      process.stdin.off("close", onDone)
+      process.stdin.off("error", onDone)
+      signal?.removeEventListener("abort", onDone)
+      resolve(ready)
+    }
+    process.stdin.once("end", onDone)
+    process.stdin.once("close", onDone)
+    process.stdin.once("error", onDone)
+    signal?.addEventListener("abort", onDone, { once: true })
+    // Attach "readable" last because registering it can kick off `_read()` synchronously.
+    process.stdin.once("readable", onReady)
+  })
 }

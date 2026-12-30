@@ -67,11 +67,11 @@ async function serve(directory: string) {
   return { server, requests, prompted: prompted.promise }
 }
 
-function spawnRun(
+function spawnRun<Stdin extends "pipe" | "ignore" | Blob | ReturnType<typeof Bun.file>>(
   url: string,
   directory: string,
   message: string[],
-  stdin: "pipe" | "ignore" | ReturnType<typeof Bun.file>,
+  stdin: Stdin,
 ) {
   return Bun.spawn([...opencode, "run", "--server", url, ...message], {
     cwd: directory,
@@ -84,33 +84,37 @@ function spawnRun(
   })
 }
 
-test.concurrent("run sends the message as typed with regular file attachments", async () => {
-  await using directory = await tmpdir()
-  const file = path.join(directory.path, "context.txt")
-  const link = path.join(directory.path, "linked.txt")
-  await Bun.write(file, "attached context")
-  // Creating symlinks requires privileges on Windows.
-  if (process.platform !== "win32") await symlink(file, link)
-  const fake = await serve(directory.path)
-  const child = spawnRun(
-    fake.server.url.toString(),
-    directory.path,
-    ["--file", file, ...(process.platform === "win32" ? [] : ["--file", link]), "say hello world", `it's "quoted"`],
-    "ignore",
-  )
-  try {
-    await fake.prompted
-    expect(fake.requests.find((item) => item.path.endsWith("/prompt"))?.body).toMatchObject({
-      text:
-        `say hello world it's "quoted"\n\n<file name="context.txt">\nattached context\n</file>` +
-        (process.platform === "win32" ? "" : `\n\n<file name="linked.txt">\nattached context\n</file>`),
-    })
-  } finally {
-    child.kill("SIGKILL")
-    await child.exited
-    await fake.server.stop(true)
-  }
-}, 30_000)
+test.concurrent(
+  "run sends the message as typed with regular file attachments",
+  async () => {
+    await using directory = await tmpdir()
+    const file = path.join(directory.path, "context.txt")
+    const link = path.join(directory.path, "linked.txt")
+    await Bun.write(file, "attached context")
+    // Creating symlinks requires privileges on Windows.
+    if (process.platform !== "win32") await symlink(file, link)
+    const fake = await serve(directory.path)
+    const child = spawnRun(
+      fake.server.url.toString(),
+      directory.path,
+      ["--file", file, ...(process.platform === "win32" ? [] : ["--file", link]), "say hello world", `it's "quoted"`],
+      "ignore",
+    )
+    try {
+      await fake.prompted
+      expect(fake.requests.find((item) => item.path.endsWith("/prompt"))?.body).toMatchObject({
+        text:
+          `say hello world it's "quoted"\n\n<file name="context.txt">\nattached context\n</file>` +
+          (process.platform === "win32" ? "" : `\n\n<file name="linked.txt">\nattached context\n</file>`),
+      })
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+      await fake.server.stop(true)
+    }
+  },
+  30_000,
+)
 
 const posix = process.platform === "win32" ? test.skip : test.concurrent
 
@@ -201,9 +205,9 @@ posix(
     const writer = openSync(fifo, "r+")
     const fake = await serve(directory.path)
     const pipeChild = spawnRun(fake.server.url.toString(), directory.path, [], "pipe")
-    const fifoChild = spawnRun(fake.server.url.toString(), directory.path, ["hello"], Bun.file(fifo))
+    const fifoChild = spawnRun(fake.server.url.toString(), directory.path, ["--stdin", "hello"], Bun.file(fifo))
     try {
-      const cancel = async (child: typeof pipeChild, signal: "SIGTERM" | "SIGINT") => {
+      const cancel = async (child: typeof pipeChild | typeof fifoChild, signal: "SIGTERM" | "SIGINT") => {
         const stderr = await readUntil(child.stderr, "Continuing anyway.")
         child.kill(signal)
         const [out, err, exitCode] = await Promise.all([new Response(child.stdout).text(), stderr.rest(), child.exited])
@@ -228,20 +232,68 @@ posix(
   30_000,
 )
 
+// Windows has no POSIX FIFO filesystem nodes.
 posix(
-  "run reads a slow shell pipe in full alongside a message argument",
+  "run does not wait on an open silent FIFO pipe when a message argument is provided",
+  async () => {
+    await using directory = await tmpdir()
+    const fifo = path.join(directory.path, "stdin.fifo")
+    expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0)
+    const writer = openSync(fifo, "r+")
+    const fake = await serve(directory.path)
+    const child = spawnRun(fake.server.url.toString(), directory.path, ["hello"], Bun.file(fifo))
+    try {
+      await fake.prompted
+      expect(fake.requests.find((item) => item.path.endsWith("/prompt"))?.body).toMatchObject({
+        text: "hello",
+      })
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+      closeSync(writer)
+      await fake.server.stop(true)
+    }
+  },
+  30_000,
+)
+
+test.concurrent(
+  "run reads a streaming pipe in full once data arrives within grace",
   async () => {
     await using directory = await tmpdir()
     const fake = await serve(directory.path)
-    const command = `(sleep 2; echo slow context) | ${opencode.map((part) => `"${part}"`).join(" ")} run --server ${fake.server.url} review`
-    const child = Bun.spawn(["sh", "-c", command], {
-      cwd: directory.path,
-      env: isolatedEnv(directory.path),
-      signal: AbortSignal.timeout(25_000),
-      stdout: "pipe",
-      stderr: "pipe",
-    })
+    const child = spawnRun(fake.server.url.toString(), directory.path, ["review"], "pipe")
     try {
+      await readUntil(child.stderr, "Continuing anyway.")
+      child.stdin.write("head\n")
+      await child.stdin.flush()
+      await Bun.sleep(1_200)
+      child.stdin.write("tail\n")
+      await child.stdin.end()
+      await fake.prompted
+      expect(fake.requests.find((item) => item.path.endsWith("/prompt"))?.body).toMatchObject({
+        text: "review\nhead\ntail\n",
+      })
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+      await fake.server.stop(true)
+    }
+  },
+  30_000,
+)
+
+test.concurrent(
+  "run --stdin waits for a slow-starting pipe alongside a message argument",
+  async () => {
+    await using directory = await tmpdir()
+    const fake = await serve(directory.path)
+    const child = spawnRun(fake.server.url.toString(), directory.path, ["--stdin", "review"], "pipe")
+    try {
+      await readUntil(child.stderr, "Continuing anyway.")
+      await Bun.sleep(1_200)
+      child.stdin.write("slow context\n")
+      await child.stdin.end()
       await fake.prompted
       expect(fake.requests.find((item) => item.path.endsWith("/prompt"))?.body).toMatchObject({
         text: "review\nslow context\n",
@@ -249,6 +301,42 @@ posix(
     } finally {
       child.kill("SIGKILL")
       await child.exited
+      await fake.server.stop(true)
+    }
+  },
+  30_000,
+)
+
+test.concurrent(
+  "run --no-stdin ignores available stdin and fails immediately without a message",
+  async () => {
+    await using directory = await tmpdir()
+    const fake = await serve(directory.path)
+    const emptyChild = spawnRun(fake.server.url.toString(), directory.path, ["--no-stdin", "--format", "json"], "pipe")
+    const msgChild = spawnRun(
+      fake.server.url.toString(),
+      directory.path,
+      ["--no-stdin", "hello"],
+      new Blob(["ignored context\n"]),
+    )
+    try {
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(emptyChild.stdout).text(),
+        new Response(emptyChild.stderr).text(),
+        emptyChild.exited,
+      ])
+      expect({ stderr, stdout, exitCode }).toMatchObject({
+        stdout: expect.stringContaining("You must provide a message"),
+        exitCode: 1,
+      })
+      await fake.prompted
+      expect(fake.requests.find((item) => item.path.endsWith("/prompt"))?.body).toMatchObject({
+        text: "hello",
+      })
+    } finally {
+      emptyChild.kill("SIGKILL")
+      msgChild.kill("SIGKILL")
+      await Promise.all([emptyChild.exited, msgChild.exited])
       await fake.server.stop(true)
     }
   },
