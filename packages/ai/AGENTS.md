@@ -39,3 +39,8 @@
 - Use `testEffect(...)` from `test/lib/effect.ts` for tests that need Effect layers.
 - Provider tests replay cassettes: recorded HTTP exchanges stored as JSON in `test/fixtures/recordings/`, one file per scenario. Replay is the default and needs no API keys.
 - To record, unset `CI` and run with `RECORD=true` plus the provider's API key. Re-record only the cassette you are changing; recordings contain volatile IDs that create noisy diffs. Verify both `bun test` (in `packages/ai`) and `cargo test` (in `packages/ai-rs`) pass against the updated cassette.
+
+## Releasing
+
+- `@opencode/ai` publishes independently of OpenCode's stable releases via `.github/workflows/release-ai.yml` (bump `packages/ai/package.json` and `bun.lock` and stamp `CHANGELOG.md` in a PR first; `dev` previews still publish from `release.yml`).
+- Unreleased changes in `packages/ai/src` (excluding `providers/catalog`), `packages/ai/package.json`, or its `catalog:` dependencies block a stable OpenCode `latest` release via `verify-ai` until `@opencode/ai` is published.
