@@ -161,6 +161,15 @@ describe("Auth", () => {
       expect(callerError.reason.cause).toBeUndefined()
       expect(String(callerError.cause)).not.toContain("sk-test")
 
+      const gatewayError = yield* Auth.toEffect(Auth.none)({
+        ...input,
+        headers: Headers.fromInput({ "cf-aig-authorization": "Bearer sk-test\nsecret" }),
+      }).pipe(Effect.flip)
+      expect(gatewayError.reason._tag).toBe("InvalidRequest")
+      expect(gatewayError.message).toBe('Invalid header value for "cf-aig-authorization"')
+      expect(gatewayError.reason.cause).toBeUndefined()
+      expect(String(gatewayError.cause)).not.toContain("sk-test")
+
       const bedrockModel = AmazonBedrock.amazonBedrock({
         region: "us-east-1",
         auth: "sigv4",
