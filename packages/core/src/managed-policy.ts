@@ -49,21 +49,62 @@ export interface ToolRequest {
   readonly metadata?: Readonly<Record<string, unknown>>
 }
 
+type ToolAction = "tool.use" | "experimental.tool.auto" | "experimental.permission.save"
+const TOOL_ACTIONS: readonly ConfigPolicy.Action[] = [
+  "tool.use",
+  "experimental.tool.auto",
+  "experimental.permission.save",
+]
+
+interface ToolOptions extends EvaluateOptions {
+  /** Other spellings of a resource, which can only add a deny. */
+  readonly spellings?: (resource: string) => readonly (readonly string[])[]
+}
+
+/** Whether a tool policy could deny another spelling of a shell command that its raw text misses. */
+export function restrictsShell(policies: readonly ConfigPolicy.Info[]) {
+  return policies.some(
+    (policy) =>
+      policy.effect === "deny" &&
+      TOOL_ACTIONS.includes(policy.action) &&
+      policy.resource !== "*" &&
+      policy.resource !== "shell:*" &&
+      // A literal tool name before the colon that isn't `shell` can't match a shell command.
+      !/^(?!shell:)[^*?:]+:/i.test(policy.resource),
+  )
+}
+
 function matchTool<Policy extends ConfigPolicy.Info>(
   policies: readonly Policy[],
-  action: "tool.use" | "experimental.tool.auto" | "experimental.permission.save",
+  action: ToolAction,
   tool: string,
   resource: string,
-  options?: EvaluateOptions,
+  options?: ToolOptions,
 ) {
   const values = candidates(tool, resource, options).map((candidate) => ({
     value: `${tool}:${candidate.value}`,
     ignoreCase: candidate.ignoreCase,
   }))
-  return policies.findLast(
+  const index = policies.findLastIndex(
     (policy) =>
       policy.action === action &&
       values.some((candidate) => Wildcard.match(candidate.value, policy.resource, candidate.ignoreCase)),
+  )
+  const decided = policies[index]
+  if (!options?.spellings || decided?.effect === "deny") return decided
+  // As for permission rules, only statements after the deciding one count, and each group takes its last match.
+  const later = policies.slice(index + 1)
+  return (
+    options
+      .spellings(resource)
+      .map((group) =>
+        later.findLast(
+          (policy) =>
+            policy.action === action &&
+            group.some((spelling) => Wildcard.match(`${tool}:${spelling}`, policy.resource)),
+        ),
+      )
+      .find((policy) => policy?.effect === "deny") ?? decided
   )
 }
 
@@ -71,7 +112,7 @@ function matchTool<Policy extends ConfigPolicy.Info>(
 export function toolPolicy<Policy extends ConfigPolicy.Info>(
   policies: readonly Policy[],
   request: ToolRequest,
-  options?: EvaluateOptions,
+  options?: ToolOptions,
 ) {
   // A request naming no resources is judged by the wildcard rules, so blanket denies still apply.
   const resources = request.resources.length ? request.resources : ["*"]
@@ -103,7 +144,7 @@ function opaqueShellDenied(policies: readonly ConfigPolicy.Info[], action: "tool
 }
 
 /** True when `experimental.permission.save` denies saving or replaying approvals for the request. */
-export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: EvaluateOptions) {
+export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: ToolOptions) {
   // A request naming no resources is judged by the wildcard rules, so blanket denies still apply.
   const resources = request.resources.length ? request.resources : ["*"]
   // `request.save` carries wildcard patterns rather than resolved resources, so only `request.resources` uses aliases.

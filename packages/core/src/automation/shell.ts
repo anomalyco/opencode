@@ -48,11 +48,14 @@ export const authorize = Effect.fnUntraced(function* (
   yield* Effect.forEach(
     requests,
     (request) =>
-      permission.assert({
-        ...request,
-        ...(invocation ?? { sessionID: owner.id, agent: agent.id }),
-        metadata: { automation: name, trigger, unattended: true, command: action.command },
-      }),
+      permission.assert(
+        {
+          ...request,
+          ...(invocation ?? { sessionID: owner.id, agent: agent.id }),
+          metadata: { automation: name, trigger, unattended: true, command: action.command },
+        },
+        { shell: program },
+      ),
     { discard: true },
   )
 })

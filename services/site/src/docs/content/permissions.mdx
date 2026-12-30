@@ -85,6 +85,17 @@ A shell pattern ending in ` *` also matches the command without arguments:
 
 This matches both `git status` and `git status --short`.
 
+`deny` and `ask` shell rules also match other spellings of the same command. A `git push *` deny rule blocks `FOO=1 git push`,
+`"git" push`, `/usr/bin/git push`, `env git push`, and `timeout 5 git push`.
+The wrappers checked this way are `builtin`, `command`, `doas`, `env`, `exec`,
+`gtimeout`, `nice`, `nohup`, `setsid`, `sudo`, `time`, `timeout`, and `xargs`.
+
+Other spellings can only make a decision stricter. An `allow` rule grants access
+only when it matches the command as written. An `allow` exception placed after a
+`deny` or `ask` rule still applies to the other spellings. Commands inside `sh -c`
+or a script, and options before a subcommand as in `git -C repo push`, are not
+covered.
+
 OpenCode combines rules in order and uses the last match. Lower-priority
 configuration is loaded first, global rules are appended next, and agent rules
 are appended last.

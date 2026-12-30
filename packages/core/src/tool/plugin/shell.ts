@@ -460,7 +460,7 @@ export const Plugin = {
       })
       yield* Effect.forEach(
         requests,
-        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
+        (request) => permission.assert({ ...request, ...Permission.invocation(context) }, { shell: invocation.shell }),
         { discard: true },
       )
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
