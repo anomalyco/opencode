@@ -10,10 +10,11 @@ use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Project, SessionInfo};
 use opencode_i18n::t;
-use rune::Tx;
+use rune::{El, Tx, row};
 use rustc_hash::FxHashSet;
 
 use crate::App;
+use crate::palette::Pal;
 
 /// Precomputed per-build snapshot of open tabs and `MarksSnapshot` for Home rows and search
 /// results, sharing `session/meta/status.rs` as the single source of truth without rescanning
@@ -47,7 +48,7 @@ impl<'a> HomeStatusSnap<'a> {
 /// Title prefixes of sessions an automation creates, with the name its fold shows.
 const AUTOMATIONS: &[(&str, &str)] = &[("flow:", "Flow")];
 
-/// An open fold shows at most as many sessions as Home lists of a person's.
+/// An open fold shows at most as many sessions as Home first lists of a person's.
 const LIMIT: usize = crate::home_search::HOME_SESSION_LIMIT;
 
 /// Bucket fold count above which automation-name lookup promotes to a SipHash map.
@@ -88,20 +89,31 @@ impl Group<'_> {
     }
 }
 
+/// Home's day groups, and whether there are older sessions than the ones they hold.
+pub(crate) struct Groups<'a> {
+    pub days: Vec<Group<'a>>,
+    pub more: bool,
+}
+
 pub(crate) use crate::home_search::HomeHold as Hold;
 
 impl App {
     /// Home's day groups for `selected` project (`groupSessions`); while Consolidated's inline
     /// search has text, its matches grouped the same way (`search.ts`'s `groups`), preserving
     /// Flow automation folding and hover-held order (`ours.md` §5.8).
-    pub(crate) fn home_groups(&self, selected: Option<&Project>) -> Vec<Group<'_>> {
+    pub(crate) fn home_groups(&self, selected: Option<&Project>) -> Groups<'_> {
         if self.settings.home_search() && !self.search.text.trim().is_empty() {
-            return self.home_groups_in(self.home_search_results(selected));
+            return self.home_groups_in(self.home_search_results(selected), LIMIT);
         }
-        self.home_groups_in(self.home_roots(selected).collect())
+        let mut groups = self.home_groups_in(self.home_roots(selected).collect(), self.home_list_len());
+        if selected.is_some() {
+            let (scope, _) = crate::home_search::home_search_scope(self);
+            groups.more |= self.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.may_have_more(&scope);
+        }
+        groups
     }
 
-    fn home_groups_in<'a>(&'a self, roots: Vec<&'a SessionInfo>) -> Vec<Group<'a>> {
+    fn home_groups_in<'a>(&'a self, roots: Vec<&'a SessionInfo>, limit: usize) -> Groups<'a> {
         let now_ms = self.now_minute_ms();
         let day = |ms: i64| crate::shell::navigation::view_model::dates::local_day_cached(ms, now_ms);
         let (today, yesterday) = (day(now_ms), day(now_ms.saturating_sub(86_400_000)));
@@ -121,14 +133,15 @@ impl App {
         let mut folds: [Vec<Fold<'_>>; 3] = Default::default();
         let mut fold_idx: [Option<HashMap<&'static str, usize>>; 3] = Default::default();
         let mut people = 0;
+        let mut more = false;
         for ses in roots {
             let b = bucket(ses);
             match automation(&ses.title) {
-                None if people < LIMIT => {
+                None if people < limit => {
                     people += 1;
                     rows[b].push(ses);
                 }
-                None => {}
+                None => more = true,
                 Some(name) => {
                     let bucket_folds = &mut folds[b];
                     let slot = &mut fold_idx[b];
@@ -171,13 +184,15 @@ impl App {
             t!("home.sessions.group.older")
         };
         let titles = [t!("home.sessions.group.today"), t!("home.sessions.group.yesterday"), rest];
-        rows.into_iter()
+        let days = rows
+            .into_iter()
             .zip(folds)
             .zip(titles)
             .enumerate()
             .filter(|(_, ((rows, folds), _))| !rows.is_empty() || !folds.is_empty())
             .map(|(day, ((rows, folds), title))| Group { title, day, rows, folds })
-            .collect()
+            .collect();
+        Groups { days, more }
     }
 
     /// Roots with something working in their family.
@@ -225,7 +240,7 @@ impl App {
     fn home_order(&self) -> HashMap<String, (usize, usize)> {
         let selected = self.home_selected();
         let mut at = HashMap::new();
-        for group in self.home_groups(selected) {
+        for group in self.home_groups(selected).days {
             for ses in group.rows.iter().chain(group.folds.iter().flat_map(|f| &f.sessions)) {
                 let n = at.len();
                 at.insert(ses.id.to_string(), (n, group.day));
@@ -234,11 +249,30 @@ impl App {
         at
     }
 
+    /// Home lists another page of older sessions.
+    fn load_more_home(&mut self) {
+        let (scope, _) = crate::home_search::home_search_scope(self);
+        self.kernel.slots.get_mut(&crate::home_search::HOME_SEARCH).pages.load_more(scope);
+    }
+
     /// Home's folds open or shut, all together.
     pub(crate) fn toggle_home_automations(&mut self) {
         let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
         r.inbox.home_automations = !r.inbox.home_automations;
     }
+}
+
+/// The list's last item while there are older sessions than it shows.
+pub(super) fn load_more(p: &Pal) -> El {
+    row().key("load-more").role("listitem").w_full().pt(12.0).center().child(
+        crate::widgets::button(t!("common.loadMore"), rune_kit::ButtonVariant::GhostMuted)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.load_more_home();
+                tx.instant();
+            })
+            .build(&crate::palette::kit(p))
+            .key("home-load-more"),
+    )
 }
 
 /// Settle delay after the last Home scroll/hover-through tick before committing hovered location.

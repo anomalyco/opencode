@@ -23,10 +23,11 @@ mod machine;
 
 pub use self::machine::{Effect, Event, Search, Status};
 
-/// Home lists at most this many sessions (`HOME_SESSION_LIMIT`, `packages/app/src/home/sessions/index.ts`).
+/// Home lists this many sessions at first, and this many more on each **Load more**
+/// (`HOME_SESSION_LIMIT`, `packages/app/src/home/sessions/index.ts`).
 pub const HOME_SESSION_LIMIT: usize = 64;
 
-/// Per-directory index limit (`HOME_SESSION_INDEX_LIMIT = HOME_SESSION_LIMIT + SESSION_RECENT_LIMIT`,
+/// Per-directory index limit of the first page (`HOME_SESSION_INDEX_LIMIT = HOME_SESSION_LIMIT + SESSION_RECENT_LIMIT`,
 /// `packages/app/src/home/sessions/index.ts:18`, `global-sync/types.ts:46`).
 pub const HOME_SESSION_INDEX_LIMIT: usize = HOME_SESSION_LIMIT + 50;
 
@@ -74,6 +75,31 @@ impl HomeHold {
             HomeHold::Free => None,
             HomeHold::Holding { at } | HomeHold::Leaving { at } => Some(at),
         }
+    }
+}
+
+/// How far **Load more** has grown Home's list, for the scope it was pressed in: any other scope
+/// starts at its first page.
+#[derive(Default)]
+pub struct HomePages {
+    scope: String,
+    added: usize,
+}
+
+impl HomePages {
+    /// How many of a person's sessions Home lists in `scope`.
+    pub fn shown(&self, scope: &str) -> usize {
+        HOME_SESSION_LIMIT + if self.scope == scope { self.added } else { 0 }
+    }
+
+    /// Lists one page more in `scope`.
+    pub fn load_more(&mut self, scope: String) {
+        self.added = self.shown(&scope);
+        self.scope = scope;
+    }
+
+    fn fetch_limit(&self, scope: &str) -> usize {
+        self.shown(scope) + (HOME_SESSION_INDEX_LIMIT - HOME_SESSION_LIMIT)
     }
 }
 
@@ -156,6 +182,8 @@ pub struct HomeSearch {
     pub alt_held: bool,
     /// The list's order while the pointer is on it (`view::home::list`).
     pub hold: HomeHold,
+    /// How many sessions the list shows (`view::home::list`).
+    pub pages: HomePages,
     /// The exact match, as a list: what [`Search::exact`] holds, for readers that look sessions up.
     pub loaded: Vec<SessionInfo>,
     /// The id lookup on its worker: its attempt and what it found.
@@ -176,6 +204,7 @@ impl Default for HomeSearch {
             hovered: None,
             alt_held: false,
             hold: HomeHold::Free,
+            pages: HomePages::default(),
             loaded: Vec::new(),
             lookup: AsyncLatest::default(),
             project_sessions: crate::home_project_sessions::ProjectSessions::default(),
@@ -218,6 +247,7 @@ impl HomeSearch {
             .search
             .estimated_bytes(seen_bytes, session_bytes)
             .saturating_add(self.hovered.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.pages.scope.capacity())
             .saturating_add(self.loaded.capacity().saturating_mul(size_of::<SessionInfo>()))
             .saturating_add(self.project_sessions.estimated_bytes(seen_bytes, session_bytes))
             .saturating_add(self.remote_search.estimated_bytes(seen_bytes, session_bytes));
@@ -316,11 +346,12 @@ fn home_search_step(host: &mut dyn HomeSearchHost, event: Event<'_>, tx: &mut Tx
     sync_wake(&hs.remote_wake, HOME_REMOTE_WAKE_KEY, hs.remote_search.due(), tx);
 }
 
-/// A person's root sessions Home lists for `selected` project, newest first: at most
-/// `HOME_SESSION_LIMIT` (64, `home/sessions/index.ts`). An automation's sessions
+/// A person's root sessions Home lists for `selected` project, newest first: as many as
+/// [`HomePages`] shows. An automation's sessions
 /// fold away (`view::home::list`). Search never narrows them; it shows its matches in its own panel.
 pub fn home_sessions<'a>(host: &'a dyn HomeSearchHost, selected: Option<&Project>) -> Vec<&'a SessionInfo> {
-    home_roots(host, selected).filter(|s| !is_automation(&s.title)).take(HOME_SESSION_LIMIT).collect()
+    let shown = host.home_search().pages.shown(&host.home_search_scope().0);
+    home_roots(host, selected).filter(|s| !is_automation(&s.title)).take(shown).collect()
 }
 
 /// The search panel's results (`search.ts`): sessions whose `"{title} {project}"` holds the
@@ -573,6 +604,9 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
         if host.home_search().project_sessions.needs_leave_home() {
             host.home_search_mut().project_sessions.leave_home();
         }
+        if host.home_search().pages.added > 0 {
+            host.home_search_mut().pages = HomePages::default();
+        }
         if host.home_search().remote_search.needs_clear() {
             host.home_search_mut().remote_search.clear();
         }
@@ -612,6 +646,7 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
     let remote_fetched = host.home_search().remote_search.take_ready();
     let now = host.clock();
     let archived = host.search_archived();
+    let limit = host.home_search().pages.fetch_limit(&scope);
     let plan = {
         let h: &dyn HomeSearchHost = &*host;
         let selected = h.home_selected();
@@ -630,7 +665,8 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
                 SyncNeed::Yes => true,
                 SyncNeed::IfNonEmptyDirs => !directories.get_or_insert_with(|| h.project_directories(proj)).is_empty(),
                 SyncNeed::UnlessMatches(cur) => {
-                    cur.server != *server.get_or_insert_with(|| h.home_server())
+                    cur.limit != limit
+                        || cur.server != *server.get_or_insert_with(|| h.home_server())
                         || cur.directories != *directories.get_or_insert_with(|| h.project_directories(proj))
                 }
             }
@@ -669,6 +705,7 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
                         server: server.unwrap_or_else(|| h.home_server()),
                         scope: pt_scope,
                         directories: directories.unwrap_or_else(|| h.project_directories(proj)),
+                        limit,
                     };
                     (Some((Some(pt), live_server.flatten())), None, search_scope)
                 }
@@ -687,7 +724,7 @@ pub fn poll_home_search(host: &mut dyn HomeSearchHost, tx: &mut Tx) -> bool {
             (true, true) => {
                 let srv = server.unwrap_or_else(|| h.home_server());
                 let dirs = selected.map(|proj| directories.unwrap_or_else(|| h.project_directories(proj)));
-                let pt = dirs.as_ref().map(|d| Target { server: srv.clone(), scope: scope.clone(), directories: d.clone() });
+                let pt = dirs.as_ref().map(|d| Target { server: srv.clone(), scope: scope.clone(), directories: d.clone(), limit });
                 let (rt_scope, search_scope) = if search_sync { (scope.clone(), Some(scope)) } else { (scope, None) };
                 let rt = RemoteTarget { server: srv, scope: rt_scope, directories: dirs, archived };
                 let ls = live_server.flatten();
