@@ -55,7 +55,6 @@ impl binding::Service for PluginsHost {
         target: Option<String>,
         done: TypedCompleter<Vec<spec::ServerPluginInfo>>,
     ) -> JsResult<()> {
-        self.half.require_builtin_tier("Plugins.CheckUpdatesAsync")?;
         run_on_server(self.app_half, Vec::new(), done, move |srv| Box::pin(async move {
             match srv.check_plugin_updates(target.as_deref()).await {
                 Ok(PluginEndpoint::Supported(list)) => list.into_iter().map(plugin_info_record).collect(),
@@ -71,7 +70,6 @@ impl binding::Service for PluginsHost {
         targets: Vec<String>,
         done: TypedCompleter<bool>,
     ) -> JsResult<()> {
-        self.half.require_builtin_tier("Plugins.UpdateAsync")?;
         if targets.is_empty() {
             done.resolve(false);
             return Ok(());

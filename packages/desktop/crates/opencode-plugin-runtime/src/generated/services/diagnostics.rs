@@ -53,7 +53,7 @@ pub trait Service: 'static {
     fn set(&self, ctx: &mut HostCtx<'_>, name: String, value: Val) -> JsResult<()>;
     /// Captures heap snapshots in a new folder in the downloads folder: the app's own server's snapshot, where the memory is per process (`memory.json`), and `manifest.json`, written last. `path` is the folder; `error` says why nothing was captured, or which snapshot failed. Every build offers it.
     fn heap_snapshot_async(&self, ctx: &mut HostCtx<'_>, done: TypedCompleter<spec::SaveResult>) -> JsResult<()>;
-    /// Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written.
+    /// Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written.
     fn perf_export_async(&self, ctx: &mut HostCtx<'_>, done: TypedCompleter<spec::SaveResult>) -> JsResult<()>;
 }
 

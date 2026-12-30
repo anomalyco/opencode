@@ -100,6 +100,8 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 for del in &ids { crate::panels::width::forget_session_compact(s, del); }
                 s.forget_session_queues(&ids);
                 crate::restore::prune_promoted_sessions(s, &server, &ids);
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::restore::copies::meta::forget_copies(s, &server, &ids);
                 let open_here = match &*s.route { Route::Session { id: open, server: on } if *on == server => Some(open.clone()), _ => None };
                 let open_deleted = open_here.as_deref().is_some_and(|open| borrow_in(&ids, id_set.as_ref(), open).is_some());
                 let open_chain: Vec<&str> = open_here.as_deref().filter(|_| open_deleted)
@@ -729,7 +731,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.session_search.invalidate();
             tx.animated();
             let old = std::mem::replace(&mut *s.projects, projects);
-            if !old.is_empty() { opencode_ui::drop_off_ui(old); }
+            if !old.is_empty() {
+                s.migrate_closed_from_prior(&old);
+                opencode_ui::drop_off_ui(old);
+            }
         }
         Incoming::DefaultDirectory(seq, directory) => { let empty = directory.is_empty(); crate::start_location::answered(s, seq, directory); if empty { return false; } }
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),

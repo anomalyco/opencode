@@ -370,7 +370,7 @@ fn configure(conn: &Connection, wait: bool) -> rusqlite::Result<()> {
 }
 
 /// Stage B's read: every boot namespace's rows in full, the document keys, each window's
-/// visible draft, every window frame, plugin override and trust, in one read transaction.
+/// visible draft, every window frame and plugin override, in one read transaction.
 fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
     let tx = conn.unchecked_transaction()?;
     let mut cache = Cache::default();
@@ -442,11 +442,6 @@ fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
         while let Some(r) = q.next()? {
             cache.plugins.insert(r.get(0)?, r.get(1)?);
             report.plugins += 1;
-        }
-        let mut stmt = tx.prepare_cached("SELECT id, sha256 FROM plugin_trust")?;
-        let mut q = stmt.query([])?;
-        while let Some(r) = q.next()? {
-            cache.trust.insert(r.get(0)?, r.get(1)?);
         }
     }
     tx.commit()?;

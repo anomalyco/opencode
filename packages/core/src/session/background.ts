@@ -153,7 +153,11 @@ const pendingInTree = Effect.fnUntraced(function* (
     .map((entry) => entry.item)
 })
 
-/** Pending promotable inbox prompts in a Session's subtree, oldest first. */
+/**
+ * Pending promotable inbox prompts in a Session's subtree, oldest first. `skipIdleNotices`
+ * leaves out descendants' synthetic notices that nothing will process: their Session has no claim and
+ * its doorbell is silent, such as after `resume: false` or an interrupt. User prompts always count.
+ */
 export const pendingInbox = Effect.fn("SessionBackground.pendingInbox")(function* (
   db: Database.Interface["db"],
   store: Lookup & {
@@ -162,6 +166,7 @@ export const pendingInbox = Effect.fn("SessionBackground.pendingInbox")(function
     >
   },
   sessionID: SessionSchema.ID,
+  options?: { readonly skipIdleNotices?: boolean },
 ) {
   const queue = [sessionID]
   const seen = new Set<SessionSchema.ID>()
@@ -175,13 +180,15 @@ export const pendingInbox = Effect.fn("SessionBackground.pendingInbox")(function
     for (const child of children) if (!seen.has(child.id)) queue.push(child.id)
   }
   const rows = yield* SessionInbox.listPromotable(db, sessionIDs)
-  return rows.map(
-    (row): PendingInbox => ({
-      sessionID: row.sessionID,
-      type: row.type,
-      delivery: row.delivery,
-    }),
-  )
+  return rows
+    .filter((row) => !options?.skipIdleNotices || row.type === "user" || row.owed || row.sessionID === sessionID)
+    .map(
+      (row): PendingInbox => ({
+        sessionID: row.sessionID,
+        type: row.type,
+        delivery: row.delivery,
+      }),
+    )
 })
 
 /** Pending promotable inbox prompts in a Session's subtree through caller-provided session lookups. */

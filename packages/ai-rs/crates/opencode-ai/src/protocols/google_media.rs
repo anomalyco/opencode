@@ -31,6 +31,8 @@ const CONTENT_FILTER_REASONS: &[&str] = &[
     "IMAGE_PROHIBITED_CONTENT",
     "IMAGE_RECITATION",
     "LANGUAGE",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
 ];
 
 #[derive(Debug, Clone, Deserialize)]

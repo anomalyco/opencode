@@ -302,6 +302,20 @@ fn visit_deleted_tabs_in<'a>(what: &'a Undoable, f: &mut impl FnMut(&'a crate::s
     }
 }
 
+/// Whether `(server, id)` is currently hidden inside an uncommitted delete undo offer.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_pending_delete(s: &App, server: &ServerKey, id: &str) -> bool {
+    let matches_one = |srv: &ServerKey, root: &str, hidden: &[opencode_kit::model::SessionInfo]| {
+        crate::servers::runtime::same_peer_key(srv, server)
+            && (root == id || hidden.iter().any(|info| info.id == id))
+    };
+    s.composer_ext.undos.iter().any(|offer| match &offer.what {
+        Undoable::Deleted { server: srv, session, hidden, .. } => matches_one(srv, session, hidden),
+        Undoable::DeletedMany(all) => all.iter().any(|e| matches_one(&e.server, &e.session, &e.hidden)),
+        _ => false,
+    })
+}
+
 /// Drops matching `(server, gone)` hidden sessions and detached tabs from pending (uncommitted)
 /// delete undo offers so an external deletion during the undo window is neither re-persisted by
 /// `save_tabs` nor resurrected by Undo or a failed deferred delete.

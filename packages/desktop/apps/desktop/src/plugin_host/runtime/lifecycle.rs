@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use opencode_plugin_runtime::hot::Prepared;
 use opencode_plugin_runtime::icons;
-use opencode_plugin_runtime::machines::{LifeEvent, LiveVm, TrustEvent};
+use opencode_plugin_runtime::machines::{LifeEvent, LiveVm};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::process::flush_detached;
 use opencode_plugin_runtime::sources::Tier;
@@ -53,7 +53,7 @@ use crate::plugin_host::HotEffect;
 use crate::plugin_host::{LifeEffect, console};
 
 thread_local! {
-    /// Last start-failure message surfaced as a toast per plugin id; cleared on start, disable, or trust prompt.
+    /// Last start-failure message surfaced as a toast per plugin id; cleared on start or disable.
     static NOTIFIED_START_FAILURES: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
 }
 
@@ -65,7 +65,7 @@ pub(super) fn drive_host(host: &mut dyn PluginLifecycleHost, i: usize, event: Li
 pub(super) fn drive_host_inner(host: &mut dyn PluginLifecycleHost, i: usize, event: LifeEvent, notify_failure: bool) {
     let sleeping = matches!(event, LifeEvent::Sleep);
     let start_failed = matches!(event, LifeEvent::StartFailed(_, _));
-    let clear_notified = matches!(event, LifeEvent::Started(_) | LifeEvent::Disable | LifeEvent::NeedTrust);
+    let clear_notified = matches!(event, LifeEvent::Started(_) | LifeEvent::Disable);
     let stepped = host.step_life(i, event);
     if clear_notified {
         NOTIFIED_START_FAILURES.with_borrow_mut(|m| {
@@ -111,7 +111,7 @@ const RESTARTS: u32 = 1;
 
 /// The window's plugins whose start ran out of time: each restart still to come (the plugin, and
 /// when it is due on `app.clock`), and how many each plugin had. Leaving the error card any other
-/// way (Reload, disable, trust) stops its script, which drops the plugin's pending restart.
+/// way (Reload, disable) stops its script, which drops the plugin's pending restart.
 #[derive(Default)]
 pub struct Restarts {
     pub(super) due: Vec<(String, f64)>,
@@ -203,7 +203,7 @@ fn dispose_window_vm_host(host: &mut dyn PluginLifecycleVmHost, i: usize, reason
 /// [`LifeEffect::Stop`]: fires `Disposing("disable")` in `script`, then withdraws what plugin `i`
 /// contributed and reaps its processes; the script goes with this call.
 fn stop_host(host: &mut dyn PluginLifecycleVmHost, i: usize, script: Box<dyn LiveVm>, sleeping: bool) {
-    // Off its error card some other way first (Reload, disable, trust): no restart comes after.
+    // Off its error card some other way first (Reload, disable): no restart comes after.
     let id = host.plugin_id(i).to_owned();
     host.run(A::CancelRestart(&id));
     let half_id = host.half_id(i).to_owned();
@@ -247,9 +247,8 @@ fn reload_plugin_host(host: &mut dyn PluginLifecycleHost, i: usize) {
     }
 }
 
-/// Reloads a trusted running `Tier::Package` plugin in place while its SHA-256 digest still
-/// matches `expected_hash`, preserving `ctx.BindHotState`. Falls back to full sidecar teardown
-/// when the digest changed on disk concurrently so SHA-256 re-trust is never bypassed.
+/// Reloads a running local `Tier::Package` plugin in place against `expected_hash`, preserving
+/// `ctx.BindHotState`. Requests a fresh sidecar resync when files changed on disk concurrently.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn reload_package_same_digest(
     host: &mut dyn PluginLifecycleHost,
@@ -258,7 +257,7 @@ pub(super) fn reload_package_same_digest(
     target_ver: u64,
 ) {
     let Some(s) = host.plugin_summary(i) else { return };
-    if s.tier != Tier::Package || !s.life.is_running() || !s.trust_allows {
+    if s.tier != Tier::Package || !s.life.is_running() {
         return;
     }
     host.spawn_package_same_digest_reload(i, expected_hash, target_ver);
@@ -284,7 +283,12 @@ fn finish_package_same_digest_reload(
             host.run_ro(R::CommitAppliedPackageVersion { id: &target.id, target_ver: target.target_ver });
         }
         Ok(_) => host.request_package_reload(&target.id, target.origin_dir),
-        Err(e) => console::push(&target.id, LogLevel::Error, &e),
+        Err(e) => {
+            console::push(&target.id, LogLevel::Error, &e);
+            // Commit the failed version so reconciliation keeps the running VM without retrying
+            // the same broken snapshot in a loop; the next file save bumps `ver` and retries.
+            host.run_ro(R::CommitAppliedPackageVersion { id: &target.id, target_ver: target.target_ver });
+        }
     }
     tx.instant();
 }
@@ -340,8 +344,8 @@ fn reload_inner(
             Err(e) => return console::push(host.plugin_id(i), LogLevel::Error, &e),
         },
     };
-    // A folder plugin runs from what was read now; validate and adopt files, manifest, and
-    // capabilities atomically so a bad candidate never replaces the running snapshot.
+    // A folder plugin runs from what was read now; validate and adopt files and manifest
+    // atomically so a bad candidate never replaces the running snapshot.
     if s.has_origin_dir
         && let Err(e) = host.adopt_dir_snapshot(i, prepared.files.clone().into(), prepared.manifest)
     {
@@ -349,15 +353,6 @@ fn reload_inner(
         return;
     }
     host.run(A::ClearPrecompiledAt(i));
-    if s.tier.needs_trust() {
-        host.run(A::StepTrustLocal { index: i, event: TrustEvent::FilesChanged(prepared.hash.clone()) });
-        if !host.plugin_summary(i).is_some_and(|cur| cur.trust_allows) {
-            let (id, files) = host.plugin_id_and_dir_files(i);
-            drive_host(host.as_lifecycle_mut(), i, LifeEvent::NeedTrust);
-            sync::broadcast_trust_invalidated(host.as_lifecycle(), &id, prepared.hash, files);
-            return;
-        }
-    }
     if host.plugin_summary(i).is_some_and(|cur| matches!(cur.life, PluginLifeKind::Errored { .. })) {
         return drive_host(host.as_lifecycle_mut(), i, LifeEvent::Reload);
     }
@@ -373,7 +368,7 @@ fn reload_inner(
             reap::finish_adopted(host, i, reloaded.vm, None);
             console::reloaded(&id, report);
             let allow_app_reconcile = host.query(Q::PluginHotFlag)
-                || host.plugin_summary(i).is_some_and(|cur| cur.tier == Tier::Dev)
+                || host.plugin_summary(i).is_some_and(|cur| matches!(cur.tier, Tier::Dev | Tier::Override | Tier::User))
                 || cfg!(debug_assertions);
             if allow_app_reconcile {
                 let wants_app = host.plugin_summary(i).is_some_and(|cur| cur.has_app_manifest);
@@ -681,38 +676,21 @@ fn toggle_host(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
     let Some(s) = host.plugin_summary(i) else { return };
     match s.life {
         // Running, Reloading, Dormant, and Errored plugins are enabled (switch ON): clicking
-        // disables them cleanly (stopping any errored script and revoking third-party trust).
+        // disables them cleanly (stopping any errored script).
         PluginLifeKind::Running
         | PluginLifeKind::Reloading
         | PluginLifeKind::Errored { .. }
         | PluginLifeKind::Dormant => {
-            let revoke_trust = s.tier.needs_trust();
             host.run(A::DormantForget(id));
             drive_host(host, i, LifeEvent::Disable);
             host.run(A::InsertDisabled(id));
-            // A plugin from outside the app: the OK goes with the switch, so on again asks again.
-            host.run(A::StepTrustLocal { index: i, event: TrustEvent::Revoke });
             // Coordinate sibling window disables before stopping the shared app half + server sources.
-            sync::broadcast_disable(host, id, revoke_trust);
+            sync::broadcast_disable(host, id);
         }
-        // Deferred after "Not now" (switch OFF): the first click re-opens the trust prompt.
-        PluginLifeKind::AwaitingTrust => {
-            if s.trust_granting { return; }
-            host.run(A::RemoveDisabled(id));
-            if s.trust_allows {
-                if sync::broadcast_enable(host, id) { drive_host(host, i, LifeEvent::Load); }
-            } else {
-                host.run(A::StepTrust { index: i, event: TrustEvent::Ask });
-            }
-        }
+        // Disabled (switch OFF): enabling loads directly.
         PluginLifeKind::Disabled => {
             host.run(A::RemoveDisabled(id));
-            if s.trust_allows {
-                if sync::broadcast_enable(host, id) { drive_host(host, i, LifeEvent::Load); }
-            } else {
-                host.run(A::StepTrust { index: i, event: TrustEvent::Ask });
-                drive_host(host, i, LifeEvent::NeedTrust);
-            }
+            if sync::broadcast_enable(host, id) { drive_host(host, i, LifeEvent::Load); }
         }
         PluginLifeKind::Discovered | PluginLifeKind::Loading | PluginLifeKind::Refused => return,
     }

@@ -1,5 +1,5 @@
 import { AI } from "@opencode/ai"
-import { assemblyai, openai, xai } from "@opencode/ai/providers"
+import { assemblyai, deepgram, openai, xai } from "@opencode/ai/providers"
 
 // Each media namespace has a `request` that normalizes input into the request its calls take, without sending it.
 export async function main(fetch?: typeof globalThis.fetch) {
@@ -7,7 +7,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const provider = openai()
   // #region requests
   const image = ai.image.request({ model: provider.image("gpt-image-2"), prompt: "A lighthouse", aspect: "16:9" })
-  const speech = ai.speech.request({ model: provider.speech("gpt-4o-mini-tts"), text: "Hello", voice: "coral" })
+  const speech = ai.speech.request({ model: deepgram().speech("aura-2-thalia-en"), text: "Hello" })
   const transcription = ai.transcription.request({
     model: assemblyai().transcription("universal-3-5-pro"),
     audio: new Uint8Array([0xff, 0xfb, 0x90, 0x00]),

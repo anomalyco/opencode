@@ -787,7 +787,7 @@ fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, curr
         }
         return view.child(&Text::new(app, "Patterns").fg(theme.text.muted)).child(&patterns);
     }
-    let color = if matches!(request.action.as_str(), "shell" | "subagent" | "task") {
+    let color = if matches!(request.action.as_str(), "shell" | "subagent" | "task" | "handoff") {
         theme.text.base
     } else {
         theme.text.muted

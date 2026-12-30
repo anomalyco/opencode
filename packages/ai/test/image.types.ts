@@ -74,7 +74,7 @@ ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2
 // @ts-expect-error Known Google boolean options retain their value kind.
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { includeThoughts: "yes" } })
 
-const googleInteractionsImage = Google.google({ apiKey: "test" }).image("paper-volcano-eap", {
+const googleInteractionsImage = Google.google({ apiKey: "test" }).image("gemini-nano-banana-3", {
   api: "interactions-images",
 })
 ai.image.generate({

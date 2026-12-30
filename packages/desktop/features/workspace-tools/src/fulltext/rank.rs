@@ -1,6 +1,6 @@
 //! Ranking of what storage found: its rows as the surfaces' [`Row`]s, one line of context each.
 
-use opencode_kit::model::{SessionInfo, SharedStr, intern_directory};
+use opencode_kit::model::{OptTimestamp, SessionInfo, SharedStr, intern_directory};
 use opencode_search::fulltext::{self, Kind};
 
 use super::{FulltextHost, QueryScope, ROWS, Row};
@@ -15,6 +15,9 @@ pub(super) struct Stored {
     pub(super) session: String,
     pub(super) entity: String,
     pub(super) kind: String,
+    pub(super) project_dir: String,
+    pub(super) parent_id: Option<String>,
+    pub(super) archived: bool,
     pub(super) title: String,
     pub(super) body: String,
     pub(super) updated_ms: i64,
@@ -82,8 +85,13 @@ fn rank_with_host(
             continue;
         }
         // A session the list doesn't have is shown as its tab saved it, or with storage's title.
-        let listed = has_server_meta.then(|| host.search_session(host.root_of(&h.session))).flatten();
-        let fallback = listed.is_none().then(|| fulltext_fallback(host, server, &h)).flatten();
+        let listed = has_server_meta
+            .then(|| {
+                host.search_session(host.root_of(&h.session))
+                    .or_else(|| h.parent_id.as_deref().and_then(|p| host.search_session(host.root_of(p))))
+            })
+            .flatten();
+        let fallback = listed.is_none().then(|| fulltext_fallback(host, has_server_meta, server, &h)).flatten();
         let Some(info) = listed.or(fallback.as_ref()) else { continue };
         let project = has_server_meta
             .then(|| host.project_for_session(info))
@@ -99,7 +107,7 @@ fn rank_with_host(
             || here.as_ref().is_some_and(|(want_id, want_dir)| {
                 project.as_ref().is_some_and(|(id, dir)| matches_project(want_id, want_dir.as_deref(), id, dir))
             });
-        let title = if h.title.is_empty() { info.title.to_string() } else { h.title };
+        let title = if info.title.is_empty() { h.title } else { info.title.to_string() };
         let is_message = matches!(h.kind.as_str(), "user" | "assistant");
         hits.push(fulltext::Hit {
             session: info.id.to_string(),
@@ -148,14 +156,37 @@ fn leading_snippet(body: &str, width: usize) -> Option<fulltext::Snippet> {
     })
 }
 
-/// Stored row `h`'s session when the list doesn't have it: as a tab saved it (its title and
-/// folder), else with storage's title. None with neither.
-fn fulltext_fallback(host: &dyn FulltextHost, server: &str, h: &Stored) -> Option<SessionInfo> {
+/// Stored row `h`'s session when the list doesn't have it: a loaded archived root, an open tab's
+/// saved title and folder, or storage's cached root metadata when allowed by the host.
+fn fulltext_fallback(
+    host: &dyn FulltextHost,
+    has_server_meta: bool,
+    server: &str,
+    h: &Stored,
+) -> Option<SessionInfo> {
+    if h.parent_id.is_some() {
+        return None;
+    }
+    if has_server_meta && let Some(info) = host.archived_session(&h.session) {
+        return Some(info.clone());
+    }
     let tab = host.tab_title_and_dir_for(server, &h.session).filter(|(title, _)| !title.is_empty());
     let (title, directory) = match tab {
         Some((t, d)) => (t.to_owned(), d.to_owned()),
-        None if !h.title.is_empty() => (h.title.clone(), String::new()),
+        None if !h.title.is_empty() && host.allow_fallback_session(server, &h.session, h.archived) => {
+            (h.title.clone(), h.project_dir.clone())
+        }
         None => return None,
     };
-    Some(SessionInfo { id: SharedStr::from(h.session.as_str()), title: title.into_boxed_str(), directory: intern_directory(&directory), updated: h.updated_ms, ..SessionInfo::default() })
+    let mut info = SessionInfo {
+        id: SharedStr::from(h.session.as_str()),
+        title: title.into_boxed_str(),
+        directory: intern_directory(&directory),
+        updated: h.updated_ms,
+        ..SessionInfo::default()
+    };
+    if h.archived {
+        info.set_archived(OptTimestamp::some(h.updated_ms.max(1)));
+    }
+    Some(info)
 }

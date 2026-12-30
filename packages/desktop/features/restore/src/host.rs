@@ -280,6 +280,9 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn session_title(&self, _id: &str) -> Option<&str> { None }
     /// Last-updated timestamp (`SessionInfo::updated`) of session `id`, if loaded.
     fn session_updated(&self, _id: &str) -> Option<i64> { None }
+    /// Current metadata for session `id` on `server` to mirror into local full-text search.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copy_session_meta(&self, _server: &ServerKey, _id: &str) -> Option<opencode_storage::native::search::SessionMeta> { None }
 
     /// Loaded transcript for session `id`, if in memory.
     fn transcript(&self, _id: &str) -> Option<&Transcript> { None }
