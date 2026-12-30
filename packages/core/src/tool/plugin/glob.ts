@@ -91,7 +91,7 @@ export const Plugin = {
                 }),
               )
               if (result.items.length === 0)
-                yield* ToolSearch.assertListable(target.environment.files, root, searchPath)
+                yield* ToolSearch.assertReadable(target.environment.files, root, type, searchPath)
               return {
                 entries: result.items.map((entry) =>
                   FileSystem.Entry.make({

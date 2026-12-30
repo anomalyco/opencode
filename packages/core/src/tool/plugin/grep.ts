@@ -131,8 +131,8 @@ export const Plugin = {
                   limit,
                 }),
               )
-              if (type === "directory" && result.items.length === 0)
-                yield* ToolSearch.assertListable(target.environment.files, root, input.path ?? ".")
+              if (result.items.length === 0 && (type === "file" || type === "directory"))
+                yield* ToolSearch.assertReadable(target.environment.files, root, type, input.path ?? ".")
               return {
                 matches: result.items.map((match) =>
                   FileSystem.Match.make({

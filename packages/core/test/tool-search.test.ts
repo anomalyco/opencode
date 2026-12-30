@@ -347,7 +347,7 @@ describe("search tools", () => {
     )
   }
 
-  // Windows does not enforce POSIX mode bits, and root can list any directory.
+  // Windows does not enforce POSIX mode bits, and root can read anything.
   const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
   for (const name of ["glob", "grep"] as const) {
     itWithPermissions(`${name} reports a directory it cannot list instead of an empty search`, () =>
@@ -376,6 +376,27 @@ describe("search tools", () => {
       }),
     )
   }
+
+  itWithPermissions("grep reports a file it cannot read instead of an empty search", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const locked = path.join(tmp.path, "locked.ts")
+      yield* Effect.promise(() => Bun.write(locked, "needle\n"))
+      yield* Effect.promise(() => fs.chmod(locked, 0o000))
+      yield* withTools(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* executeTool(registry, call("grep", { path: "locked.ts", pattern: "needle" }))
+          expect(result).toMatchObject({
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: expect.stringMatching(/^Unable to search locked\.ts: EACCES: permission denied, open '[^']*'$/),
+            },
+          })
+        }),
+      )
+    }),
+  )
 
   it.live("glob treats null and undefined as literal directory names", () =>
     Effect.gen(function* () {

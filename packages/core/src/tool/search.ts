@@ -18,11 +18,18 @@ export const pathType = (files: Environment.Files, absolute: string, display: st
     ),
   )
 
-/** ripgrep skips a directory it cannot list, so an empty search checks that the directory was searched at all. */
-export const assertListable = (files: Environment.Files, absolute: string, display: string) =>
-  files
-    .list(absolute)
-    .pipe(Effect.mapError((error) => new ToolFailure({ message: `Unable to search ${display}`, error })))
+/** ripgrep skips a path it cannot read, so an empty search checks that the path was searched at all. */
+export const assertReadable = (
+  files: Environment.Files,
+  absolute: string,
+  type: "file" | "directory",
+  display: string,
+) =>
+  // Reading no bytes would return without opening the file.
+  (type === "directory"
+    ? files.list(absolute).pipe(Effect.asVoid)
+    : files.read(absolute, { offset: 0, length: 1 }).pipe(Effect.asVoid)
+  ).pipe(Effect.mapError((error) => new ToolFailure({ message: `Unable to search ${display}`, error })))
 
 // Fetches one result past the limit so truncation can be reported without a second search.
 export const bounded = <A, E, R>(limit: number, search: (limit: number) => Effect.Effect<readonly A[], E, R>) =>
