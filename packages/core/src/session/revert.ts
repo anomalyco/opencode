@@ -12,6 +12,7 @@ import { MessageNotFoundError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionMessageTable } from "./sql.js"
 
 interface BoundaryInput {
@@ -96,10 +97,11 @@ export const commit = Effect.fn("SessionRevert.commit")(function* (bus: Bus.Inte
 })
 
 const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["db"], input: BoundaryInput) {
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, input.sessionID))
   const boundary = yield* db
     .select({ seq: SessionMessageTable.seq })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, input.sessionID), eq(SessionMessageTable.id, input.messageID)))
+    .where(and(bySession, eq(SessionMessageTable.id, input.messageID)))
     .get()
     .pipe(Effect.orDie)
   if (!boundary) return yield* new MessageNotFoundError(input)
@@ -109,7 +111,7 @@ const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["
     .from(SessionMessageTable)
     .where(
       and(
-        eq(SessionMessageTable.session_id, input.sessionID),
+        bySession,
         eq(SessionMessageTable.type, "assistant"),
         gt(SessionMessageTable.seq, boundary.seq),
       ),

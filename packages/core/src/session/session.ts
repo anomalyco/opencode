@@ -24,6 +24,7 @@ import {
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionMessage } from "./message.js"
 import { SessionPrompt } from "./prompt.js"
 import { CodeModeRepl } from "../codemode/repl.js"
@@ -66,7 +67,10 @@ export const make = Effect.fn("Session.make")(function* () {
   })
   const message = Effect.fn("Session.message")(function* (sessionID: SessionSchema.ID, messageID: SessionMessage.ID) {
     const stored = yield* store.message(messageID)
-    return stored?.sessionID === sessionID ? stored.message : undefined
+    if (!stored) return undefined
+    if (stored.sessionID === sessionID) return stored.message
+    if (!(yield* SessionLineage.hasMessage(database.db, sessionID, messageID))) return undefined
+    return SessionLineage.stripInherited(stored.message, stored.sessionID, sessionID)
   })
   const view = Effect.fn("Session.view")(function* (sessionID: SessionSchema.ID, input: { idle: number }) {
     const session = yield* get(sessionID)

@@ -21,6 +21,7 @@ import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
 import { SessionHistory } from "../history.js"
+import { SessionLineage } from "../lineage.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
@@ -494,18 +495,14 @@ const layer = Layer.effect(
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
             // The current response is included. User input or any other finish breaks the streak.
+            const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
             const recent = yield* db
               .select({
                 type: SessionMessageTable.type,
                 finish: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.finish')`,
               })
               .from(SessionMessageTable)
-              .where(
-                and(
-                  eq(SessionMessageTable.session_id, sessionID),
-                  inArray(SessionMessageTable.type, ["user", "assistant"]),
-                ),
-              )
+              .where(and(bySession, inArray(SessionMessageTable.type, ["user", "assistant"])))
               .orderBy(desc(SessionMessageTable.seq))
               .limit(3)
               .all()

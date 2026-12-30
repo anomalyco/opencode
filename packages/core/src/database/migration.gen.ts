@@ -82,6 +82,7 @@ import m79 from "./migration/20261220221803_clear_env_secret.js"
 import m80 from "./migration/20261228052453_tool_state.js"
 import m81 from "./migration/20261230113201_session_fork_cache_root.js"
 import m82 from "./migration/20261230113907_session_attached_forks.js"
+import m83 from "./migration/20261230115003_session_history_base.js"
 
 export const migrations = [
   m00,
@@ -167,4 +168,5 @@ export const migrations = [
   m80,
   m81,
   m82,
+  m83,
 ] satisfies DatabaseMigration.Migration[]

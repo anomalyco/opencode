@@ -10,6 +10,7 @@ import { Database } from "../database/database.js"
 import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
+import { SessionLineage } from "./lineage.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
@@ -174,17 +175,15 @@ const layer = Layer.effect(
             : input.includeInherited === false && owner.fork !== null
               ? gte(SessionMessageTable.time_created, owner.created)
               : undefined
+      const lineage: SessionLineage.Info =
+        hideInherited && owner?.ownStart != null
+          ? { sessionID: input.sessionID, segments: [{ sessionID: input.sessionID, maxSeq: undefined }], excluded: [] }
+          : yield* SessionLineage.resolve(db, input.sessionID)
       const anchor = input.cursor
         ? yield* db
             .select({ seq: SessionMessageTable.seq })
             .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, input.sessionID),
-                eq(SessionMessageTable.id, input.cursor.id),
-                ownFilter,
-              ),
-            )
+            .where(and(SessionLineage.where(lineage), eq(SessionMessageTable.id, input.cursor.id), ownFilter))
             .get()
             .pipe(Effect.orDie)
         : undefined
@@ -194,19 +193,21 @@ const layer = Layer.effect(
           ? gt(SessionMessageTable.seq, anchor.seq)
           : lt(SessionMessageTable.seq, anchor.seq)
         : undefined
-      const query = db
-        .select()
-        .from(SessionMessageTable)
-        .where(
-          and(
-            eq(SessionMessageTable.session_id, input.sessionID),
-            ownFilter,
-            boundary,
-            input.type === undefined ? undefined : eq(SessionMessageTable.type, input.type),
-          ),
-        )
-        .orderBy(order === "asc" ? asc(SessionMessageTable.seq) : desc(SessionMessageTable.seq))
-      const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(Effect.orDie)
+      const rows = yield* SessionLineage.scan(lineage, order, input.limit, (segment, remaining) => {
+        const query = db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              SessionLineage.segmentWhere(lineage, segment),
+              ownFilter,
+              boundary,
+              input.type === undefined ? undefined : eq(SessionMessageTable.type, input.type),
+            ),
+          )
+          .orderBy(order === "asc" ? asc(SessionMessageTable.seq) : desc(SessionMessageTable.seq))
+        return (remaining === undefined ? query.all() : query.limit(remaining).all()).pipe(Effect.orDie)
+      })
       return direction === "previous" ? rows.toReversed() : rows
     })
 
@@ -303,60 +304,73 @@ const layer = Layer.effect(
         return (direction === "previous" ? rows.toReversed() : rows).map((row) => fromRow(row))
       }),
       messages: Effect.fn("SessionStore.messages")(function* (input) {
-        return (yield* SessionHistory.decodeMessageRows(db, yield* messageRows(input))).map((message) =>
-          LiveText.overlay(LiveToolMetadata.overlay(message)),
-        )
+        const rows = yield* messageRows(input)
+        return (yield* SessionHistory.decodeMessageRows(db, rows)).map((message, index) => {
+          const ownerID = rows[index]!.session_id
+          if (ownerID !== input.sessionID) return SessionLineage.stripInherited(message, ownerID, input.sessionID)
+          return LiveText.overlay(LiveToolMetadata.overlay(message))
+        })
       }),
       messagesWithRefs: Effect.fn("SessionStore.messagesWithRefs")(function* (input) {
-        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))).map((message) =>
-          LiveText.overlay(LiveToolMetadata.overlay(message)),
-        )
+        const rows = yield* messageRows(input)
+        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, rows)).map((message, index) => {
+          const ownerID = rows[index]!.session_id
+          if (ownerID !== input.sessionID) return SessionLineage.stripInherited(message, ownerID, input.sessionID)
+          return LiveText.overlay(LiveToolMetadata.overlay(message))
+        })
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
       lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
-        const row = yield* db
-          .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
-          .from(SessionMessageTable)
-          .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
-          .orderBy(desc(SessionMessageTable.seq))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
+        const lineage = yield* SessionLineage.resolve(db, sessionID)
+        const [row] = yield* SessionLineage.scan(lineage, "desc", 1, (segment) =>
+          db
+            .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
+            .from(SessionMessageTable)
+            .where(and(SessionLineage.segmentWhere(lineage, segment), eq(SessionMessageTable.type, "assistant")))
+            .orderBy(desc(SessionMessageTable.seq))
+            .limit(1)
+            .all()
+            .pipe(Effect.orDie),
+        )
         return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
+        const lineage = yield* SessionLineage.resolve(db, input.sessionID)
         let cursorSeq: number | undefined
         while (true) {
-          const rows = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, input.sessionID),
-                eq(SessionMessageTable.type, "assistant"),
-                input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
-                cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(20)
-            .all()
-            .pipe(Effect.orDie)
-          for (const message of yield* SessionHistory.decodeMessageRows(db, rows)) {
+          const rows = yield* SessionLineage.scan(lineage, "desc", 20, (segment, remaining) =>
+            db
+              .select()
+              .from(SessionMessageTable)
+              .where(
+                and(
+                  SessionLineage.segmentWhere(lineage, segment),
+                  eq(SessionMessageTable.type, "assistant"),
+                  input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+                  cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
+                ),
+              )
+              .orderBy(desc(SessionMessageTable.seq))
+              .limit(remaining ?? 20)
+              .all()
+              .pipe(Effect.orDie),
+          )
+          for (const [index, message] of (yield* SessionHistory.decodeMessageRows(db, rows)).entries()) {
             if (message.type === "assistant" && message.time.completed !== undefined && message.error === undefined)
-              return message
+              return SessionLineage.stripInherited(message, rows[index]!.session_id, input.sessionID)
           }
           if (rows.length < 20) return undefined
           cursorSeq = rows[rows.length - 1]!.seq
         }
       }),
       turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
+        const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, input.sessionID))
         const rows = yield* db
           .select()
           .from(SessionMessageTable)
           .where(
             and(
-              eq(SessionMessageTable.session_id, input.sessionID),
+              bySession,
               inArray(SessionMessageTable.type, ["assistant", "idle"]),
               input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
             ),

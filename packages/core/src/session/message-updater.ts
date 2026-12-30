@@ -63,7 +63,9 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
     Effect.gen(function* () {
       const assistant = yield* adapter.getAssistant(messageID)
       if (!assistant) return
-      yield* adapter.updateAssistant(produce(assistant, recipe))
+      const next = produce(assistant, recipe)
+      if (next === assistant) return
+      yield* adapter.updateAssistant(next)
     })
 
   const clearCurrentRetry = Effect.gen(function* () {
@@ -207,7 +209,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
     case "session.shell.ended":
       return Effect.gen(function* () {
         const currentShell = yield* adapter.getShell(event.data.shell.id)
-        if (!currentShell) return
+        if (!currentShell || currentShell.status !== "running") return
         yield* adapter.updateShell(
           produce(currentShell, (draft) => {
             draft.status = event.data.shell.status
@@ -221,6 +223,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
       return Effect.gen(function* () {
         const existing = yield* adapter.getAssistant(event.data.assistantMessageID)
         if (existing) {
+          if (existing.time.completed !== undefined) return
           yield* adapter.updateAssistant(
             produce(existing, (draft) => {
               draft.agent = event.data.agent
@@ -269,14 +272,17 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
       })
     case "session.step.first-token":
       return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
+        if (draft.time.completed !== undefined) return
         draft.time.firstToken = created
       })
     case "session.step.streamed":
       return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
+        if (draft.time.completed !== undefined) return
         draft.time.streamed = created
       })
     case "session.step.ended":
       return updateOwnedAssistant(event.data.assistantMessageID, (draft) => {
+        if (draft.time.completed !== undefined) return
         draft.time.completed = created
         draft.finish = event.data.finish
         draft.rawFinish = event.data.rawFinish

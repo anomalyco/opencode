@@ -6,7 +6,7 @@ import type { EventLog } from "@opencode/schema/event-log"
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm"
 import { Database } from "./database/database.js"
 import { EventSequenceTable, EventTable } from "./event/sql.js"
-import { SessionInboxTable, SessionMessageTable } from "./session/sql.js"
+import { SessionHistoryBaseTable, SessionInboxTable, SessionMessageTable } from "./session/sql.js"
 import type { Location } from "@opencode/schema/location"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -43,6 +43,7 @@ export const latestSequence = Effect.fnUntraced(function* (db: Database.Interfac
           coalesce((SELECT seq FROM ${EventSequenceTable} WHERE aggregate_id = ${aggregateID}), -1),
           coalesce((SELECT max(seq) FROM ${EventTable} WHERE aggregate_id = ${aggregateID}), -1),
           coalesce((SELECT max(seq) FROM ${SessionMessageTable} WHERE session_id = ${aggregateID}), -1),
+          coalesce((SELECT base_seq FROM ${SessionHistoryBaseTable} WHERE session_id = ${aggregateID}), -1),
           coalesce((SELECT max(enqueued_seq) FROM ${SessionInboxTable} WHERE session_id = ${aggregateID}), -1)
         ) AS seq
       `,

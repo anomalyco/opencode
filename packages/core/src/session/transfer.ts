@@ -86,14 +86,19 @@ const layer = Layer.effect(
         const messageIDs = settled.map((message) => message.id)
         if (new Set(messageIDs).size !== messageIDs.length)
           return yield* new MessageConflictError({ sessionID })
+        // Reference-backed forks share their parent's message IDs, so importing an exported fork into a
+        // database that already holds its parent or a sibling remaps the colliding IDs instead of failing.
+        const remap = new Map<SessionMessage.ID, SessionMessage.ID>()
         for (const batch of batches(messageIDs)) {
           const taken = yield* db
             .select({ id: SessionMessageTable.id })
             .from(SessionMessageTable)
             .where(inArray(SessionMessageTable.id, batch))
-            .get()
+            .all()
             .pipe(Effect.orDie)
-          if (taken) return yield* new MessageConflictError({ sessionID })
+          if (taken.length === 0) continue
+          if (!input.data.info.fork) return yield* new MessageConflictError({ sessionID })
+          for (const row of taken) remap.set(row.id, SessionMessage.ID.create())
         }
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
         const project = yield* projects.resolve(input.location.directory, {
@@ -108,13 +113,15 @@ const layer = Layer.effect(
         const messages = settled.map((message, index) => {
           const encoded = encodeMessage(message)
           const { id: _, type, ...data } = encoded
+          const keepID = type === "compaction" ? data.metadata?.keepID : undefined
+          const mappedKeep = Schema.is(SessionMessage.ID)(keepID) ? remap.get(keepID) : undefined
           return {
-            id: message.id,
+            id: remap.get(message.id) ?? message.id,
             session_id: sessionID,
             type,
             seq: index + 1,
             time_created: DateTime.toEpochMillis(message.time.created),
-            data,
+            data: mappedKeep ? { ...data, metadata: { ...data.metadata, keepID: mappedKeep } } : data,
           }
         })
         // Only inline media the import carries becomes blobs, and only its blobs get refs: refs it carried in

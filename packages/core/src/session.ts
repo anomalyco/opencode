@@ -55,6 +55,7 @@ import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
 import { SessionCommand } from "./session/command.js"
 import type { SessionAttached } from "./session/attached.js"
+import { SessionLineage } from "./session/lineage.js"
 import { SessionSide } from "./session/side.js"
 import {
   SessionMove,
@@ -345,15 +346,11 @@ const layer = Layer.effect(
       const parent = yield* sessions.operations.get(input.sessionID)
       // A staged revert hides its message and everything after it, so a full fork stops before it.
       const before = input.before ?? parent.revert?.messageID
+      const byParent = SessionLineage.where(yield* SessionLineage.resolve(db, input.sessionID))
       const boundary = yield* db
         .select({ id: SessionMessageTable.id })
         .from(SessionMessageTable)
-        .where(
-          and(
-            eq(SessionMessageTable.session_id, input.sessionID),
-            before ? eq(SessionMessageTable.id, before) : undefined,
-          ),
-        )
+        .where(and(byParent, before ? eq(SessionMessageTable.id, before) : undefined))
         .orderBy(desc(SessionMessageTable.seq))
         .limit(1)
         .get()
@@ -505,18 +502,20 @@ const layer = Layer.effect(
         yield* execution.awaitIdle(sessionID)
         yield* jobs.cancelSession(sessionID)
         yield* transport.close(sessionID)
-        const children = [...(yield* store.list({ parentID: sessionID })), ...(yield* store.listAttached(sessionID))]
-        // Delete the parent before its children: an interrupted child settles through the report
+        const attached = yield* store.listAttached(sessionID)
+        const children = yield* store.list({ parentID: sessionID })
+        const removeChild = (child: SessionSchema.Info) =>
+          result.remove(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+        // Attached forks have no parentID report path, so remove them before the parent to avoid
+        // materializing shared history into a fork that is about to be deleted.
+        yield* Effect.forEach(attached, removeChild, { concurrency: 1, discard: true })
+        // Delete the parent before its subagents: an interrupted child settles through the report
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.
         yield* environments.clear(sessionID)
         yield* bus.publish(SessionEvent.Deleted, { sessionID })
         yield* bus.remove(sessionID)
-        yield* Effect.forEach(
-          children,
-          (child) => result.remove(child.id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void)),
-          { concurrency: 1, discard: true },
-        )
+        yield* Effect.forEach(children, removeChild, { concurrency: 1, discard: true })
       }),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =
@@ -559,7 +558,10 @@ const layer = Layer.effect(
         if (Option.isNone(session)) return undefined
         if (!(yield* mediaBlob(session.value))) return yield* result.message(input)
         const stored = yield* store.messageWithRefs(input.messageID)
-        return stored?.sessionID === input.sessionID ? stored.message : undefined
+        if (!stored) return undefined
+        if (stored.sessionID === input.sessionID) return stored.message
+        if (!(yield* SessionLineage.hasMessage(db, input.sessionID, input.messageID))) return undefined
+        return SessionLineage.stripInherited(stored.message, stored.sessionID, input.sessionID)
       }),
       context: Effect.fn("Session.context")(function* (sessionID) {
         yield* result.get(sessionID)

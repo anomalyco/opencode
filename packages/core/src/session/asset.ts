@@ -25,6 +25,7 @@ import { Environments } from "../environments.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 import { BlobRefTable, SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
@@ -244,8 +245,21 @@ const layer = Layer.effect(
 
     /** The rows a session shows now, oldest first: a staged revert hides its message and everything after it. */
     const visible = Effect.fnUntraced(function* (session: Session.Info, where?: SQL) {
-      const state = follow(session.id)
-      yield* state.lock.withPermits(1)(sync(session.id, state))
+      const lineage = yield* SessionLineage.resolve(db, session.id)
+      const lineageKey = SessionLineage.key(lineage)
+      for (const segment of lineage.segments) {
+        const state = follow(segment.sessionID)
+        yield* state.lock.withPermits(1)(
+          Effect.gen(function* () {
+            // Copy-on-delete/revert writes inherited rows into the leaf without advancing its event sequence.
+            if (segment.sessionID === session.id && state.lineageKey !== lineageKey) {
+              if (state.lineageKey !== undefined) state.seq = undefined
+              state.lineageKey = lineageKey
+            }
+            yield* sync(segment.sessionID, state)
+          }),
+        )
+      }
       // Read now: the revert may have been staged or cleared while the list waited for the session's writer.
       const boundary = yield* revertSeq(db, session.id)
       return yield* db
@@ -253,7 +267,11 @@ const layer = Layer.effect(
         .from(SessionAssetTable)
         .where(
           and(
-            eq(SessionAssetTable.session_id, session.id),
+            SessionLineage.where(lineage, {
+              sessionID: SessionAssetTable.session_id,
+              seq: SessionAssetTable.seq,
+              id: SessionAssetTable.message_id,
+            }),
             boundary === undefined ? undefined : lt(SessionAssetTable.seq, boundary),
             where,
           ),
@@ -334,6 +352,7 @@ interface Follow {
   draining: boolean
   /** The last session event its index reflects. */
   seq?: number
+  lineageKey?: string
   /** The messages that name files it could not check, which are checked again once its environment answers. */
   unchecked: Set<SessionMessage.ID>
   /** When an event may check them again. */
@@ -341,19 +360,7 @@ interface Follow {
 }
 
 /** The seq of a message, as the one a staged revert hides from. */
-const messageSeq = Effect.fnUntraced(function* (
-  db: DatabaseService,
-  sessionID: SessionSchema.ID,
-  messageID: SessionMessage.ID,
-) {
-  const row = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, messageID)))
-    .get()
-    .pipe(Effect.orDie)
-  return row?.seq
-})
+const messageSeq = SessionLineage.findSeq
 
 /** The seq a session's staged revert hides from, if it has one. */
 const revertSeq = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {

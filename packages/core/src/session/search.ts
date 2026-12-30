@@ -9,6 +9,7 @@ import { Session } from "@opencode/schema/session"
 import type { Tool } from "@opencode/schema/tool"
 import { Database } from "../database/database.js"
 import { SessionHistory } from "./history.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionMessage } from "./message.js"
 import { SessionSearchIndex } from "./search-index.js"
 import { SessionAttached } from "./attached.js"
@@ -226,17 +227,31 @@ const searchSessions = Effect.fnUntraced(function* (
 
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
+  const scoped = input.sessionID ? yield* SessionLineage.resolve(db, input.sessionID) : undefined
+  const scopedLineage = scoped && scoped.segments.length > 1 ? scoped : undefined
   const filters = sessionConditions({
     sessionID: input.sessionID,
     projectID: input.sessionID || input.directory ? undefined : input.projectID,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
+  if (scopedLineage) {
+    const ancestors = scopedLineage.segments
+      .filter((segment) => segment.maxSeq !== undefined)
+      .map((segment) => sql`(m.session_id = ${segment.sessionID} AND m.seq <= ${segment.maxSeq!})`)
+    const excluded =
+      scopedLineage.excluded.length > 0
+        ? sql` AND m.id NOT IN (${sql.join(scopedLineage.excluded.map((id) => sql`${id}`), sql`, `)})`
+        : sql``
+    // Match the fork's own title/messages plus inherited ancestor messages (never ancestor titles, where m.id IS NULL).
+    filters.push(sql`(d.session_id = ${scopedLineage.sessionID} OR ((${sql.join(ancestors, sql` OR `)})${excluded}))`)
+  }
   const recent = input.sort === "recent"
-  const needsTime = recent || range.since !== undefined || range.until !== undefined
+  const needsTime = recent || range.since !== undefined || range.until !== undefined || scopedLineage !== undefined
   if (range.since !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) >= ${range.since}`)
   if (range.until !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) <= ${range.until}`)
   const where = filters.length > 0 ? sql` AND ${and(...filters)}` : sql``
+  const sessionJoin = scopedLineage ? sql`${scopedLineage.sessionID}` : sql`d.session_id`
   // Read index state before querying so a build finishing mid-query does not hide partial results.
   const indexState = yield* SessionSearchIndex.state(db)
   const partial =
@@ -253,7 +268,7 @@ const searchSessions = Effect.fnUntraced(function* (
           coalesce(m.time_created, session_v2.time_created) AS match_time
         FROM session_search
         JOIN session_search_document AS d ON d.id = session_search.rowid
-        JOIN session_v2 ON session_v2.id = d.session_id
+        JOIN session_v2 ON session_v2.id = ${sessionJoin}
         LEFT JOIN session_message AS m ON m.id = d.source_id
         WHERE session_search MATCH ${expression}${where}
         ORDER BY ${recent ? sql`match_time DESC, score ASC` : sql`score`}
@@ -278,7 +293,7 @@ const searchSessions = Effect.fnUntraced(function* (
 
   const grouped = new Map<Session.ID, string[]>()
   for (const hit of hits) {
-    const sessionID = Session.ID.make(hit.session_id)
+    const sessionID = scopedLineage ? scopedLineage.sessionID : Session.ID.make(hit.session_id)
     const list = grouped.get(sessionID)
     if (list) {
       if (list.length < MAX_MATCHES_PER_SESSION && !list.includes(hit.source_id)) list.push(hit.source_id)
@@ -366,7 +381,8 @@ const readSession = Effect.fnUntraced(function* (
 
   const full = input.full === true
   const visible = full ? VISIBLE_WITH_SYSTEM : VISIBLE_TYPES
-  const filter = and(eq(SessionMessageTable.session_id, input.sessionID), inArray(SessionMessageTable.type, visible))
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, input.sessionID))
+  const filter = and(bySession, inArray(SessionMessageTable.type, visible))
   const limit = clamp(input.limit ?? 7, 1, 50)
   const direction = input.direction ?? "around"
   const pageRows = (dir: "older" | "newer", seq: number | undefined, count: number) =>
@@ -387,7 +403,7 @@ const readSession = Effect.fnUntraced(function* (
     ? yield* db
         .select()
         .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, input.sessionID), eq(SessionMessageTable.id, input.messageID)))
+        .where(and(bySession, eq(SessionMessageTable.id, input.messageID)))
         .get()
         .pipe(Effect.orDie)
     : undefined
