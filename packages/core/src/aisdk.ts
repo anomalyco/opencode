@@ -52,6 +52,10 @@ type AssistantContent = Extract<LanguageModelV3Message, { role: "assistant" }>["
 type ToolResultContent = Extract<AssistantContent[number], { type: "tool-result" }>
 
 const decodeJsonRecord = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))
+// The USD a provider charged, in the usage object it sent (`usage.raw`), as native protocols read it.
+const decodeReportedCost = Schema.decodeUnknownOption(
+  Schema.Struct({ cost: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)) }),
+)
 
 export interface SDKEvent {
   readonly model: RuntimeInfo
@@ -855,6 +859,9 @@ function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["us
       input.inputTokens.total === undefined || input.outputTokens.total === undefined
         ? undefined
         : input.inputTokens.total + input.outputTokens.total,
+    cost: Option.getOrUndefined(
+      Option.map(decodeReportedCost(input.raw), (raw) => ({ usd: raw.cost, source: "provider" as const })),
+    ),
   }
   return Object.values(output).some((value) => value !== undefined) ? output : undefined
 }
