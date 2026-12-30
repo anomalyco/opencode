@@ -18,14 +18,14 @@ Sibling skill: `tui-tests` (OpenTUI renderer tests in tui and cli). This skill o
 ## Know the budget
 
 - Bun's default per-test timeout is 5000ms. Check the package's `test` script:
-  - 30s: ai, cli, http-recorder, latex, merman, simulation, theme and tui pass `--timeout 30000`; core's `script/test.ts` passes `--timeout=30000`.
-  - 5s: client, httpapi-codegen and sdk pass `--timeout 5000`; codemode, plugin, plugin-browser, script, server, ui and util use the default.
+  - 30s: ai, cli, http-recorder, latex, merman, simulation, theme and tui pass `--timeout 30000`; core, server and plugin-cloudflare-artifacts run through `packages/core/script/test.ts`, which passes `--timeout=30000`.
+  - 5s: client, httpapi-codegen and sdk pass `--timeout 5000` (or `--timeout=5000`); codemode, plugin, plugin-browser, script, ui and util use the default.
 - Size Windows risk by counting spawns, not by local wall time.
   - npm.test.ts "installs a Git package from an npm ::path: subdirectory at a branch" takes 0.4s locally and hit 5000ms on Windows CI. Each Npm.add Git case makes about 75 git process events: 3 `clone --recurse-submodules`, which run the git-submodule shell script.
   - Assume roughly 40ms per Git-for-Windows spawn (estimated from an earlier git.test run on Windows CI: ~24s for 564 spawns). Some core file groups run 5-9x slower on Windows than locally.
   - Those `test.each` cases (`npm.test.ts:223`, `:251`) hit 5000ms in 13 of 45 Windows core runs; that is why core's runner now defaults to 30s (comment at `packages/core/script/test.ts:38`).
 - A timeout loosens the budget only when it exceeds the package default.
-  - In a 5s package, work that legitimately needs longer gets a per-test timeout and a comment naming the work: `packages/server/test/fetch.test.ts:406-407` ("Real retries wait 18 \* 200 ms ...", `{ timeout: 10_000 }`). `test.each(table)(name, fn, 30_000)` takes it as the third argument. Use file-wide `setDefaultTimeout` only when every test in the file does such work.
+  - In a 5s package, work that legitimately needs longer gets a per-test timeout (`{ timeout: 10_000 }`) and a comment naming the work. `test.each(table)(name, fn, 30_000)` takes it as the third argument. Use file-wide `setDefaultTimeout` only when every test in the file does such work (for example, `packages/sdk/test/instances-lifecycle.test.ts:15`).
   - In core and server (both run through `packages/core/script/test.ts`), a file-level `setDefaultTimeout(30_000)` only restates the runner default, and a per-test `{ timeout: 15_000 }` (still in `tool-shell.test.ts`, `session-generate.test.ts` and others) is stricter than it. Do not add values at or below 30s there.
 - Never absorb a sleep, poll or production interval with a larger timeout, `--retry`, or `skipIf(win32)`; remove the wait. Skip on Windows only when the platform lacks the capability, with a comment (`npm.test.ts:313`, symlinks).
 
