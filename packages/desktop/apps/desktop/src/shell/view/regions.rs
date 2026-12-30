@@ -137,11 +137,14 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         active_page,
         crate::settings::pages::Page::General | crate::settings::pages::Page::About
     )
-        // Settings › Updates also says how far a check someone waits on is.
+        // Settings › System › Updates also says how far a check someone waits on is.
         .then(|| (crate::updater::revision_untracked(s), crate::updater::progress_revision_untracked(s)));
     let about_others = matches!(active_page, crate::settings::pages::Page::About)
         .then(crate::settings::about_others);
-    let shortcuts_ver = matches!(active_page, crate::settings::pages::Page::Shortcuts)
+    let shortcuts_ver = matches!(
+        active_page,
+        crate::settings::pages::Page::Shortcuts | crate::settings::pages::Page::Terminal
+    )
         .then(crate::plugin_host::contrib::epoch);
     let active_renderer = matches!(active_page, crate::settings::pages::Page::Appearance)
         .then(|| (s.active_renderer(), s.render_tier(), s.hardware_gpu()));

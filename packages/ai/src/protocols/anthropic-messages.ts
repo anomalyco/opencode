@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
-import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
@@ -22,6 +21,7 @@ import {
   type NativeOptions,
   type ToolCallEvent,
   type ToolCallPart,
+  type ToolContent,
   type ToolDefinition,
   type ToolChanges,
   type ToolResultPart,
@@ -657,7 +657,7 @@ const lowerMedia = Effect.fnUntraced(function* (
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
-const lowerToolResultContentItem = Effect.fnUntraced(function* (item: Tool.Content, request: TextRequest) {
+const lowerToolResultContentItem = Effect.fnUntraced(function* (item: ToolContent, request: TextRequest) {
   if (item.type === "text") return { type: "text" as const, text: item.text } satisfies AnthropicTextBlock
   return yield* lowerMedia(ProviderShared.toolFileMedia(item), request)
 })
@@ -667,7 +667,7 @@ const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart
   // with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
   // Preserve the narrowed array element type when compiled through a consumer package.
-  const content: ReadonlyArray<Tool.Content> = part.result.value
+  const content: ReadonlyArray<ToolContent> = part.result.value
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request))
 })
 
