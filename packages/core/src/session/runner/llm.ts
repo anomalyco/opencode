@@ -465,7 +465,7 @@ const layer = Layer.effect(
               yield* compaction.precompute(
                 // Reuse the warm runner history cache (evicted on drain exit) instead of reloading from SQLite,
                 // and refresh attachmentPaths so newly decoded FileAttachment instances stay mapped.
-                SessionHistory.entriesForRunner(db, sessionID, undefined, "latest").pipe(
+                SessionHistory.entriesForRunner(db, sessionID, undefined, loaded.model).pipe(
                   Effect.flatMap(({ entries }) => {
                     const messages = entries.map((entry) => entry.message)
                     return context
