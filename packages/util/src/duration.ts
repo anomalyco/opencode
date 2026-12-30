@@ -4,7 +4,8 @@ export function duration(input: number) {
     return `${input}ms`
   }
   if (input < 60000) {
-    return `${(input / 1000).toFixed(1)}s`
+    // Truncate to tenths so 59.95s–59.999s stay below 60.0s instead of rounding up to it.
+    return `${(Math.floor(input / 100) / 10).toFixed(1)}s`
   }
   if (input < 3600000) {
     const minutes = Math.floor(input / 60000)
