@@ -6,6 +6,7 @@ import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema"
+import { DatabaseBatch } from "../database/batch.js"
 import { Database } from "../database/database.js"
 import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -293,34 +294,34 @@ const layer = Layer.effect(
         return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
-        let cursorSeq: number | undefined
-        while (true) {
-          const rows = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, input.sessionID),
-                eq(SessionMessageTable.type, "assistant"),
-                input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
-                cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(20)
-            .all()
-            .pipe(Effect.orDie)
-          for (const message of yield* SessionHistory.decodeMessageRows(db, rows)) {
-            if (message.type === "assistant" && message.time.completed !== undefined && message.error === undefined)
-              return message
-          }
-          if (rows.length < 20) return undefined
-          cursorSeq = rows[rows.length - 1]!.seq
-        }
+        const row = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.type, "assistant"),
+              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+              sql`json_extract(${SessionMessageTable.data}, '$.time.completed') IS NOT NULL`,
+              sql`json_type(${SessionMessageTable.data}, '$.error') IS NULL`,
+            ),
+          )
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return undefined
+        const [message] = yield* SessionHistory.decodeMessageRows(db, [row])
+        return message?.type === "assistant" && message.time.completed !== undefined && message.error === undefined
+          ? message
+          : undefined
       }),
       turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
-        const rows = yield* db
-          .select()
+        // Pick the last assistant ID before each idle marker before fetching `data` or decoding parts/blobs.
+        // Do not filter out incomplete or errored assistants here: an errored trailing step must shadow an
+        // earlier completed step in the same turn rather than letting the earlier step surface as final.
+        const headers = yield* db
+          .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
           .from(SessionMessageTable)
           .where(
             and(
@@ -332,20 +333,33 @@ const layer = Layer.effect(
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
-        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
-        const finals: SessionMessage.Assistant[] = []
-        let last: SessionMessage.Assistant | undefined
-        for (const message of messages) {
-          if (message.type === "assistant") {
-            last = message
+        const candidateIDs: SessionMessage.ID[] = []
+        let lastID: SessionMessage.ID | undefined
+        for (const header of headers) {
+          if (header.type === "assistant") {
+            lastID = header.id
             continue
           }
-          if (message.type !== "idle") continue
-          if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-          last = undefined
+          if (header.type !== "idle") continue
+          if (lastID !== undefined) candidateIDs.push(lastID)
+          lastID = undefined
         }
-        if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-        return finals
+        if (lastID !== undefined) candidateIDs.push(lastID)
+        if (candidateIDs.length === 0) return []
+        const rows = (yield* Effect.forEach(DatabaseBatch.batches(candidateIDs, 1, 1), (batch) =>
+          db
+            .select()
+            .from(SessionMessageTable)
+            .where(and(eq(SessionMessageTable.session_id, input.sessionID), inArray(SessionMessageTable.id, batch)))
+            .orderBy(asc(SessionMessageTable.seq))
+            .all()
+            .pipe(Effect.orDie),
+        )).flat()
+        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
+        return messages.filter(
+          (message): message is SessionMessage.Assistant =>
+            message.type === "assistant" && message.time.completed !== undefined && message.error === undefined,
+        )
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)
