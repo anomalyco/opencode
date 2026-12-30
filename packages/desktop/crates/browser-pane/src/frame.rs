@@ -103,6 +103,7 @@ pub struct TabSurface {
     cpu_pixels_mode: Arc<AtomicU8>,
     downscaled: Arc<AtomicBool>,
     waker: Arc<Mutex<Option<Waker>>>,
+    luma: Arc<crate::luma::BottomLuma>,
 }
 
 impl Default for TabSurface {
@@ -124,6 +125,7 @@ impl TabSurface {
             cpu_pixels_mode,
             downscaled: Arc::new(AtomicBool::new(false)),
             waker: Arc::new(Mutex::new(None)),
+            luma: Arc::default(),
         }
     }
 
@@ -137,7 +139,8 @@ impl TabSurface {
         drop(old);
     }
 
-    fn wake_if_set(&self) {
+    pub fn luma(&self) -> &crate::luma::BottomLuma { &self.luma }
+    pub(crate) fn wake_if_set(&self) {
         let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(w) = waker {
             w();

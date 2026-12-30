@@ -710,17 +710,20 @@ fn hint_rows(p: &Pal, rows: impl Iterator<Item = (El, String)>) -> El {
 
 /// `KeySequenceHint`'s card, `header` over `rows`, centred at the window's foot.
 fn hint_card(p: &Pal, header: El, rows: El) -> El {
-    let card = col()
+    let base = col()
         .key("key-sequence-hint")
         .role("status")
         .min_w(240.0)
         .padding(12.0)
         .gap(8.0)
         // `rounded-xl` is 10px in Desktop's theme (measured on the card: border-radius 10px).
-        .radius(10.0)
-        .fill(p.bg_base)
-        .elevate(p.floating)
-        .child(header)
-        .child(rows);
+        .radius(10.0);
+    let card = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.bg_base).elevate(p.floating)
+    }
+    .child(header)
+    .child(rows);
     row().key("key-sequence").pin(Some(0.0), None, Some(0.0), Some(24.0)).justify_center().inert().raise().child(card)
 }

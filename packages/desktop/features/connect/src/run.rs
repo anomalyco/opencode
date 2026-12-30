@@ -475,13 +475,19 @@ fn run_sign_in(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>
     let (dir, console) = (dir.map(str::to_owned), provider == CONSOLE);
     match effect {
         SignIn::Load { attempt } => spawn_server_on(host, server, ConnectRequest::LoadIntegration { session, provider, dir, attempt }),
-        SignIn::Start { attempt, method, answer } => {
-            let (answer, method_id, kind) = (answer.map(Value::Object), method.id.unwrap_or_default(), method.kind);
+        SignIn::Start { attempt, method, mut answer } => {
+            let (method_id, kind) = (method.id.unwrap_or_default(), method.kind);
             if !host.can_write() {
                 defer_dialog(host, server, session, provider, start_failed_event(attempt, console, kind, read_only()));
                 return;
             }
             let (window_id, desktop_return) = (host.window_id().to_owned(), host.console_desktop_return());
+            // Match `append_console_desktop_params`: only advertise `opencode-desktop` on native
+            // builds that register `opencode://`, since OpenCode Console offers the return handoff for it.
+            if console && desktop_return && !cfg!(target_arch = "wasm32") && method_id == "device" && method.form.iter().any(|f| f.key == "client_id") {
+                answer.get_or_insert_default().insert("client_id".to_owned(), Value::String("opencode-desktop".to_owned()));
+            }
+            let answer = answer.map(Value::Object);
             spawn_server_on(host, server, ConnectRequest::StartSignIn(Box::new(StartSignInRequest { session, provider, dir, attempt, method_id, kind, answer, window_id, desktop_return })));
         }
         SignIn::OpenBrowser { attempt_id, url } => {
@@ -562,9 +568,9 @@ fn key_method() -> Method {
     }
 }
 
-/// Sets `client_id=opencode-desktop` (and `return_window` when set) on `url`, replacing any
-/// existing `client_id` / `return_window` parameter (such as the sidecar's `client_id=opencode-cli`)
-/// and inserting before any `#fragment`.
+/// Sets `client_id=opencode-desktop` (and `window` when set) on `url`, replacing any existing
+/// `client_id`, `window`, or legacy `return_window` parameter (such as the sidecar's
+/// `client_id=opencode-cli`) and inserting before any `#fragment`.
 fn append_console_desktop_params(url: &mut String, window_id: &str) {
     let (base, frag) = match url.split_once('#') {
         Some((b, f)) => (b, Some(f)),
@@ -580,13 +586,13 @@ fn append_console_desktop_params(url: &mut String, window_id: &str) {
         .filter(|pair| !pair.is_empty())
         .filter(|pair| {
             let key = decode_query_key(pair.split_once('=').map_or(*pair, |(k, _)| k));
-            key != "client_id" && key != "return_window"
+            key != "client_id" && key != "window" && key != "return_window"
         })
         .map(str::to_owned)
         .collect();
     params.push("client_id=opencode-desktop".to_owned());
     if !window_id.is_empty() {
-        params.push(format!("return_window={}", encode_query(window_id)));
+        params.push(format!("window={}", encode_query(window_id)));
     }
     let joined = params.join("&");
     *url = match frag {

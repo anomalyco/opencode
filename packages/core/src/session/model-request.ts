@@ -40,7 +40,6 @@ import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
 import { Mime } from "../mime.js"
-import { ModelResolver } from "../model-resolver.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
@@ -106,7 +105,7 @@ export interface Input {
   readonly added?: ReadonlyArray<ToolDefinition>
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
-  /** Stored sequence numbers by message ID. Set only by the durable runner to track in-place tool updates. */
+  /** Stored sequence numbers by message ID, for in-place tool updates. Only primary requests record new ones. */
   readonly messageSeqs?: ReadonlyMap<string, number>
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
@@ -188,7 +187,8 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 // Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
 // APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
+// "ai-sdk" covers every AI SDK package: the adapter sends audio as a file part, and the package encodes it.
+const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "ai-sdk"])
 const VIDEO_APIS = new Set(["generate-content", "interactions"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
@@ -418,11 +418,13 @@ export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaL
     )
   }, base)
   if (overrides.totalBytes === undefined) return counted
+  // This trigger is only just below a rejected size, so a retry must reach the target even within a new batch.
   return bound(
     counted,
     (mime) => mediaKind(mime) !== undefined,
     { bytes: overrides.totalBytes.trigger },
     { bytes: overrides.totalBytes.target },
+    false,
   )
 }
 
@@ -433,21 +435,37 @@ const bound = (
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
+  keepBatch = true,
 ) => {
   const sizes: Array<number> = []
-  forEachMedia(messages, (mime, size) => {
-    if (matches(mime)) sizes.push(size)
-  })
+  // For each item, the first item of its batch: the media sent together after an assistant message.
+  const starts: Array<number> = []
+  let start = 0
+  for (const message of messages) {
+    forEachMedia([message], (mime, size) => {
+      if (!matches(mime)) return
+      sizes.push(size)
+      starts.push(start)
+    })
+    if (message.role === "assistant") start = sizes.length
+  }
   if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
+  // The model has not seen the item's own batch yet, so with `keepBatch` a cut stops there while the batch
+  // is within the trigger.
   let cut = 0
   let kept = 0
+  let batch = 0
   for (let index = 0; index < sizes.length; index++) {
+    const first = starts[index]!
+    batch = (first === index ? 0 : batch) + sizes[index]!
     kept += sizes[index]!
     if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
-    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
+    const fits = keepBatch && batch <= trigger.bytes && index + 1 - first <= (trigger.count ?? Infinity)
+    const end = fits ? first : index + 1
+    while (cut < end && (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity))) kept -= sizes[cut++]!
   }
   if (cut === 0) return messages
 
@@ -549,8 +567,6 @@ export const layer = Layer.effect(
         input.added === undefined || input.added.length === 0
           ? hooked
           : new Map([...hooked, ...input.added.map((definition) => [definition.name, definition] as const)])
-      const toolUpdates = flags !== undefined && (yield* flags.enabled("tool_updates"))
-      const requestModel = toolUpdates ? model.model : ModelResolver.withoutToolUpdates(model.model)
       const offered = Array.from(hooked, ([name, t]) => ({ ...t, name }))
       const preparedMessages = boundMedia(
         unsupportedParts(
@@ -566,11 +582,9 @@ export const layer = Layer.effect(
         mediaLimits?.bounds(session.id, model),
       )
       const tracked =
-        toolUpdates &&
-        kind === "primary" &&
         database !== undefined &&
         input.messageSeqs !== undefined &&
-        (requestModel.capabilities?.tools?.updates?.length ?? 0) > 0
+        (model.model.capabilities?.tools?.updates?.length ?? 0) > 0
           ? yield* ToolState.apply({
               db: database.db,
               sessionID: session.id,
@@ -578,6 +592,7 @@ export const layer = Layer.effect(
               tools: offered,
               messages: preparedMessages,
               seqs: input.messageSeqs,
+              persist: kind === "primary",
             })
           : undefined
       const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
@@ -593,7 +608,7 @@ export const layer = Layer.effect(
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
-        model: requestModel,
+        model: model.model,
         http: {
           headers: {
             "x-opencode-session-id": session.id,

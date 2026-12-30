@@ -143,6 +143,7 @@ Console은 OpenCode의 다른 제공자와 똑같이 동작합니다. **완전�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -305,6 +306,7 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 | 모델                                | 입력            | 출력              | 캐시 읽기          | 캐시 쓰기    |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | 무료            | 무료              | 무료               | -            |
+| Crux-Alpha Free                     | 무료            | 무료              | 무료               | -            |
 | Tidepool Alpha Free                 | 무료            | 무료              | 무료               | -            |
 | Iceman Free                         | 무료            | 무료              | 무료               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | 무료            | 무료              | 무료               | -            |
@@ -473,6 +475,7 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 - MiMo-V2.6-Flash Free는 기간 한정으로 OpenCode에서 사용할 수 있습니다. 팀은 이 기간을 피드백 수집에 사용하고 있습니다.
 - Nemotron 3.5 Lightning Free는 기간 한정으로 OpenCode에서 사용할 수 있습니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Nemotron 3.5 Super VL Free는 기간 한정으로 OpenCode에서 사용할 수 있습니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
+- Crux-Alpha Free는 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있으며, 데이터는 학습에 사용될 수 있습니다.
 - Big Pickle은 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Tidepool Alpha Free는 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Iceman Free는 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
@@ -523,8 +526,9 @@ OpenCode에서 무료 모델을 숨기려면 `OPENCODE_DISABLE_FREE_MODELS=1`을
 
 ## 개인정보
 
-모든 모델은 미국과 EU에서 호스팅됩니다. 아래 예외를 제외하면 제공자는 사용자 데이터를 보존하거나 모델 학습에 사용하지 않습니다.
+모든 모델은 아래 명시된 경우를 제외하고 미국과 EU에서 호스팅됩니다. 아래 예외를 제외하면 제공자는 사용자 데이터를 보존하거나 모델 학습에 사용하지 않습니다.
 
+- Crux-Alpha Free: 체험용으로만 사용하세요 — 개인 정보나 기밀 데이터를 제출하지 마세요. 무료 기간 동안 수집된 데이터는 보관되어 모델 개선에 사용될 수 있습니다. 미국 및 EU 외 지역에서 호스팅되며 미국에서는 사용할 수 없습니다.
 - Big Pickle: 무료 기간 동안 수집된 데이터가 모델 개선에 사용될 수 있습니다.
 - Tidepool Alpha Free: 무료 기간 동안 수집된 데이터는 보관되며 모델 개선에 사용됩니다.
 - Iceman Free: 무료 기간 동안 수집된 데이터는 보관되며 모델 개선에 사용됩니다.

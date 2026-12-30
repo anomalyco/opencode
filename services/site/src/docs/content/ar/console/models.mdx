@@ -143,6 +143,7 @@ description: "نماذج برمجة منتقاة، وتسعير بالدفع ح�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -304,6 +305,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | النموذج                               | الإدخال           | الإخراج            | القراءة من الذاكرة المؤقتة | الكتابة في الذاكرة المؤقتة |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | مجاني            | مجاني              | مجاني               | -            |
+| Crux-Alpha Free                     | مجاني            | مجاني              | مجاني               | -            |
 | Tidepool Alpha Free                 | مجاني            | مجاني              | مجاني               | -            |
 | Iceman Free                         | مجاني            | مجاني              | مجاني               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | مجاني            | مجاني              | مجاني               | -            |
@@ -472,6 +474,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - MiMo-V2.6-Flash Free متاح على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات.
 - Nemotron 3.5 Lightning Free متاح على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Nemotron 3.5 Super VL Free متاح على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
+- Crux-Alpha Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج، وقد تُستخدم بياناتك للتدريب.
 - Big Pickle نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Tidepool Alpha Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
 - Iceman Free نموذج خفي مجاني على OpenCode لفترة محدودة. ويستغل الفريق هذه الفترة لجمع الملاحظات وتحسين النموذج.
@@ -522,8 +525,9 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 ## الخصوصية
 
-تُستضاف جميع نماذجنا في الولايات المتحدة والاتحاد الأوروبي. ولا يحتفظ مزوّدونا ببياناتك ولا يستخدمونها لتدريب النماذج، باستثناء الحالات التالية:
+تُستضاف جميع نماذجنا في الولايات المتحدة والاتحاد الأوروبي، باستثناء ما هو مذكور أدناه. ولا يحتفظ مزوّدونا ببياناتك ولا يستخدمونها لتدريب النماذج، باستثناء الحالات التالية:
 
+- Crux-Alpha Free: للاستخدام التجريبي فقط — لا ترسل بيانات شخصية أو سرية. خلال فترته المجانية، قد تُحفظ البيانات المجمّعة وتُستخدم لتحسين النموذج. مُستضاف خارج الولايات المتحدة والاتحاد الأوروبي؛ غير متاح في الولايات المتحدة.
 - Big Pickle: خلال فترته المجانية، قد تُستخدم البيانات المجمّعة لتحسين النموذج.
 - Tidepool Alpha Free: خلال فترته المجانية، تُحفظ البيانات المجمّعة وتُستخدم لتحسين النموذج.
 - Iceman Free: خلال فترته المجانية، تُحفظ البيانات المجمّعة وتُستخدم لتحسين النموذج.

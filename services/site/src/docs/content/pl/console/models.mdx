@@ -143,6 +143,7 @@ tłumaczy. Pełny zestaw opisują [bazowe URL-e](/console/harnesses#base-urls).
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -311,6 +312,7 @@ zaznaczono inaczej.
 | Model                               | Wejście           | Wyjście            | Odczyt z cache        | Zapis do cache |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Darmowe            | Darmowe              | Darmowe               | -            |
+| Crux-Alpha Free                     | Darmowe            | Darmowe              | Darmowe               | -            |
 | Tidepool Alpha Free                 | Darmowe            | Darmowe              | Darmowe               | -            |
 | Iceman Free                         | Darmowe            | Darmowe              | Darmowe               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | Darmowe            | Darmowe              | Darmowe               | -            |
@@ -483,6 +485,7 @@ Modele osadzeń pobierają opłatę tylko za tokeny wejściowe. Ceny są **za 1 
   zbieranie opinii i ulepszanie modelu.
 - Nemotron 3.5 Super VL Free jest dostępny w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na
   zbieranie opinii i ulepszanie modelu.
+- Crux-Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na zbieranie opinii i ulepszanie modelu, a Twoje dane mogą być wykorzystywane do trenowania.
 - Big Pickle to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na
   zbieranie opinii i ulepszanie modelu.
 - Tidepool Alpha Free to model typu stealth, darmowy w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas
@@ -542,9 +545,10 @@ ograniczają miesięczne wydatki obszaru roboczego i każdego członka.
 
 ## Prywatność
 
-Wszystkie nasze modele są hostowane w USA i UE. Nasi dostawcy stosują politykę zerowej retencji i nie wykorzystują
+Wszystkie nasze modele są hostowane w USA i UE, z wyjątkiem przypadków wskazanych poniżej. Nasi dostawcy stosują politykę zerowej retencji i nie wykorzystują
 Twoich danych do trenowania modeli, z następującymi wyjątkami:
 
+- Crux-Alpha Free: Tylko do użytku próbnego — nie przesyłaj danych osobowych ani poufnych. W okresie darmowego dostępu zebrane dane mogą być przechowywane i wykorzystywane do ulepszania modelu. Hostowany poza USA i UE; niedostępny w USA.
 - Big Pickle: W okresie darmowego dostępu zebrane dane mogą być wykorzystane do ulepszania modelu.
 - Tidepool Alpha Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.
 - Iceman Free: W okresie darmowego dostępu zebrane dane są przechowywane i wykorzystywane do ulepszania modelu.

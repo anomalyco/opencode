@@ -33,6 +33,8 @@ const CONTENT_FILTER_REASONS: &[&str] = &[
     "IMAGE_PROHIBITED_CONTENT",
     "IMAGE_RECITATION",
     "LANGUAGE",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
 ];
 
 pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {

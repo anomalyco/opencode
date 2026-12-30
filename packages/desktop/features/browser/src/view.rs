@@ -238,7 +238,7 @@ mod ops {
             backdrop.on_press(move |app: &mut H, tx: &mut Tx| on_ext_popup_backdrop_press(app, tab_id, tx))
         }
         fn page_surface(&self, surface_id: u64, tab_id: u64, scale: f32, zoom: f32) -> El {
-            self.browser().host.surface_el_with_read_and_layout(
+            let page = self.browser().host.surface_el_with_read_and_layout(
                 "browser-surface",
                 surface_id,
                 tab_id,
@@ -248,7 +248,10 @@ mod ops {
                 |app: &mut H| &mut app.browser_mut().host,
                 with_browser_viewport_sync::<H>,
                 |app: &mut H, id| app.focus_browser_page(id),
-            )
+            );
+            // Uncovered from its leading edge, the page's last frame from before the resize keeps
+            // to the trailing edge that shows, rather than leaving it blank until the next arrives.
+            if self.side_reveals_from_end() { page.surface_anchor(rune::Align::End, rune::Align::Start) } else { page }
         }
         fn wire_page_stack_layout(&self, stack: El) -> El {
             stack.on_layout_tx(|app: &mut H, [_, _, w, h], tx| on_page_stack_layout(app, w, h, tx))

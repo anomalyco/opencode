@@ -372,13 +372,26 @@ fn note_card(p: &Pal, n: &opencode_kit::model::NoteComment, active: bool, wide: 
 }
 
 fn comment_card_frame(p: &Pal, active: bool, wide: bool, title: El, subtitle: El) -> El {
+    let glass = opencode_ui::glass::is_active();
+    let fill = if glass {
+        if active { p.row_active } else { p.hover }
+    } else if p.dark {
+        p.hover
+    } else {
+        p.bg_base
+    };
+    let ring = if active && glass {
+        rune::Shadow { spread: 1.0, color: p.q.border_strong, inset: true, ..rune::Shadow::default() }
+    } else {
+        Pal::ring_in(if active { p.q.border_strong } else { p.border })
+    };
     let c = col()
         .key("card")
         .padding(8.0)
         .gap(6.0)
         .radius(6.0)
-        .fill(if p.dark { p.hover } else { p.bg_base })
-        .box_shadow(Pal::ring_in(if active { p.q.border_strong } else { p.border }))
+        .fill(fill)
+        .box_shadow(ring)
         .child(title)
         .child(subtitle);
     if wide { c.w_full() } else { c.w(160.0) }
@@ -410,7 +423,7 @@ fn file_card(p: &Pal, f: &FileComment, active: bool, wide: bool) -> El {
         .gap(4.0)
         .center_y()
         .min_w(0.0)
-        .child(icon(rune_theme_opencode::file_icons::file(&f.path), 12.0))
+        .child(icon(rune_theme_opencode::file_icons::file(&f.path), 12.0).color(p.text))
         .child(rune::el::text_fmt(format_args!("{}{}", filename_truncated(&f.path, 14), f.lines_label())).font(CARD_SUBTITLE).color(p.muted).truncate());
     comment_card_frame(p, active, wide, title, subtitle).help(f.comment.clone()).help_above()
 }

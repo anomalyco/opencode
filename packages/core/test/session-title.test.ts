@@ -15,6 +15,7 @@ import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionUsage } from "@opencode/core/session/usage"
 import { SessionTitle } from "@opencode/core/session/title"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -27,7 +28,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, References, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
@@ -806,5 +807,37 @@ it.effect("preserves a same-text manual rename completed while regeneration is i
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Same title")
+  }),
+)
+
+it.effect("saves the title when other session events commit while it is being saved", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_concurrent_events")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    const bus = yield* Bus.Service
+    const title = yield* SessionTitle.Service
+    // Yield often so the events below interleave with saving the title.
+    const fiber = yield* title
+      .generate(sessionID)
+      .pipe(Effect.provideService(References.MaxOpsBeforeYield, 16), Effect.forkScoped)
+    // Unrelated session events, like the end of a step, keep landing until the title is saved.
+    const noise = yield* Effect.gen(function* () {
+      for (let i = 0; i < 100; i++) {
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID,
+          source: "generate",
+          ...SessionUsage.record(undefined, cost),
+        })
+        yield* Effect.yieldNow
+      }
+    }).pipe(Effect.forkScoped)
+    yield* Fiber.join(noise)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
 )

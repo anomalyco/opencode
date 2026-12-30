@@ -203,7 +203,10 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
 }
 
 fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down) {
+    if ev.mods != Mods::default()
+        || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down)
+        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+    {
         return false;
     }
     let (_, view) = super::cached_view(s);
@@ -360,7 +363,9 @@ pub fn view(s: &App, p: &Pal) -> El {
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
         let selected_key = input.selected.as_deref();
         let editing_section = band.and_then(|_| crate::tabs::sections::state(s).naming.editing().map(|(id, _)| id));
-        let menu_on = band.and_then(|_| s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref());
+        let menus = band.map(|_| s.kernel.slots.get(&crate::session_menu::MENUS));
+        let menu_on = menus.and_then(|m| m.on.as_ref());
+        let renaming = menus.and_then(|m| m.renaming());
         let deferred_focus = band.and_then(|_| match &*super::state(s).deferred_focus.borrow() {
             DeferredFocus::Row(k) => Some(k.clone()),
             DeferredFocus::Idle => None,
@@ -369,11 +374,13 @@ pub fn view(s: &App, p: &Pal) -> El {
             lines.iter().rposition(|l| list_view.sections[l.sec() as usize].kind != SectionKind::Pinned)
         });
         let keep_row = |r: &Row, selected: bool| -> bool {
+            let matches_target = |t: &crate::session_menu::Target| match r {
+                Row::Session(sr) => sr.session.id.as_str() == t.id.as_str() && sr.session.server == t.server,
+                Row::Draft(_) => false,
+            };
             selected
-                || menu_on.is_some_and(|m| match r {
-                    Row::Session(sr) => sr.session.id.as_str() == m.id.as_str() && sr.session.server == m.server,
-                    Row::Draft(_) => false,
-                })
+                || menu_on.is_some_and(matches_target)
+                || renaming.as_ref().is_some_and(matches_target)
                 || deferred_focus.as_deref().is_some_and(|k| row_matches_deferred(r, k))
         };
         let flush_blocks = |blocks: El, run: &mut Option<(u32, f32)>| -> El {

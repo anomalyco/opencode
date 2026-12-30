@@ -45,6 +45,25 @@ fn pane_inner_bits(r: [f32; 4]) -> u32 {
     ((w / TABLE_STEP).floor() * TABLE_STEP).to_bits()
 }
 
+/// Whether `session` belongs to the host's primary timeline frame (`timeline_frame()`).
+///
+/// When `s.timeline_frame()` is `Some(_)`, global keys (`"timeline-area"`, `"timeline"`),
+/// `timeline_frame()`, `timeline_target_width()`, and `held_width()` belong to the primary
+/// session (`displayed_session_id` / `active_session_id`). Secondary timelines such as `/btw`
+/// side threads mounted in a side panel measure their own `scroll-{session}` viewport instead.
+pub(crate) fn is_primary_session<S: TimelineHost>(s: &S, session: Option<&str>) -> bool {
+    if s.timeline_frame().is_none() {
+        return true;
+    }
+    if let Some(id) = session {
+        return s.displayed_session_id() == Some(id) || s.active_session_id() == Some(id);
+    }
+    match crate::recall::current_session_id() {
+        Some(id) => s.displayed_session_id() == Some(&*id) || s.active_session_id() == Some(&*id),
+        None => true,
+    }
+}
+
 /// Keeps the timeline container rect warm in Rune's layout-read cache while returning a held or
 /// target width, so landing avoids a `settle_layout_reads` Pass-1 discard.
 fn keep_timeline_rect<S: TimelineHost>(s: &S, session: Option<&str>) {
@@ -63,6 +82,11 @@ fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static
     mode: WidthMode,
     f: F,
 ) -> Option<u32> {
+    if !is_primary_session(s, session) {
+        let fallback = session.is_none().then(crate::recall::current_session_id).flatten();
+        let id = session.or(fallback.as_deref())?;
+        return with_prefixed_key("scroll-", id, |key| rune::memo::layout_with(key, f));
+    }
     let override_w = match mode {
         WidthMode::Held => crate::timeline::held_width(),
         WidthMode::LiveOrTarget => s.timeline_target_width(),
@@ -94,12 +118,16 @@ pub(crate) fn column_frame_key_for<S: TimelineHost>(
     s: &S,
     session: Option<&str>,
 ) -> Option<Rc<str>> {
-    match s.timeline_frame() {
-        Some(frame) => Some(Rc::from(frame)),
-        None => session
-            .or_else(|| s.active_session_id())
-            .map(|id| Rc::from(format!("scroll-{id}"))),
+    if is_primary_session(s, session)
+        && let Some(frame) = s.timeline_frame()
+    {
+        return Some(Rc::from(frame));
     }
+    let fallback = session.is_none().then(crate::recall::current_session_id).flatten();
+    session
+        .or(fallback.as_deref())
+        .or_else(|| s.active_session_id())
+        .map(|id| Rc::from(format!("scroll-{id}")))
 }
 
 pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<Rc<str>> {

@@ -581,11 +581,12 @@ pub const DIAGRAM_MIN_SCALE: f32 = 0.78;
 // A task item's checkbox is the browser's own, disabled (`<input type="checkbox" disabled>`):
 // Chromium's grey fill and white tick when checked, a pale box in a grey outline when not.
 fn apply_task_checkbox(md: MarkdownStyle, p: &Pal, gap: f32) -> MarkdownStyle {
-    let hex = |s: &str, or: Color| rune::color::hex(s).unwrap_or(or);
-    let checked = hex(if p.dark { "#757575" } else { "#d2d2d2" }, p.layer2);
-    let unchecked = hex(if p.dark { "#3b3b3b" } else { "#f9f9f9" }, p.layer2);
-    let mark = hex(if p.dark { "#3b3b3b" } else { "#ffffff" }, p.text);
-    let border = hex(if p.dark { "#626262" } else { "#d1d1d1" }, p.border);
+    let (checked, unchecked, mark, border) = if crate::glass::is_active() {
+        (p.layer2, p.hover, p.text, p.border)
+    } else {
+        let hex = |s: &str, or: Color| rune::color::hex(s).unwrap_or(or);
+        (hex(if p.dark { "#757575" } else { "#d2d2d2" }, p.layer2), hex(if p.dark { "#3b3b3b" } else { "#f9f9f9" }, p.layer2), hex(if p.dark { "#3b3b3b" } else { "#ffffff" }, p.text), hex(if p.dark { "#626262" } else { "#d1d1d1" }, p.border))
+    };
     md.task_checkbox(13.0, 2.0, gap, Some(4.0), checked, mark, unchecked, border)
 }
 

@@ -98,10 +98,10 @@ pub(crate) fn swallow_pending_key(s: &App, ev: &rune::KeyEvent, tx: &Tx) -> bool
 }
 
 pub(crate) fn render_editor_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
-    dispatch!(s, quote::editor::view::<App>(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), |m| (m.editor_view)(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), lazy::render_pending_overlay(s, cx))
+    dispatch!(s, { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); quote::editor::view::<App>(s, &p, cx).into_iter().collect() }, |m| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (m.editor_view)(s, &p, cx).into_iter().collect() }, lazy::render_pending_overlay(s, cx))
 }
 pub(crate) fn render_toolbar_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
-    dispatch!(s, quote::toolbar::<App>(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), |m| (m.toolbar)(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), lazy::toolbar_unloaded(s))
+    dispatch!(s, { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); quote::toolbar::<App>(s, &p, cx).into_iter().collect() }, |m| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (m.toolbar)(s, &p, cx).into_iter().collect() }, lazy::toolbar_unloaded(s))
 }
 pub(super) fn chips(s: &App, p: &Pal) -> Vec<El> {
     dispatch!(s, quote::cards::chips::<App>(s, p), |m| (m.chips)(s, p), lazy::chips_unloaded(s, p))
@@ -733,7 +733,8 @@ pub(crate) mod lazy {
         let Route::Session { server, .. } = &*s.route else { schedule_poll_now(s); return Vec::new(); };
         if !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) { schedule_poll_now(s); return Vec::new(); }
         if split.slot.value().is_some() { schedule_poll_now(s); }
-        let p = &crate::palette::pal(s.dark(cx));
+        let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+        let p = &*hud;
         let body = LazyView::new(&split.slot).region("quote-split-region", t!("session.quote.addComment")).region_role("group")
             .placeholder(|| split_pending::skeleton(p))
             .failed(|err| split_pending::failed(p, err, SURFACE_NAME, retry_load, on_close_dismiss))

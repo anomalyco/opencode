@@ -91,6 +91,39 @@ const auth = (
 /** Whether `definition` may read `AuthInput.body` (for example, `Auth.custom` request signing). */
 export const needsBody = (definition: Definition): boolean => !bodyless.has(definition)
 
+const CREDENTIAL_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "x-api-key",
+  "api-key",
+  "x-goog-api-key",
+  "x-amz-security-token",
+])
+
+// Validate with the runtime's Fetch `Headers` so we match its exact normalization (such as trimming
+// leading/trailing HTTP whitespace) without letting Node's fetch echo a raw credential in a TypeError.
+export const validateHeaders = (
+  entries: ReadonlyArray<readonly [string, string]>,
+  isCredential: (name: string) => boolean = () => true,
+): Effect.Effect<void, AIError> =>
+  Effect.forEach(
+    entries,
+    ([name, value]) =>
+      Effect.try({
+        try: () => new globalThis.Headers([[name, value]]),
+        catch: () => {
+          const message = `Invalid header value for "${name}"`
+          return new AIError({
+            reason: isCredential(name)
+              ? new AIError.Authentication({ message })
+              : new AIError.InvalidRequest({ message }),
+          })
+        },
+      }),
+    { discard: true },
+  )
+
 export const fromCredential = (source: Credential, render: (secret: string) => Headers.Input) =>
   auth(
     (input) =>
@@ -221,6 +254,11 @@ export const toAIError = (error: AuthError): AIError => {
 export const toEffect =
   (input: Definition) =>
   (authInput: AuthInput): Effect.Effect<Headers.Headers, AIError> =>
-    input.apply(authInput).pipe(Effect.mapError(toAIError))
+    validateHeaders(Object.entries(authInput.headers), (name) => CREDENTIAL_HEADERS.has(name)).pipe(
+      Effect.andThen(() => input.apply(authInput).pipe(Effect.mapError(toAIError))),
+      Effect.tap((headers) =>
+        validateHeaders(Object.entries(headers).filter(([name, value]) => authInput.headers[name] !== value)),
+      ),
+    )
 
 export * as Auth from "./auth.js"

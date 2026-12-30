@@ -283,6 +283,11 @@ function create(deps) {
         return v.Memo("usage-dialog-body", memoVersion, () => {
             return getView().render(I18n, load, model, credits, nowMs, {
                 onRetry: retry,
+                onSignIn: () => {
+                    closeState();
+                    Dialog.Close();
+                    Commands.Run("provider.connect", "opencode");
+                },
                 onSwitch: () => {
                     closeState();
                     Dialog.Close();

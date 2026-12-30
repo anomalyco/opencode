@@ -15,7 +15,6 @@ const settings = {};
 // Search entries whose rows live inside the collapsible Advanced disclosure (`settings-view.ts`).
 const ADVANCED_ENTRIES = Object.freeze({
     "settings-browser-remote": true,
-    "settings-browser-agent-pages": true,
     "settings-browser-sites": true,
     "settings-browser-cookies": true,
 });
@@ -134,65 +133,14 @@ settings.create = function (env, refresh) {
         const isAdvanced = settings.advancedOpen(prefs.advanced, target, closedOver);
         const sections = [];
 
-        // 1. Import from another browser (user-explicit read-only history import + optional WS-1 cookie import)
-        if (caps.import) {
-            const customImport = env.renderImport ? env.renderImport(view) : null;
-            if (customImport != null) {
-                sections.push(customImport);
-            } else {
-                // `settings.tsx:88-129`: one row per detected browser profile, the browser used last first.
-                const rows = [];
-                for (const browser of env.importSources()) {
-                    for (const prof of browser.profiles) {
-                        const idx = rows.length + 1;
-                        const bid = browser.id;
-                        const pid = prof.id;
-                        rows.push(identityRow(
-                            `import-source-${idx}`,
-                            idx === 1 ? "settings-browser-import" : null,
-                            "outline-globe",
-                            env.importIcon(bid),
-                            browser.name,
-                            browser.profiles.length > 1 ? prof.name : null,
-                            env.importMessage(bid, pid),
-                            ui.button({
-                                key: `import-source-btn-${idx}`,
-                                text: i18n.T("settings.import.open"),
-                                size: "small",
-                                variant: "neutral",
-                                onPress: () => {
-                                    env.openImport(bid, pid);
-                                },
-                            })
-                        ));
-                    }
-                }
-                // `settings.tsx:151`: said only once the browsers are listed, not while they are.
-                if (rows.length === 0 && env.importSourcesLoaded()) {
-                    rows.push(mutedRow("settings-browser-import", i18n.T("settings.import.none")));
-                }
-                sections.push(ui.settingsList({
-                    key: "settings-browser-import-section",
-                    title: i18n.T("settings.import.title"),
-                }, rows));
-            }
-        }
-
-        // 2. Extensions (shown when WS-9's extensions capability is active)
-        if (caps.extensions && env.renderExtensions) {
-            const extNode = env.renderExtensions(view);
-            if (extNode != null) {
-                sections.push(extNode);
-            }
-        }
-
-        // Open links in (`settings-browser-links`): where a clicked link opens, kept as the
-        // `linksInOpenCode` boolean (the default browser unless set). An inline select of the
-        // default browser and OpenCode that sizes to its label.
+        // 1. Behavior: everyday link and auto-open preferences (labeled for sibling symmetry).
         const linksOpenCode = i18n.T("settings.links.opencode");
         const linksSystem = i18n.T("settings.links.system");
         const linksLabel = i18n.T("settings.links.title");
-        sections.push(ui.settingsList({ key: "settings-browser-links-section" }, [
+        sections.push(ui.settingsList({
+            key: "settings-browser-links-section",
+            title: i18n.T("settings.behavior.title"),
+        }, [
             ui.settingsRow(
                 {
                     id: "settings-browser-links",
@@ -244,10 +192,24 @@ settings.create = function (env, refresh) {
                     ui.icon("select-chevron", { size: 16, color: "icon-weak" }),
                 ])
             ),
+            ui.settingsRow(
+                {
+                    id: "settings-browser-agent-pages",
+                    title: i18n.T("settings.agentPages.title"),
+                    description: i18n.T("settings.agentPages.description"),
+                },
+                ui.switch({
+                    key: "settings-browser-agent-pages-switch",
+                    label: i18n.T("settings.agentPages.title"),
+                    checked: prefs.agentPages,
+                    onChange: (event) => {
+                        env.updatePreferences({ agentPages: event != null && event.checked === true });
+                    },
+                })
+            ),
         ]));
 
-        // Sound: whether pages the agent opens start muted, and whether pages whose tab isn't
-        // shown play without sound. A tab's own speaker mutes or unmutes it.
+        // 2. Sound: whether pages the agent opens start muted, and whether hidden tabs stay silent.
         const soundRow = (id, pref, name) => ui.settingsRow(
             {
                 id,
@@ -267,6 +229,56 @@ settings.create = function (env, refresh) {
             soundRow("settings-browser-mute-agent", "muteAgent", "muteAgent"),
             soundRow("settings-browser-mute-hidden", "muteHidden", "muteHidden"),
         ]));
+
+        // 3. Extensions (shown when WS-9's extensions capability is active).
+        if (caps.extensions && env.renderExtensions) {
+            const extNode = env.renderExtensions(view);
+            if (extNode != null) {
+                sections.push(extNode);
+            }
+        }
+
+        // 4. Import from another browser (one-time setup, placed below everyday settings).
+        if (caps.import) {
+            const customImport = env.renderImport ? env.renderImport(view) : null;
+            if (customImport != null) {
+                sections.push(customImport);
+            } else {
+                const rows = [];
+                for (const browser of env.importSources()) {
+                    for (const prof of browser.profiles) {
+                        const idx = rows.length + 1;
+                        const bid = browser.id;
+                        const pid = prof.id;
+                        rows.push(identityRow(
+                            `import-source-${idx}`,
+                            idx === 1 ? "settings-browser-import" : null,
+                            "outline-globe",
+                            env.importIcon(bid),
+                            browser.name,
+                            browser.profiles.length > 1 ? prof.name : null,
+                            env.importMessage(bid, pid),
+                            ui.button({
+                                key: `import-source-btn-${idx}`,
+                                text: i18n.T("settings.import.open"),
+                                size: "small",
+                                variant: "neutral",
+                                onPress: () => {
+                                    env.openImport(bid, pid);
+                                },
+                            })
+                        ));
+                    }
+                }
+                if (rows.length === 0 && env.importSourcesLoaded()) {
+                    rows.push(mutedRow("settings-browser-import", i18n.T("settings.import.none")));
+                }
+                sections.push(ui.settingsList({
+                    key: "settings-browser-import-section",
+                    title: i18n.T("settings.import.title"),
+                }, rows));
+            }
+        }
 
         // 4. Collapsible Advanced disclosure heading (`settings.tsx:172-198`)
         const disclosureItems = [
@@ -332,22 +344,9 @@ settings.create = function (env, refresh) {
                     })
                 ));
             }
-            advRows.push(ui.settingsRow(
-                {
-                    id: "settings-browser-agent-pages",
-                    title: i18n.T("settings.agentPages.title"),
-                    description: i18n.T("settings.agentPages.description"),
-                },
-                ui.switch({
-                    key: "settings-browser-agent-pages-switch",
-                    label: i18n.T("settings.agentPages.title"),
-                    checked: prefs.agentPages,
-                    onChange: (event) => {
-                        env.updatePreferences({ agentPages: event != null && event.checked === true });
-                    },
-                })
-            ));
-            sections.push(ui.settingsList({ key: "settings-browser-behavior-section" }, advRows));
+            if (advRows.length > 0) {
+                sections.push(ui.settingsList({ key: "settings-browser-behavior-section" }, advRows));
+            }
 
             // 4b. Import cookie file (`settings.tsx:230-255`): how the last import ended takes the
             // description's place, in the danger ink when it failed.
