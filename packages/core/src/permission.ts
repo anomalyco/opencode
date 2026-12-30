@@ -347,13 +347,24 @@ const layer = Layer.effect(
       // with them its cached prompt prefix.
       if (configuration.side && SessionSide.refused(input.action, input.resources))
         return { effect: "deny" as const, message: SessionSide.refusal, policy: base }
-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, evaluationOptions) === "deny")
-        return { effect: "deny" as const, policy: base }
+      const baseEffect = PermissionPolicy.evaluateAll(base, input.action, input.resources, evaluationOptions)
+      if (baseEffect === "deny") return { effect: "deny" as const, policy: base }
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)
+      // Saved rules are allow-only and `fallback` only settles `ask`, so skip the SQLite read and second
+      // `evaluateAll` when `base` already allows (or `saveDenied` ignores saved rules).
+      const loadedSaved = !saveDenied && baseEffect === "ask"
+      const effective = loadedSaved ? PermissionPolicy.fallback(base, yield* savedPolicy()) : base
+      const effect = loadedSaved
+        ? PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)
+        : baseEffect
+      // `blocked()` reads `PermissionPolicy.relevant(result.policy, action)`, so resolve saved rules lazily
+      // only if a hook or managed/unattended rule still turns an allowed request into `deny`.
+      const denyPolicy = () =>
+        !saveDenied && !loadedSaved
+          ? savedPolicy().pipe(Effect.map((saved) => PermissionPolicy.fallback(base, saved)))
+          : Effect.succeed(effective)
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
         agent: input.agent,
@@ -370,12 +381,18 @@ const layer = Layer.effect(
         return {
           effect: "deny" as const,
           message: `Permission ${input.action} needs approval, and nobody is present to give it`,
-          policy: effective,
+          policy: yield* denyPolicy(),
         }
       }
       const save = saveDenied ? undefined : input.save
       if (event.effect !== "ask" || unattended === undefined)
-        return { effect: event.effect, message: event.message, policy: effective, save, aliases }
+        return {
+          effect: event.effect,
+          message: event.message,
+          policy: event.effect === "deny" ? yield* denyPolicy() : effective,
+          save,
+          aliases,
+        }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
@@ -388,7 +405,7 @@ const layer = Layer.effect(
       return {
         effect: "deny" as const,
         message: `Permission ${input.action} needs approval, and nobody is present to give it`,
-        policy: effective,
+        policy: yield* denyPolicy(),
       }
     })
 
