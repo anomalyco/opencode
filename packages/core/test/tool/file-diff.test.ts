@@ -42,4 +42,11 @@ describe("fileDiff", () => {
     for (const before of all)
       for (const after of all) expect(fileDiff("src/a.ts", before, after)).toEqual(reference("src/a.ts", before, after))
   })
+
+  test("writes paths unquoted in the header", () => {
+    for (const file of ["C:\\src\\a.ts", "src/café.ts"])
+      expect(fileDiff(file, "a\n", "b\n").patch).toBe(
+        `Index: ${file}\n${"=".repeat(67)}\n--- ${file}\n+++ ${file}\n@@ -1,1 +1,1 @@\n-a\n+b\n`,
+      )
+  })
 })
