@@ -379,7 +379,7 @@ impl Sessions {
         if !attached_current {
             return Ok(());
         }
-        let additions: Vec<(String, Value)> = {
+        let additions: Vec<(String, Value, Option<Value>)> = {
             let mut state = lock(&state);
             let pending: Vec<(String, Value)> = state
                 .servers
@@ -387,12 +387,15 @@ impl Sessions {
                 .filter(|(name, config)| state.registered.get(*name) != Some(*config))
                 .map(|(name, config)| (name.clone(), config.clone()))
                 .collect();
-            for (name, config) in &pending {
-                state.registered.insert(name.clone(), config.clone());
-            }
             pending
+                .into_iter()
+                .map(|(name, config)| {
+                    let previous = state.registered.insert(name.clone(), config.clone());
+                    (name, config, previous)
+                })
+                .collect()
         };
-        let results = futures_util::future::join_all(additions.into_iter().map(|(name, config)| {
+        let results = futures_util::future::join_all(additions.into_iter().map(|(name, config, previous)| {
             let client = self.client.clone();
             let cwd = attached.cwd.clone();
             // A spawned task finishes even when the caller stops waiting (TS: uninterruptible).
@@ -404,15 +407,21 @@ impl Sessions {
                         config: ExperimentalMcpAddInputConfig::Unknown(config),
                     })
                     .await;
-                (name, check(result))
+                (name, previous, check(result))
             })
         }))
         .await;
         let mut failure = None;
         for result in results {
-            let Ok((name, result)) = result else { continue };
+            let Ok((name, previous, result)) = result else { continue };
             if let Err(error) = result {
-                lock(&state).registered.remove(&name);
+                let mut state = lock(&state);
+                // A failed re-add leaves the earlier server registered, unless its Location shut down meanwhile.
+                if state.registered.remove(&name).is_some()
+                    && let Some(previous) = previous
+                {
+                    state.registered.insert(name, previous);
+                }
                 failure.get_or_insert(error);
             }
         }

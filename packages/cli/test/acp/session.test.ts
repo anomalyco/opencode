@@ -414,7 +414,7 @@ describe("acp session lifecycle over the wire", () => {
     expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
   })
 
-  test("does not remove an MCP server whose re-add fails while the session closes", async () => {
+  test("removes the original MCP server when re-adding it with a changed config fails while the session closes", async () => {
     const original: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
     const changed: McpServer = { ...original, args: ["changed.ts"] }
     const putStarted = Promise.withResolvers<void>()
@@ -453,7 +453,7 @@ describe("acp session lifecycle over the wire", () => {
     releasePut.resolve()
     await Promise.allSettled([resuming, closing])
 
-    expect(acp.server.mcpRemoved).toEqual([])
+    expect(acp.server.mcpRemoved).toEqual([{ name: "tools", directory: "/workspace" }])
   })
 
   test("rejects relative cwds, MCP-over-ACP, and SSE servers before creating or loading a session", async () => {

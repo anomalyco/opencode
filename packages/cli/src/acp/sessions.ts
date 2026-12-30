@@ -226,13 +226,19 @@ export const make = Effect.fnUntraced(function* (input: {
                   [...mcp.servers],
                   ([name, config]) =>
                     Effect.suspend(() => {
-                      if (isDeepStrictEqual(mcp.registered.get(name), config)) return Effect.void
+                      const previous = mcp.registered.get(name)
+                      if (isDeepStrictEqual(previous, config)) return Effect.void
                       mcp.registered.set(name, config)
                       return input.client.experimental.mcp
                         .add({ server: name, location: { directory: attached.cwd }, config })
                         .pipe(
                           Effect.catch(ACPClient.classify),
-                          Effect.onError(() => Effect.sync(() => mcp.registered.delete(name))),
+                          // A failed re-add leaves the earlier server registered, unless its Location shut down meanwhile.
+                          Effect.onError(() =>
+                            Effect.sync(() => {
+                              if (mcp.registered.delete(name) && previous) mcp.registered.set(name, previous)
+                            }),
+                          ),
                           Effect.uninterruptible,
                         )
                     }),

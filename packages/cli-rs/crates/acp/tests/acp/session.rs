@@ -352,6 +352,40 @@ async fn does_not_restore_a_dropped_mcp_server_after_a_location_shuts_down() {
 }
 
 #[tokio::test]
+async fn removes_the_original_mcp_server_when_re_adding_it_with_a_changed_config_fails() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let puts = AtomicUsize::new(0);
+    let acp = start_wire(WireOptions {
+        fetch: Some(Arc::new(move |_, request| {
+            if request["method"] == "PUT"
+                && request["path"] == "/api/experimental/mcp/tools"
+                && puts.fetch_add(1, Ordering::SeqCst) == 1
+            {
+                return Some(Box::pin(async { crate::wire::json_response(500, json!({ "message": "boom" })) }));
+            }
+            None
+        })),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.initialize(json!({})).await;
+
+    let original = json!([{ "name": "tools", "command": "bun", "args": ["server.ts"], "env": [] }]);
+    let changed = json!([{ "name": "tools", "command": "bun", "args": ["changed.ts"], "env": [] }]);
+    let session = acp.new_session("/workspace", original).await.unwrap();
+    error(
+        acp.request(
+            "session/resume",
+            json!({ "cwd": "/workspace", "sessionId": session["sessionId"], "mcpServers": changed }),
+        )
+        .await,
+    );
+    assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "tools", "directory": "/workspace" })]);
+}
+
+#[tokio::test]
 async fn removes_mcp_servers_on_delete_and_failed_load_ignores_errors_and_skips_shutdown_locations() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
