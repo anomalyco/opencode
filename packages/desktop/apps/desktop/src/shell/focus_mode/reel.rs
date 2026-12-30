@@ -18,7 +18,7 @@ use super::FOCUS_MODE;
 use super::stream::truncate_chars;
 use crate::{App, Route};
 
-const REEL_WAKE_KEY: WakeKey = WakeKey::new(0x6f63_5f66_6f63_7265);
+const REEL_WAKE_KEY: WakeKey = WakeKey::new(0x6f63_5f66_6f63_7230);
 pub(super) const DRUM_VERB_KEY: &str = "focus/reel/verb";
 pub(super) const DRUM_DETAIL_KEY: &str = "focus/reel/detail";
 const HOLD_DONE_SECS: f64 = 4.5;
@@ -138,9 +138,7 @@ impl StreamReel {
 
     fn sync_wake(&self, tx: &mut Tx) {
         let due = self.next_due();
-        if self.armed_due.get() == due {
-            return;
-        }
+        if self.armed_due.get() == due { return; }
         self.armed_due.set(due);
         match due {
             Some(at) if at.is_finite() => tx.wake_at_key(REEL_WAKE_KEY, at),
@@ -233,6 +231,7 @@ pub(super) fn set_expanded(s: &mut App, open: bool, tx: Option<&mut Tx>) {
     let now = *s.clock;
     let reel = &mut s.kernel.slots.get_mut(&FOCUS_MODE).reel;
     reel.expanded = open;
+    if open { reel.hovered = false; }
     reel.sync_pause(now);
     if let Some(tx) = tx { reel.sync_wake(tx) }
 }
@@ -262,6 +261,7 @@ fn poll_inner(s: &mut App, sid: &str, now: f64, tx: &mut Tx) -> bool {
         }
     };
     if !expired && !needs_sync {
+        if let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.reel.sync_wake(tx); }
         return false;
     }
     let mut changed = false;
@@ -314,9 +314,7 @@ fn poll_inner(s: &mut App, sid: &str, now: f64, tx: &mut Tx) -> bool {
             },
         };
         if reel.phase != next_phase {
-            if matches!(next_phase, ReelPhase::Hidden) {
-                forget_drums();
-            }
+            if matches!(next_phase, ReelPhase::Hidden) { reel.hovered = false; forget_drums(); }
             reel.phase = next_phase;
             changed = true;
         }
@@ -327,6 +325,7 @@ fn poll_inner(s: &mut App, sid: &str, now: f64, tx: &mut Tx) -> bool {
     }
     if reel.next_due().is_some_and(|d| now + 1e-4 >= d) {
         reel.phase = ReelPhase::Hidden;
+        reel.hovered = false;
         forget_drums();
         changed = true;
     }
@@ -477,7 +476,7 @@ fn collapsed_call_cue(call: &CollapsedCallSummary, turn_live: bool, diff: Option
     let target = if matches!(lower.as_str(), "shell" | "bash") {
         raw_title.trim()
     } else {
-        raw_title.trim().rsplit('/').next().unwrap_or("")
+        raw_title.trim().rsplit(['/', '\\']).next().unwrap_or("")
     };
     let detail = if !target.is_empty() { target } else { default_detail };
     ReelCue {
@@ -555,7 +554,7 @@ fn tool_cue(tool: &ToolPart, turn_live: bool) -> ReelCue {
     let target = if matches!(lower.as_str(), "shell" | "bash") {
         tool.payload.summary().command().map(str::trim).unwrap_or(raw_title.trim()).to_owned()
     } else {
-        raw_title.trim().rsplit('/').next().unwrap_or("").to_owned()
+        raw_title.trim().rsplit(['/', '\\']).next().unwrap_or("").to_owned()
     };
     let (verb, default_detail) = verb_for_tool(&lower, &name, running);
     let detail = if failed {

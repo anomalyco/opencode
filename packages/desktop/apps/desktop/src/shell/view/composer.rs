@@ -306,8 +306,10 @@ impl session_view::dock::DockHost for App {
 
 
 fn composer_focus_flight_id(s: &App) -> Option<&str> {
-    if s.narrow()
+    if !rune::Tracked::untracked(&s.settings).full_panel()
+        || s.narrow()
         || s.settings_open()
+        || !s.side_open()
         || !session_view::TimelineHost::smooth_timeline(s)
         || opencode_i18n::direction() == opencode_i18n::Direction::Rtl
     {

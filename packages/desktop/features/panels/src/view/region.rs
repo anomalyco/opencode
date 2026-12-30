@@ -403,18 +403,50 @@ fn build_open_side_body(
     } else if prep.resizing_bottom {
         side.col_drag_win_h.set(None);
         None
-    } else {
+    } else if (prep.expanded
+        || prep.effective.expanded
+        || matches!(side.transition.get(), crate::state::SideTransition::ModeSwitch { .. }))
+        && layout.window_height().is_finite()
+        && layout.window_height() > 0.0
+    {
         // `Cx::window_height()` is already in zoomed logical view points (minus any system
-        // headerbar), so deriving the column height directly avoids both the 2-pass `+8 pt`
-        // `side-column` relayout across `Split <-> Expanded` and the `720 / zoom` first-open fallback.
-        let win_h = layout.window_height();
-        if win_h.is_finite() && win_h > 0.0 {
-            let avail_h = win_h - prep.top - prep.effective.col_bottom;
-            side.col_drag_win_h.set(Some(avail_h));
-            Some((avail_h - bottom_reserve).max(1.0))
+        // headerbar), so deriving the column height directly avoids the 2-pass `+8 pt`
+        // `side-column` relayout across `Split <-> Expanded`. Keep `column_height()` in normal
+        // Split view so `window.bottom` slots, `touch_bar`, and `web-root` padding stay exact.
+        let avail_h = layout.window_height() - prep.top - prep.effective.col_bottom;
+        side.col_drag_win_h.set(Some(avail_h));
+        Some((avail_h - bottom_reserve).max(1.0))
+    } else {
+        let avail_h = layout.window_height() - prep.top - prep.effective.col_bottom;
+        let held = (prep.resizing_w
+            && avail_h.is_finite()
+            && side
+                .col_drag_win_h
+                .get()
+                .is_some_and(|prev| (avail_h - prev).abs() <= 0.01))
+        .then(|| {
+            side.col_drag_h
+                .get()
+                .filter(|&h| {
+                    h.is_finite()
+                        && h > 0.0
+                        && side
+                            .col_base_h
+                            .get()
+                            .is_none_or(|base| (base - h - bottom_reserve).abs() <= 0.01)
+                })
+                .or_else(|| {
+                    side.col_base_h
+                        .get()
+                        .map(|base| (base - bottom_reserve).max(0.0))
+                        .filter(|&h| h.is_finite() && h > 0.0)
+                })
+        })
+        .flatten();
+        if held.is_some() {
+            held
         } else {
-            side.col_drag_win_h.set(None);
-            if bottom_reserve > 0.5 && layout.spacer_collapsed() {
+            let fresh = if bottom_reserve > 0.5 && layout.spacer_collapsed() {
                 side.col_base_h
                     .get()
                     .map(|base| (base - bottom_reserve).max(0.0))
@@ -422,7 +454,12 @@ fn build_open_side_body(
                     .or_else(|| layout.column_height().map(|m| (m - bottom_reserve).max(0.0)))
             } else {
                 layout.column_height()
-            }
+            };
+            side.col_drag_win_h.set(
+                (avail_h.is_finite() && fresh.is_some_and(|h| h.is_finite() && h > 0.0))
+                    .then_some(avail_h),
+            );
+            fresh
         }
     };
     let open = prepare_open_side_body(host, p, prep, zoomed_w, bottom_reserve, scale, measured);

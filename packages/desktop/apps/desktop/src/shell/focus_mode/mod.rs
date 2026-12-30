@@ -46,7 +46,6 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
                 dispatch(s, Event::ToggleExpanded, tx);
             },
         )
-        .keybind("mod+shift+s")
         .section("session")
         .when(is_active),
     );
@@ -54,11 +53,13 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
         "escape.focus_mode",
         crate::overlays::escape_band::CHROME,
         |s| {
-            s.kernel
-                .slots
-                .try_untracked(&FOCUS_MODE)
-                .and_then(FocusState::active)
-                .is_some_and(|a| a.phase == OverlayPhase::Expanded)
+            is_active_untracked(s)
+                && !s.settings_open()
+                && s.kernel
+                    .slots
+                    .try_untracked(&FOCUS_MODE)
+                    .and_then(FocusState::active)
+                    .is_some_and(|a| a.phase == OverlayPhase::Expanded)
         },
         |s, _, tx| {
             dispatch(s, Event::Escape, tx);
@@ -75,6 +76,12 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    if !Tracked::untracked(&s.settings).full_panel()
+        && s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(FocusState::is_active)
+    {
+        dispatch(s, Event::SideClosed, tx);
+        return true;
+    }
     if !is_active_untracked(s) {
         clear_expanded_sync(s);
         return false;
@@ -205,7 +212,7 @@ fn apply_effects(s: &mut App, fx: state::Effects, mut tx: Option<&mut Tx>) {
 
 /// Clears Focus Mode when the side panel closes so the window never goes blank.
 pub(crate) fn on_side_closed(s: &mut App, tx: &mut Tx) {
-    if is_active_untracked(s) {
+    if s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(FocusState::is_active) {
         dispatch(s, Event::SideClosed, tx);
     }
 }
@@ -233,10 +240,11 @@ pub(crate) fn is_active(s: &App) -> bool {
     if !s.settings.full_panel() || s.narrow() || s.window.is_settings() || s.settings_open() || !s.side_open() {
         return false;
     }
-    if !matches!(&*s.route, Route::Session { .. }) {
+    let Route::Session { id, .. } = &*s.route else {
         return false;
-    }
+    };
     s.kernel.slots.try_get(&FOCUS_MODE).is_some_and(FocusState::is_active)
+        && crate::session_state::view(s, id) == crate::session_state::View::Session
 }
 
 /// Untracked check (used in `session_timeline_visible`, scroll tracking, and polling).
@@ -264,11 +272,12 @@ pub(crate) fn is_active_for_shell(s: &App, p: &Pal) -> bool {
 
 /// Returns `true` when window point `at` falls inside the floating composer or overlay.
 pub(crate) fn point_in_floating_ui(s: &App, at: [f32; 2]) -> bool {
-    s.kernel
-        .slots
-        .try_untracked(&FOCUS_MODE)
-        .filter(|st| st.is_active())
-        .is_some_and(|st| st.rects.contains(at))
+    is_active_untracked(s)
+        && !s.settings_open()
+        && s.kernel
+            .slots
+            .try_untracked(&FOCUS_MODE)
+            .is_some_and(|st| st.rects.contains(at))
 }
 
 /// Renders the floating composer and the single rolling reel pill (or expanded reply card),
