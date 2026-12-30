@@ -2,9 +2,9 @@
 //! teardown (`GET /api/plugin` + `GET /api/plugin/gui`).
 //!
 //! Scoped per active server across both native desktop and `wasm32`:
-//! - On the native local sidecar, plugins are read straight from disk without `include=files`.
-//! - On remote servers and `wasm32`, plugins are fetched with `include=files` (and conditional
-//!   `revision` checks on resync) and scoped per active server when switching sessions. Only runs
+//! - On the native local sidecar, plugins are read straight from disk without fetching a bundle.
+//! - On remote servers and `wasm32`, plugins are fetched as a tar from `/gui/bundle` (gated by
+//!   `remote_gui_plugins`, skipping unchanged revisions) and scoped per active server. Only runs
 //!   when `app.live()`,
 //!   `!flag("--no-plugins")`, and a valid absolute user home directory is available so an adopted
 //!   `service.json` daemon started inside an untrusted repo never leaks project
@@ -102,7 +102,7 @@ mod imp {
     }
 
     enum SidecarTarget {
-        Eligible { resolved: ResolvedServer, home_dir: Option<String>, stamp: u64 },
+        Eligible { resolved: ResolvedServer, home_dir: Option<String>, include_home: bool, raw_stamp: u64, stamp: u64 },
         Unavailable { stamp: u64, reason: UnavailableReason },
     }
 
@@ -166,33 +166,47 @@ mod imp {
         });
     }
 
+    /// Returns `(raw_stamp, include_home, allowed)` after `sync_window_scopes` has updated `key`.
+    fn target_gate(host: &dyn PluginSourcesHost, resolved: &ResolvedServer, key: &ServerKey) -> (u64, bool, bool) {
+        if resolved.is_local_sidecar && !cfg!(target_arch = "wasm32") { return (resolved.stamp, true, true); }
+        let home_on = host.remote_gui_plugins_flag(key, None).unwrap_or(false);
+        let mut raw = if home_on { resolved.stamp ^ 0x517c_c1b7_2722_0a95 } else { resolved.stamp };
+        let any_dir = COORD.with_borrow(|c| c.servers.get(key).is_some_and(|srv| {
+            srv.scopes.active_dirs().iter().enumerate().fold(false, |acc, (i, d)| {
+                if !host.remote_gui_plugins_flag(key, Some(d)).unwrap_or(home_on) { return acc; }
+                raw = raw.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (i as u64 + 1);
+                true
+            })
+        }));
+        (raw, home_on, home_on || any_dir)
+    }
+
     fn inspect_sidecar_target(host: &dyn PluginSourcesHost, env: PluginSourcesEnv, key: &ServerKey) -> SidecarTarget {
+        sync_window_scopes(host, env);
         let Some(resolved) = (env.resolve_server)(key) else {
             return SidecarTarget::Unavailable { stamp: scope_stamp(host, env, key, (env.sidecar_stamp)()), reason: UnavailableReason::NoLocalSidecar };
         };
-        let stamp = scope_stamp(host, env, key, resolved.stamp);
+        let (raw_stamp, include_home, allowed) = target_gate(host, &resolved, key);
+        let stamp = scope_stamp(host, env, key, raw_stamp);
+        if !allowed { return SidecarTarget::Unavailable { stamp, reason: UnavailableReason::FlagDisabled }; }
         let home_dir = if resolved.is_local_sidecar {
             let Some(h) = require_home_dir(env) else { return SidecarTarget::Unavailable { stamp, reason: UnavailableReason::NoHomeDir }; };
             Some(h)
-        } else {
-            None
-        };
-        SidecarTarget::Eligible { resolved, home_dir, stamp }
+        } else { None };
+        SidecarTarget::Eligible { resolved, home_dir, include_home, raw_stamp, stamp }
     }
 
     pub(super) fn has_pending_work(host: &dyn PluginSourcesHost) -> bool {
         let env = sources_host::env();
-        if (env.flag)("--no-plugins") || !host.is_live() || !host.window_ready_for_packages() {
-            return false;
-        }
+        if (env.flag)("--no-plugins") || !host.is_live() || !host.window_ready_for_packages() { return false; }
         if fetch::has_pending_outcomes() { return true; }
         let Some(slot) = host.try_sidecar_sync_untracked() else { return false; };
         let active = host.active_server_key();
         if slot.applied_server.borrow().as_ref() != Some(&active) { return true; }
-        let sidecar = ServerKey::sidecar();
-        let ms = now_ms();
+        sync_window_scopes(host, env);
+        let (sidecar, ms) = (ServerKey::sidecar(), now_ms());
         for key in [&sidecar].into_iter().chain((!active.is_sidecar()).then_some(&active)) {
-            let raw = (env.resolve_server)(key).map_or_else(|| (env.sidecar_stamp)(), |r| r.stamp);
+            let raw = (env.resolve_server)(key).map_or_else(|| (env.sidecar_stamp)(), |r| target_gate(host, &r, key).0);
             let stamp = scope_stamp(host, env, key, raw);
             if COORD.with_borrow(|c| {
                 let Some(srv) = c.servers.get(key) else { return true; };
@@ -506,27 +520,23 @@ mod imp {
         let mut changed = false;
         for effect in effects {
             match effect {
-                SidecarGuiEffect::StartFetch {
-                    attempt,
-                    sidecar_gen,
-                } => match inspect_sidecar_target(host, env, key) {
-                    SidecarTarget::Eligible { resolved, home_dir, .. } => {
+                SidecarGuiEffect::StartFetch { attempt, sidecar_gen } => match inspect_sidecar_target(host, env, key) {
+                    SidecarTarget::Eligible { resolved, home_dir, include_home, raw_stamp, .. } => {
                         let include_files = !resolved.is_local_sidecar || cfg!(target_arch = "wasm32");
-                        let (project_dirs, scope_gen, cached, latest_scope_gen) = COORD.with_borrow_mut(|c| {
+                        let (mut project_dirs, scope_gen, cached, latest_scope_gen) = COORD.with_borrow_mut(|c| {
                             let (servers, staged) = (&mut c.servers, &c.staged);
                             let srv = servers.entry(key.clone()).or_default();
                             let (dirs, sgen) = srv.scopes.snapshot();
                             let mut cached: BTreeMap<String, CachedBundle> = if include_files {
                                 srv.fetched.iter().filter(|(_, p)| p.found.error.is_none()).map(|(id, p)| (id.clone(), (p.entry.revision.clone(), p.found.origin.clone(), p.found.manifest.clone(), p.found.hash.clone()))).collect()
-                            } else {
-                                BTreeMap::new()
-                            };
+                            } else { BTreeMap::new() };
                             if include_files { staged.extend_cached(key, &mut cached); }
                             (dirs, sgen, cached, srv.scopes.latest_gen())
                         });
+                        if include_files { project_dirs.retain(|d| host.remote_gui_plugins_flag(key, Some(d)).unwrap_or(include_home)); }
                         let managed = resolved.is_local_sidecar && (env.is_managed_sidecar)();
-                        let tag = FetchTag { server_key: key.clone(), attempt, sidecar_gen, scope_gen, sidecar_stamp: resolved.stamp };
-                        spawn_fetch(FetchRequest { server: resolved.server, server_key: key.clone(), server_label: resolved.label, is_local: resolved.is_local_sidecar, include_files, home_dir, project_dirs, managed, cached, latest_scope_gen, tag }, host.waker(), env.wake_all_windows);
+                        let tag = FetchTag { server_key: key.clone(), attempt, sidecar_gen, scope_gen, sidecar_stamp: raw_stamp };
+                        spawn_fetch(FetchRequest { server: resolved.server, server_key: key.clone(), server_label: resolved.label, is_local: resolved.is_local_sidecar, include_files, include_home, home_dir, project_dirs, managed, cached, latest_scope_gen, tag }, host.waker(), env.wake_all_windows);
                     }
                     SidecarTarget::Unavailable { stamp, reason } => {
                         let follow = COORD.with_borrow_mut(|c| { c.staged.clear_server(key); c.servers.entry(key.clone()).or_default().machine.step(SidecarGuiEvent::ObservedUnavailable { stamp, reason }) });

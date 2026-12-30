@@ -125,7 +125,8 @@ fn shade([x, _, w, _]: [f32; 4], h: f32, top: f32, edge: Edge) -> [f32; 4] {
 }
 
 fn target_at(s: &App, [px, py]: [f32; 2], route: &Route) -> Option<Target> {
-    if !enabled(s) { return None; }
+    // Full panel hides the chats, so there is nothing to drop on.
+    if !enabled(s) || crate::shell::focus_mode::is_active_untracked(s) { return None; }
     if matches!(route, Route::Session { server, .. } if server != crate::servers::runtime::active(s)) { return None; }
     let [ax, ay, w, h] = s.kernel.slots.try_untracked(&DROP)?.area.get();
     let (x, y) = (px - ax, py - ay);

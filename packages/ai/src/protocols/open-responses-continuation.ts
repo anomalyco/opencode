@@ -199,14 +199,16 @@ const rejected = (
 })
 
 export const driver = (input: DriverInput): WebSocketChannelDriver => {
-  const { previous_response_id: _previousResponseID, ...request } = input.request
+  const { previous_response_id: rawPrevious, ...rest } = input.request
+  const callerPrevious = typeof rawPrevious === "string" && rawPrevious.trim().length > 0
+  const request = callerPrevious ? input.request : rest
   const shape = input.continuation ?? ((fields: Readonly<Record<string, unknown>>) => fields)
   let output: OpenResponses.StreamItem[] = []
   return {
     create: (checkpoint) =>
       Effect.sync(() => {
         output = []
-        const previous = checkpointValue(checkpoint)
+        const previous = callerPrevious ? undefined : checkpointValue(checkpoint)
         // Ask the route first: diffing the whole history is wasted when it declines the continuation.
         const fields = previous ? shape(request) : undefined
         const delta = previous && fields ? incremental(request, previous) : undefined
@@ -228,7 +230,7 @@ export const driver = (input: DriverInput): WebSocketChannelDriver => {
         if (event.type === "response.output_item.done" && event.item) output.push(event.item)
         if (observation.type === "provider-failure") {
           const rejection = code(event)
-          if (rejection === "previous_response_not_found") return rejected(observation, "retry-full")
+          if (!callerPrevious && rejection === "previous_response_not_found") return rejected(observation, "retry-full")
           if (rejection === "websocket_connection_limit_reached") return rejected(observation, "rotate-and-retry-full")
           // Only the continuation distinguishes an incremental send from a full one, so an unclassified
           // invalid request there is retried full; Codex reports a stale previous_response_id that way, with
@@ -237,10 +239,12 @@ export const driver = (input: DriverInput): WebSocketChannelDriver => {
             return rejected(observation, "retry-full")
         }
         if (observation.type !== "completed") return observation
-        // A trigger installs a different context window. Clear the append baseline, retaining the socket.
+        // A caller-supplied continuation lacks full history, and a trigger installs a different context window.
+        // Clear the append baseline, retaining the socket.
         if (
-          Array.isArray(request.input) &&
-          request.input.some((item) => ProviderShared.isRecord(item) && item.type === "compaction_trigger")
+          callerPrevious ||
+          (Array.isArray(request.input) &&
+            request.input.some((item) => ProviderShared.isRecord(item) && item.type === "compaction_trigger"))
         )
           return observation
         const responseID = event.response?.id

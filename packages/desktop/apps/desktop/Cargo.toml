@@ -102,7 +102,7 @@ rune-knobs.workspace = true
 rune-notify.workspace = true
 rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
 # The plugins (`plugin_host`) run on PsychoScript (JS). `compiler` stays on for wasm32 so web
-# can compile `./gui-experimental` packages fetched via `?include=files`; `engine.rs` splits
+# can compile `./gui-experimental` packages fetched via `/gui/bundle`; `engine.rs` splits
 # `Script`/`Compiled` behind `#[rune::split("psychoscript")]` (note: `rune split` keeps shared
 # `oxc_*` helpers exported from `main` when reachable across the boundary).
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }

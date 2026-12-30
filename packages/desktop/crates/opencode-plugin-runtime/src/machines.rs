@@ -140,7 +140,7 @@ impl Life {
         match self {
             Life::Discovered => "Found",
             Life::Refused(_) => "Not loaded",
-            Life::AwaitingTrust => "Waiting for your OK",
+            Life::AwaitingTrust => "Off",
             Life::Disabled => "Off",
             // On as far as the user can tell: its contributions are there, and it starts at first use.
             Life::Dormant => "On",

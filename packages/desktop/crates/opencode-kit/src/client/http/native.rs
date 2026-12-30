@@ -222,7 +222,8 @@ impl Server {
             });
         }
         let body = if status == 200 && !no_store && let Some((key, _)) = cache {
-            if is_json(&content_type) && let Some(ref tag) = resp_etag {
+            let is_tar = content_type.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-tar"));
+            if (is_json(&content_type) || is_tar) && let Some(ref tag) = resp_etag {
                 self.transport.etag.insert(key.clone(), tag, &content_type, body)
             } else {
                 self.transport.etag.remove(key);

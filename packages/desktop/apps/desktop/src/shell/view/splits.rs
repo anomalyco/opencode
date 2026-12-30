@@ -453,7 +453,7 @@ fn activate_on_press(cell: El, route: &Route) -> El {
         })
 }
 
-pub(super) fn page(s: &App, p: &Pal, size: (f32, f32), covered: bool) -> El {
+pub(super) fn page(s: &App, p: &Pal, size: (f32, f32), covered: bool, cx: &Cx<App>) -> El {
     let Some(g) = grid(s).filter(|_| shown(s)) else {
         return pane_content(s, p, &s.route, size, true);
     };
@@ -483,11 +483,15 @@ pub(super) fn page(s: &App, p: &Pal, size: (f32, f32), covered: bool) -> El {
                 cell = activate_on_press(cell, route).child(content);
             }
             if let Route::Session { id, .. } = route && !crate::panels::view::toggle_in_strip(s) {
-                let toggle = if focused { crate::panels::view::side_toggle(s, p) }
-                    else { crate::panels::view::side_toggle_preview(s, p, id) };
-                if let Some(toggle) = toggle {
-                    cell = cell.child(toggle.pin(None, Some(10.0), Some(12.0), None).paint_order(2).motion(Spring::NONE));
-                }
+                // The tray belongs to the live chat. `resizing` pins the toggle to its pane without a spring.
+                let toggle = if focused {
+                    crate::panels::view::side_toggle(s, p)
+                        .map(|toggle| crate::shell::focus_mode::wrap_side_toggle(s, p, cx, toggle.el, 10.0, 12.0, true))
+                } else {
+                    crate::panels::view::side_toggle_preview(s, p, id)
+                        .map(|toggle| toggle.pin(None, Some(10.0), Some(12.0), None).motion(Spring::NONE))
+                };
+                cell = cell.children(toggle.map(|toggle| toggle.paint_order(2)));
             }
             if j > 0 { stack = stack.child(divider(g, p, Divider::Rows, height).key(format!("chat-row-{i}"))); }
             stack = stack.child(cell);

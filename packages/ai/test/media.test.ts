@@ -7,6 +7,7 @@ import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/eff
 import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
 import { RequestExecutor } from "../src/route/executor.js"
+import { fileMediaType, mediaTypeExtension } from "../src/utils/media-type.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 
@@ -101,8 +102,11 @@ describe("Media", () => {
       expect(Media.detectMediaType(PNG)).toBe("image/png")
       expect(Media.detectMediaType(JPEG)).toBe("image/jpeg")
       expect(Media.detectMediaType(GIF)).toBe("image/gif")
+      expect(Media.detectMediaType(new TextEncoder().encode("GIF87a"))).toBe("image/gif")
+      expect(Media.detectMediaType(new TextEncoder().encode("GIF8 is text"))).toBeUndefined()
       expect(Media.detectMediaType(WEBP)).toBe("image/webp")
       expect(Media.detectMediaType(PDF)).toBe("application/pdf")
+      expect(Media.detectMediaType(new TextEncoder().encode("%PDF is text"))).toBeUndefined()
       expect(Media.detectMediaType(Uint8Array.from([1, 2, 3]))).toBeUndefined()
       expect(Media.detectMediaType(new TextEncoder().encode("ID3\x04"))).toBe("audio/mpeg")
       expect(Media.detectMediaType(Uint8Array.from([0xff, 0xfb, 0x90, 0x64]))).toBe("audio/mpeg")
@@ -111,6 +115,12 @@ describe("Media", () => {
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "))).toBe("audio/wav")
       expect(Media.detectMediaType(new TextEncoder().encode("OggS\0\x02"))).toBe("audio/ogg")
       expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x22"))).toBe("audio/flac")
+      expect(Media.detectMediaType(Uint8Array.from([0x66, 0x4c, 0x61, 0x43, 0x80, 0x00, 0x00, 0x22]))).toBe(
+        "audio/flac",
+      )
+      expect(Media.detectMediaType(new TextEncoder().encode("fLaC"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("fLaC\x01\0\0\x22"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x20"))).toBeUndefined()
       expect(Media.detectMediaType(new TextEncoder().encode("FORM\0\0\0\0AIFFCOMM"))).toBe("audio/aiff")
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0AVI LIST"))).toBe("video/x-msvideo")
       expect(
@@ -126,6 +136,45 @@ describe("Media", () => {
       expect(Media.bytes(PNG).mediaType).toBe("image/png")
       expect(Media.bytes(Uint8Array.from([1, 2, 3])).mediaType).toBe("application/octet-stream")
       expect(Media.bytes(Uint8Array.from([1, 2, 3]), "image/x-custom").mediaType).toBe("image/x-custom")
+      // Base64 sniffing covers the full 64-byte EBML DocType scan (matroska at bytes 53..64).
+      const lateMkv = Buffer.alloc(72)
+      lateMkv.set([0x1a, 0x45, 0xdf, 0xa3], 0)
+      lateMkv.set(Buffer.from("4282886d6174726f736b61", "hex"), 53)
+      const lateMkvBase64 = lateMkv.toString("base64")
+      expect(Media.make(lateMkvBase64).mediaType).toBe("video/x-matroska")
+      const longPng = Buffer.concat([PNG, Buffer.alloc(64)]).toString("base64")
+      for (const width of [64, 76]) {
+        for (const eol of ["\n", "\r\n"]) {
+          const wrap = (value: string) => value.match(new RegExp(`.{1,${width}}`, "g"))!.join(eol)
+          expect(Media.make(wrap(longPng)).mediaType).toBe("image/png")
+          expect(Media.make(wrap(lateMkvBase64)).mediaType).toBe("video/x-matroska")
+        }
+      }
+    }),
+  )
+
+  it.effect("ignores dotless, hidden, and prototype-key extensions", () =>
+    Effect.sync(() => {
+      const empty = new Uint8Array()
+      for (const path of [
+        "png",
+        "dir/png",
+        "dir.png/file",
+        "dir.png\\file",
+        ".png",
+        "dir/.png",
+        "a.",
+        "foo.constructor",
+        "foo.__proto__",
+      ]) {
+        expect(fileMediaType(empty, path)).toBeUndefined()
+      }
+      expect(fileMediaType(empty, "a.png")).toBe("image/png")
+      expect(fileMediaType(empty, "dir.v1/a.PNG")).toBe("image/png")
+      expect(fileMediaType(empty, "dir.v1\\a.PNG")).toBe("image/png")
+      expect(mediaTypeExtension("constructor")).toBeUndefined()
+      expect(mediaTypeExtension("__proto__")).toBeUndefined()
+      expect(mediaTypeExtension("audio/x-flac")).toBe("flac")
     }),
   )
 
@@ -150,6 +199,13 @@ describe("Media", () => {
       expect(Media.detectMediaType(ftyp("0000001c667479704d344120000002004d34412069736f6d69736f3200000008"))).toBe(
         "audio/mp4",
       )
+      expect(Media.detectMediaType(ftyp("00000014667479706d703432000000006d703432"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("00000014667479704d534e56000000006d703431"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("0000001466747970787878780000000079797979"))).toBeUndefined()
+      expect(Media.detectMediaType(ftyp("000000136674797069736f6d0000000069736f6d"))).toBeUndefined()
+      expect(Media.detectMediaType(ftyp("000000086674797069736f6d00000000"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode('let ftype = "text/plain"\n'))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("let ftypisom = 1\n"))).toBeUndefined()
       expect(Media.bytes(ftyp("000000206674797061766966000000004d695072617669666d6961666d696631")).kind).toBe("image")
     }),
   )

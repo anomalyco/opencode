@@ -5,8 +5,7 @@ import { Google } from "../../src/providers/google.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-// `paper-volcano-eap` requires EAP allowlist access (HTTP 404 on standard keys), so these cassettes record against
-// `gemini-nano-banana-3`, Google's closest GA image model on `/v1beta/interactions`.
+// Recorded against `gemini-nano-banana-3` on `/v1beta/interactions`.
 const model = Google.google({
   apiKey: process.env.GEMINI_API_KEY ?? "fixture",
 }).image("gemini-nano-banana-3", { api: "interactions-images" })

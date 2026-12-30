@@ -100,6 +100,38 @@ describe("RequestExecutor", () => {
           responseHeaders: { "retry-after": "   " },
         }).reason,
       ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Negative retry-after-ms falls back to retry-after",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "-1", "retry-after": "60" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 60_000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Negative retry-after-ms alone",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "-1" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Non-finite retry-after-ms falls back to retry-after",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "NaN", "retry-after": "60" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 60_000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Negative retry-after seconds",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after": "-5" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
     }),
   )
 

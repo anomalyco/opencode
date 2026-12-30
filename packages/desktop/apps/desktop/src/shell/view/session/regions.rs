@@ -96,6 +96,7 @@ pub(super) struct HeaderMount<'a> {
     pub(super) target: &'a str,
     pub(super) loading: bool,
     pub(super) toggle_in_strip: bool,
+    pub(super) animate_side_slot: bool,
     pub(super) env: RetainedFrameEnv,
 }
 
@@ -193,6 +194,7 @@ fn build_header_bar(
     header_target: &str,
     loading: bool,
     toggle_in_strip: bool,
+    animate_side_slot: bool,
 ) -> El {
     let t = rune::Tracked::untracked(&s.transcripts)
         .get(header_target)
@@ -222,6 +224,7 @@ fn build_header_bar(
         s.session_untracked(header_target).or(saved.as_ref()),
         t,
         toggle_in_strip,
+        animate_side_slot,
         Some(header_ctx),
     )
 }
@@ -240,9 +243,11 @@ pub(super) fn mount_header(s: &App, p: &Pal, host: El, mount: HeaderMount<'_>) -
             mount.target,
             mount.loading,
             mount.toggle_in_strip,
+            mount.animate_side_slot,
         ));
     };
     let toggle_in_strip = mount.toggle_in_strip;
+    let animate_side_slot = mount.animate_side_slot;
     let env = mount.env;
     let retained = col()
         .key("session-header-retained")
@@ -263,7 +268,7 @@ pub(super) fn mount_header(s: &App, p: &Pal, host: El, mount: HeaderMount<'_>) -
                 (s.displayed_session(id), s.loading_session(id))
             };
             let header_target = displayed.unwrap_or(id);
-            build_header_bar(s, p, header_target, loading, toggle_in_strip)
+            build_header_bar(s, p, header_target, loading, toggle_in_strip, animate_side_slot)
         });
     host.child(retained)
 }
