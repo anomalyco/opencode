@@ -17,19 +17,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, deepseek,
     digitalocean, fireworks, groq, mistral, openai_compatible, openrouter, togetherai, venice,
     vercel_ai_gateway, xai,
 };
+use opencode_ai::schema::options::{CacheMessagesPolicy, ReasoningCapabilities};
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheMessagesPolicy,
-    CachePolicy, CachePolicyObject, Capabilities, Client, FinishReason, HttpOptions, HttpRequest,
-    HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
-    ReasoningCapabilities, ReasoningPart, Request, StreamEvent, SystemPart, TextPart,
-    TimeoutConfig, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
-    UserContentPart,
+    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheOptions, CachePolicy,
+    Capabilities, Client, FinishReason, HttpOptions, MediaAsset, MediaPart, Message,
+    NativeMetadata, ProviderProblem, ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest,
+    TimeoutOptions, ToolCallPart, ToolChoice, ToolDefinition, ToolEntry, ToolNamespace,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -82,6 +83,7 @@ impl MockTransport {
         };
         let client = Client::builder()
             .transport(Arc::new(transport))
+            .no_retry()
             .build()
             .unwrap();
         (client, captured)
@@ -148,7 +150,7 @@ fn groq_defaults_to_parsed_reasoning_without_strict_tools() {
     assert_eq!(model.base_url(), Some("https://api.groq.com/openai/v1"));
     let compiled = compiler()
         .compile_request(
-            &Request::prompt(model, "Hello")
+            &TextRequest::prompt(model, "Hello")
                 .tools([weather_tool()])
                 .max_tokens(64),
         )
@@ -192,7 +194,7 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
             "qwen/qwen3.6-27b",
             ModelDefinition::default()
                 .http(HttpOptions::default().body(overlay))
-                .provider_options(
+                .native(
                     groq::GroqOptions::default()
                         .reasoning_effort("default")
                         .parallel_tool_calls(true)
@@ -203,9 +205,9 @@ fn groq_lowers_options_for_custom_endpoint_and_overrides() {
         .unwrap();
     let compiled = compiler()
         .compile_request(
-            &Request::prompt(custom, "Hello")
+            &TextRequest::prompt(custom, "Hello")
                 .tools([weather_tool()])
-                .provider_options(
+                .native(
                     groq::GroqOptions::default()
                         .parallel_tool_calls(false)
                         .include_reasoning(false),
@@ -249,7 +251,7 @@ fn groq_sends_parallel_tool_calls_only_with_tools() {
         .model("openai/gpt-oss-20b");
     let with_tools = compiler()
         .compile_request(
-            &Request::prompt(oss.clone(), "Hello")
+            &TextRequest::prompt(oss.clone(), "Hello")
                 .tools([weather_tool()])
                 .tool_choice(ToolChoice::Auto {
                     disable_parallel_tool_use: Some(true),
@@ -262,8 +264,8 @@ fn groq_sends_parallel_tool_calls_only_with_tools() {
     );
     let without_tools = compiler()
         .compile_request(
-            &Request::prompt(oss, "Hello")
-                .provider_options(groq::GroqOptions::default().parallel_tool_calls(true)),
+            &TextRequest::prompt(oss, "Hello")
+                .native(groq::GroqOptions::default().parallel_tool_calls(true)),
         )
         .unwrap();
     assert!(!without_tools.body.contains_key("parallel_tool_calls"));
@@ -276,7 +278,7 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
         .model("openai/gpt-oss-20b");
     let replayed = compiler()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 oss,
                 [
                     Message::user("Think"),
@@ -289,8 +291,8 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
                     Message::user("Continue"),
                 ],
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
-            .provider_options(groq::GroqOptions::default().include_reasoning(false)),
+            .reasoning(opencode_ai::ReasoningEffort::Low)
+            .native(groq::GroqOptions::default().include_reasoning(false)),
         )
         .unwrap();
     assert_eq!(replayed.body.get("include_reasoning"), Some(&json!(false)));
@@ -310,7 +312,7 @@ fn groq_replays_reasoning_only_when_present_and_omits_format_for_gpt_oss() {
     ] {
         let m = groq::Groq::from_env().api_key("fixture").model(id);
         let c = compiler()
-            .compile_request(&Request::prompt(m, "Hello"))
+            .compile_request(&TextRequest::prompt(m, "Hello"))
             .unwrap();
         assert!(!c.body.contains_key("reasoning_format"));
         assert!(!c.body.contains_key("include_reasoning"));
@@ -326,7 +328,7 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
         "meta-llama/llama-prompt-guard-2-86m",
     ] {
         let compiled = compiler()
-            .compile_request(&Request::prompt(provider.model(id), "Hello"))
+            .compile_request(&TextRequest::prompt(provider.model(id), "Hello"))
             .unwrap();
         assert!(
             !compiled.body.contains_key("reasoning_format"),
@@ -347,7 +349,7 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
         )
         .unwrap();
     let compiled = compiler()
-        .compile_request(&Request::prompt(unsupported, "Hello"))
+        .compile_request(&TextRequest::prompt(unsupported, "Hello"))
         .unwrap();
     assert!(!compiled.body.contains_key("reasoning_format"));
 
@@ -364,7 +366,7 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
         )
         .unwrap();
     let compiled = compiler()
-        .compile_request(&Request::prompt(supported, "Hello"))
+        .compile_request(&TextRequest::prompt(supported, "Hello"))
         .unwrap();
     assert_eq!(
         compiled.body.get("reasoning_format"),
@@ -372,7 +374,10 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
     );
 
     let standalone = compiler()
-        .compile_request(&Request::prompt(provider.model("qwen/qwen3-32b"), "Hello"))
+        .compile_request(&TextRequest::prompt(
+            provider.model("qwen/qwen3-32b"),
+            "Hello",
+        ))
         .unwrap();
     assert_eq!(
         standalone.body.get("reasoning_format"),
@@ -384,11 +389,11 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
 fn groq_rejects_invalid_option_types() {
     let bad = compiler()
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 groq::Groq::from_env().api_key("fixture").model("qwen"),
                 "Hello",
             )
-            .provider_options(opencode_ai::providers::anthropic::AnthropicOptions::new()),
+            .native(opencode_ai::providers::anthropic::AnthropicOptions::new()),
         )
         .unwrap_err();
     assert!(matches!(bad.reason(), AiErrorReason::InvalidRequest { .. }));
@@ -421,7 +426,7 @@ fn cohere_lowers_native_history_thinking_tools_and_sampling() {
     let prov = cohere::Cohere::from_env().api_key("fixture");
     let compiled = compiler()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 prov.model("command-a-reasoning-08-2025"),
                 [
                     Message::user("Lookup Paris"),
@@ -445,7 +450,7 @@ fn cohere_lowers_native_history_thinking_tools_and_sampling() {
             ])
             .tools([lookup_tool()])
             .tool_choice(ToolChoice::required())
-            .provider_options(
+            .native(
                 cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(128))),
             )
             .max_tokens(2048)
@@ -468,7 +473,7 @@ fn cohere_compatibility_omits_unsupported_openai_fields() {
     let prov = cohere::Cohere::from_env().api_key("fixture");
     let compat = compiler()
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 prov.model_with(
                     "command-a-reasoning-08-2025",
                     ModelDefinition::api("chat-completions"),
@@ -476,7 +481,7 @@ fn cohere_compatibility_omits_unsupported_openai_fields() {
                 .unwrap(),
                 "Hello",
             )
-            .reasoning_effort(opencode_ai::ReasoningEffort::High)
+            .reasoning(opencode_ai::ReasoningEffort::High)
             .max_tokens(64),
         )
         .unwrap();
@@ -519,7 +524,7 @@ async fn cohere_maps_inclusive_usage_and_retains_billed_units() {
         false,
     );
     let res = mock
-        .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
+        .generate(TextRequest::prompt(prov.model("command-a-03-2025"), "Hi"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "OK");
@@ -542,7 +547,7 @@ async fn cohere_rejects_incomplete_stream() {
     let prov = cohere::Cohere::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(vec![json!({ "type": "message-start" })], false);
     let err = mock
-        .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
+        .generate(TextRequest::prompt(prov.model("command-a-03-2025"), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -569,7 +574,7 @@ async fn cohere_ignores_unknown_events_but_rejects_malformed_known_ones() {
         false,
     );
     let res = mock
-        .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
+        .generate(TextRequest::prompt(prov.model("command-a-03-2025"), "Hi"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "OK");
@@ -583,7 +588,7 @@ async fn cohere_ignores_unknown_events_but_rejects_malformed_known_ones() {
         false,
     );
     let err = bad_mock
-        .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
+        .generate(TextRequest::prompt(prov.model("command-a-03-2025"), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -604,7 +609,7 @@ async fn cohere_preserves_native_tool_plans_in_continued_history() {
         false,
     );
     let res = mock
-        .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
+        .generate(TextRequest::prompt(prov.model("command-a-03-2025"), "Hi"))
         .await
         .unwrap();
     assert_eq!(
@@ -612,7 +617,7 @@ async fn cohere_preserves_native_tool_plans_in_continued_history() {
         json!({ "city": "Paris" })
     );
     let replayed = compiler()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             prov.model("command-a-03-2025"),
             [
                 Message::assistant(res.message),
@@ -650,7 +655,7 @@ fn cohere_keeps_images_in_their_original_tool_results() {
     };
     let url = "https://example.com/second.jpg";
     let compiled = compiler()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             [
                 tool(
@@ -681,7 +686,7 @@ fn cohere_keeps_images_in_their_original_tool_results() {
         ])
     );
     let error = compiler()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [tool(
                 "audio",
@@ -699,7 +704,7 @@ fn cohere_keeps_images_in_their_original_tool_results() {
 fn cohere_validates_media_and_thinking_budget() {
     let prov = cohere::Cohere::from_env().api_key("fixture");
     let bad_media = compiler()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             prov.model("command-a-03-2025"),
             [Message::user_parts([UserContentPart::Media(
                 MediaPart::new(MediaAsset::from_base64("Zm9v", "audio/wav")),
@@ -713,7 +718,7 @@ fn cohere_validates_media_and_thinking_budget() {
 
     let bad_budget = compiler()
         .compile_request(
-            &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi").provider_options(
+            &TextRequest::prompt(prov.model("command-a-reasoning-08-2025"), "Hi").native(
                 cohere::CohereOptions::new().thinking(cohere::CohereThinking::enabled(Some(0))),
             ),
         )
@@ -725,8 +730,8 @@ fn cohere_validates_media_and_thinking_budget() {
 
     let fitted = compiler()
         .compile_request(
-            &Request::prompt(prov.model("command-a-reasoning-08-2025"), "Hi")
-                .provider_options(
+            &TextRequest::prompt(prov.model("command-a-reasoning-08-2025"), "Hi")
+                .native(
                     cohere::CohereOptions::new()
                         .thinking(cohere::CohereThinking::enabled(Some(31_999))),
                 )
@@ -801,7 +806,7 @@ async fn cohere_maps_http_errors_to_ai_error_reasons() {
         }
         let (mock, _) = MockTransport::fixed_raw(status, "application/json", payload.to_string());
         let err = mock
-            .generate(Request::prompt(prov.model("command-a-03-2025"), "Hi"))
+            .generate(TextRequest::prompt(prov.model("command-a-03-2025"), "Hi"))
             .await
             .unwrap_err();
         assert_eq!(err.is_retryable(), retry, "retry mismatch for {msg}");
@@ -832,14 +837,14 @@ fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
 
     let prepared = compiler()
         .compile_request(
-            &Request::prompt(model, "Hello")
+            &TextRequest::prompt(model, "Hello")
                 .system_parts([
                     SystemPart::new("Base agent")
                         .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600))),
                     SystemPart::new("Project instructions"),
                 ])
                 .tools([lookup_tool()])
-                .cache(CachePolicy::Custom(CachePolicyObject {
+                .cache(CachePolicy::Custom(CacheOptions {
                     tools: Some(true),
                     system: Some(true),
                     messages: Some(CacheMessagesPolicy::Tail(1)),
@@ -888,7 +893,7 @@ async fn digitalocean_parses_cache_usage_fields() {
         true,
     );
     let res = mock
-        .generate(Request::prompt(model, "Say OK"))
+        .generate(TextRequest::prompt(model, "Say OK"))
         .await
         .unwrap();
     let u = res.usage.unwrap();
@@ -913,7 +918,7 @@ fn cf_gateway_cfg() -> cloudflare_ai_gateway::CloudflareAiGatewayConfig {
 fn cloudflare_gateway_selects_native_protocols_by_model_id() {
     let client = compiler();
     let r = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
                 .model("openai/gpt-5.4"),
             "Say hello.",
@@ -928,7 +933,7 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
     assert_eq!(r.body["model"], json!("gpt-5.4"));
 
     let m = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
                 .model("anthropic/claude-haiku-4.5"),
             "Say hello.",
@@ -942,7 +947,7 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
     assert_eq!(m.body["model"], json!("claude-haiku-4-5"));
 
     let c = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
                 .model("xai/grok-4.6"),
             "Say hello.",
@@ -956,7 +961,7 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
     assert_eq!(c.body["model"], json!("xai/grok-4.6"));
 
     let w = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
                 .model("workers-ai/@cf/meta/llama-3.3-70b-instruct"),
             "Say hello.",
@@ -975,7 +980,7 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
         .metadata(json!({ "invoked_by": "test" }))
         .skip_cache(true);
     let compiled = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             cloudflare_ai_gateway::CloudflareAiGateway::from_config(full_cfg).model("xai/grok-4.6"),
             "Say hello.",
         ))
@@ -1018,7 +1023,7 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
         ),
     ] {
         let comp = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 cloudflare_ai_gateway::CloudflareAiGateway::from_config(native_cfg.clone())
                     .model(id),
                 "Hi",
@@ -1045,7 +1050,7 @@ fn cloudflare_gateway_sends_rest_headers_and_native_passthrough_auth() {
             .model_with(id, ModelDefinition::api(api_name))
             .unwrap();
         let comp = client
-            .compile_request(&Request::prompt(model, "Hi").api_key("k2"))
+            .compile_request(&TextRequest::prompt(model, "Hi").api_key("k2"))
             .unwrap();
         assert_eq!(
             comp.http_request
@@ -1090,12 +1095,15 @@ async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() 
         true,
     );
     let res = mock
-        .generate(Request::prompt(model.clone(), "Say hello."))
+        .generate(TextRequest::prompt(model.clone(), "Say hello."))
         .await
         .unwrap();
     assert_eq!(res.message.reasoning(), "Thinking");
     let replay = compiler()
-        .compile_request(&Request::messages(model, [Message::assistant(res.message)]))
+        .compile_request(&TextRequest::messages(
+            model,
+            [Message::assistant(res.message)],
+        ))
         .unwrap();
     assert_eq!(
         replay.body["messages"][0]["reasoning_details"],
@@ -1114,7 +1122,7 @@ async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() 
     )
     .model("anthropic/claude-sonnet-4.6");
     let comp = compiler()
-        .compile_request(&Request::prompt(proxy, "Hi"))
+        .compile_request(&TextRequest::prompt(proxy, "Hi"))
         .unwrap();
     assert_eq!(
         comp.http_request.url,
@@ -1138,7 +1146,7 @@ fn cloudflare_gateway_post_build_base_url_clears_native_passthrough() {
         ),
     ] {
         let comp = client
-            .compile_request(&Request::prompt(gw.model(model_id), "Hi"))
+            .compile_request(&TextRequest::prompt(gw.model(model_id), "Hi"))
             .unwrap();
         assert_eq!(comp.http_request.url, expected_url);
         assert_eq!(comp.body["model"], json!(model_id));
@@ -1175,7 +1183,7 @@ fn cloudflare_gateway_post_build_base_url_clears_native_passthrough() {
         .no_auth()
         .base_url("https://gateway.proxy.test/v1");
     let comp = client
-        .compile_request(&Request::prompt(no_auth.model("openai/gpt-5.4"), "Hi"))
+        .compile_request(&TextRequest::prompt(no_auth.model("openai/gpt-5.4"), "Hi"))
         .unwrap();
     assert!(!comp.http_request.headers.contains_key("authorization"));
     assert!(
@@ -1191,7 +1199,10 @@ fn cloudflare_gateway_post_build_base_url_clears_native_passthrough() {
         .base_url("https://gateway.proxy.test/v1")
         .api_key("later-token");
     let comp = client
-        .compile_request(&Request::prompt(later_key.model("openai/gpt-5.4"), "Hi"))
+        .compile_request(&TextRequest::prompt(
+            later_key.model("openai/gpt-5.4"),
+            "Hi",
+        ))
         .unwrap();
     assert_eq!(
         comp.http_request
@@ -1222,7 +1233,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
         .build()
         .unwrap();
     let az_default = client
-        .compile_request(&Request::prompt(az.responses("gpt-5.4"), "Hi"))
+        .compile_request(&TextRequest::prompt(az.responses("gpt-5.4"), "Hi"))
         .unwrap();
     assert_eq!(
         az_default
@@ -1240,10 +1251,10 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     );
 
     // `.no_auth()` sends no Azure key (keeping caller's authorization), while per-request
-    // `Request::api_key` and a later handle `.api_key` still use `api-key` / `x-api-key`.
+    // `TextRequest::api_key` and a later handle `.api_key` still use `api-key` / `x-api-key`.
     let az_none = az.clone().no_auth().responses("gpt-5.4");
     let az_none_req = client
-        .compile_request(&Request::prompt(az_none.clone(), "Hi"))
+        .compile_request(&TextRequest::prompt(az_none.clone(), "Hi"))
         .unwrap();
     assert!(!az_none_req.http_request.headers.contains_key("api-key"));
     assert_eq!(
@@ -1255,7 +1266,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
         Some("Bearer identity-token")
     );
     let az_override_req = client
-        .compile_request(&Request::prompt(az_none, "Hi").api_key("req-key"))
+        .compile_request(&TextRequest::prompt(az_none, "Hi").api_key("req-key"))
         .unwrap();
     assert_eq!(
         az_override_req
@@ -1272,7 +1283,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
             .contains_key("authorization")
     );
     let az_rekeyed = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             az.clone().no_auth().api_key("new-key").responses("gpt-5.4"),
             "Hi",
         ))
@@ -1287,11 +1298,11 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     );
     let az_msg_none = az.auth(AuthSource::None).messages("claude-sonnet-4-6");
     let az_msg_req = client
-        .compile_request(&Request::prompt(az_msg_none.clone(), "Hi"))
+        .compile_request(&TextRequest::prompt(az_msg_none.clone(), "Hi"))
         .unwrap();
     assert!(!az_msg_req.http_request.headers.contains_key("x-api-key"));
     let az_msg_override = client
-        .compile_request(&Request::prompt(az_msg_none, "Hi").api_key("msg-key"))
+        .compile_request(&TextRequest::prompt(az_msg_none, "Hi").api_key("msg-key"))
         .unwrap();
     assert_eq!(
         az_msg_override
@@ -1310,7 +1321,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
         .build()
         .unwrap();
     let br_default = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             br.model("anthropic.claude-sonnet-4-6"),
             "Hi",
         ))
@@ -1325,7 +1336,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     );
     let br_none = br.no_auth().model("anthropic.claude-sonnet-4-6");
     let br_none_req = client
-        .compile_request(&Request::prompt(br_none.clone(), "Hi"))
+        .compile_request(&TextRequest::prompt(br_none.clone(), "Hi"))
         .unwrap();
     assert!(
         !br_none_req
@@ -1336,7 +1347,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     assert!(!br_none_req.http_request.headers.contains_key("x-amz-date"));
     assert!(
         client
-            .compile_request(&Request::prompt(br_none, "Hi").api_key("   "))
+            .compile_request(&TextRequest::prompt(br_none, "Hi").api_key("   "))
             .is_err()
     );
 
@@ -1381,7 +1392,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
             .is_empty()
     );
     let gv_override = client
-        .compile_request(&Request::prompt(gv_adc_none, "Hi").api_key("goog-key"))
+        .compile_request(&TextRequest::prompt(gv_adc_none, "Hi").api_key("goog-key"))
         .unwrap();
     assert_eq!(
         gv_override
@@ -1393,7 +1404,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     );
 
     // OpenCode: `.no_auth()` suppresses `x-api-key` on `messages` (and yields `AuthSource::None`
-    // on standard-bearer `chat`), while preserving `x-api-key` for `Request::api_key` and a
+    // on standard-bearer `chat`), while preserving `x-api-key` for `TextRequest::api_key` and a
     // subsequent `.api_key("k")`.
     let oc = opencode::OpenCode::from_env().api_key("oc-key").no_auth();
     assert!(matches!(
@@ -1402,12 +1413,12 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     ));
     let oc_none = oc.messages("claude-sonnet-4-6");
     let oc_req = client
-        .compile_request(&Request::prompt(oc_none.clone(), "Hi"))
+        .compile_request(&TextRequest::prompt(oc_none.clone(), "Hi"))
         .unwrap();
     assert!(!oc_req.http_request.headers.contains_key("x-api-key"));
     assert!(!oc_req.http_request.headers.contains_key("authorization"));
     let oc_override = client
-        .compile_request(&Request::prompt(oc_none, "Hi").api_key("req-oc"))
+        .compile_request(&TextRequest::prompt(oc_none, "Hi").api_key("req-oc"))
         .unwrap();
     assert_eq!(
         oc_override
@@ -1424,7 +1435,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
             .contains_key("authorization")
     );
     let oc_rekeyed = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             opencode::OpenCode::from_env()
                 .no_auth()
                 .api_key("k")
@@ -1452,7 +1463,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
         .no_auth()
         .responses("gpt-5.4");
     let cf_none_req = client
-        .compile_request(&Request::prompt(cf_none.clone(), "Hi"))
+        .compile_request(&TextRequest::prompt(cf_none.clone(), "Hi"))
         .unwrap();
     assert!(
         !cf_none_req
@@ -1467,7 +1478,7 @@ async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
             .contains_key("authorization")
     );
     let cf_override = client
-        .compile_request(&Request::prompt(cf_none, "Hi").api_key("cf-req"))
+        .compile_request(&TextRequest::prompt(cf_none, "Hi").api_key("cf-req"))
         .unwrap();
     assert_eq!(
         cf_override
@@ -1500,7 +1511,7 @@ fn cloudflare_workers_ai_replays_empty_content_and_ignores_gateway_id() {
         )),
     ];
     let w_comp = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             workers.model("@cf/qwen/qwen3.8-27b"),
             tool_hist.clone(),
         ))
@@ -1514,7 +1525,7 @@ fn cloudflare_workers_ai_replays_empty_content_and_ignores_gateway_id() {
     );
 
     let gw_w = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             gw_prov.model("workers-ai/@cf/openai/gpt-oss-120b"),
             tool_hist.clone(),
         ))
@@ -1522,7 +1533,10 @@ fn cloudflare_workers_ai_replays_empty_content_and_ignores_gateway_id() {
     assert_eq!(gw_w.body["messages"][1]["content"], json!(""));
 
     let gw_xai = client
-        .compile_request(&Request::messages(gw_prov.model("xai/grok-4.6"), tool_hist))
+        .compile_request(&TextRequest::messages(
+            gw_prov.model("xai/grok-4.6"),
+            tool_hist,
+        ))
         .unwrap();
     assert_eq!(gw_xai.body["messages"][1]["content"], Value::Null);
 }
@@ -1542,7 +1556,7 @@ fn openrouter_places_cache_breakpoints_by_upstream_family() {
     ] {
         let comp = client
             .compile_request(
-                &Request::prompt(prov.model(id), "Hello")
+                &TextRequest::prompt(prov.model(id), "Hello")
                     .system_parts([
                         SystemPart::new("Sys 1"),
                         SystemPart::new("Sys middle"),
@@ -1577,7 +1591,7 @@ fn openrouter_places_cache_breakpoints_by_upstream_family() {
 
     let qwen = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 prov.model("qwen/qwen3.8-max"),
                 [
                     Message::user("Weather?"),
@@ -1610,7 +1624,7 @@ fn openrouter_places_cache_breakpoints_by_upstream_family() {
     );
 
     let openai_via_or = client
-        .compile_request(&Request::prompt(prov.model("openai/gpt-5.4"), "Hello").system("Sys"))
+        .compile_request(&TextRequest::prompt(prov.model("openai/gpt-5.4"), "Hello").system("Sys"))
         .unwrap();
     assert!(
         !serde_json::to_string(&openai_via_or.body)
@@ -1625,7 +1639,7 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
     let prov = openrouter::OpenRouter::from_env().api_key("fixture");
 
     let om = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             prov.model("anthropic/claude-sonnet-4.6"),
             [
                 Message::user("Hi"),
@@ -1640,9 +1654,9 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
 
     let fitted = client
         .compile_request(
-            &Request::prompt(prov.model("anthropic/claude-sonnet-4.6"), "Hi")
+            &TextRequest::prompt(prov.model("anthropic/claude-sonnet-4.6"), "Hi")
                 .max_tokens(4000)
-                .provider_options(
+                .native(
                     openrouter::OpenRouterOptions::new()
                         .usage(json!(false))
                         .reasoning(json!({ "max_tokens": 3500 })),
@@ -1658,12 +1672,12 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
 
     let or_resp = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 prov.model_with("openai/gpt-5.4", ModelDefinition::api("responses"))
                     .unwrap(),
                 "Hi",
             )
-            .provider_options(
+            .native(
                 openrouter::OpenRouterOptions::new()
                     .provider(json!({ "order": ["openai"], "zdr": true }))
                     .models(["openai/gpt-5.4", "openai/gpt-5.4-mini"])
@@ -1686,7 +1700,7 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
     assert_eq!(or_resp.body["future_custom_key"], json!({ "ok": true }));
 
     let no_details = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             prov.model("anthropic/claude-sonnet-4.6"),
             [Message::assistant(AssistantMessage::new(vec![
                 AssistantContentPart::Reasoning(ReasoningPart::new("Plain")),
@@ -1730,11 +1744,11 @@ async fn openrouter_replays_tool_call_details_with_a_scalar_reasoning_field() {
         true,
     );
     let response = client
-        .generate(Request::prompt(model.clone(), "Look it up").tool(lookup_tool()))
+        .generate(TextRequest::prompt(model.clone(), "Look it up").tool(lookup_tool()))
         .await
         .unwrap();
     let replay = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::assistant(AssistantMessage::new(vec![
@@ -1778,7 +1792,7 @@ async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error()
         true,
     );
     let res = mock
-        .generate(Request::prompt(
+        .generate(TextRequest::prompt(
             prov.model("anthropic/claude-sonnet-4.6"),
             "Hi",
         ))
@@ -1792,7 +1806,7 @@ async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error()
         false,
     );
     let err = err_mock
-        .generate(Request::prompt(
+        .generate(TextRequest::prompt(
             prov.model("anthropic/claude-sonnet-4.6"),
             "Hi",
         ))
@@ -1811,7 +1825,7 @@ fn vercel_gateway_messages_omits_anthropic_beta_header() {
     let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
     for id in ["anthropic/claude-sonnet-5.5", "google/gemini-3.8-flash"] {
         let comp = client
-            .compile_request(&Request::prompt(gw.messages(id), "Hello"))
+            .compile_request(&TextRequest::prompt(gw.messages(id), "Hello"))
             .unwrap();
         assert_eq!(
             comp.http_request
@@ -1849,7 +1863,7 @@ fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
         assert_eq!(m.provider(), "vercel-ai-gateway");
         assert_eq!(m.api().name(), expected_api);
         let comp = client
-            .compile_request(&Request::prompt(m, "Hello"))
+            .compile_request(&TextRequest::prompt(m, "Hello"))
             .unwrap();
         assert_eq!(comp.body["model"], json!(id));
         assert!(!comp.body.contains_key("providerOptions"));
@@ -1857,7 +1871,7 @@ fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
 
     let claude = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 gw.model_with(
                     "anthropic/claude-sonnet-5.5",
                     ModelDefinition::api("messages"),
@@ -1880,7 +1894,7 @@ fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
 
     let qwen = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 gw.model_with("alibaba/qwen3.8-max", ModelDefinition::api("messages"))
                     .unwrap(),
                 "Hello",
@@ -1897,7 +1911,7 @@ fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {
 
     let gemini = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 gw.model_with("google/gemini-3.8-flash", ModelDefinition::api("messages"))
                     .unwrap(),
                 "Hello",
@@ -1920,7 +1934,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
 
     let opts_comp = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 gw.model_with("anthropic/claude-sonnet-5.5", ModelDefinition::api("messages"))
                     .unwrap(),
                 "Hello",
@@ -1930,7 +1944,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
                 SystemPart::new("Project"),
             ])
             .cache(CachePolicy::None)
-            .provider_options(
+            .native(
                 vercel_ai_gateway::VercelAiGatewayOptions::new()
                     .gateway(json!({ "only": ["anthropic", "bedrock"], "order": ["bedrock"], "zeroDataRetention": true }))
                     .upstream(json!({
@@ -1950,10 +1964,10 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
     );
 
     let m_eff = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             gw.model_with(
                 "anthropic/claude-sonnet-5.5",
-                ModelDefinition::api("messages").provider_options(
+                ModelDefinition::api("messages").native(
                     vercel_ai_gateway::VercelAiGatewayOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::High),
                 ),
@@ -1967,10 +1981,10 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
 
     let r_eff = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 gw.model_with(
                     "openai/gpt-6-luna",
-                    ModelDefinition::api("responses").provider_options(
+                    ModelDefinition::api("responses").native(
                         vercel_ai_gateway::VercelAiGatewayOptions::new()
                             .reasoning_effort(opencode_ai::ReasoningEffort::High),
                     ),
@@ -1979,7 +1993,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
                 "Hello",
             )
             .affinity("opaque-session")
-            .provider_options(
+            .native(
                 vercel_ai_gateway::VercelAiGatewayOptions::new()
                     .cache_ttl("1h")
                     .cache_anchor_items(1),
@@ -2006,7 +2020,7 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
         .header("x-session-affinity", "explicit-affinity");
     let overridden = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 gw_override
                     .model_with("openai/gpt-6-luna", ModelDefinition::api("responses"))
                     .unwrap(),
@@ -2025,10 +2039,10 @@ fn vercel_gateway_lowers_options_effort_and_preserves_explicit_affinity_header()
     );
 
     let c_eff = client
-        .compile_request(&Request::prompt(
+        .compile_request(&TextRequest::prompt(
             gw.model_with(
                 "google/gemini-3.8-flash",
-                ModelDefinition::api("chat-completions").provider_options(
+                ModelDefinition::api("chat-completions").native(
                     vercel_ai_gateway::VercelAiGatewayOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::High),
                 ),
@@ -2067,7 +2081,7 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
         false,
     );
     let mut stream = mock
-        .stream(Request::prompt(model.clone(), "Hello"))
+        .stream(TextRequest::prompt(model.clone(), "Hello"))
         .await
         .unwrap();
     let mut events = Vec::new();
@@ -2091,7 +2105,7 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
     );
 
     let replay = compiler()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::user("Hello"),
@@ -2122,7 +2136,7 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
             json!({ "error": { "type": "authentication_error", "message": "Denied" } }).to_string(),
         );
         let err = err_mock
-            .generate(Request::prompt(
+            .generate(TextRequest::prompt(
                 gw.model_with(
                     "openai/gpt-6-luna",
                     ModelDefinition::api("chat-completions"),
@@ -2155,7 +2169,7 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
         )
         .unwrap();
     let comp = client
-        .compile_request(&Request::prompt(custom, "Hello").affinity("session-123"))
+        .compile_request(&TextRequest::prompt(custom, "Hello").affinity("session-123"))
         .unwrap();
     assert_eq!(
         comp.http_request.url,
@@ -2172,10 +2186,10 @@ fn venice_lowers_defaults_query_params_and_typed_options() {
         .model("fixture-model");
     let opts_comp = client
         .compile_request(
-            &Request::prompt(model, "Hello")
+            &TextRequest::prompt(model, "Hello")
                 .max_tokens(200)
                 .top_k(20)
-                .provider_options(
+                .native(
                     venice::VeniceOptions::new()
                         .reasoning_effort(opencode_ai::ReasoningEffort::from("future-effort"))
                         .reasoning(
@@ -2250,7 +2264,7 @@ async fn venice_hides_encrypted_trailer_across_every_marker_split() {
             true,
         );
         let res = mock
-            .generate(Request::prompt(model.clone(), "Hello"))
+            .generate(TextRequest::prompt(model.clone(), "Hello"))
             .await
             .unwrap();
         assert_eq!(
@@ -2259,7 +2273,7 @@ async fn venice_hides_encrypted_trailer_across_every_marker_split() {
             "split={split}"
         );
         let replay = compiler()
-            .compile_request(&Request::messages(
+            .compile_request(&TextRequest::messages(
                 model.clone(),
                 [Message::user("Hello"), Message::assistant(res.message)],
             ))
@@ -2287,7 +2301,7 @@ async fn venice_preserves_opaque_reasoning_incomplete_prefix_errors_and_cache_us
             true,
         );
         let res = mock
-            .generate(Request::prompt(model.clone(), "Hello"))
+            .generate(TextRequest::prompt(model.clone(), "Hello"))
             .await
             .unwrap();
         assert_eq!(
@@ -2299,7 +2313,7 @@ async fn venice_preserves_opaque_reasoning_incomplete_prefix_errors_and_cache_us
             }
         );
         let replay = compiler()
-            .compile_request(&Request::messages(
+            .compile_request(&TextRequest::messages(
                 model.clone(),
                 [Message::assistant(res.message)],
             ))
@@ -2318,7 +2332,7 @@ async fn venice_preserves_opaque_reasoning_incomplete_prefix_errors_and_cache_us
         false,
     );
     let err = err_mock
-        .generate(Request::prompt(model.clone(), "Hello"))
+        .generate(TextRequest::prompt(model.clone(), "Hello"))
         .await
         .unwrap_err();
     assert!(err.to_string().contains("Invalid request"));
@@ -2342,7 +2356,7 @@ async fn venice_preserves_opaque_reasoning_incomplete_prefix_errors_and_cache_us
         true,
     );
     let res = usage_mock
-        .generate(Request::prompt(model, "Hi"))
+        .generate(TextRequest::prompt(model, "Hi"))
         .await
         .unwrap();
     let u = res.usage.unwrap();
@@ -2365,7 +2379,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
 
     let comp = client
-        .compile_request(&Request::prompt(model.clone(), "Hello"))
+        .compile_request(&TextRequest::prompt(model.clone(), "Hello"))
         .unwrap();
     assert_eq!(comp.api, "responses");
     assert_eq!(comp.protocol, "xai-responses");
@@ -2373,21 +2387,21 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     assert_eq!(comp.body["store"], json!(false));
     assert_eq!(comp.body["include"], json!(["reasoning.encrypted_content"]));
 
-    let opt_out =
-        client
-            .compile_request(&Request::prompt(model.clone(), "Hello").provider_options(
-                xai::XaiResponsesOptions::new().include(std::iter::empty::<&str>()),
-            ))
-            .unwrap();
+    let opt_out = client
+        .compile_request(
+            &TextRequest::prompt(model.clone(), "Hello")
+                .native(xai::XaiResponsesOptions::new().include(std::iter::empty::<&str>())),
+        )
+        .unwrap();
     assert!(!opt_out.body.contains_key("include"));
 
     let sampling = client
         .compile_request(
-            &Request::prompt(model.clone(), "Hello")
+            &TextRequest::prompt(model.clone(), "Hello")
                 .top_k(20)
                 .presence_penalty(0.5)
                 .frequency_penalty(0.5)
-                .provider_options(xai::XaiResponsesOptions::new().min_p(0.1)),
+                .native(xai::XaiResponsesOptions::new().min_p(0.1)),
         )
         .unwrap();
     assert_eq!(sampling.body["top_k"], json!(20));
@@ -2396,7 +2410,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
     assert!(!sampling.body.contains_key("frequency_penalty"));
 
     let cm_err = client
-        .compile_request(&Request::prompt(model, "Hello").provider_options(
+        .compile_request(&TextRequest::prompt(model, "Hello").native(
             opencode_ai::providers::openai::OpenAiResponsesOptions::default().context_management(
                 vec![
                     opencode_ai::providers::openai::ContextManagementEntry::compaction(Some(
@@ -2416,7 +2430,7 @@ fn xai_responses_options_sampling_compaction_and_chat_affinity() {
         .model_with("grok-4.6", ModelDefinition::api("chat-completions"))
         .unwrap();
     let chat_comp = client
-        .compile_request(&Request::prompt(xai_chat, "Hello").affinity("conv-42"))
+        .compile_request(&TextRequest::prompt(xai_chat, "Hello").affinity("conv-42"))
         .unwrap();
     assert_eq!(chat_comp.protocol, "openai-chat");
     assert_eq!(
@@ -2443,7 +2457,7 @@ async fn xai_responses_routes_reasoning_and_handles_hosted_tools() {
         false,
     );
     let res = mock
-        .generate(Request::prompt(model.clone(), "Think"))
+        .generate(TextRequest::prompt(model.clone(), "Think"))
         .await
         .unwrap();
     assert_eq!(res.message.reasoning(), "Considering.");
@@ -2485,7 +2499,7 @@ async fn xai_responses_routes_reasoning_and_handles_hosted_tools() {
     let ig = json!({ "type": "image_generation_call", "id": "ig_1", "status": "completed", "result": "AQID" });
     let cc = json!({ "type": "computer_call", "id": "computer_1", "status": "completed" });
     let hosted_comp = compiler()
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             [
                 mk_hosted(ws.clone()),
@@ -2508,7 +2522,7 @@ async fn xai_responses_routes_reasoning_and_handles_hosted_tools() {
         false,
     );
     let x_res = x_mock
-        .generate(Request::prompt(model, "Search X"))
+        .generate(TextRequest::prompt(model, "Search X"))
         .await
         .unwrap();
     assert_eq!(x_res.message.tool_calls()[0].name, "x_search");
@@ -2605,12 +2619,13 @@ async fn xai_responses_websocket_handshake_hosted_tool_and_untyped_error() {
     let client = Client::builder()
         .transport(Arc::new(FailHttp))
         .websocket_connector(ws.clone())
+        .no_retry()
         .build()
         .unwrap();
     let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
 
     let res = client
-        .generate(Request::prompt(model.clone(), "Say hello."))
+        .generate(TextRequest::prompt(model.clone(), "Say hello."))
         .websocket(WebSocketOptions::session("xai-s1"))
         .await
         .unwrap();
@@ -2638,7 +2653,7 @@ async fn xai_responses_websocket_handshake_hosted_tool_and_untyped_error() {
     assert!(sent.get("stream").is_none());
 
     let err = client
-        .generate(Request::prompt(model, "Hello"))
+        .generate(TextRequest::prompt(model, "Hello"))
         .websocket(WebSocketOptions::session("xai-s2"))
         .await
         .unwrap_err();
@@ -2675,24 +2690,24 @@ async fn xai_responses_endpoint_compaction_parity() {
     );
 
     assert!(client.can_compact(
-        &Request::prompt(model.clone(), "hi"),
+        &TextRequest::prompt(model.clone(), "hi"),
         CompactionMechanism::Endpoint
     ));
     assert!(!client.can_compact(
-        &Request::prompt(model.clone(), "hi"),
+        &TextRequest::prompt(model.clone(), "hi"),
         CompactionMechanism::Trigger
     ));
     assert!(!client.can_compact(
-        &Request::prompt(chat_model.clone(), "hi"),
+        &TextRequest::prompt(chat_model.clone(), "hi"),
         CompactionMechanism::Endpoint
     ));
     assert!(!client.can_compact(
-        &Request::prompt(chat_model, "hi"),
+        &TextRequest::prompt(chat_model, "hi"),
         CompactionMechanism::Trigger
     ));
 
     let trigger_err = client
-        .compact_checkpoint(Request::prompt(model.clone(), "hi"))
+        .compact_checkpoint(TextRequest::prompt(model.clone(), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -2707,7 +2722,7 @@ async fn xai_responses_endpoint_compaction_parity() {
     let mut meta = NativeMetadata::new();
     meta.insert("xai".into(), inner);
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model.clone(),
         [Message::assistant_parts([
             AssistantContentPart::ToolResult(ToolResultPart {
@@ -2726,7 +2741,7 @@ async fn xai_responses_endpoint_compaction_parity() {
     )
     .system("Keep the context")
     // Unrelated generation-only option is rejected by `generate` but ignored by `/compact`.
-    .provider_options(
+    .native(
         opencode_ai::providers::openai::OpenAiResponsesOptions::default().context_management(vec![
             opencode_ai::providers::openai::ContextManagementEntry::compaction(Some(50_000)),
         ]),
@@ -2779,12 +2794,14 @@ async fn xai_responses_endpoint_compaction_parity() {
     }
 
     let bad_tool_err = client
-        .compact(Request::prompt(model, "hi").tools([ToolDefinition::hosted(
-            "unsupported",
-            "Generation only",
-            "unsupported",
-            json!({}),
-        )]))
+        .compact(
+            TextRequest::prompt(model, "hi").tools([ToolDefinition::hosted(
+                "unsupported",
+                "Generation only",
+                "unsupported",
+                json!({}),
+            )]),
+        )
         .await
         .unwrap_err();
     assert!(matches!(
@@ -2805,7 +2822,7 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
         .model("mistral-small-latest");
 
     let pref = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             [Message::user("Hi"), Message::assistant_text("Partial")],
         ))
@@ -2814,9 +2831,11 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
 
     let conflict = client
         .compile_request(
-            &Request::prompt(model.clone(), "Hi")
-                .reasoning_effort(opencode_ai::ReasoningEffort::High)
-                .provider_options(mistral::MistralOptions::new().prompt_mode("reasoning")),
+            &TextRequest::prompt(model.clone(), "Hi").native(
+                mistral::MistralOptions::new()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                    .prompt_mode("reasoning"),
+            ),
         )
         .unwrap_err();
     assert!(matches!(
@@ -2825,7 +2844,7 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
     ));
 
     let media_comp = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [Message::user_parts([
                 UserContentPart::Media(MediaPart::new(
@@ -2875,7 +2894,7 @@ async fn mistral_streams_indexed_tools_clamps_cache_and_rejects_bad_endings() {
         true,
     );
     let res = mock
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap();
     assert_eq!(res.finish.reason, FinishReason::ToolCalls);
@@ -2894,7 +2913,7 @@ async fn mistral_streams_indexed_tools_clamps_cache_and_rejects_bad_endings() {
         true,
     );
     let err = late_mock
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -2904,7 +2923,7 @@ async fn mistral_streams_indexed_tools_clamps_cache_and_rejects_bad_endings() {
         true,
     );
     let err = inc_mock
-        .generate(Request::prompt(model, "Hi"))
+        .generate(TextRequest::prompt(model, "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -2932,7 +2951,7 @@ fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
         .unwrap();
     assert_eq!(model.api().name(), "responses");
     let comp = client
-        .compile_request(&Request::prompt(model.clone(), "Hello"))
+        .compile_request(&TextRequest::prompt(model.clone(), "Hello"))
         .unwrap();
     assert_eq!(comp.protocol, "open-responses");
     assert_eq!(
@@ -2949,7 +2968,7 @@ fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
     };
     let ns_comp = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model.clone(),
                 [
                     Message::user("Hi"),
@@ -2971,7 +2990,7 @@ fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
         json!({ "type": "web_search" }),
     );
     let err = client
-        .compile_request(&Request::prompt(model, "Hi").tools([native_tool]))
+        .compile_request(&TextRequest::prompt(model, "Hi").tools([native_tool]))
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 }
@@ -3002,7 +3021,7 @@ async fn openai_compatible_responses_handles_copilot_null_frames_filters_and_com
         false,
     );
     let res = mock
-        .generate(Request::prompt(model.clone(), "Say hello."))
+        .generate(TextRequest::prompt(model.clone(), "Say hello."))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello");
@@ -3024,7 +3043,7 @@ async fn openai_compatible_responses_handles_copilot_null_frames_filters_and_com
         false,
     );
     let filter_res = filter_mock
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap();
     assert_eq!(filter_res.finish.reason, FinishReason::ContentFilter);
@@ -3038,7 +3057,7 @@ async fn openai_compatible_responses_handles_copilot_null_frames_filters_and_com
         false,
     );
     let err = bad_id_mock
-        .generate(Request::prompt(model.clone(), "Hi"))
+        .generate(TextRequest::prompt(model.clone(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -3057,7 +3076,7 @@ async fn openai_compatible_responses_handles_copilot_null_frames_filters_and_com
         false,
     );
     let rec_res = recover_mock
-        .generate(Request::prompt(model, "Hi"))
+        .generate(TextRequest::prompt(model, "Hi"))
         .await
         .unwrap();
     assert_eq!(rec_res.finish.reason, FinishReason::ToolCalls);
@@ -3112,7 +3131,7 @@ fn simple_tier1_providers_config_and_unknown_native_passthrough() {
     for (model, expected_url, max_key) in models {
         let comp = client
             .compile_request(
-                &Request::prompt(model, "Hi").max_tokens(32).http(
+                &TextRequest::prompt(model, "Hi").max_tokens(32).http(
                     HttpOptions::default()
                         .body(json!({ "experimental_vendor_flag": { "enabled": true } })),
                 ),
@@ -3147,15 +3166,17 @@ async fn tier1_headers_timeout_and_stream_drop() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingTransport))
+        .no_retry()
         .build()
         .unwrap();
     let model = deepseek::DeepSeek::from_env()
         .api_key("k")
         .model("deepseek-chat");
-    let req = Request::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
-        headers: Some(Duration::from_millis(5).into()),
-        ..TimeoutConfig::default()
-    }));
+    let req =
+        TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutOptions {
+            headers: Some(Duration::from_millis(5).into()),
+            ..TimeoutOptions::default()
+        }));
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
     assert!(err.is_retryable());
@@ -3168,7 +3189,7 @@ async fn tier1_headers_timeout_and_stream_drop() {
         true,
     );
     let mut stream = mock
-        .stream(Request::prompt(
+        .stream(TextRequest::prompt(
             fireworks::Fireworks::from_env().api_key("k").model("m"),
             "Hi",
         ))

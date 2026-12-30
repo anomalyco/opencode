@@ -9,8 +9,8 @@ test("exposes every standard HTTP API group", () => {
     "location",
     "agent",
     "plugin",
-    "session",
     "experimental",
+    "session",
     "message",
     "model",
     "provider",
@@ -53,6 +53,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.pty)).toEqual(["list", "create", "get", "update", "remove", "connect"])
   expect(Object.keys(client.pty.connect)).toEqual(["token"])
   expect(Object.keys(client.experimental)).toEqual([
+    "plugin",
     "session",
     "generate",
     "voice",
@@ -81,6 +82,7 @@ test("exposes every standard HTTP API group", () => {
     "stats",
     "import",
     "export",
+    "side",
     "skill",
     "wait",
     "contextUsage",
@@ -96,6 +98,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
   expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
+  expect(Object.keys(client.experimental.browser.tunnel)).toEqual(["token", "grant"])
   expect(Object.keys(client.experimental.automation)).toEqual([
     "create",
     "list",

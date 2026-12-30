@@ -684,7 +684,7 @@ impl crate::App {
                     split_older.retain(|m| !t.contains_id(m.id()) && (m.id().is_empty() || seen_new.insert(m.id().to_owned())));
                 }
                 messages.retain(|m| !t.contains_id(m.id()) && (m.id().is_empty() || seen_new.insert(m.id().to_owned())));
-            } else if page.history || stale_cache {
+            } else if page.history || (stale_cache && !cold) {
                 messages.retain(|m| !t.contains_id(m.id()) && (m.id().is_empty() || seen_new.insert(m.id().to_owned())));
             }
             let before_reconcile = t.messages.len();
@@ -738,7 +738,7 @@ impl crate::App {
                 t.bump_structural_rev();
                 from
             } else if stale_cache {
-                if messages.is_empty() { usize::MAX } else { t.merge_from(messages) }
+                if messages.is_empty() { usize::MAX } else { t.merge_missing(messages) }
             } else {
                 match stream_gap {
                     Some(gapped) => { t.merge_caught(messages, gapped); 0 }

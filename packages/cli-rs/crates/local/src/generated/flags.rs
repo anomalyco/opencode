@@ -15,23 +15,23 @@ pub const FLAGS: &[&str] = &[
     "machines",
     "home_memory",
     "project_overlay",
-    "opencode_api",
     "sqlite_fts",
     "portkey",
     "bifrost",
-    "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
     "sidebar_multi_select",
+    "side_threads",
+    "remote_gui_plugins",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "model_speeds",
+    "remote_gui_plugins",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.
 pub const LOCAL_ONLY: &[&str] = &[
-    "opencode_api",
 ];

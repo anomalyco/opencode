@@ -502,9 +502,11 @@ describe("LocationServiceMap", () => {
           const builtIn = (name: string) => name !== "execute" && !media.includes(name)
           const blockedTools = blockedState.tools.map((tool) => tool.name)
           expect(blockedTools.filter(builtIn).sort()).toEqual([
+            "cancel",
             "edit",
             "glob",
             "grep",
+            "handoff",
             "patch",
             "question",
             "read",
@@ -521,9 +523,11 @@ describe("LocationServiceMap", () => {
           expect(blockedTools.includes("execute")).toBe(allowedTools.includes("execute"))
           media.forEach((name) => expect(allowedTools.includes(name)).toBe(blockedTools.includes(name)))
           expect(allowedTools.filter(builtIn).sort()).toEqual([
+            "cancel",
             "edit",
             "glob",
             "grep",
+            "handoff",
             "patch",
             "question",
             "read",

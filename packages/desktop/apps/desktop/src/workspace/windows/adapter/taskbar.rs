@@ -76,7 +76,7 @@ impl App {
                         status::pending_kind_of,
                     )
                     .unwrap_or_else(|| (!id.starts_with("per"), false));
-                    if !form && (permission_sent.busy(id) || (self.auto_accepts(session) && !required)) {
+                    if !form && (permission_sent.busy(id) || (self.auto_accepts(session) && !required && !permission_sent.failed(id))) {
                         continue;
                     }
                     attention_roots.insert(self.root_of(session));

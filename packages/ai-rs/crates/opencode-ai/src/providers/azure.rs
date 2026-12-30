@@ -16,7 +16,7 @@ use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{HttpOptions, ToolUpdateKind};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolEntry;
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
@@ -326,7 +326,7 @@ impl AzureBuilder {
 
     /// Send no Azure key: the caller's `authorization` header, such as a Microsoft Entra ID token set with
     /// [`Self::header`], is the credential. A per-request `api_key` still replaces it.
-    pub fn without_api_key(mut self) -> Self {
+    pub fn no_auth(mut self) -> Self {
         self.api_key = AzureKey::None;
         self
     }
@@ -446,6 +446,11 @@ impl AzureBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::azure());
+        }
+
         pb.build().map(|inner| Azure {
             inner,
             routing: routing_config,
@@ -484,7 +489,9 @@ fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
                 })?,
         };
         request.headers.remove("authorization");
-        request.set_header(header, raw);
+        if !request.headers.contains_key(header) {
+            request.set_header(header, raw);
+        }
         Ok(())
     })
 }
@@ -507,12 +514,16 @@ impl LanguageProtocol for AzureResponsesProtocol {
         OpenAiResponsesProtocol.path()
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         OpenAiResponsesProtocol.supports_effort_updates(request)
     }
 
     fn supports_async_tools(&self) -> bool {
         OpenAiResponsesProtocol.supports_async_tools()
+    }
+
+    fn supports_namespaces(&self) -> bool {
+        OpenAiResponsesProtocol.supports_namespaces()
     }
 
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
@@ -523,7 +534,7 @@ impl LanguageProtocol for AzureResponsesProtocol {
         OpenAiResponsesProtocol.tool_update_declarable(entry)
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         OpenAiResponsesProtocol.tool_update_placeable(request, index)
     }
 
@@ -542,11 +553,11 @@ impl LanguageProtocol for AzureResponsesProtocol {
         Some(Arc::new(OpenAiResponsesEndpointCompaction))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         OpenAiResponsesProtocol.encode_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         OpenAiResponsesProtocol.decode_stream(request, response)
     }
 }
@@ -637,7 +648,7 @@ mod tests {
             .header("x-trace", "abc")
             .base_url("https://my-res.services.ai.azure.com/models/");
         let resp_req = client
-            .compile_request(&Request::prompt(proxied.responses("gpt-5.4"), "hi"))
+            .compile_request(&TextRequest::prompt(proxied.responses("gpt-5.4"), "hi"))
             .unwrap();
         assert_eq!(
             resp_req.http_request.url,
@@ -674,7 +685,7 @@ mod tests {
             .header("authorization", "Bearer entra")
             .base_url("https://other.openai.azure.com/openai/");
         let restored_req = client
-            .compile_request(&Request::prompt(restored.chat("gpt-5.4"), "hi"))
+            .compile_request(&TextRequest::prompt(restored.chat("gpt-5.4"), "hi"))
             .unwrap();
         assert_eq!(
             restored_req.http_request.url,
@@ -698,7 +709,7 @@ mod tests {
             .unwrap()
             .base_url("https://other.openai.azure.com/openai");
         let dep_req = client
-            .compile_request(&Request::prompt(deployed.chat("my-dep"), "hi"))
+            .compile_request(&TextRequest::prompt(deployed.chat("my-dep"), "hi"))
             .unwrap();
         assert_eq!(
             dep_req.http_request.url,

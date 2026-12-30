@@ -42,6 +42,7 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { SessionSide } from "../side.js"
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -182,6 +183,7 @@ const layer = Layer.effect(
                         model,
                         initial: history.initial,
                         messages: history.messages,
+                        messageSeqs: history.messageSeqs,
                       },
                     })
                     if (result.status === "completed") mediaLimits.clearSession(sessionID)
@@ -358,10 +360,10 @@ const layer = Layer.effect(
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
-          tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
+          ...(loaded.added ? { added: { tools: loaded.added, at: SessionSide.ownStart(loaded.messages) } } : {}),
         })
         const prepared = yield* context.request
           .primary({
@@ -369,6 +371,7 @@ const layer = Layer.effect(
             agent: loaded.agent.id,
             model: loaded.model,
             tools: loaded.tools,
+            added: loaded.added,
             system: transcript.system,
             messages: stepLimitReached
               ? [
@@ -380,6 +383,7 @@ const layer = Layer.effect(
                   ),
                 ]
               : transcript.messages,
+            messageSeqs: loaded.messageSeqs,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -414,6 +418,7 @@ const layer = Layer.effect(
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
             ...(stepLimitReached ? { lastStep: true } : {}),
+            hasBackgroundWork: (yield* SessionBackground.outstanding(jobs, store, sessionID)).length > 0,
             retryAttempt,
             retry: (cause, error, proposed) =>
               retry.decide({
@@ -455,9 +460,18 @@ const layer = Layer.effect(
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
+            if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native")
               yield* compaction.precompute(
-                store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
+                // Reuse the warm runner history cache (evicted on drain exit) instead of reloading from SQLite,
+                // and refresh attachmentPaths so newly decoded FileAttachment instances stay mapped.
+                SessionHistory.entriesForRunner(db, sessionID, undefined, loaded.model).pipe(
+                  Effect.flatMap(({ entries }) => {
+                    const messages = entries.map((entry) => entry.message)
+                    return context
+                      .attachmentPaths(messages)
+                      .pipe(Effect.map((attachmentPaths) => ({ ...loaded, messages, attachmentPaths })))
+                  }),
+                ),
               )
             return outcome.needsContinuation
           }),
@@ -620,6 +634,10 @@ const layer = Layer.effect(
     return Service.of({
       drain: (input) =>
         drain(input).pipe(
+          // Stopping the Session stops its background summary too, which would otherwise keep retrying the provider.
+          Effect.onInterrupt(() =>
+            input.interruption?.() === "user" ? compaction.cancel(input.sessionID) : Effect.void,
+          ),
           Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
           Effect.annotateSpans("session.id", input.sessionID),
         ),

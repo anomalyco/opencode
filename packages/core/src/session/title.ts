@@ -19,8 +19,8 @@ import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
 
 const MAX_LENGTH = 100
-const MAX_CONTEXT_LENGTH = 8_000
-const MAX_FIRST_MESSAGE_LENGTH = 2_000
+const MAX_CONTEXT_LENGTH = 16_000
+const MAX_FIRST_MESSAGE_LENGTH = 10_000
 // The title moved on while the model was naming it; the newer title wins.
 class TitleChanged extends Data.TaggedError("SessionTitle.TitleChanged") {}
 
@@ -35,7 +35,7 @@ const truncate = (value: string) =>
   value.length <= MAX_LENGTH ? value : `${TextBoundary.head(value, MAX_LENGTH - 3)}...`
 // Framing the input as text to name keeps models from answering or carrying out the request instead.
 const messagePrompt = (text: string, currentTitle?: string) =>
-  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
+  `Here is the first message of the conversation:\n\n<message>\n${TextBoundary.head(text, MAX_FIRST_MESSAGE_LENGTH)}\n</message>\n\n${
     currentTitle
       ? `Current title: ${truncate(currentTitle)}\nReply with only a different title.`
       : "Reply with only the title."
@@ -56,13 +56,13 @@ export const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
-    // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
-    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    // Generations in flight per session, with the renames committed meanwhile (even ones that keep the same text).
+    const inFlight = new Map<SessionSchema.ID, Set<{ renames: number }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
     const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
       Effect.sync(() =>
         inFlight.get(event.data.sessionID)?.forEach((watch) => {
-          watch.renamed = true
+          watch.renames++
         }),
       ),
     )
@@ -96,7 +96,7 @@ export const layer = Layer.effect(
       })
       if (prepared.event.result !== undefined) return prepared.event.result
       const metadataKey = prepared.request.model.api.metadataKey ?? prepared.request.model.provider
-      yield* llm.stream(prepared.request, prepared.options).pipe(
+      yield* llm.stream(prepared.request, { ...prepared.options, retry: false }).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
           if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
@@ -111,11 +111,14 @@ export const layer = Layer.effect(
           }
           return Effect.void
         }),
-        Effect.catchTag("AI.Error", () =>
-          Effect.sync(() => {
-            failed = true
-          }),
-        ),
+        Effect.catchTag("AI.Error", (error) => {
+          failed = true
+          return Effect.logWarning("session title generation failed", {
+            sessionID: input.session.id,
+            model: input.model.ref,
+            cause: error,
+          })
+        }),
         Effect.onInterrupt(() => recordUsage.pipe(Effect.asVoid)),
       )
       yield* recordUsage
@@ -132,7 +135,7 @@ export const layer = Layer.effect(
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
       const watch = yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const watch = { renamed: false }
+          const watch = { renames: 0 }
           inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
           return watch
         }),
@@ -179,9 +182,8 @@ export const layer = Layer.effect(
           ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
           : undefined)
       if (!title) return
-      const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
-      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
+      if (!current || watch.renames > 0 || current.title !== session.title || current.title === truncate(title)) return
       yield* bus
         .publish(
           SessionEvent.Renamed,
@@ -189,7 +191,8 @@ export const layer = Layer.effect(
             sessionID: session.id,
             title: truncate(title),
           },
-          { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
+          // Projectors run before this hook in the same transaction, so this rename is the only one when nothing else renamed the session; other session events are not a rename.
+          { commit: () => (watch.renames === 1 ? Effect.void : Effect.fail(new TitleChanged())) },
         )
         .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
     }, Effect.scoped)

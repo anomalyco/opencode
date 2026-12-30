@@ -6,8 +6,9 @@
 ))]
 mod example {
     use opencode_ai::apis;
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::{openai, openai_compatible, opencode};
-    use opencode_ai::{AuthSource, ModelDefinition, Provider, Result};
+    use opencode_ai::{AuthSource, Provider, Result};
 
     pub fn run() -> Result<Vec<String>> {
         // #region catalog

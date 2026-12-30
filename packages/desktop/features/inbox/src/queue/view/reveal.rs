@@ -20,6 +20,10 @@ pub(super) enum Shown {
     Never,
 }
 
+fn words_visible(shown: Shown) -> bool {
+    !matches!(shown, Shown::Never)
+}
+
 /// Which word slot owns the row's single visible text and `El::matched` key while a pending
 /// steer's descent is airborne (`Descent::is_flying`), locking slot ownership at takeoff until
 /// landing so mid-flight hover, focus, or `parked` transitions never jump slots mid-air.
@@ -52,7 +56,15 @@ pub(super) struct RowRevealEntry {
 }
 
 impl RowRevealEntry {
-    fn natural_words(&self) -> bool {
+    /// The words slot owns the row's text unless a drag or ink landing hands it to full-slot.
+    /// Keeping the text in one slot across rest and hover prevents a width jump and ghosted
+    /// double text when the actions reveal.
+    fn words_visible(&self) -> bool {
+        !matches!(self.shown, Shown::Never)
+    }
+
+    /// When a row's actions show: always for a parked or editing row, or while hovered/focused.
+    fn actions_visible(&self) -> bool {
         match self.shown {
             Shown::Always => true,
             Shown::Never => false,
@@ -64,7 +76,7 @@ impl RowRevealEntry {
         let show_words = match self.flight {
             FlightOwner::Words => true,
             FlightOwner::Full => false,
-            FlightOwner::None => self.natural_words(),
+            FlightOwner::None => self.words_visible(),
         };
         let want_words = if show_words { 1.0 } else { 0.0 };
         let want_full = 1.0 - want_words;
@@ -72,8 +84,10 @@ impl RowRevealEntry {
             1.0
         } else if self.flight != FlightOwner::None {
             0.0
+        } else if self.actions_visible() {
+            1.0
         } else {
-            want_words
+            0.0
         };
         (want_words, want_full, want_actions)
     }
@@ -299,8 +313,9 @@ impl RowReveals {
         reduced_motion: bool,
         edit_gen: u64,
     ) -> (Rc<RefCell<RowRevealEntry>>, RowBindings) {
-        // A long full-width line occupies the buttons' space. Make room
-        // first, then reveal the actions. On departure reverse that order.
+        // Actions enter on the delayed curve and leave on the early one so a
+        // pointer grazing the row cannot blink them; slot handovers use the same
+        // pair to make room before the actions change.
         let (first, second) = if reduced_motion {
             (Anim::INSTANT, Anim::INSTANT)
         } else {
@@ -319,7 +334,7 @@ impl RowReveals {
                 Rc::clone(existing)
             } else {
                 let flight = if transfer_flying {
-                    if shown == Shown::Always { FlightOwner::Words } else { FlightOwner::Full }
+                    if words_visible(shown) { FlightOwner::Words } else { FlightOwner::Full }
                 } else {
                     FlightOwner::None
                 };
@@ -355,11 +370,7 @@ impl RowReveals {
             let prev_flight = e.flight;
             if transfer_flying {
                 if e.flight == FlightOwner::None {
-                    let cur_words = match shown {
-                        Shown::Always => true,
-                        Shown::Never => false,
-                        Shown::OnHover => e.hovered || e.focused,
-                    };
+                    let cur_words = words_visible(shown);
                     e.flight = if cur_words { FlightOwner::Words } else { FlightOwner::Full };
                 }
             } else {

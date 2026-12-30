@@ -21,6 +21,56 @@ fn slot_cell<T: 'static>(app: &App, s: &'static opencode_kernel::Slot<T>) -> Cel
     (app.kernel.slots.cell_id(s), app.kernel.slots.version(s))
 }
 
+pub(super) fn parked_session_busy(app: &App, server: &ServerKey, sid: &str) -> bool {
+    if Tracked::untracked(&app.queue.starts).has(sid) {
+        return true;
+    }
+    crate::servers::runtime::with_parked_browser_rpc_data(
+        app,
+        server,
+        |_, running, _, pending, requests| {
+            running.contains(sid)
+                || pending.iter().any(|p| p.session() == sid)
+                || requests.iter().any(|(s, _)| s == sid)
+        },
+    )
+    .unwrap_or(false)
+}
+
+pub(super) fn tab_session_busy(app: &App, tab_id: u64) -> bool {
+    let Some((server, sid)) = super::super::openers::browser_tab_owner(app, tab_id) else {
+        return false;
+    };
+    if *server == *crate::servers::runtime::active(app) {
+        return App::session_busy(app, sid) || App::subtree_busy(app, sid);
+    }
+    if parked_session_busy(app, server, sid) {
+        return true;
+    }
+    crate::servers::runtime::with_parked_browser_rpc_data(
+        app,
+        server,
+        |_, running, _, pending, _| {
+            let descends = |x: &str| {
+                x != sid && crate::session_state::ancestors_any_on(app, server, x, |a| a == sid)
+            };
+            if running.iter().any(|x| descends(x)) {
+                return true;
+            }
+            let is_perm = |p: &opencode_kit::model::Pending| {
+                matches!(p, opencode_kit::model::Pending::Permission { .. })
+            };
+            pending.iter().any(is_perm) && {
+                let root = crate::session_state::tab_root_of(app, server, sid);
+                pending.iter().any(|p| {
+                    is_perm(p)
+                        && crate::session_state::tab_root_of(app, server, p.session()) == root
+                })
+            }
+        },
+    )
+    .unwrap_or(false)
+}
 pub(super) fn is_browser_owner_open_or_routed(app: &App, server: &ServerKey, owner: &str) -> bool {
     if app.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == owner)
         || matches!(&*app.route, Route::Session { server: rsrv, id } if rsrv == server && id == owner)

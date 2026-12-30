@@ -20,6 +20,8 @@ import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
 import { KV } from "./kv.js"
+import { ArtifactTable } from "./artifact/sql.js"
+import { PermissionTable } from "./permission/sql.js"
 import { ProjectIcon } from "./project/icon.js"
 import { SessionTable } from "./session/sql.js"
 import { WorktreeTable } from "./worktree/sql.js"
@@ -330,6 +332,21 @@ const layer = Layer.effect(
             time_active: legacyRow.time_active,
           })
           .where(eq(ProjectTable.id, project.id))
+          .run()
+          .pipe(Effect.orDie)
+      }
+      if (legacyRow && legacyRow.id !== ID.global) {
+        // Keep rules already on the new ID and drop leftover duplicates so revoked rules cannot resurrect.
+        yield* db
+          .run(
+            sql`UPDATE OR IGNORE ${PermissionTable} SET project_id = ${project.id} WHERE project_id = ${legacyRow.id}`,
+          )
+          .pipe(Effect.orDie)
+        yield* db.delete(PermissionTable).where(eq(PermissionTable.project_id, legacyRow.id)).run().pipe(Effect.orDie)
+        yield* db
+          .update(ArtifactTable)
+          .set({ project_id: project.id, time_updated: sql`${ArtifactTable.time_updated}` })
+          .where(eq(ArtifactTable.project_id, legacyRow.id))
           .run()
           .pipe(Effect.orDie)
       }

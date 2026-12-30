@@ -324,10 +324,7 @@ export const make = (deps: Deps) => {
       return
     }
     const poke = options?.poke ? options.poke() : true
-    const pending = yield* pendingFor(sessionID)
-    if (options?.restart === true && pending.length > 0) {
-      const own = pending.filter((item) => item.sessionID === sessionID)
-      if (own.length === 0) return
+    if (options?.restart === true && (yield* pendingFor(sessionID)).some((item) => item.sessionID === sessionID)) {
       if (deps.ring) yield* deps.ring(sessionID)
       if (poke) yield* deps.poke(sessionID)
       return

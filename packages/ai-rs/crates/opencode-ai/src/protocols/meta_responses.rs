@@ -20,7 +20,7 @@ use crate::schema::media::{MediaKind, detect_media_type};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, MediaPart, Message, ToolResultPart,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 
@@ -142,11 +142,11 @@ impl ProviderAdapter for MetaResponsesAdapter {
         NAME
     }
 
-    fn lower_media(&self, part: &MediaPart, _request: &Request) -> Option<Value> {
+    fn lower_media(&self, part: &MediaPart, _request: &TextRequest) -> Option<Value> {
         if part.media.kind() != MediaKind::Audio {
             return None;
         }
-        let url = part.media.inline_data_url()?;
+        let url = part.media.wire_url()?;
         Some(json!({ "type": "input_audio", "audio_url": url }))
     }
 
@@ -416,11 +416,11 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::PATH
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let key = request.model.metadata_key();
         let mut rewritten = request.clone();
         rewritten.messages = request
@@ -473,11 +473,50 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::encode_request_with_dialect(&rewritten, &MetaResponsesAdapter)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         open_responses::decode_stream_with_dialect(
             request,
             response,
             Arc::new(MetaResponsesAdapter),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::protocols::open_responses::lower_media;
+    use crate::schema::media::MediaAsset;
+    use crate::schema::messages::MediaPart;
+
+    #[test]
+    fn lowers_inline_and_url_audio_as_input_audio() {
+        let model = crate::providers::meta::Meta::from_env()
+            .api_key("test")
+            .model("muse-spark-1.3");
+        let req = crate::TextRequest::prompt(model, "hi");
+
+        let inline = MediaPart::new(MediaAsset::from_base64("UklGRg==", "audio/wav"));
+        assert_eq!(
+            lower_media(&inline, &req, &super::MetaResponsesAdapter).unwrap(),
+            json!({ "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" })
+        );
+
+        let url = MediaPart::new(
+            MediaAsset::from_url("https://example.test/clip.mp3").media_type("audio/mpeg"),
+        );
+        assert_eq!(
+            lower_media(&url, &req, &super::MetaResponsesAdapter).unwrap(),
+            json!({ "type": "input_audio", "audio_url": "https://example.test/clip.mp3" })
+        );
+
+        let pdf = MediaPart::new(
+            MediaAsset::from_url("https://example.test/doc.pdf").media_type("application/pdf"),
+        );
+        assert_eq!(
+            lower_media(&pdf, &req, &super::MetaResponsesAdapter).unwrap(),
+            json!({ "type": "input_file", "file_url": "https://example.test/doc.pdf" })
+        );
     }
 }

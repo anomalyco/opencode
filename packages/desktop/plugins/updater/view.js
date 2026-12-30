@@ -8,23 +8,7 @@ const view = {};
 // Preferences > Updates: Release notes, desktop automatic checks (opencode#68277), desktop
 // opt-in Install updates on quit (opencode#66501), and Check for updates.
 view.section = function (i18n, v, input) {
-    const rows = [
-        ui.settingsRow(
-            {
-                id: "settings-release-notes",
-                title: i18n.T("releaseNotes.title"),
-                description: i18n.T("releaseNotes.description"),
-            },
-            ui.switch({
-                key: "release-notes-switch",
-                label: i18n.T("releaseNotes.title"),
-                checked: input.releaseNotes,
-                onChange: (event) => {
-                    input.toggle(event.checked === true);
-                },
-            })
-        ),
-    ];
+    const rows = [];
     if (input.showAutoCheck) {
         rows.push(
             ui.settingsRow(
@@ -65,6 +49,23 @@ view.section = function (i18n, v, input) {
             )
         );
     }
+    rows.push(
+        ui.settingsRow(
+            {
+                id: "settings-release-notes",
+                title: i18n.T("releaseNotes.title"),
+                description: i18n.T("releaseNotes.description"),
+            },
+            ui.switch({
+                key: "release-notes-switch",
+                label: i18n.T("releaseNotes.title"),
+                checked: input.releaseNotes,
+                onChange: (event) => {
+                    input.toggle(event.checked === true);
+                },
+            })
+        )
+    );
     // While a check or download runs: the button's loader beside the version and bytes copy.
     const button = ui.button({
         key: "check-updates-button",

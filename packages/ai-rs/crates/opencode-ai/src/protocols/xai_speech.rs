@@ -18,7 +18,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
     timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 
 /// xAI's text-to-speech path under its API base URL.
@@ -60,7 +60,7 @@ impl XaiSpeechOptions {
     }
 }
 
-impl From<XaiSpeechOptions> for NativeOptions {
+impl From<XaiSpeechOptions> for NativeMap {
     fn from(options: XaiSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -128,7 +128,7 @@ fn codec(request: &SpeechRequest) -> Result<Codec> {
 
 fn sample_rate(request: &SpeechRequest) -> u32 {
     request
-        .native
+        .native_raw
         .get("sampleRate")
         .and_then(Value::as_u64)
         .and_then(|rate| u32::try_from(rate).ok())
@@ -217,7 +217,7 @@ impl SpeechProtocol for XaiSpeechProtocol {
         let mut output_format = Map::new();
         output_format.insert("codec".into(), Value::String(codec.as_str().to_owned()));
         output_format.insert("sample_rate".into(), json!(sample_rate(request)));
-        if let (Codec::Mp3, Some(bit_rate)) = (codec, request.native.get("bitRate")) {
+        if let (Codec::Mp3, Some(bit_rate)) = (codec, request.native_raw.get("bitRate")) {
             output_format.insert("bit_rate".into(), bit_rate.clone());
         }
 
@@ -252,7 +252,7 @@ impl SpeechProtocol for XaiSpeechProtocol {
         }
 
         let native: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(key, _)| !matches!(key.as_str(), "sampleRate" | "bitRate"))
             .map(|(key, value)| (key.clone(), value.clone()))

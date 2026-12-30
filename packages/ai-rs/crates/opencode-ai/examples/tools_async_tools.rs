@@ -2,8 +2,9 @@
 
 use opencode_ai::providers::openai;
 use opencode_ai::{
-    Client, JsonSchema, Message, Model, Request, Result, Tool, ToolResultPart, ToolResultValue,
+    Client, Message, Model, Result, TextRequest, Tool, ToolResultPart, ToolResultValue,
 };
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[allow(dead_code)]
@@ -25,10 +26,13 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
     let system =
         "Start the weather lookup, then answer the rest without waiting. Never invent the weather.";
     let build_req = |messages: Vec<Message>| {
-        Request::messages(model.clone(), messages)
+        TextRequest::messages(model.clone(), messages)
             .system(system)
             .tools([weather.clone()])
-            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .native(
+                openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            )
     };
 
     let mut messages = vec![Message::user(

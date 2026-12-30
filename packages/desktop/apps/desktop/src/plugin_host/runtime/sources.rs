@@ -491,7 +491,7 @@ pub fn builtin_by_id(id: &str) -> Option<Found> {
 }
 
 /// The plugins in folders, highest tier first: `--plugin-dir`, then the overrides, then the
-/// installed ones; each that asks for trust with its files' SHA-256. Reads the disk, so it runs
+/// installed ones. Reads the disk, so it runs
 /// off the app's thread.
 /// Ordered plugin scan roots from highest priority to lowest (deduplicated by canonical path).
 #[cfg(not(target_arch = "wasm32"))]
@@ -542,7 +542,7 @@ pub fn folders() -> Vec<Found> {
         let mut seen_ids = std::collections::HashSet::new();
         let mut found = Vec::new();
         for (tier, root) in tiers {
-            for mut item in opencode_plugin_runtime::sources::scan(tier, &root) {
+            for item in opencode_plugin_runtime::sources::scan(tier, &root) {
                 if let Some(dir) = item.origin.dir() {
                     let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
                     if !seen_dirs.insert((tier, canon)) {
@@ -551,9 +551,6 @@ pub fn folders() -> Vec<Found> {
                 }
                 if !seen_ids.insert(item.manifest.id.clone()) {
                     continue;
-                }
-                if item.tier.needs_trust() {
-                    item.hash = Some(item.origin.content_hash());
                 }
                 found.push(item);
             }

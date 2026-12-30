@@ -5,7 +5,7 @@ use opencode_api::generated::{
     UsageLimitsBudgetScope, UsageLimitsInfo,
 };
 use opencode_api::js::locale_compare;
-use opencode_tui_ui::dialog::{DIALOG_LIST_INSET, DialogCx, layout};
+use opencode_tui_ui::dialog::{DIALOG_LIST_INSET, DialogCx, FooterAction, FooterProps, layout};
 use opencode_tui_ui::select::Select;
 use opencode_util::time::{self, Zone};
 
@@ -260,13 +260,25 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
             handle.set_options(options(&local, &relisted.borrow(), &selected.borrow(), error));
         }
     })));
-    let Some(info) = state else { return message(cx, "Usage", "Loading…", false) };
+    let Some(info) = state else { return message(cx, "Usage", "Loading…", false, None) };
     let Some(info) = info else {
+        let connect: Rc<dyn Fn()> = Rc::new(bind!(local, |local| {
+            crate::dialogs::integration::show(&local, Some(crate::dialogs::integration::show_models()));
+        }));
+        let run = connect.clone();
+        cx.layer(KeymapLayer::new(vec![
+            TuiCommand::inline("return", move |_, _| run()).title("Sign in").group("Dialog"),
+        ]));
+        let footer = FooterProps {
+            primary: vec![FooterAction::new("sign in").key("enter").on_trigger(move || connect())],
+            ..FooterProps::default()
+        };
         return message(
             cx,
             "Usage",
             "Sign in to OpenCode Console with /connect to see your workspace's usage limits.",
             true,
+            Some(footer),
         );
     };
     let resets = listed.borrow().iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
@@ -291,7 +303,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
             .child(
                 &Text::new(
                     &app,
-                    "No limits apply to your models. Paid models stop only if the workspace runs out of credits.",
+                    "No limits apply to your models. Paid models stop only if the workspace runs out of balance.",
                 )
                 .fg(muted)
                 .wrap(WrapMode::Word),
@@ -361,11 +373,11 @@ fn options(local: &Local, rows: &[Row], active: &Option<String>, error: Color) -
     options
 }
 
-pub(crate) fn message(cx: &DialogCx, title: &str, text: &str, wrap: bool) -> View {
+pub(crate) fn message(cx: &DialogCx, title: &str, text: &str, wrap: bool, footer: Option<FooterProps>) -> View {
     let head = header(cx, HeaderProps::new(title));
     let body = Text::new(&cx.app, text).fg(cx.theme.text.muted);
     if wrap {
         body.wrap(WrapMode::Word);
     }
-    layout(cx, &head, &body, None)
+    layout(cx, &head, &body, footer)
 }

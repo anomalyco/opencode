@@ -54,10 +54,7 @@ pub fn providers(app: &App) -> Vec<PanelRegistration> {
 }
 
 fn pane(p: Option<PanelPane>) -> SessionPane {
-    match p {
-        Some(PanelPane::Bottom) => SessionPane::Bottom,
-        _ => SessionPane::Side,
-    }
+    if p == Some(PanelPane::Bottom) { SessionPane::Bottom } else { SessionPane::Side }
 }
 
 fn hash_json(v: &serde_json::Value, h: &mut impl Hasher) {
@@ -438,6 +435,9 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
             (ctx.pane.name(), compact).hash(&mut ph);
         }
         nested_data.is_some().hash(&mut ph);
+        // A browser page keeps its last frame against the side card's trailing edge while the
+        // card is uncovered from its leading one.
+        app.kernel.slots.untracked(&crate::panels::SIDE).reveals_from_end().hash(&mut ph);
         if let Some(nd) = nested_data {
             hash_json(nd, &mut ph);
         }
@@ -479,6 +479,11 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
                 drop(guard);
             }
         }
+        let body = if ctx.plugin == "btw" && instance.starts_with("ses_") && plugins.is_builtin_plugin("btw") {
+            crate::plugin_host::native::thread::view(app, p, ctx.session_id, instance, width, body)
+        } else {
+            body
+        };
         let key_parts: [&str; 6] = if instance.is_empty() || shared_file {
             ["plugin-", ctx.plugin, "-", &spec_id, "", ""]
         } else {
@@ -642,6 +647,7 @@ pub fn focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: 
 
 /// Tab `tab` left `session`'s strip: its panel's `onClose` runs.
 pub fn closed(app: &mut App, plugin: &str, session: &str, tab: &str, tx: &mut Tx) {
+    if plugin == "btw" { crate::plugin_host::native::thread::close(app, tab, tx); }
     #[cfg(not(target_arch = "wasm32"))]
     if plugin == crate::surfaces::browser::PLUGIN
         && let Ok(id) = tab.parse::<u64>()
@@ -784,8 +790,5 @@ pub fn narrow_views(app: &App) -> Vec<(String, opencode_plugin_spec::PanelMobile
 
 /// The tab key of plugin `plugin`'s panel `panel`, or of its instance `instance`.
 pub fn tab_key(plugin: &str, panel: &str, instance: Option<&str>) -> String {
-    match instance {
-        Some(i) if !i.is_empty() => crate::panels::panel_key(plugin, i),
-        _ => crate::panels::panel_key(plugin, panel),
-    }
+    crate::panels::panel_key(plugin, instance.filter(|id| !id.is_empty()).unwrap_or(panel))
 }

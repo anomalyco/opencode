@@ -29,13 +29,13 @@ export async function main(fetch?: typeof globalThis.fetch) {
     execute: async () => ["2026-12-25"],
   })
 
-  const answer = await ai.collect(
-    ai.loop({
+  const answer = await ai
+    .loop({
       model: openai().model("gpt-4.1-mini"),
       prompt: "Convert 100 USD to EUR.",
       tools: [convert, rate, holidays],
-    }),
-  )
+    })
+    .collect()
   // #endregion
   return answer.finish
 }

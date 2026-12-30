@@ -20,7 +20,7 @@ macro_rules! define_media_await_call {
 
         impl<'a> $Name<'a> {
             /// Configure queued-job polling interval and deadline.
-            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+            pub fn poll(mut self, poll: crate::media::job::PollOptions) -> Self {
                 self.options.poll = poll;
                 self
             }
@@ -31,6 +31,18 @@ macro_rules! define_media_await_call {
                 middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
             ) -> Self {
                 self.options.run = self.options.run.middleware(middleware);
+                self
+            }
+
+            /// Override the client's retry policy for this call.
+            pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+                self.options.run = self.options.run.retry(options);
+                self
+            }
+
+            /// Disable automatic retries for this call, overriding the client's default.
+            pub fn no_retry(mut self) -> Self {
+                self.options.run = self.options.run.no_retry();
                 self
             }
 
@@ -88,6 +100,18 @@ macro_rules! define_media_run_call {
                 middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
             ) -> Self {
                 self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Override the client's retry policy for this call.
+            pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+                self.options = self.options.retry(options);
+                self
+            }
+
+            /// Disable automatic retries for this call, overriding the client's default.
+            pub fn no_retry(mut self) -> Self {
+                self.options = self.options.no_retry();
                 self
             }
 
@@ -251,8 +275,8 @@ use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBody
 ))]
 pub(crate) fn merge_native_defaults(
     model: &crate::provider::Model,
-    native: &crate::schema::options::NativeOptions,
-) -> crate::schema::options::NativeOptions {
+    native: &crate::schema::options::NativeMap,
+) -> crate::schema::options::NativeMap {
     if model.native_defaults().is_empty() {
         return native.clone();
     }
@@ -509,15 +533,15 @@ pub(crate) async fn execute_media_http(
     for (k, v) in model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
     for (auth_header, auth_value) in model
         .auth()
         .resolve_async(model.provider(), api_key)
         .await?
     {
         http_request.set_header(auth_header, auth_value);
+    }
+    for (k, v) in &merged_http.headers {
+        http_request.set_header(k.clone(), v.clone());
     }
 
     match body {
@@ -526,8 +550,11 @@ pub(crate) async fn execute_media_http(
             let bytes = serde_json::to_vec(&value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
-            http_request.set_header("content-type", "application/json");
+            if !http_request.headers.contains_key("content-type") {
+                http_request.set_header("content-type", "application/json");
+            }
             http_request.body = Some(Bytes::from(bytes));
+            http_request.apply_encoding(merged_http.encoding)?;
         }
         Some(MediaBody::Binary {
             data, content_type, ..

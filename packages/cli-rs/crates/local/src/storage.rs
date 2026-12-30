@@ -1,8 +1,10 @@
 //! Per-channel TUI storage. Reread values under the file lock before atomic replacement so unrelated fields survive.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use opencode_util::busy;
 use serde_json::Value;
@@ -32,15 +34,27 @@ pub struct Storage {
     locks: PathBuf,
     lock: lock::Options,
     server: Option<String>,
+    /// Set when `directory` could not be created; updates then stay in memory for this run.
+    memory: Option<Arc<Mutex<HashMap<String, Value>>>>,
 }
 
 impl Storage {
-    /// Opens `<state>/<channel>/tui`, creating it as TypeScript does.
+    /// Opens `<state>/<channel>/tui`, creating it as TypeScript does. When the directory cannot be created, logs the
+    /// error and keeps values in memory for this run so the TUI still starts with working live UI state.
     pub fn new(state: &Path, channel: &str) -> Result<Self, Error> {
         let root = state.join(segment(channel)?);
         let directory = root.join("tui");
-        fs::create_dir_all(&directory)?;
-        Ok(Self { directory, locks: root.join("locks"), lock: lock::Options::default(), server: None })
+        let memory = match fs::create_dir_all(&directory) {
+            Ok(()) => None,
+            Err(error) => {
+                log::error!(
+                    "Failed to create storage directory, UI state will not be saved: {}: {error}",
+                    directory.display()
+                );
+                Some(Arc::default())
+            }
+        };
+        Ok(Self { directory, locks: root.join("locks"), lock: lock::Options::default(), server: None, memory })
     }
 
     /// Stores [`Storage::per_server`] keys apart for an explicit server (`createStorage`'s `serverKey`).
@@ -66,8 +80,12 @@ impl Storage {
 
     /// The stored value of `key`, or `initial` when the file is missing, broken, or not an object.
     pub fn load(&self, key: &str, initial: &Value) -> Result<Value, Error> {
-        let file = self.file(key)?;
-        Ok(read(&file).unwrap_or_else(|| initial.clone()))
+        let key = segment(key)?;
+        if let Some(memory) = &self.memory {
+            let values = memory.lock().unwrap_or_else(PoisonError::into_inner);
+            return Ok(values.get(key).cloned().unwrap_or_else(|| initial.clone()));
+        }
+        Ok(read(&self.directory.join(format!("{key}.json"))).unwrap_or_else(|| initial.clone()))
     }
 
     /// Changes `key` under the lock and returns the value written.
@@ -85,9 +103,9 @@ impl Storage {
         bytes: usize,
         change: impl FnOnce(&mut Value),
     ) -> Result<Value, Error> {
-        let file = self.file(key)?;
-        lock::with_lock(&self.locks, &file.to_string_lossy(), &self.lock, || {
-            let mut draft = read(&file).unwrap_or_else(|| initial.clone());
+        let key = segment(key)?;
+        let apply = |current: Option<Value>| -> Result<(Value, String), Error> {
+            let mut draft = current.unwrap_or_else(|| initial.clone());
             change(&mut draft);
             if !is_object(&draft) {
                 return Err(Error::NotObject);
@@ -96,6 +114,17 @@ impl Storage {
             if text.len() > bytes {
                 return Err(Error::TooLarge(text.len(), bytes));
             }
+            Ok((draft, text))
+        };
+        if let Some(memory) = &self.memory {
+            let mut values = memory.lock().unwrap_or_else(PoisonError::into_inner);
+            let (draft, _) = apply(values.get(key).cloned())?;
+            values.insert(key.to_owned(), draft.clone());
+            return Ok(draft);
+        }
+        let file = self.directory.join(format!("{key}.json"));
+        lock::with_lock(&self.locks, &file.to_string_lossy(), &self.lock, || {
+            let (draft, text) = apply(read(&file))?;
             write_text_atomic(&file, &text)?;
             Ok(draft)
         })?
@@ -103,7 +132,12 @@ impl Storage {
 
     /// Removes `key` under the lock, so it reads as never stored.
     pub fn remove(&self, key: &str) -> Result<(), Error> {
-        let file = self.file(key)?;
+        let key = segment(key)?;
+        if let Some(memory) = &self.memory {
+            memory.lock().unwrap_or_else(PoisonError::into_inner).remove(key);
+            return Ok(());
+        }
+        let file = self.directory.join(format!("{key}.json"));
         lock::with_lock(&self.locks, &file.to_string_lossy(), &self.lock, || match fs::remove_file(&file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::Io(error)),
             _ => Ok(()),
@@ -111,8 +145,11 @@ impl Storage {
     }
 
     /// Calls `on_change` after the storage directory changes, debounced by 50 ms; callers reload the
-    /// keys they hold.
+    /// keys they hold. Returns `None` when storage fell back to memory.
     pub fn watch(&self, on_change: impl FnMut() + Send + 'static) -> Option<Watch> {
+        if self.memory.is_some() {
+            return None;
+        }
         watch::watch(&self.directory, |_| true, watch::DEBOUNCE, on_change)
     }
 }
@@ -292,5 +329,25 @@ mod tests {
         let refused = storage.update_within("k", &json!({}), 100, add("b"));
         assert!(matches!(refused, Err(Error::TooLarge(len, 100)) if len > 100), "{refused:?}");
         assert_eq!(storage.load("k", &json!({})).unwrap(), first, "a refused update wrote");
+    }
+
+    #[test]
+    fn keeps_state_in_memory_when_directory_cannot_be_created() {
+        let state = opencode_util::temp::tempdir().unwrap();
+        // A file where the channel directory belongs makes create_dir_all fail on every platform.
+        fs::write(state.path().join("next"), "").unwrap();
+        let storage = Storage::new(state.path(), "next").unwrap();
+        let initial = json!({ "count": 0 });
+        assert_eq!(storage.load("kv", &initial).unwrap(), initial);
+        assert!(storage.watch(|| {}).is_none());
+        let bump = |value: &mut Value| value["count"] = json!(value["count"].as_u64().unwrap() + 1);
+        storage.update("kv", &initial, bump).unwrap();
+        assert_eq!(storage.clone().update("kv", &initial, bump).unwrap(), json!({ "count": 2 }));
+        assert!(matches!(storage.update("kv", &initial, |v| *v = json!(1)), Err(Error::NotObject)));
+        assert!(matches!(storage.update_within("kv", &initial, 4, bump), Err(Error::TooLarge(..))));
+        assert_eq!(storage.load("kv", &initial).unwrap(), json!({ "count": 2 }));
+        storage.remove("kv").unwrap();
+        assert_eq!(storage.load("kv", &initial).unwrap(), initial);
+        assert!(matches!(Storage::new(state.path(), "../x"), Err(Error::Segment(_))));
     }
 }

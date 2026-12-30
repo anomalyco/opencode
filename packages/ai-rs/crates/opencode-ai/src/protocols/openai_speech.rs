@@ -19,7 +19,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
 };
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -43,7 +43,7 @@ impl OpenAiSpeechOptions {
     }
 }
 
-impl From<OpenAiSpeechOptions> for NativeOptions {
+impl From<OpenAiSpeechOptions> for NativeMap {
     fn from(options: OpenAiSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -242,8 +242,8 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
             body.insert("stream_format".into(), Value::String("sse".into()));
         }
 
-        if !request.native.is_empty() {
-            deep_merge_json(&mut body, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut body, request.native_raw.clone());
         }
         request.http.merge_body_into(&mut body)?;
 

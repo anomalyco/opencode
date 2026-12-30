@@ -174,10 +174,82 @@
     "expected": { "reason": "QuotaExceeded", "retryable": false }
   },
   {
+    "name": "429 gemini per-minute quota with RetryInfo is rate limit",
+    "status": 429,
+    "body": "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan and billing details.\\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count, limit: 2000000, model: gemini-3.8-flash\\nPlease retry in 23.4s.\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaMetric\":\"generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count\",\"quotaId\":\"GenerateContentPaidTierInputTokensPerModelPerMinute\",\"quotaValue\":\"2000000\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"23s\"}]}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 23000, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini per-minute array-wrapped with fractional RetryInfo",
+    "status": 429,
+    "body": "[{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"12.345s\"}]}}]",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 12345, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini per-second quota with millisecond RetryInfo",
+    "status": 429,
+    "body": "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_requests, limit: 10\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerSecondPerProjectPerModel\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"500ms\"}]}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 500, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini retry-after header takes precedence over RetryInfo",
+    "status": 429,
+    "headers": { "retry-after": "5" },
+    "body": "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_paid_tier_input_token_count, limit: 2000000\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateContentPaidTierInputTokensPerModelPerMinute\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"23s\"}]}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "retryAfterMs": 5000, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini per-day quota stays QuotaExceeded",
+    "status": 429,
+    "body": "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan and billing details.\\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 100\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"quotaValue\":\"100\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"38s\"}]}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "retryAfterMs": 38000, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini limit 0 stays QuotaExceeded",
+    "status": 429,
+    "body": "{\"error\":{\"code\":429,\"message\":\"You exceeded your current quota, please check your plan and billing details.\\n* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0, model: gemini-2.5-pro\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"42s\"}]}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "retryAfterMs": 42000, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini quotaValue 0 stays QuotaExceeded",
+    "status": 429,
+    "body": "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\",\"quotaValue\":\"0\"}]}]}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
+    "name": "429 gemini RetryInfo without QuotaFailure stays QuotaExceeded",
+    "status": 429,
+    "body": "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_requests\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"38s\"}]}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "retryAfterMs": 38000, "code": "RESOURCE_EXHAUSTED" }
+  },
+  {
     "name": "429 insufficient_quota code",
     "status": 429,
     "body": "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"You exceeded your current quota\"}}",
     "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "insufficient_quota" }
+  },
+  {
+    "name": "429 anthropic contract_spend_limit_reached is quota",
+    "status": 429,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Your organization has reached its spend limit.\",\"details\":{\"error_code\":\"contract_spend_limit_reached\"}}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "rate_limit_error" }
+  },
+  {
+    "name": "429 anthropic enforced_spend_limit_reached is quota",
+    "status": 429,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Your organization has reached its monthly spend limit.\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "rate_limit_error" }
+  },
+  {
+    "name": "statusless anthropic enforced_spend_limit_reached is quota",
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Your organization has reached its monthly spend limit.\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "rate_limit_error" }
+  },
+  {
+    "name": "429 anthropic ramp_limit_exceeded stays rate limit",
+    "status": 429,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limit exceeded.\",\"details\":{\"error_code\":\"ramp_limit_exceeded\"}}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "code": "rate_limit_error" }
   },
   {
     "name": "402 payment required",

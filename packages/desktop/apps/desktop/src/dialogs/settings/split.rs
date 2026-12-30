@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
+    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, GuiPluginRow, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
     close_settings, execute_request, open_settings_at, open_settings_on_server_tx, page, pages,
     search, settings_key, toggle_settings,
 };
@@ -102,6 +102,7 @@ pub(crate) struct SettingsModule {
     pub(crate) plugin_server_row: fn(&App, &Pal, &str) -> Option<El>,
     pub(crate) plugin_page_view: fn(&App, &Pal, &str) -> Option<(String, String, El, Option<El>)>,
     pub(crate) plugin_sections_for_page: fn(&App, &Pal, &str) -> Vec<El>,
+    pub(crate) gui_plugin_rows: fn(&App, &Pal) -> Vec<GuiPluginRow>,
     pub(crate) plugin_extensions_section: fn(&App, &Pal) -> Option<El>,
     pub(crate) developer_section: fn(&App, &Pal) -> Option<El>,
     pub(crate) about_info: fn(&App) -> AboutInfo,
@@ -195,6 +196,7 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         plugin_server_row: plugin_server_row_impl,
         plugin_page_view: plugin_page_view_impl,
         plugin_sections_for_page: plugin_sections_for_page_impl,
+        gui_plugin_rows: |s, p| crate::plugin_host::gui_plugin_rows(s, p),
         plugin_extensions_section: |s, p| crate::plugin_host::settings_section(s, p),
         developer_section: |s, p| Some(crate::glitch::settings_section(s, p)),
         about_info: about_info_impl,
@@ -638,6 +640,9 @@ pub(super) fn plugin_page_view(s: &App, p: &Pal, id: &str) -> Option<(String, St
 }
 pub(super) fn plugin_sections_for_page(s: &App, p: &Pal, page_id: &str) -> Vec<El> {
     ready_module(s).map_or_else(Vec::new, |m| (m.plugin_sections_for_page)(s, p, page_id))
+}
+pub(super) fn gui_plugin_rows(s: &App, p: &Pal) -> Vec<GuiPluginRow> {
+    ready_module(s).map_or_else(Vec::new, |m| (m.gui_plugin_rows)(s, p))
 }
 pub(super) fn plugin_extensions_section(s: &App, p: &Pal) -> Option<El> {
     ready_module(s).and_then(|m| (m.plugin_extensions_section)(s, p))

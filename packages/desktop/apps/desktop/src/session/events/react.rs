@@ -413,15 +413,17 @@ impl App {
                 | "session.renamed"
                 | "session.moved"
         ) {
-            changed |= self.sync_home_project_sessions_event(
-                &servers::runtime::active(self).clone(),
-                ty,
-                data,
-                &done.deleted,
-            );
+            let srv = servers::runtime::active(self).clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(ty, "session.renamed" | "session.moved") && let Some(info) = self.session_untracked(sid) {
+                let meta = crate::restore::session_meta_of(info);
+                crate::restore::copies::meta::update_if_cached(self, &srv, sid, meta);
+            }
+            changed |= self.sync_home_project_sessions_event(&srv, ty, data, &done.deleted);
         }
         // A transcript shows only in its own family's page, and a child's steady text/reasoning
         // deltas leave its parent card unchanged unless the child itself is open.
+        if done.transcript { crate::plugin_host::native::thread::refresh(self, sid); }
         changed |= done.transcript
             && (self.showing_transcript_directly(sid)
                 || (done.child_summary && self.shows_transcript(sid)));
@@ -489,55 +491,6 @@ impl App {
             crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::PluginUpdated(data["eventLocation"]["directory"].as_str()));
             let srv = servers::runtime::active(self).clone();
             crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        match ty {
-            "plugin.updated" => {
-                let srv = servers::runtime::active(self).clone();
-                crate::surfaces::browser::rpc::on_plugin_updated(self, &srv);
-            }
-            t if t == opencode_kit::browser_rpc::CONTROL_EVENT => {
-                let srv = servers::runtime::active(self).clone();
-                crate::surfaces::browser::rpc::on_control_event(self, &srv, data);
-                changed = true;
-            }
-            "session.created" | "session.moved" | "session.deleted" if !sid.is_empty() => {
-                let srv = servers::runtime::active(self).clone();
-                crate::surfaces::browser::rpc::on_session_lifecycle(self, &srv, ty, sid);
-                if ty == "session.deleted"
-                    && let Some(parent) = done.deleted_parent.as_deref()
-                {
-                    changed |= crate::surfaces::browser::rpc::on_descendant_removed(
-                        self,
-                        &srv,
-                        parent,
-                        tx.as_deref_mut(),
-                    );
-                }
-            }
-            "session.execution.started" if !sid.is_empty() => {
-                let srv = servers::runtime::active(self).clone();
-                crate::surfaces::browser::rpc::on_execution_started(self, &srv, sid);
-            }
-            t if is_execution_ended(t) && !is_shutdown_interrupt(ty, data) && !sid.is_empty() => {
-                let srv = servers::runtime::active(self).clone();
-                changed |= crate::surfaces::browser::rpc::on_execution_ended(
-                    self,
-                    &srv,
-                    sid,
-                    tx.as_deref_mut(),
-                );
-            }
-            "location.shutdown" => {
-                if let Some(dir) = data["eventLocation"]["directory"]
-                    .as_str()
-                    .filter(|d| !d.is_empty())
-                {
-                    let srv = servers::runtime::active(self).clone();
-                    crate::surfaces::browser::rpc::on_location_shutdown(self, &srv, dir);
-                }
-            }
-            _ => {}
         }
         changed |= self.invalidate_catalogs_on_event(ty, data, tx);
         changed |= crate::session::meta::flags::on_sse_event(self, ty, data);

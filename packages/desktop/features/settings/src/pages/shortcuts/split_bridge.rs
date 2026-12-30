@@ -54,20 +54,19 @@ pub struct ShortcutsCoreOps {
     pal_key: fn(&Pal) -> (usize, u64, bool, bool, bool, u16),
     compact: fn() -> bool,
     header_beside: fn(&Pal, &str, &str, El) -> El,
-    section: fn(&Pal, &str, Option<&str>, El) -> El,
     page: fn(&Pal, &str, El, El) -> El,
     ghost_button: GhostButtonFn,
     filter_clear_face: fn(&Pal, bool) -> El,
     filter_box: fn(&Pal, &str, bool, bool, El, Option<El>, Option<El>) -> El,
     filter_field_with: FilterFieldWithFn,
     tab_no_results: fn(&Pal, &str, &str) -> El,
-    revealable: fn(&dyn SettingsHost, &Pal, &str, f32, El) -> El,
     revealed: fn(&Pal, Option<bool>, f32, El) -> El,
 }
 
 #[derive(Clone, Copy)]
 struct ShortcutsHooks {
     view: ViewHook,
+    leader_row: fn(&dyn Any, &Pal) -> Option<El>,
     bind: BindHook,
     reset_one: ResetOneHook,
     reset: ResetHook,
@@ -166,10 +165,6 @@ pub(super) fn header_beside(p: &Pal, title: &str, description: &str, action: El)
     match CORE_OPS.get() { Some(core) => (core.header_beside)(p, title, description, action), None => el() }
 }
 #[inline]
-pub(super) fn section(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
-    match CORE_OPS.get() { Some(core) => (core.section)(p, key, title, content), None => el() }
-}
-#[inline]
 pub(super) fn page_ops(p: &Pal, key: &str, head: El, body: El) -> El {
     match CORE_OPS.get() { Some(core) => (core.page)(p, key, head, body), None => el() }
 }
@@ -198,10 +193,6 @@ pub(super) fn tab_no_results(p: &Pal, key: &str, query: &str) -> El {
     match CORE_OPS.get() { Some(core) => (core.tab_no_results)(p, key, query), None => el() }
 }
 #[inline]
-pub(super) fn revealable(s: &dyn SettingsHost, p: &Pal, target: &str, inset: f32, item: El) -> El {
-    match CORE_OPS.get() { Some(core) => (core.revealable)(s, p, target, inset, item), None => item }
-}
-#[inline]
 pub(super) fn revealed(p: &Pal, lit: Option<bool>, inset: f32, item: El) -> El {
     match CORE_OPS.get() { Some(core) => (core.revealed)(p, lit, inset, item), None => item }
 }
@@ -221,6 +212,10 @@ pub(super) fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         return (hooks.view)(s, p);
     }
     el()
+}
+
+pub(super) fn leader_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    (HOOKS.get()?.leader_row)(s, p)
 }
 
 /// Internal Shortcuts-UI callback (`0` external callers); reachable only once the
@@ -308,14 +303,12 @@ mod core_ops {
             pal_key: pages::pal_key,
             compact: crate::compact,
             header_beside: pages::header_beside,
-            section: pages::section,
             page: pages::page,
             ghost_button: ghost_button::<H>,
             filter_clear_face: pages::filter_clear_face,
             filter_box: pages::filter_box,
             filter_field_with: pages::filter_field_with::<H>,
             tab_no_results: pages::tab_no_results,
-            revealable: pages::revealable,
             revealed: pages::revealed,
         }
     }
@@ -324,11 +317,12 @@ mod core_ops {
 /// Cold submodule bindings reachable exclusively through [`install_for`].
 mod cold {
     use super::ShortcutsHooks;
-    use crate::pages::shortcuts::{bind_impl, key_impl, render, reset_impl, reset_one_impl};
+    use crate::pages::shortcuts::{bind_impl, key_impl, leader, render, reset_impl, reset_one_impl};
 
     pub(super) fn build<H: 'static>() -> ShortcutsHooks {
         ShortcutsHooks {
             view: render::view_any::<H>,
+            leader_row: leader::leader_row_any::<H>,
             bind: bind_impl,
             reset_one: reset_one_impl,
             reset: reset_impl,

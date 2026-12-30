@@ -12,8 +12,7 @@ mod scroll;
 mod toolbar;
 pub(super) mod touch;
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub(super) use dock::composer_dock;
+pub(crate) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
 pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
@@ -229,9 +228,14 @@ impl session_view::dock::DockHost for App {
             auto_accept,
         )
             .hash(&mut h);
+        let perm_sent = self
+            .kernel
+            .slots
+            .try_untracked(&crate::permission::PERMISSION_SENT)
+            .map(|s| s.for_server(self.checkout.active_untracked()));
         for p in pending {
-            if let opencode_kit::model::Pending::Permission { session, .. } = p {
-                (session.as_str(), self.auto_accepts(session)).hash(&mut h);
+            if let opencode_kit::model::Pending::Permission { id: pid, session, .. } = p {
+                (session.as_str(), self.auto_accepts(session), perm_sent.is_some_and(|s| s.failed(pid))).hash(&mut h);
             }
         }
         session_view::dock::DockPendingStamp::NonEmpty(h.finish())
@@ -250,6 +254,13 @@ impl session_view::dock::DockHost for App {
     }
     fn dock_auto_accept(&self, session: &str) -> bool {
         self.auto_accepts(session)
+    }
+    fn dock_permission_failed(&self, id: &str) -> bool {
+        self.kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .failed(id)
     }
     fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
         crate::permission::menu_button(self, id, trigger)
@@ -294,10 +305,32 @@ impl session_view::dock::DockHost for App {
 }
 
 
+fn composer_focus_flight_id(s: &App) -> Option<&str> {
+    if !rune::Tracked::untracked(&s.settings).full_panel()
+        || s.narrow()
+        || s.settings_open()
+        || !session_view::TimelineHost::smooth_timeline(s)
+        || opencode_i18n::direction() == opencode_i18n::Direction::Rtl
+    {
+        return None;
+    }
+    let Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else {
+        return None;
+    };
+    let armed = s
+        .kernel
+        .slots
+        .try_untracked(&crate::shell::focus_mode::FOCUS_MODE)
+        .is_some_and(|st| (st.is_active() && s.side_open()) || st.tray.is_open());
+    armed.then_some(id.as_str())
+}
+
 impl ComposerHost for App {
     fn composer_docked_actions(&self) -> bool { touch::mounted(self) }
     fn composer_flight_key(&self) -> Option<String> {
-        composer_launch_token(self).map(|draft| format!("draft-composer-launch:{draft}"))
+        composer_launch_token(self)
+            .map(|draft| format!("draft-composer-launch:{draft}"))
+            .or_else(|| composer_focus_flight_id(self).map(|id| format!("focus-composer-flight:{id}")))
     }
     fn composer_active_option(&self) -> Option<String> {
         // When the commands popover's own search input is active, that combobox carries `active_descendant`
@@ -338,9 +371,11 @@ impl ComposerHost for App {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.submit_mode(crate::send::SubmitMode::InPlace, tx);
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_shift_held(&self) -> bool {
         *self.kernel.slots.get(&crate::attachments::SHIFT_HELD)
@@ -491,6 +526,14 @@ impl ComposerHost for App {
             }
         }
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_cache();
+        true
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn composer_paste_web_files(&mut self, files: &[rune::WebFile]) -> bool {
+        if files.is_empty() || !crate::dropzone::accepts_attachments(self) {
+            return false;
+        }
+        crate::attachments::attach_web_files(self, files.to_vec());
         true
     }
     #[cfg(not(target_arch = "wasm32"))]

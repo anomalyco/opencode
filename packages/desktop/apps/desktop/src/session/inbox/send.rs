@@ -336,7 +336,8 @@ impl App {
         if clear_draft {
             self.flush_pending_draft();
         }
-        // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
+        // Commands take no quotes or selection context; they wait in the composer for the next prompt.
+        // Path attachments stay in `attach.paths` until `send_command` moves them into `PendingExec`.
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         for r in &mut refs {
             r.mentions = wire
@@ -379,6 +380,15 @@ impl App {
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
+        let command_paths = if command.is_some() {
+            opencode_kit::prompt::path_attachment_inputs(
+                &directory,
+                &self.composer_ext.attach.paths,
+                &wire.attachment_mentions,
+            )
+        } else {
+            Vec::new()
+        };
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
             id: Some(opencode_kit::client::message_id()),
@@ -387,6 +397,7 @@ impl App {
                 .files
                 .into_iter()
                 .chain(context)
+                .chain(command_paths)
                 .chain(opencode_kit::prompt::attachment_inputs_with_mentions(
                     &self.composer_ext.attach.files,
                     &wire.attachment_mentions,
@@ -395,6 +406,7 @@ impl App {
             agents: wire.agents,
             skills: wire.skills,
             display_text: Some(wire.display.clone()),
+            catalog_mentions: wire.catalog_mentions,
             delivery: None,
             attachments: refs,
             command: command.map(|(name, _)| name),
@@ -402,14 +414,8 @@ impl App {
             agent,
             model,
         };
-        // The person's prompt goes out from this window, so its session's browser is this
-        // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Route::Session { id, .. } = (*self.route).clone() {
-            crate::surfaces::browser::rpc::person_came(self, &id);
-        }
         if prompt.command.is_some() {
-            // `send_command` moves `composer_ext.attach.files` into `PendingExec` on send so
+            // `send_command` moves `attach.files` and `attach.paths` into `PendingExec` on send so
             // they never leak into the next prompt and restore cleanly if the command fails.
             return self.send_command(prompt, alternate, tx);
         }
@@ -582,7 +588,7 @@ impl App {
                 let sent = format!("msg_zzzzsent{send_no:04}");
                 // A server admits every prompt to its inbox as a steer, then delivers it once
                 // the run takes it up, as a live one does.
-                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display } } });
+                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display, "catalogMentions": prompt.catalog_mentions } } });
                 self.schedule(at + 0.05, "session.inbox.enqueued", serde_json::json!({ "sessionID": id, "inboxID": sent, "item": item }));
                 self.schedule(at + 0.7, "session.inbox.delivered", serde_json::json!({ "sessionID": id, "inboxID": sent }));
                 self.wake_at_playback();
@@ -590,8 +596,8 @@ impl App {
             }
         };
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
-        // A prompt sent while a stop settles runs next, so its Working shows; keep a held stop
-        // intact so cancelling an earlier in-flight prompt is not discarded before it lands.
+        // A prompt sent while a stop settles runs next, so its Working shows; keep a stop held for
+        // an earlier prompt the server hasn't accepted yet, so it isn't discarded before it lands.
         self.note_idle_send(&id, &local, starting);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
@@ -693,9 +699,17 @@ impl App {
         }
     }
 
-    /// Tracks a live prompt submitted while idle (until promoted) and clears any non-held stop.
+    /// Tracks a live prompt submitted while idle (until promoted) and clears any stop, except one
+    /// held for a prompt the server hasn't accepted yet. The server delivers an accepted one
+    /// together with this prompt, so its held interrupt would stop this prompt too.
     fn note_idle_send(&mut self, id: &str, local: &str, starting: bool) {
-        let holding = rune::Tracked::untracked(&self.stops).is_holding(id);
+        let (holding, resumes) = {
+            let stops = rune::Tracked::untracked(&self.stops);
+            let accepted = stops.held_prompt(id).is_some_and(|held| {
+                rune::Tracked::untracked(&self.unsent).state(held) == Some(crate::send_failed::State::Accepted)
+            });
+            (stops.is_holding(id) && !accepted, accepted && stops.held_server_running(id))
+        };
         if matches!(*self.source, Source::Live { .. })
             && self.fixture_run.stage.is_none()
             && !starting
@@ -709,6 +723,9 @@ impl App {
         }
         if !holding && rune::Tracked::untracked(&self.stops).has(id) {
             self.stops.forget(id);
+        }
+        if resumes {
+            self.running.insert(id.to_owned());
         }
     }
 

@@ -49,8 +49,8 @@ mod window_slots;
 pub(crate) use chrome::*;
 pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 use regions::{
-    automations_region, draft_region, home_region, pin_to_main, project_servers_stamp,
-    settings_region, shell_region_stamp, sidebar_region,
+    active_main_tab_key, automations_region, draft_region, home_region, pin_to_main,
+    project_servers_stamp, server_cover_frame, settings_region, shell_region_stamp, sidebar_region,
 };
 pub(crate) use settings_window::window_title as settings_window_title;
 pub(crate) use tab_strip::tab_strip;
@@ -199,7 +199,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         cx.set_titlebar(if s.window.is_settings() {
             settings_mac_titlebar()
         } else {
-            mac_titlebar(layout, zoom, chrome().bottom)
+            mac_titlebar(chrome().row_h > 0.0, zoom, chrome().bottom)
         });
     } else {
         cx.titlebar_height(layout_titlebar_height(layout, zoom));
@@ -402,7 +402,7 @@ pub(crate) fn root_document_active(s: &App) -> bool {
 /// occluded by inline Settings at `:381`, a standalone Settings window, a narrow mobile panel tab,
 /// or a held tab transition).
 pub(crate) fn session_timeline_visible(s: &App) -> bool {
-    if s.window.is_settings() || s.settings_open() {
+    if s.window.is_settings() || s.settings_open() || crate::shell::focus_mode::is_active_untracked(s) {
         return false;
     }
     let Route::Session { id, .. } = &*s.route else {
@@ -520,7 +520,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     // side insets the frame reaches the screen's edge and the page (`panel`) sits inside them.
     let sw = opencode_ui::style::settled_software();
     let surface = |frame: El| {
-        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
+        let frame = frame.transition(rune::Transition::none()).grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
             .fill(p.bg_base).elevate(p.raised);
         let frame = if sb.narrow_bleed_x { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
         if sw {
@@ -543,6 +543,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         && !*s.diag.debug;
     let panel_body = col()
         .key("panel-body")
+        .transition(rune::Transition::none())
         .w_full()
         .grow(1.0)
         .shrink()
@@ -552,83 +553,98 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body
     };
-    let panel_body = if panel_soft_clip {
-        panel_body.clip_soft(0.0)
+    let focused_pane = crate::shell::focus_mode::is_active_for_shell(s, p);
+    let (mount_main, hold_w) = crate::panels::main_focus_view(s, win_w, sidebar_dragging, focused_pane, sb.panel_inset_x);
+    let main_content = if !mount_main {
+        col().key("main-content").transition(rune::Transition::none()).grow(1.0).shrink().min_w(0.0).h_full().clip_soft(0.0).inert().a11y_hidden()
     } else {
-        panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
-    };
-    if s.settings_open() || !matches!(*s.route, Route::Session { .. }) {
-        clear_rendered_dock(s);
-    }
-    let panel_body = draft_handoff(s, panel_body)
-        .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
-            Route::Home if home_needs_panel => home_region(
-                s,
-                p,
-                [panel_sz.0, panel_sz.1],
-                cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
-                    .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
-                    .unwrap_or([0.0, 0.0]),
-            ),
-            Route::Home => home::connection(s, p),
-            Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
-            Route::Session { id, .. } => session_page(s, p, id),
-            Route::Draft(_) => draft_region(s, p, panel_sz),
-        } });
-    let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]);
-    let page = col()
-        .key("panel")
-        .role("main")
-        .on_background_press(|s: &mut App| {
-            let side = s.kernel.slots.get_mut(&crate::panels::SIDE);
-            side.focus.blur();
-            side.menu.close();
-        })
-        .child(panel_body)
-        .child(drop_overlay);
-    #[cfg(not(target_arch = "wasm32"))]
-    let page = crate::dropzone::page(page);
-    let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
-        surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
-    } else {
-        surface(page)
+        let panel_body = if panel_soft_clip {
+            panel_body.clip_soft(0.0)
+        } else {
+            panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
+        };
+        if s.settings_open() || !matches!(*s.route, Route::Session { .. }) {
+            clear_rendered_dock(s);
+        }
+        let panel_body = draft_handoff(s, panel_body)
+            .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
+                Route::Home if home_needs_panel => home_region(
+                    s,
+                    p,
+                    [panel_sz.0, panel_sz.1],
+                    cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
+                        .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
+                        .unwrap_or([0.0, 0.0]),
+                ),
+                Route::Home => home::connection(s, p),
+                Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
+                Route::Session { id, .. } => session_page(s, p, id),
+                Route::Draft(_) => draft_region(s, p, panel_sz),
+            } });
+        let drop_overlay = (!focused_pane).then(|| crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]));
+        let page = col()
+            .key("panel")
+            .role("main")
+            .on_background_press(|s: &mut App| {
+                let side = s.kernel.slots.get_mut(&crate::panels::SIDE);
+                side.focus.blur();
+                side.menu.close();
+            })
+            .child(panel_body)
+            .children(drop_overlay);
+        #[cfg(not(target_arch = "wasm32"))]
+        let page = crate::dropzone::page(page);
+        let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
+            surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
+        } else {
+            surface(page)
+        };
+        let panel = match hold_w { Some(hw) => panel.w(hw), None => panel };
+        let mut bottom_spacer = el().key("main-bottom-spacer").w_full().h(bottom_reserve);
+        if bottom_reserve > 0.0 && s.kernel.slots.get(&crate::panels::SIDE).bottom_resize.dragging() {
+            let side = s.kernel.slots.untracked(&crate::panels::SIDE);
+            side.live_size.bottom_reserve_h.snap(bottom_reserve);
+            bottom_spacer = bottom_spacer.live_height(&side.live_size.bottom_reserve_h);
+        }
+        let mc = col().key("main-content").transition(rune::Transition::none()).grow(1.0).shrink().min_w(0.0).h_full().paint_contained(main);
+        let mc = if hold_w.is_some() { mc.items_end().clip_soft(0.0) } else { mc };
+        let mc = if focused_pane { mc.inert().a11y_hidden() } else { mc };
+        mc.child(panel).child(bottom_spacer)
     };
     // Ground comes from `zoom`, leaving `root` transparent at `0..chrome().row_h` so the
     // full-width `titlebar-band` and `drag-inset` pinned on `window-body` stay visible above both
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
     let root = if root_document_active(s) { row().key("window") } else { row().key("window").role("window") }.w_full().h_full();
+    let root = crate::shell::focus_mode::watch_tray_pointer(s, root);
+    let leaving_w = (!focused_pane).then(|| crate::panels::leaving_panel_w(s)).flatten();
+    let allow_bar_hover = leaving_w.is_none() && !s.kernel.slots.untracked(&crate::panels::SIDE).is_side_flying();
+    let hide_covered = |node: El| if covered { node.opacity(0.0).inert().a11y_hidden() } else { node };
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
         // rather than on them, and its menu opens.
         .children(sidebar::peek(s))
         .child(sidebar_region(s, p))
-        // `paint_contained` establishes its children's pixel grid. The painted frame is
-        // itself inside <main> (shell.tsx:304), not the element establishing containment.
-        // Keep its ring, shadow and clip on the same grid as the content they surround.
-        .child({
-            let mut bottom_spacer = el().key("main-bottom-spacer").w_full().h(bottom_reserve);
-            if bottom_reserve > 0.0 && s.kernel.slots.get(&crate::panels::SIDE).bottom_resize.dragging() {
-                let side = s.kernel.slots.untracked(&crate::panels::SIDE);
-                side.live_size.bottom_reserve_h.snap(bottom_reserve);
-                bottom_spacer = bottom_spacer.live_height(&side.live_size.bottom_reserve_h);
-            }
-            col().key("main-content").grow(1.0).min_w(0.0).h_full().paint_contained(main).child(panel).child(bottom_spacer)
-        })
+        .child(hide_covered(main_content))
         // Toggle review is pinned at the header's trailing edge and painted via `paint_order(1)`;
         // placing it after `main-content` keeps it out of Tab order ahead of left-side header
         // controls while leaving layout, stacking, and scroll-bar hover targeting unchanged.
-        .children(crate::panels::view::side_toggle(s, p).map(|toggle| {
-            let toggle = match s.active_session_id() {
-                Some(id) if !crate::panels::view::toggle_in_strip(s) => {
-                    rune_kit::ScrollBar::scroll_bar_hover(toggle, &format!("scroll-{id}"))
+        .children((!covered).then(|| crate::panels::view::side_toggle(s, p)).flatten().map(|toggle| {
+            let btn = match s.active_session_id() {
+                Some(id) if !crate::panels::view::toggle_in_strip(s) && allow_bar_hover => {
+                    rune_kit::ScrollBar::scroll_bar_hover(toggle.el, &format!("scroll-{id}"))
                 }
-                _ => toggle,
+                _ => toggle.el,
             };
-            toggle.paint_order(1).paint_contained(main)
+            crate::shell::focus_mode::wrap_side_toggle(s, p, cx, btn, toggle.top, toggle.right, toggle.resizing)
+                .paint_order(1)
+                .paint_contained([0.0, main[1]])
         }))
-        .child(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx));
+        .child(hide_covered(crate::panels::view::side_region(s, p, win_w, bottom_reserve, main, cx)));
+    if focused_pane || leaving_w.is_some() {
+        root = root.children(crate::shell::focus_mode::floating_layer(s, p, cx, main_x, measured_w, bottom_reserve, leaving_w).into_iter().map(hide_covered));
+    }
     let live_main_w = open && sidebar_dragging && measured_w > 0.0;
     if let Some(dock) = dock {
         // Keep pin/motion/paint_contained on a thin wrapper so `bottom-dock`'s `region_with`
@@ -643,19 +659,19 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             .motion(wrap_spring)
             .paint_contained(main)
             .child(dock);
-        root = root.child(pin_to_main(s, wrap, live_main_w, measured_w, w, None, 0.0));
+        root = root.child(hide_covered(pin_to_main(s, wrap, live_main_w, measured_w, w, None, 0.0)));
     }
-    // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
-    // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
-    // panels mounted under it.
+    // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): framed as the
+    // main card across the main area, with the page and its panels kept mounted and hidden under it.
     if let Some(cover) = cover {
-        let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
-        root = root.child(cover.paint_contained(main));
+        let wrap = server_cover_frame(p, cover, sb, area);
+        let wrap = pin_to_main(s, wrap, live_main_w, measured_w, w, Some(chrome().top()), sb.panel_mb);
+        root = root.child(wrap.paint_contained(main));
     }
     if open {
         root = root.child(resize_handle(s, w));
     }
-    if let Some(handle) = crate::panels::view::resize_handle(s, p, win_w) {
+    if !covered && let Some(handle) = crate::panels::view::resize_handle(s, p, win_w) {
         root = root.child(handle);
     }
     // Without a titlebar row, the toggle rides the sidebar header's line (`sidebar-toggle.tsx`).
@@ -768,32 +784,4 @@ pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> Str
         return opencode_i18n::t!("navigation.section.noProject").to_owned();
     }
     project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned())
-}
-
-/// Key of the currently active visible main tab for `panel-body`'s `aria-labelledby`, or `None`
-/// when Settings covers the page, the window is narrow, or the active sidebar tablist is absent.
-fn active_main_tab_key(s: &App) -> Option<String> {
-    if s.settings_open() || s.narrow() {
-        return None;
-    }
-    let side = s.shows_sidebar();
-    if side
-        && ((!*s.sidebar_open && !s.peek_state().open())
-            || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
-    {
-        return None;
-    }
-    if let Route::Session { server, id } = &*s.route {
-        let root = s.root_of(id);
-        if crate::tabs::pins::is_visible_pin(s, server, root) {
-            let prefix = if side { "pin-" } else { "pin-h-" };
-            return Some(format!("{prefix}{}\0{root}", server.as_str()));
-        }
-    }
-    let uid = s.current_tab_str()?;
-    if side {
-        crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
-    } else {
-        Some(format!("t-{uid}/pill"))
-    }
 }

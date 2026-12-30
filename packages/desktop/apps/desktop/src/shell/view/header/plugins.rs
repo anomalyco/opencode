@@ -45,6 +45,7 @@ struct HeaderPluginsEntry {
     details_bind_found: bool,
     details_bind_hash: u64,
     details_keycaps: Rc<[String]>,
+    header_slots_hash: u64,
 }
 
 fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) -> bool {
@@ -107,25 +108,32 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
         let plugins = rune::Tracked::untracked(&s.plugins);
         let context_on = compute_native_enabled(plugins, "context");
         let details_on = compute_native_enabled(plugins, "details");
-        let (details_bind_found, details_bind_hash, details_keycaps) = if details_on {
-            let mut found = false;
-            let mut hash = 0u64;
-            let mut keycaps = None;
-            for (_, p) in plugins.listed() {
-                let c = p.half.contribs.borrow();
-                if let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle") {
-                    found = true;
-                    let mut bh = std::hash::DefaultHasher::new();
-                    cmd.spec.bind.as_deref().hash(&mut bh);
-                    hash = bh.finish();
-                    keycaps = Some(compute_details_keycaps(cmd.spec.bind.as_deref()));
-                    break;
-                }
+        let mut slots_hasher = rustc_hash::FxHasher::default();
+        let mut details_bind_found = false;
+        let mut details_bind_hash = 0u64;
+        let mut details_keycaps = None;
+        for (_, p) in plugins.listed() {
+            let c = p.half.contribs.borrow();
+            for sl in c.slots.iter().filter(|sl| sl.spec.at == SlotName::SessionHeader) {
+                (p.half.id.as_ref(), sl.key).hash(&mut slots_hasher);
             }
-            (found, hash, Rc::<[String]>::from(keycaps.unwrap_or_else(|| compute_details_keycaps(None))))
+            if details_on
+                && !details_bind_found
+                && let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle")
+            {
+                details_bind_found = true;
+                let mut bh = std::hash::DefaultHasher::new();
+                cmd.spec.bind.as_deref().hash(&mut bh);
+                details_bind_hash = bh.finish();
+                details_keycaps = Some(compute_details_keycaps(cmd.spec.bind.as_deref()));
+            }
+        }
+        let details_keycaps = if details_on {
+            Rc::<[String]>::from(details_keycaps.unwrap_or_else(|| compute_details_keycaps(None)))
         } else {
-            (false, 0u64, Rc::<[String]>::from([]))
+            Rc::<[String]>::from([])
         };
+        let header_slots_hash = slots_hasher.finish();
         let next = HeaderPluginsEntry {
             plugins_id,
             plugins_ver,
@@ -137,6 +145,7 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
             details_bind_found,
             details_bind_hash,
             details_keycaps,
+            header_slots_hash,
         };
         let idx = if let Some(pos) = entries.iter().position(|e| e.plugins_id == plugins_id) {
             entries[pos] = next;
@@ -213,6 +222,12 @@ pub(crate) fn version(s: &App) -> u64 {
         (details_bind_found, details_bind_hash).hash(&mut h);
     }
     h.finish()
+}
+
+/// Cached hash of listed `session.header` slot registrations (`(plugin_id, key)`), excluding live
+/// plugin surface versions so in-place slot updates do not reset a settled `HeaderFit`.
+pub(super) fn header_slots_hash(s: &App) -> u64 {
+    with_header_plugins(s, |e| e.header_slots_hash)
 }
 
 /// Builds all `session.header` action triggers for `info`, interleaving native `context` (order

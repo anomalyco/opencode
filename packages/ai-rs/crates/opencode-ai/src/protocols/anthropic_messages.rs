@@ -39,10 +39,10 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMetadata, NativeOptions,
-    TimeoutConfig, ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
+    CacheHint, CacheHintKind, ExplicitCacheCapability, NativeMap, NativeMetadata, TimeoutOptions,
+    ToolUpdateKind, deep_merge_json, is_valid_cache_ttl,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
 };
@@ -434,7 +434,7 @@ impl AnthropicOptions {
     }
 }
 
-impl From<AnthropicOptions> for NativeOptions {
+impl From<AnthropicOptions> for NativeMap {
     fn from(options: AnthropicOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -522,7 +522,7 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
     })
 }
 
-pub fn supports_thinking_block_binding(request: &Request) -> bool {
+pub fn supports_thinking_block_binding(request: &TextRequest) -> bool {
     if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
         return override_val;
     }
@@ -531,7 +531,7 @@ pub fn supports_thinking_block_binding(request: &Request) -> bool {
 }
 
 // Anthropic rejects `effort: null` on mid-conversation resets, so resolve the model's actual default.
-fn default_claude_effort(request: &Request) -> &str {
+fn default_claude_effort(request: &TextRequest) -> &str {
     if let Some(effort) = request
         .model
         .capabilities()
@@ -555,7 +555,7 @@ fn default_claude_effort(request: &Request) -> &str {
     if is_medium { "medium" } else { "high" }
 }
 
-fn supports_native_system_updates(request: &Request) -> bool {
+fn supports_native_system_updates(request: &TextRequest) -> bool {
     if let Some(override_val) = request.model.capabilities().system_updates {
         return override_val;
     }
@@ -644,7 +644,7 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         }
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         AnthropicMessagesProtocol.supports_effort_updates(request)
     }
 
@@ -652,26 +652,26 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         AnthropicMessagesProtocol.tool_update_kinds()
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_anthropic_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_anthropic_stream(request, response, None)
     }
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
-pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_request(request: &TextRequest) -> Result<Map<String, Value>> {
     encode_anthropic_request(request)
 }
 
 #[cfg(any(feature = "alibaba", feature = "meta", feature = "zai-coding-plan"))]
-pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     decode_anthropic_stream(request, response, None)
 }
 
@@ -684,7 +684,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         PATH
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         if request.model.provider() == "anthropic" {
             Cow::Borrowed("/messages?beta=true")
         } else {
@@ -698,7 +698,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
 
     fn extra_headers(
         &self,
-        _request: &Request,
+        _request: &TextRequest,
         body: &Map<String, Value>,
         existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
@@ -725,8 +725,8 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         out
     }
 
-    fn supports_effort_updates(&self, request: &Request) -> bool {
-        if is_thinking_off_value(request.native.get("thinking")) {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
+        if is_thinking_off_value(request.native_raw.get("thinking")) {
             return false;
         }
         if let Some(override_val) = request.model.capabilities().reasoning_updates() {
@@ -745,7 +745,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         TOOL_UPDATE_KINDS
     }
 
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
         if !supports_native_system_updates(request) {
             return false;
         }
@@ -754,29 +754,31 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
             .iter()
             .enumerate()
             .skip(index + 1)
-            .find_map(|(i, m)| matches!(m, Message::Assistant(_)).then_some(i))
+            .find_map(|(i, m)| {
+                (matches!(m, Message::Assistant(_)) && emits_message(request, m)).then_some(i)
+            })
             .unwrap_or(request.messages.len());
         let last_non_system = request.messages[..end]
             .iter()
             .rev()
-            .find(|m| !matches!(m, Message::System(_)));
+            .find(|m| emits_message(request, m));
         matches!(last_non_system, Some(Message::User(_) | Message::Tool(_)))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_anthropic_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_anthropic_stream(request, response, None)
     }
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         Box::pin(async move {
@@ -898,7 +900,7 @@ struct DecodedOptions {
     output_config_format: Option<Value>,
 }
 
-fn decode_native_options(native: &NativeOptions) -> Result<DecodedOptions> {
+fn decode_native_options(native: &NativeMap) -> Result<DecodedOptions> {
     let context_management = match native.get("contextManagement") {
         None | Some(Value::Null) => None,
         Some(v) => Some(decode_context_management(v)?),
@@ -1249,8 +1251,8 @@ impl Breakpoints {
     }
 }
 
-fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
-    let options = decode_native_options(&request.native)?;
+fn encode_anthropic_request(request: &TextRequest) -> Result<Map<String, Value>> {
+    let options = decode_native_options(&request.native_raw)?;
     let requested_effort = options
         .effort
         .as_deref()
@@ -1435,7 +1437,7 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
 }
 
 fn apply_thinking_binding_default(
-    request: &Request,
+    request: &TextRequest,
     thinking: Option<AnthropicThinking>,
 ) -> Option<AnthropicThinking> {
     if thinking.as_ref().is_some_and(AnthropicThinking::is_off) {
@@ -1618,7 +1620,7 @@ fn tool_result_text(part: &ToolResultPart) -> String {
     }
 }
 
-fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result<Value> {
+fn lower_tool_result_content(part: &ToolResultPart, request: &TextRequest) -> Result<Value> {
     let ToolResultValue::Content { value } = &part.result else {
         return Ok(Value::String(tool_result_text(part)));
     };
@@ -1717,7 +1719,7 @@ fn decode_media_options(raw: Option<&Map<String, Value>>) -> Result<MediaOptions
 
 fn lower_media(
     part: &MediaPart,
-    request: &Request,
+    request: &TextRequest,
     breakpoints: Option<&mut Breakpoints>,
 ) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
@@ -1855,7 +1857,7 @@ fn lower_media(
     })))
 }
 
-fn require_thinking_signature(request: &Request, signature: Option<&str>) -> bool {
+fn require_thinking_signature(request: &TextRequest, signature: Option<&str>) -> bool {
     if let Some(explicit) = request.model.compatibility().require_signature {
         return explicit;
     }
@@ -2037,8 +2039,41 @@ fn redacted_data_from_metadata<'a>(
     metadata?.get(key)?.get("redactedData")?.as_str()
 }
 
+fn emits_message(request: &TextRequest, message: &Message) -> bool {
+    match message {
+        Message::System(_) => false,
+        Message::User(user) => user.content.iter().any(|part| match part {
+            UserContentPart::Text(t) => !t.text.trim().is_empty(),
+            UserContentPart::Media(_) => true,
+        }),
+        Message::Tool(tool) => !tool.content.is_empty(),
+        Message::Assistant(assistant) => {
+            let metadata_key = request.model.metadata_key();
+            assistant.content.iter().any(|part| match part {
+                AssistantContentPart::Text(t) => !t.text.trim().is_empty(),
+                AssistantContentPart::Reasoning(r) => {
+                    let signature = r
+                        .encrypted
+                        .as_deref()
+                        .or_else(|| signature_from_metadata(r.native.as_ref(), metadata_key));
+                    if signature.is_none()
+                        && redacted_data_from_metadata(r.native.as_ref(), metadata_key).is_some()
+                    {
+                        return true;
+                    }
+                    if signature.is_some_and(|sig| !sig.trim().is_empty()) {
+                        return true;
+                    }
+                    !r.text.trim().is_empty() && !require_thinking_signature(request, signature)
+                }
+                _ => true,
+            })
+        }
+    }
+}
+
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     input_messages: &[Message],
     breakpoints: &mut Breakpoints,
 ) -> Result<Vec<Value>> {
@@ -2409,7 +2444,7 @@ struct WireAnthropicEvent<'a> {
 }
 
 fn decode_anthropic_stream(
-    request: &Request,
+    request: &TextRequest,
     response: ExecutedResponse,
     observer: Option<ThreadObserver>,
 ) -> EventStream {
@@ -3765,14 +3800,14 @@ mod tests {
         assert_eq!(claude_version("gpt-5"), None);
     }
 
-    fn test_request() -> Request {
+    fn test_request() -> TextRequest {
         let model = crate::provider::Provider::builder("anthropic")
             .base_url("https://api.anthropic.com/v1")
             .api(api())
             .build_builtin()
             .try_model("claude-sonnet-4-6")
             .unwrap();
-        Request::prompt(model, "hi")
+        TextRequest::prompt(model, "hi")
     }
 
     #[test]

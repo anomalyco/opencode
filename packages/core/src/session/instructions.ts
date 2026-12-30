@@ -132,16 +132,37 @@ const layer = Layer.effect(
       if (targetEnv.id === environment.id && input.target.externalDirectory !== undefined) return
       const rules = targetEnv.path
       const resolve = (value: string) => (targetEnv.local ? fs.resolve(value) : Effect.succeed(rules.resolve(value)))
-      const resolved = yield* resolve(input.target.absolute)
-      const start = input.isDirectory ? resolved : rules.dirname(resolved)
       // Stop exclusive of the active cwd on the target environment and (on this Location's
       // environment) the Location root, both already covered by initial/cwd instructions.
       // For paired-machine reads inside that machine's home directory, stop inclusively at home.
-      const exclusiveStop =
+      const cwd =
         targetEnv.id === input.workingDirectory.environment.id
-          ? yield* resolve(input.workingDirectory.absolute)
+          ? rules.resolve(input.workingDirectory.absolute)
           : undefined
-      const resolvedLocation = targetEnv.id === environment.id ? yield* resolve(location.directory) : undefined
+      const exclusiveStop = cwd !== undefined ? yield* resolve(cwd) : undefined
+      const locationDir = targetEnv.id === environment.id ? rules.resolve(location.directory) : undefined
+      const resolvedLocation = locationDir !== undefined ? yield* resolve(locationDir) : undefined
+      // Walk the lexical read path so an in-project symlink into another tree stops at the cwd or
+      // Location root instead of climbing above the link target. Canonicalize only the deepest
+      // matching anchor prefix (e.g. macOS /var -> /private/var or a symlinked project root).
+      const lexical = rules.resolve(input.target.absolute)
+      const anchors: ReadonlyArray<readonly [string, string]> = targetEnv.local
+        ? [
+            ...(cwd !== undefined && exclusiveStop !== undefined ? [[cwd, exclusiveStop] as const] : []),
+            ...(locationDir !== undefined && resolvedLocation !== undefined
+              ? [[locationDir, resolvedLocation] as const]
+              : []),
+            ...(targetEnv.id === environment.id ? [[rules.resolve(location.project.directory), root] as const] : []),
+          ]
+        : []
+      const anchor = anchors
+        .filter(([prefix]) => containsDirectory(prefix, lexical))
+        .sort((a, b) => b[0].length - a[0].length)[0]
+      const targetPath =
+        anchor !== undefined && !sameDirectory(anchor[0], anchor[1])
+          ? rules.resolve(anchor[1], rules.relative(anchor[0], lexical))
+          : lexical
+      const start = input.isDirectory ? targetPath : rules.dirname(targetPath)
       const home =
         targetEnv.id !== environment.id && targetEnv.home
           ? yield* targetEnv.home.pipe(Effect.catchCause(() => Effect.undefined))
@@ -157,7 +178,7 @@ const layer = Layer.effect(
       const walked: string[] = []
       let current = start
       while (true) {
-        if (isExcluded(current)) break
+        if (isExcluded(current) || (targetEnv.local && isExcluded(yield* resolve(current)))) break
         walked.push(current)
         if (inclusiveStop !== undefined && sameDirectory(current, inclusiveStop)) break
         const parent = rules.dirname(current)
@@ -169,7 +190,9 @@ const layer = Layer.effect(
       const dirs = walked
         .filter(
           (dir) =>
-            input.isDirectory || input.names.length === 0 || !sameDirectory(rules.join(dir, input.names[0]), resolved),
+            input.isDirectory ||
+            input.names.length === 0 ||
+            !sameDirectory(rules.join(dir, input.names[0]), targetPath),
         )
         .map((dir) => ({ dir, key: normalizeKey(format(dir)) }))
       if (dirs.length === 0) return
@@ -185,7 +208,8 @@ const layer = Layer.effect(
       if (claimed.length === 0) return
 
       yield* Effect.gen(function* () {
-        const alreadyInjected = yield* previouslyInjected(database.db, input.sessionID)
+        const priorPaths = yield* previouslyInjected(database.db, input.sessionID)
+        const alreadyInjected = new Set(priorPaths.map(normalizeKey))
         // Skip already-injected files and lower-priority fallbacks before hitting the wire, while still
         // probing higher-priority names (e.g. a newly created AGENTS.md above a previously injected CLAUDE.md).
         const pending = claimed
@@ -195,16 +219,38 @@ const layer = Layer.effect(
             )
             return (injected < 0 ? input.names : input.names.slice(0, injected))
               .map((name) => rules.join(entry.dir, name))
-              .filter((target) => input.isDirectory || !sameDirectory(target, resolved))
+              .filter((target) => input.isDirectory || !sameDirectory(target, targetPath))
           })
           .filter((targets) => targets.length > 0)
         if (pending.length === 0) return
         const outcomes = yield* Effect.forEach(pending, (targets) => readFirst(targetEnv, targets, format), {
           concurrency: "unbounded",
         })
-        const readable = outcomes.filter(
+        const found = outcomes.filter(
           (item): item is InstructionDiscovery.File => item instanceof InstructionDiscovery.File,
         )
+        if (found.length === 0) return
+        // Deduplicate local files by resolved target so two symlinked paths to the same AGENTS.md inject once.
+        const readable =
+          targetEnv.local && targetEnv.id === environment.id
+            ? yield* Effect.gen(function* () {
+                const seen = new Set(
+                  (yield* Effect.forEach(
+                    priorPaths.filter((entry) => !EnvironmentPath.parse(entry)),
+                    (entry) => fs.resolve(entry),
+                    { concurrency: "unbounded" },
+                  )).map(normalizeKey),
+                )
+                const unique: InstructionDiscovery.File[] = []
+                for (const file of found) {
+                  const key = normalizeKey(yield* fs.resolve(file.path))
+                  if (seen.has(key)) continue
+                  seen.add(key)
+                  unique.push(file)
+                }
+                return unique
+              })
+            : found
         if (readable.length === 0) return
         // Publish directly rather than through Session.synthetic to avoid a LocationServiceMap layer cycle.
         yield* bus.publish(SessionEvent.Synthetic, {
@@ -253,16 +299,13 @@ function normalizeKey(filepath: string) {
 function previouslyInjected(db: Database.Interface["db"], sessionID: SessionSchema.ID) {
   return Effect.gen(function* () {
     const history = yield* SessionHistory.synthetics(db, sessionID)
-    return new Set(
-      history
-        .filter((message): message is SessionMessage.Synthetic => message.type === "synthetic")
-        .flatMap(
-          (message) =>
-            Option.getOrUndefined(Schema.decodeUnknownOption(InjectedMetadata)(message.metadata))?.instruction.paths ??
-            [],
-        )
-        .map(normalizeKey),
-    )
+    return history
+      .filter((message): message is SessionMessage.Synthetic => message.type === "synthetic")
+      .flatMap(
+        (message) =>
+          Option.getOrUndefined(Schema.decodeUnknownOption(InjectedMetadata)(message.metadata))?.instruction.paths ??
+          [],
+      )
   })
 }
 

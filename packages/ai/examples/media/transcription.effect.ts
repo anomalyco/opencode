@@ -8,8 +8,8 @@ import { openai } from "@opencode/ai/providers"
 const model = openai().transcription("gpt-4o-mini-transcribe")
 
 export const program = Effect.gen(function* () {
-  // `ai.file` needs an Effect `FileSystem`.
-  const audio = yield* ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+  // `ai.media.file` needs an Effect `FileSystem`.
+  const audio = yield* ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
   const { text } = yield* ai.transcription.generate({ model, audio, language: "en" })
   const streamed = yield* ai.transcription.stream({ model, audio, language: "en" }).pipe(
     Stream.filter((event) => event.type === "text-delta"),

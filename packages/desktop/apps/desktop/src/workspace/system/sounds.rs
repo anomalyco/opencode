@@ -257,15 +257,16 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
     };
     match ty {
         // `handleSessionIdle` (`packages/app/src/shell/notifications/notification.tsx:275-289`):
-        // skip while any direct child subagent was running at event time, for unknown or child
-        // sessions (`if (!session || session.parentID) return`), when muted, or when untracked
-        // (no open tab in tabbed layouts, or not listed in list-based navigation layouts).
+        // skip while any direct child subagent was running at event time, while the session still
+        // shows its working indicator (background jobs, resuming inbox, running family), for
+        // unknown or child sessions (`if (!session || session.parentID) return`), when muted, or
+        // when untracked (no open tab in tabbed layouts, or not listed in list-based navigation layouts).
         "session.execution.succeeded" => {
             let known_root = app
                 .session(sid)
                 .or_else(|| app.inbox_archived().iter().find(|a| a.id == sid))
                 .is_some_and(|s| s.parent.is_none());
-            if running_child || silenced(sid) || !known_root || !eligible(sid) {
+            if running_child || silenced(sid) || !known_root || !eligible(sid) || app.marks(sid).busy {
                 return None;
             }
             Some((sounds.agent.as_deref()?, exec_key()))

@@ -169,6 +169,18 @@ pub fn attach_handles(s: &mut App, handles: Vec<rune::FileHandle>) {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub fn attach_web_files(s: &mut App, files: Vec<rune::WebFile>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (split::eager_module().attach_web_files)(s, files);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = split::ready_module(s) {
+        (m.attach_web_files)(s, files);
+    } else {
+        split::actions::attach_web_files(s, files);
+    }
+}
+
 pub fn upload_clipboard(s: &mut App, name: String, mime: &str, bytes: Vec<u8>) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (split::eager_module().upload_clipboard)(s, name, mime, bytes);
@@ -548,8 +560,8 @@ impl Feature<App> for ComposerInputFeature {
             OverlayRegistration::<App>::new("overlay.add_menu")
                 .with_is_open(|s| s.kernel.slots.get(&crate::add_menu::ADD_MENU).open())
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::add_menu::menu(s, p).into_iter().flatten().collect()
+                    let hud = crate::shell::focus_mode::enter_menu_palette(s, cx);
+                    crate::add_menu::menu(s, &hud).into_iter().flatten().collect()
                 })
                 .above("overlay.history_suggestions"),
         );

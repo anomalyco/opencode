@@ -81,21 +81,22 @@ pub(in super::super) fn prepare_work_group(key: &str, steps: &[Step]) -> WorkGro
 
 #[inline(never)]
 pub(in super::super) fn with_apps_in(
-    mut row: El,
+    row: El,
     steps: &[Step],
-    render: &dyn Fn(&Call<'_>) -> Option<El>,
+    render: &dyn Fn(&[Call<'_>]) -> Option<El>,
 ) -> El {
-    let mut added = false;
-    for st in steps {
-        if let Some(c) = call(st)
-            && c.summary().has_mcp_app()
-            && let Some(app) = render(&c)
-        {
-            added = true;
-            row = row.child(app);
-        }
+    let calls: Vec<Call<'_>> = steps
+        .iter()
+        .filter_map(call)
+        .filter(|c| c.summary().has_mcp_app())
+        .collect();
+    if calls.is_empty() {
+        return row;
     }
-    if added { row.pb(TRIGGER_INSET) } else { row }
+    match render(&calls) {
+        Some(app) => row.child(app).pb(TRIGGER_INSET),
+        None => row,
+    }
 }
 
 /// Whether disclosure `key` is open (matching [`crate::disclosure::is_open`]) without touching `<S>`.

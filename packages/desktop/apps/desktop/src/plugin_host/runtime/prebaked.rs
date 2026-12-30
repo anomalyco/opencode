@@ -158,9 +158,6 @@ fn apply_browser_patches(mut rec: Record, engine_configured: bool) -> Option<Rec
     {
         commands.retain(|entry| entry.key != "browser.toggleToolbar");
     }
-    if !available {
-        rec.window.remove("mcp_tools");
-    }
     if !extensions_available
         && let Some(pages) = rec.window.get_mut("settings_pages")
     {

@@ -137,9 +137,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         }
         #[cfg(feature = "perf-monitor")]
         Request::PerfControl(control) => {
-            if app.plugins.is_builtin_plugin(plugin) {
-                crate::shell::perf::apply_control(app, control, tx);
-            }
+            crate::shell::perf::apply_control(app, control, tx);
         }
         Request::ClosePanel { panel, instance } => {
             if let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) {
@@ -336,10 +334,14 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::OpenProject { server, title } => project_request::request(app, server, title, tx),
         Request::ConnectServer(key) => crate::plugin_host::connect_server(app, &key, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
-            (Some(key), _) if app.plugins.is_builtin_or_override_plugin(plugin) => crate::plugin_host::connect_server(app, key, tx),
-            (Some(_), _) => {}
+            (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
             // Session details' Automations list opens the page on one automation.
-            (None, Some(input)) if id == "automations.open" && app.plugins.is_builtin_or_override_plugin(plugin) => crate::automations::open_by_id(app, &input, tx),
+            (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
+            // Signed-out Usage dialog opens the Connect dialog straight to OpenCode.
+            (None, Some(input)) if id == "provider.connect" && app.plugins.is_builtin_or_override_plugin(plugin) => {
+                let from_settings = app.settings_open();
+                app.open_connect(Some(&input), from_settings, tx);
+            }
             // Context panel's export button exports that session off the UI thread (including subagents).
             (None, Some(input))
                 if id == "session.export"
@@ -355,7 +357,7 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         },
         Request::OpenLink { href, tool_sid, in_tool } => {
             if !in_tool && app.plugins.is_builtin_plugin(plugin) {
-                app.open_reply_link(&href, tx);
+                crate::files::split::open_reply_link(app, &href, crate::files::ops::OpenOrigin::Elsewhere, tx);
             } else {
                 let target_sid = tool_sid.unwrap_or_else(|| app.active_session_id().map(str::to_owned));
                 app.open_restricted_plugin_link(target_sid.as_deref(), &href, in_tool, tx);

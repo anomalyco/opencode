@@ -170,7 +170,12 @@ const layer = Layer.effect(
         // An admitted move rang the doorbell; a direct move rings nothing, so the Session only drains
         // work that already rang it (an idle move must not promote a parked notice into a new turn).
         yield* execution.poke(input.sessionID)
-        const children = yield* store.list({ directory: session.location.directory, parentID: session.id })
+        const children = [
+          ...(yield* store.list({ directory: session.location.directory, parentID: session.id })),
+          ...(yield* store.listSides(session.id)).filter(
+            (side) => side.location.directory === session.location.directory,
+          ),
+        ]
         yield* Effect.forEach(
           children.filter((child) => child.location.workspaceID === session.location.workspaceID),
           (child) =>

@@ -122,7 +122,7 @@ impl<'a> SessionIndex<'a> {
             for (sid, req_id) in requests {
                 let (is_form, required) =
                     classify_pending(pending, requests.len(), req_id, &mut pending_by_id);
-                if !is_form && (sent.busy(req_id) || (app.auto_accepts(sid) && !required)) {
+                if !is_form && (sent.busy(req_id) || (app.auto_accepts(sid) && !required && !sent.failed(req_id))) {
                     continue;
                 }
                 let (sub_bit, root_bit) =

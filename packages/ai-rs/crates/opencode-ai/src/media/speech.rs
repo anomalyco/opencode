@@ -16,8 +16,8 @@ use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http, merge
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::SpeechProviderOptions;
+use crate::schema::native_options::SpeechNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
 
@@ -164,12 +164,12 @@ pub struct SpeechRequest {
     /// Timestamp granularity requested from the provider.
     pub timestamps: Option<bool>,
     /// Typed, protocol-validated per-provider speech options.
-    pub provider_options: Option<SpeechProviderOptions>,
+    pub native: Option<SpeechNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl SpeechRequest {
@@ -184,10 +184,10 @@ impl SpeechRequest {
             language: None,
             instructions: None,
             timestamps: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -228,8 +228,8 @@ impl SpeechRequest {
     }
 
     /// Attach typed, protocol-checked per-provider speech options.
-    pub fn provider_options(mut self, options: impl Into<SpeechProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<SpeechNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -425,19 +425,18 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.speech.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "speech.generate",
-                ));
-            };
-            return handler(request).await;
-        }
-        self.run_mode(request, MediaMode::Generate, options)
-            .await?
-            .collect_response()
-            .await
+        crate::retry::retry_future(
+            self.client.retry_for(&options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                self.run_mode(request.clone(), MediaMode::Generate, options.clone())
+                    .await?
+                    .collect_response()
+                    .await
+            },
+        )
+        .await
     }
 
     /// Stream incremental speech audio chunks and timestamps.
@@ -455,16 +454,25 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechEventStream> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.speech.stream else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "speech.stream",
-                ));
-            };
-            return handler(request).await;
-        }
-        self.run_mode(request, MediaMode::Stream, options).await
+        let client = self.client.clone();
+        let retry = self.client.retry_for(&options).clone();
+        let stream = crate::retry::retry_stream(
+            &retry,
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().clone(),
+            move || {
+                let client = client.clone();
+                let request = request.clone();
+                let options = options.clone();
+                async move {
+                    SpeechClient::new(&client)
+                        .run_mode(request, MediaMode::Stream, options)
+                        .await
+                }
+            },
+        )
+        .await?;
+        Ok(SpeechEventStream::new(stream))
     }
 
     async fn run_mode(
@@ -486,11 +494,11 @@ impl<'a> SpeechClient<'a> {
         };
 
         let mut resolved = request;
-        if let Some(opts) = &resolved.provider_options {
+        if let Some(opts) = &resolved.native {
             opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut resolved.native, opts.to_wire_map());
+            deep_merge_json(&mut resolved.native_raw, opts.to_wire_map());
         }
-        resolved.native = merge_native_defaults(&resolved.model, &resolved.native);
+        resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
         let merged_http = resolved.model.http().merge(&resolved.http);
         resolved.http = merged_http.clone();
 

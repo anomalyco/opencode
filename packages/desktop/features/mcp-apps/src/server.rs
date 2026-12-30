@@ -331,7 +331,7 @@ impl McpAppHttpServer {
 
     /// Registers a prepared view document under a fresh 128-bit random token, queueing its initial
     /// theme background packet so the SSE stream applies it immediately upon connecting.
-    pub fn register(&self, doc_html: &str, dark: bool, bg_hex: &str) -> Result<(String, String), String> {
+    pub fn register(&self, doc_html: Arc<str>, dark: bool, bg_hex: &str) -> Result<(String, String), String> {
         let token = random_token()?;
         let url = format!("http://127.0.0.1:{}/{token}/host", self.shared.port);
         let mut queue = VecDeque::with_capacity(8);
@@ -339,7 +339,7 @@ impl McpAppHttpServer {
             queue.push_back(line);
         }
         let ch = Arc::new(ViewChannel {
-            doc_html: Arc::from(doc_html),
+            doc_html,
             outbound: Mutex::new(OutboundState {
                 revoked: false,
                 sse_active: false,

@@ -1,14 +1,12 @@
 import { Stream } from "effect"
 import { Api } from "../src/api.js"
 import { Api as PromiseApi } from "../src/promise-api.js"
-import type { DecisionModel } from "../src/decision.js"
-import type { EmbeddingModel } from "../src/embedding.js"
-import type { ImageModel } from "../src/image.js"
+import type { Model } from "../src/model.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIDecisions } from "../src/protocols/openai-decisions.js"
 import { OpenAIEmbeddings } from "../src/protocols/openai-embeddings.js"
 import { OpenAIImages, type OpenAIImageOptions } from "../src/protocols/openai-images.js"
-import { ModelID, ProviderID, type LanguageModel } from "../src/schema/index.js"
+import { ModelID, ProviderID } from "../src/schema/index.js"
 import { Provider } from "../src/provider.js"
 import { OpenAIImages as OpenAIImagesApi } from "../src/apis.js"
 
@@ -22,7 +20,7 @@ const customName: "custom" = custom.name
 
 // An API from the Promise entry is a language API to the Effect entry's models.
 const promised = PromiseApi.make({ name: "promised", kind: "language", stream: async function* () {} })
-const promisedModel: LanguageModel = Provider.make({
+const promisedModel: Model = Provider.make({
   id: "local",
   apis: { language: promised.with({ baseURL: "https://local.test" }) },
 })().model("m")
@@ -45,7 +43,7 @@ const both = {
 Api.http(both)
 
 const imageKind: "image" = OpenAIImages.api.kind
-const image: ImageModel<OpenAIImageOptions> = {
+const image: Model<"image", OpenAIImageOptions> = {
   kind: "image",
   id: ModelID.make("gpt-image-1"),
   provider: ProviderID.make("p"),
@@ -53,7 +51,7 @@ const image: ImageModel<OpenAIImageOptions> = {
   auth: { type: "none" },
 }
 // @ts-expect-error a model's kind is its API's
-const misfiled: ImageModel = { ...image, kind: "video" }
+const misfiled: Model<"image"> = { ...image, kind: "video" }
 
 const provider = Provider.make({
   id: "p",
@@ -64,10 +62,10 @@ const provider = Provider.make({
     embedding: OpenAIEmbeddings.api,
   },
 })()
-const chat: LanguageModel = provider.model("m")
-const providerImage: ImageModel<OpenAIImageOptions> = provider.image("m", { api: "openai-images" })
-const decision: DecisionModel = provider.decision("m", { api: "openai-decisions" })
-const embedding: EmbeddingModel = provider.embedding("m", { api: "openai-embeddings" })
+const chat: Model = provider.model("m")
+const providerImage: Model<"image", OpenAIImageOptions> = provider.image("m", { api: "openai-images" })
+const decision: Model<"decision"> = provider.decision("m", { api: "openai-decisions" })
+const embedding: Model<"embedding"> = provider.embedding("m", { api: "openai-embeddings" })
 
 // @ts-expect-error an image protocol is not a speech API
 Api.http({ name: "bad", kind: "speech", protocol: OpenAIImages.protocol, path: "/" })

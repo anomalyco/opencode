@@ -446,33 +446,40 @@ export const layer = (options?: Options) =>
           ? yield* ConfigDiscovery.overlay(options)
           : undefined
         const effective = overlay ? { ...sources, project: [...sources.project, overlay] } : sources
+        const documents = [
+          ...below,
+          ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
+          ...above,
+        ]
+        // Resolve after every document, overlay included, has added its references.
+        const targets = yield* ConfigWatch.targets(references)
         return {
           integrationResults: new Map(integrated.map((result) => [result.document.integrationID, result])),
-          configs: [
-            ...below,
-            ...(overlay?.present ? yield* loadDirectory(overlay.path, references).pipe(Effect.orDie) : []),
-            ...above,
-          ],
+          configs: documents,
           sources: effective,
-          isInput: yield* ConfigWatch.inputs(effective, references),
+          targets,
+          isInput: ConfigWatch.inputs(effective, references, targets),
         }
       })
 
       const initial = yield* ConfigDiscovery.discover(options)
-      let { configs, isInput, sources, integrationResults } = yield* load(initial)
+      let { configs, isInput, sources, targets, integrationResults } = yield* load(initial)
       const updates = yield* PubSub.unbounded<Watcher.Update>()
       const reloads = yield* PubSub.sliding<void>(1)
       // Readiness rescans recover writes made before a watch attached.
       const requestReload = PubSub.publish(reloads, undefined).pipe(Effect.asVoid)
       const watched = yield* FiberMap.make<string>()
-      const reconcile = Effect.fn("Config.reconcileWatches")(function* (sources: ConfigDiscovery.Sources) {
+      const reconcile = Effect.fn("Config.reconcileWatches")(function* (
+        sources: ConfigDiscovery.Sources,
+        targets: readonly string[],
+      ) {
         // Config.node builds concurrently with FileSystem.node; skip watching ancestor/global roots when a local
         // location directory is missing so failed Location boots do not subscribe before FileSystem rejects them.
         if (location.workspaceID === undefined && host.available && !(yield* fs.isDir(location.directory))) {
           yield* FiberMap.clear(watched)
           return
         }
-        const plan = ConfigWatch.plan(sources)
+        const plan = ConfigWatch.plan(sources, targets)
         for (const key of Array.from(watched, ([key]) => key)) {
           if (!plan.has(key)) yield* FiberMap.remove(watched, key)
         }
@@ -502,8 +509,9 @@ export const layer = (options?: Options) =>
       const reloadUnlocked = Effect.fn("Config.reload")(function* () {
         const next = yield* load(yield* ConfigDiscovery.discover(options))
         isInput = next.isInput
+        targets = next.targets
         integrationResults = next.integrationResults
-        yield* reconcile(next.sources)
+        yield* reconcile(next.sources, next.targets)
         const compatibilityChanged =
           !isDeepStrictEqual(sources.claude, next.sources.claude) ||
           !isDeepStrictEqual(sources.agents, next.sources.agents)
@@ -568,7 +576,7 @@ export const layer = (options?: Options) =>
         Effect.forkScoped({ startImmediately: true }),
       )
       yield* syncWellknownPoll
-      yield* reloadLock.withPermit(reconcile(sources))
+      yield* reloadLock.withPermit(Effect.suspend(() => reconcile(sources, targets)))
 
       const update = Effect.fn("Config.update")(
         function* (patch: Patch) {
@@ -661,8 +669,16 @@ function applyPatch(text: string, patch: Patch) {
         withShell,
       )
     : withShell
-  if (patch.experimental?.mcp_apps === undefined) return withAgents
-  return editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  const withMcpApps =
+    patch.experimental?.mcp_apps === undefined
+      ? withAgents
+      : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  if (patch.experimental?.remote_gui_plugins === undefined) return withMcpApps
+  return editConfigJson(
+    withMcpApps,
+    ["experimental", "remote_gui_plugins"],
+    patch.experimental.remote_gui_plugins ?? undefined,
+  )
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {

@@ -418,6 +418,49 @@ pub(crate) fn send_settled(s: &mut App, sid: &str, prompt_id: &str) {
     }
 }
 
+/// Drops the optimistic transcript echo and `unsent` record of an unpromoted idle send after the
+/// server confirms `session.inbox.cancelled`, and interrupts a still-running pre-promotion
+/// execution so the runner does not advance into an empty step once preparation finishes.
+pub(crate) fn drop_cancelled_idle_send(s: &mut App, sid: &str, prompt_id: &str) -> bool {
+    if !rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
+        return false;
+    }
+    if rune::Tracked::untracked(&s.unsent).get(prompt_id).is_some() {
+        let _ = s.unsent.take(prompt_id);
+    }
+    if s.composer_ext.attach.echoes.iter().any(|e| e.1 == prompt_id) {
+        s.composer_ext.attach.echoes.retain(|e| e.1 != prompt_id);
+    }
+    let pos = rune::Tracked::untracked(&s.transcripts)
+        .get(sid)
+        .and_then(|t| t.messages.iter().position(|m| m.id() == prompt_id));
+    let removed = if let Some(pos) = pos {
+        let now_empty = s.transcript_edits.edit(&mut s.transcripts, sid, |t| {
+            t.messages.retain(|m| m.id() != prompt_id);
+            t.bump_structural_rev();
+            (Some(pos), t.messages.is_empty() && !t.has_cold())
+        });
+        if now_empty == Some(true) && !rune::Tracked::untracked(&s.pages).sync.live(sid) {
+            s.transcript_edits.remove(&mut s.transcripts, sid);
+            if rune::Tracked::untracked(&s.launch).cold_transcripts.contains_key(sid) {
+                s.launch.cold_transcripts.remove(sid);
+            }
+        }
+        true
+    } else {
+        false
+    };
+    let should_interrupt = {
+        let stops = rune::Tracked::untracked(&s.stops);
+        (rune::Tracked::untracked(&s.running).contains(sid) || stops.held_server_running(sid))
+            && (!stops.pending(sid) || stops.is_holding(sid))
+    };
+    if should_interrupt && matches!(*s.source, Source::Live { allow_send: true, .. }) {
+        let _ = s.write(Write::Interrupt(sid.to_owned()));
+    }
+    removed
+}
+
 /// Drops a held stop silently when its in-flight prompt is definitely rejected, cancelled, or never sent.
 pub(crate) fn send_failed(s: &mut App, sid: &str, prompt_id: &str) {
     if rune::Tracked::untracked(&s.stops).has_idle_send(sid, Some(prompt_id)) {
@@ -445,8 +488,10 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 }
 
 /// Each frame: a stop the server hasn't confirmed in time shows the run again and re-reads
-/// what's running. A terminal event is definitive: an interrupted execution can
-/// leave a user prompt or an unfinished assistant at the tail indefinitely.
+/// what's running. One held for a prompt that can still be delivered keeps waiting, however long
+/// that takes (a slow plugin hook, plugins reloading after a restart). A terminal event is
+/// definitive: an interrupted execution can leave a user prompt or an unfinished assistant at the
+/// tail indefinitely.
 pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
     if stops.is_empty() && !stops.has_expiring_idle_send() {
@@ -458,7 +503,11 @@ pub fn poll(s: &mut App) -> bool {
     let mut late = false;
     for sid in due {
         let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
-        for effect in s.stops.step(&sid, Event::Due { now }) {
+        // Delivery and cancellation end the hold themselves (`send_settled`, `send_failed`), so an
+        // accepted prompt still held is undelivered, even when its run hasn't started yet or ended
+        // without delivering it.
+        let in_flight = held_prompt.as_deref().is_some_and(|pid| is_pending_promotion(rune::Tracked::untracked(&s.unsent), pid));
+        for effect in s.stops.step(&sid, Event::Due { now, in_flight }) {
             match effect {
                 Effect::Resume { failed: false } => {
                     late = true;

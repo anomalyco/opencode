@@ -525,7 +525,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
   it.effect("replaces only the parallel line when full_codemode is on and execute is offered", () =>
     Effect.gen(function* () {
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const base = SessionSystemPrompt.make(["execute", "subagent"])
+      const base = SessionSystemPrompt.BASE_PROMPT
       const instructions = SystemPart.make(`Instructions note: ${SessionSystemPrompt.PARALLEL_TOOLS_LINE}`)
       const inputSystem = [SystemPart.make(base), instructions]
 
@@ -568,7 +568,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
           Effect.sync(() => {
             const first = event.system[0]
             if (!first) return
-            const rendered = SessionSystemPrompt.render(template, Object.keys(event.tools))
+            const rendered = template
             event.system[0] = {
               ...first,
               text: mode === "append" ? `${first.text}\n\n${rendered}` : rendered,
@@ -576,8 +576,8 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
           }),
         )
         const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-        const defaultBase = SessionSystemPrompt.make(["execute"])
-        const rendered = SessionSystemPrompt.render(template, ["execute"])
+        const defaultBase = SessionSystemPrompt.BASE_PROMPT
+        const rendered = template
         const familyBase = mode === "append" ? `${defaultBase}\n\n${rendered}` : rendered
 
         const prepared = yield* requests.primary({
@@ -605,7 +605,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
   it.effect("keeps the original line when full_codemode is off", () =>
     Effect.gen(function* () {
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const base = SessionSystemPrompt.make(["execute", "subagent"])
+      const base = SessionSystemPrompt.BASE_PROMPT
 
       const prepared = yield* requests.primary({
         session,
@@ -630,7 +630,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
       const hooks = yield* PluginHooks.Service
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
 
-      const directBase = SessionSystemPrompt.make(["read", "shell"])
+      const directBase = SessionSystemPrompt.BASE_PROMPT
       const withoutExecute = yield* requests.primary({
         session,
         agent: Agent.ID.make("build"),
@@ -646,7 +646,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
           delete event.tools.execute
         }),
       )
-      const hookRemovedBase = SessionSystemPrompt.make(["execute", "subagent"])
+      const hookRemovedBase = SessionSystemPrompt.BASE_PROMPT
       const hookRemoved = yield* requests.primary({
         session,
         agent: Agent.ID.make("build"),

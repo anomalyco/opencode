@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { drain } from "../lib/clock"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -283,6 +284,20 @@ const signIns: ReadonlyArray<{
         yield* authorization.submit(` ${redirect("pasted").href}\n`)
         expect((yield* authorization.callback).access).toBe("a2")
         expect(server.state.tokens.map((body) => body.get("code"))).toEqual(["pasted"])
+      }),
+  },
+  {
+    // Mobile browsers can copy the address without `http://`.
+    name: "completes from a pasted redirect without its scheme, still checking the state",
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+        const bare = (url: URL) => url.href.replace("http://", "")
+        expect((yield* Effect.flip(authorization.submit(bare(redirect("pasted", "another-sign-in"))))).message).toBe(
+          "This URL belongs to a different sign-in",
+        )
+        yield* authorization.submit(bare(redirect("pasted")))
+        expect((yield* authorization.callback).access).toBe("a2")
       }),
   },
   {
@@ -1015,7 +1030,16 @@ const refreshes: ReadonlyArray<{
           const pending = unauthorized(provider, server.url)
           while (server.state.tokens.length === 0) yield* Effect.promise(() => Bun.sleep(1))
           yield* TestClock.adjust("30 seconds")
-          return yield* Effect.promise(() => pending)
+          const error = yield* Effect.promise(() => pending)
+          // The caller gave up, but the request runs on in case the server already rotated the refresh token.
+          let aborted = false
+          void server.state.aborted.promise.then(() => {
+            aborted = true
+          })
+          yield* drain
+          expect(aborted).toBe(false)
+          yield* TestClock.adjust("5 minutes")
+          return error
         }).pipe(Effect.provide(TestClock.layer())),
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")
