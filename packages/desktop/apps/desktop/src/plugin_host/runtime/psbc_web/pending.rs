@@ -60,7 +60,7 @@ pub(super) enum PendingAction {
         slash_raw: Option<String>,
         session_scoped: bool,
         origin: OriginContext,
-        on_ran: Option<Box<dyn FnOnce(&mut App) + 'static>>,
+        on_ran: Option<crate::plugin_host::commands::SlashSubmission>,
     },
     MenuItem {
         key: String,
@@ -207,7 +207,8 @@ pub(super) fn cancel_actions(app: &mut App, actions: Vec<PendingAction>, reason:
 fn cancel_single_action(app: &mut App, action: PendingAction, reason: &str) {
     match action {
         PendingAction::Mcp { call, .. } => call.respond(McpResult::error(reason.to_owned())),
-        PendingAction::Command { id, slash_raw: Some(raw), origin, .. } => {
+        PendingAction::Command { id, slash_raw: Some(raw), origin, on_ran, .. } => {
+            if let Some(images) = on_ran.and_then(|submit| submit.images) { images.restore(app); }
             restore_or_notify_slash(app, &id, &raw, &origin, reason);
         }
         PendingAction::Command { .. }
@@ -438,7 +439,7 @@ pub(crate) fn queue_command_if_loading(
     id: &str,
     input: Option<&str>,
     restore_input: Option<&str>,
-    on_ran: &mut Option<Box<dyn FnOnce(&mut App) + 'static>>,
+    on_ran: &mut Option<crate::plugin_host::commands::SlashSubmission>,
 ) -> bool {
     let (plugin, mut session_scoped, slash_name) = match known {
         Some(m) => (m.owner, m.session_scoped, m.slash_name),
@@ -651,7 +652,9 @@ pub(super) fn replay_actions(
                 origin,
                 on_ran,
             } => {
+                let images = on_ran.as_ref().and_then(|submit| submit.images.clone());
                 if session_scoped && !origin.matches(app) {
+                    if let Some(images) = images { images.restore(app); }
                     if let Some(raw) = slash_raw {
                         restore_or_notify_slash(
                             app,
@@ -674,6 +677,7 @@ pub(super) fn replay_actions(
                 if matches!(outcome, SlashRun::Failed | SlashRun::NotHandled)
                     && let Some(raw) = slash_raw
                 {
+                    if let Some(images) = images { images.restore(app); }
                     restore_or_notify_slash(
                         app,
                         &id,

@@ -580,7 +580,11 @@ export type ExperimentalSessionExportOperation<E = never> = (
   input: ExperimentalSessionExportInput,
 ) => Effect.Effect<ExperimentalSessionExportOutput, E>
 
-export type ExperimentalSessionSideCreateInput = { readonly sessionID: Session.ID; readonly question: string }
+export type ExperimentalSessionSideCreateInput = {
+  readonly sessionID: Session.ID
+  readonly question: string
+  readonly files?: ReadonlyArray<PromptInput.FileAttachment> | undefined
+}
 export type ExperimentalSessionSideCreateOutput = Session.Info
 export type ExperimentalSessionSideCreateOperation<E = never> = (
   input: ExperimentalSessionSideCreateInput,

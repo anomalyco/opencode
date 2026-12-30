@@ -319,7 +319,10 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
     .add(
       HttpApiEndpoint.post("session.side.create", "/api/experimental/session/:sessionID/side", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({ question: Schema.NonEmptyString }),
+        payload: Schema.Struct({
+          question: Schema.NonEmptyString,
+          files: PromptInput.Prompt.fields.files,
+        }),
         success: Schema.Struct({ data: PublicSessionInfo }),
         error: [InvalidRequestError, SessionNotFoundError],
       })

@@ -4623,7 +4623,19 @@ export type ExperimentalSessionExportInput = { readonly sessionID: string; reado
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
 
-export type ExperimentalSessionSideCreateInput = { readonly sessionID: string; readonly question: string }
+export type ExperimentalSessionSideCreateInput = {
+  readonly sessionID: string
+  readonly question: string
+  readonly files?:
+    | ReadonlyArray<{
+        readonly uri: string
+        readonly source?: { readonly type: "inline" } | { readonly type: "uri"; readonly uri: string }
+        readonly name?: string
+        readonly description?: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+}
 
 export type ExperimentalSessionSideCreateOutput = { data: SessionInfo }["data"]
 

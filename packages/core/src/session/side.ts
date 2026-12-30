@@ -1,5 +1,6 @@
 export * as SessionSide from "./side.js"
 
+import type { PromptInput } from "@opencode/schema/prompt-input"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 
@@ -87,4 +88,5 @@ export const handoffDescription = (message: string) => `/btw · ${title(message)
 export interface CreateInput {
   readonly sessionID: SessionSchema.ID
   readonly question: string
+  readonly files?: PromptInput.Prompt["files"]
 }

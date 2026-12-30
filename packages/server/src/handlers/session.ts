@@ -278,7 +278,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.side.create",
         Effect.fnUntraced(function* (ctx) {
           return {
-            data: yield* session.createSide({ sessionID: ctx.params.sessionID, question: ctx.payload.question }).pipe(
+            data: yield* session.createSide({ sessionID: ctx.params.sessionID, ...ctx.payload }).pipe(
               Effect.catchIf(
                 (error) => error._tag !== "Session.NotFoundError",
                 (error) =>

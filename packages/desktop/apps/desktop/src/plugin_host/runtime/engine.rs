@@ -217,7 +217,7 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) eval_fn: fn(&dyn LiveVm, &JsFn, &[Data]) -> Option<Data>,
     pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
-    pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
+    pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, Option<&std::rc::Rc<commands::SlashImages>>, &mut Tx) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) message_menu_items: fn(&App, &str, &str, &str, &str) -> Vec<commands::menus::MessageMenuItem>,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

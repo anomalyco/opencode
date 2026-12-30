@@ -480,6 +480,7 @@
   "rune.send.disconnected": "Not connected to an OpenCode server",
   "rune.send.choicesFailed": "Couldn't load this project's models or agents. Send again to retry.",
   "rune.send.failed": "Failed to send",
+  "rune.send.imageUnsupported": "Choose a model that accepts images to ask this side question.",
   "rune.send.loadingAttachments.description": "Wait a moment for your attachments to finish loading, then send again.",
   "rune.send.loadingAttachments.title": "Loading attachments…",
   "rune.send.nothingSent": "Nothing was sent",

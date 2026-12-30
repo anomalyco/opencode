@@ -1924,6 +1924,30 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.inbox).toEqual([])
   })
 
+  scenario("a side thread sends its image only to the side model", function* (s) {
+    yield* s.runPrompt("Main question")
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const thread = yield* s.session.createSide({
+      sessionID,
+      question: "What is in this image?",
+      files: [{ uri: `data:image/png;base64,${image}` }],
+    })
+    yield* s.session.wait(thread.id)
+    const media = () => s.requests.at(-1)?.messages.flatMap((m) => m.content.filter((part) => part.type === "media"))
+    expect(media()).toHaveLength(1)
+    yield* s.runPrompt("Main follow-up")
+    expect(media()).toHaveLength(0)
+  })
+
+  scenario("a side thread with an unreadable file leaves no empty thread", function* (s) {
+    yield* s.runPrompt("Main question")
+    const error = yield* s.session
+      .createSide({ sessionID, question: "Missing image", files: [{ uri: "invalid:" }] })
+      .pipe(Effect.flip)
+    expect(error._tag).toBe("Session.AttachmentError")
+    expect(yield* s.session.listSides(sessionID)).toEqual([])
+  })
+
   scenario(
     "a side thread repeats the main session's request and offers handoff after the copied history",
     function* (s) {

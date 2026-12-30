@@ -22,10 +22,18 @@ module.exports.create = function (deps, env, unread) {
         Toast.Error(t("requestFailed"), result.json?.message || result.error);
     }
 
-    async function ask(session, question) {
+    async function ask(session, question, files) {
         if (!question) return open(session.id);
-        const result = await Server.RequestAsync("POST", path(session.id), { question }, { server: session.serverId });
-        if (!result.ok) return failed(result);
+        const result = await Server.RequestAsync(
+            "POST",
+            path(session.id),
+            files ? { question, files } : { question },
+            { server: session.serverId },
+        );
+        if (!result.ok) {
+            failed(result);
+            return false;
+        }
         Server.Invalidate(path(session.id));
         open(session.id, result.json.data);
     }

@@ -48,7 +48,7 @@ machine.step = function (state, event) {
         return [
             { type: "persist-question", id: event.id, info },
             { type: "open-tab", id: event.id },
-            { type: "generate", id: event.id, attempt, question, target: info.target || null },
+            { type: "generate", id: event.id, attempt, question, files: info.files, server: info.server, target: info.target || null },
         ];
     } else if (event.type === "retried") {
         // A stored chat this window never asked (one restored after a reload) is retryable too.
@@ -59,7 +59,7 @@ machine.step = function (state, event) {
                 return [];
             }
             info = { ...c.info };
-        } else if (event.saved && trim(event.saved.answer || "") === "") {
+        } else if (event.saved && !event.saved.hasImages && trim(event.saved.answer || "") === "") {
             const s = event.saved;
             info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target || null };
         } else {
@@ -75,7 +75,7 @@ machine.step = function (state, event) {
             info,
             status: { kind: "running", attempt, started: event.now },
         });
-        return [{ type: "generate", id: event.id, attempt, question: info.question, target: info.target || null }];
+        return [{ type: "generate", id: event.id, attempt, question: info.question, files: info.files, server: info.server, target: info.target || null }];
     } else if (event.type === "succeeded") {
         const [info, started] = running(state, event.session, event.id, event.attempt);
         if (info == null) {
@@ -90,6 +90,8 @@ machine.step = function (state, event) {
             });
             return [];
         }
+        // Retry can reuse a failed question's images, but don't retain them after success.
+        delete info.files;
         const duration = Math.max(event.now - started, 0);
         put(state, event.session, event.id, {
             info,
@@ -165,7 +167,7 @@ machine.view = function (state, saved, session, id) {
     }
     const info = { question: s.question, created: s.created, agent: s.agent, model: s.model, target: s.target || null };
     if (s.answer == null) {
-        return [{ kind: "failed", failure: { reason: "interrupted" } }, info];
+        return [{ kind: "failed", failure: { reason: s.hasImages ? "reattach" : "interrupted" } }, info];
     }
     const answer = trim(s.answer);
     // Builds before this machine stored a blank reply as the answer.

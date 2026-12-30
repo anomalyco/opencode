@@ -308,7 +308,9 @@ function answered(env, view, id, answer, agent, model, duration) {
 function failed(env, view, session, id, failure) {
     const I18n = env.I18n;
     let detail = null;
-    if (failure.reason === "empty") {
+    if (failure.reason === "reattach") {
+        detail = I18n.T("error.reattach");
+    } else if (failure.reason === "empty") {
         detail = I18n.T("error.empty");
     } else if (failure.reason === "error") {
         detail = failure.message;
@@ -321,6 +323,7 @@ function failed(env, view, session, id, failure) {
             ui.text(detail, { size: 12, weight: "regular", lineHeight: 18, color: "text-weak", wrap: true })
         );
     }
+    if (failure.reason === "reattach") return ui.col({ key: "btw-failed", w: "full", gap: 4, pt: 16 }, words);
     return ui.col({ key: "btw-failed", w: "full", gap: 12, pt: 16 }, [
         ui.col({ gap: 4 }, words),
         ui.row({}, [
