@@ -6,7 +6,7 @@ import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { Patch } from "@opencode/util/patch"
 import { collectStream } from "@opencode/util/process"
-import { Cache, Duration, Effect, Exit, Option, Result } from "effect"
+import { Cache, Context, Duration, Effect, Exit, Option, Result, Tracer } from "effect"
 import { ChildProcess } from "effect/process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -33,6 +33,26 @@ const FAILURE_TTL = Duration.seconds(30)
 const MAX_CANDIDATES = 32
 const REMOTE_STDOUT_BYTES = 16 * 1024
 const CACHED_ID_MAX_BYTES = 256
+
+// Cache entries retain their lookup fibers, including the parent span's exit value.
+// Keep trace correlation without retaining the prepared model request and its full history.
+const getCached = <K, A, E, R>(cache: Cache.Cache<K, A, E, R>, key: K) =>
+  Cache.get(cache, key).pipe(
+    Effect.updateContext<R, R>((context) => {
+      const parent = Context.getOrUndefined(context, Tracer.ParentSpan)
+      return parent === undefined || parent._tag === "ExternalSpan"
+        ? context
+        : Context.add(
+            context,
+            Tracer.ParentSpan,
+            Tracer.externalSpan({
+              traceId: parent.traceId,
+              spanId: parent.spanId,
+              sampled: parent.sampled,
+            }),
+          )
+    }),
+  )
 
 const TOOL = {
   edit: "edit" satisfies typeof EditTool.name,
@@ -477,7 +497,7 @@ export const make = Effect.gen(function* () {
     if (!resolved) return undefined
     if (candidate.kind === "file") return rules.dirname(resolved)
     if (candidate.kind === "directory") return resolved
-    return (yield* Cache.get(isDirCache, resolved)) ? resolved : rules.dirname(resolved)
+    return (yield* getCached(isDirCache, resolved)) ? resolved : rules.dirname(resolved)
   })
 
   const resolveBucket = Effect.fnUntraced(function* (
@@ -495,7 +515,7 @@ export const make = Effect.gen(function* () {
       tried.add(key)
       if (tried.size > MAX_CANDIDATES) return { id: undefined, capped: true, transient }
       if (isInternal(directory, roots)) continue
-      const entry = yield* Cache.get(cache, directory)
+      const entry = yield* getCached(cache, directory)
       if (entry.id !== null) return { id: entry.id, capped: false, transient: false }
       if (!entry.cacheable) transient = true
     }
