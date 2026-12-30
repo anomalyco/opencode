@@ -374,6 +374,15 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
     expect(unsupportedParts([audio], capabilities(["text"]), "custom", "ai-sdk")[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
+
+    const mp3 = Message.user({ type: "media", media: Media.base64("AAAA", "audio/mpeg"), filename: "clip.mp3" })
+    const flac = Message.user({ type: "media", media: Media.base64("AAAA", "audio/flac"), filename: "clip.flac" })
+    expect(unsupportedParts([mp3], capabilities(["text", "audio"]), "custom", "ai-sdk")[0]).toBe(mp3)
+    expect(unsupportedParts([flac], capabilities(["text", "audio"]), "custom", "ai-sdk")[0]?.content).toEqual([
+      TextPart.make(
+        'ERROR: Cannot read "clip.flac" (the ai-sdk API does not support audio/flac input). Inform the user.',
+      ),
+    ])
   })
 })
 
