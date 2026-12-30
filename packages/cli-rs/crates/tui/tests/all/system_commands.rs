@@ -155,6 +155,26 @@ fn ctrl_c_copies_a_keyboard_selection_in_the_prompt() {
 }
 
 #[test]
+fn a_mouse_selection_takes_precedence_over_a_keyboard_selection_in_the_prompt() {
+    let capture = testing::capture();
+    let app = TestApp::new(100, 30);
+    let _tui = mount(&app, support::component_info(json!({ "terminal": { "copy": "manual" } })), None);
+    wait_for(&app, "/project");
+    app.type_text("hello copy");
+    wait_for(&app, "hello copy");
+    for _ in 0..4 {
+        app.press("shift+left");
+    }
+    let (x, y) = find(&app, "/project");
+    app.drag((x, y), (x + 7, y));
+
+    app.press("ctrl+c");
+    wait_for(&app, "Copied to clipboard");
+    assert_eq!(*capture.0.copied.borrow(), ["/project"]);
+    assert!(!app.app().is_quitting());
+}
+
+#[test]
 fn copies_drop_nul() {
     let capture = testing::capture();
     let app = TestApp::new(80, 24);
