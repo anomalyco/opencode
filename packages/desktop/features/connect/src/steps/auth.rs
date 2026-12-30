@@ -472,10 +472,29 @@ struct BrowserStepSlots {
 
 #[inline(never)]
 fn browser_step_frame(p: &Pal, slots: BrowserStepSlots) -> El {
-    let status = ui::status_row(p, "connect-waiting", slots.waiting).busy(true).shrink().min_w(0.0);
-    let actions = row().key("connect-browser-actions").w_full().gap(6.0).center_y()
-        .child(status).child(spacer())
-        .children(slots.copy_btn).children(slots.open_btn).children(slots.submit_btn);
+    // Keep status and buttons on one line when they fit, and wrap buttons right-aligned below the
+    // status (and wrap the buttons themselves) in longer locales instead of overlapping or clipping.
+    let status = ui::status_row(p, "connect-waiting", slots.waiting).busy(true).grow(1.0);
+    let has_buttons = slots.copy_btn.is_some() || slots.open_btn.is_some() || slots.submit_btn.is_some();
+    let buttons = has_buttons.then(|| {
+        row()
+            .flex_wrap()
+            .justify_end()
+            .center_y()
+            .gap(6.0)
+            .children(slots.copy_btn)
+            .children(slots.open_btn)
+            .children(slots.submit_btn)
+    });
+    let actions = row()
+        .key("connect-browser-actions")
+        .w_full()
+        .flex_wrap()
+        .gaps(8.0, 12.0)
+        .center_y()
+        .justify_end()
+        .child(status)
+        .children(buttons);
     let footer = col().w_full().gap(12.0).child(rune::hairline(p.border).w_full()).child(actions);
     let bottom = match slots.paste_block {
         Some(paste) => col().w_full().child(paste).child(footer),
