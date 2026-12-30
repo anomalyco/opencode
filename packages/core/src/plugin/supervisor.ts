@@ -1,7 +1,7 @@
 export * as PluginSupervisor from "./supervisor.js"
 
 import { Event } from "@opencode/schema/config"
-import { Cause, Effect, Layer, Queue, Stream } from "effect"
+import { Cause, Duration, Effect, Layer, Queue, Stream } from "effect"
 import { ConfigPluginSource } from "../config/plugin/source.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../bus.js"
@@ -13,6 +13,32 @@ import { PluginModule } from "./module.js"
 import { SdkPlugins } from "./sdk.js"
 import { PluginUpdate } from "./update.js"
 import { Watcher } from "../filesystem/watcher.js"
+import { fileReloadSettle } from "../config/reload-settle.js"
+
+export { FILE_RELOAD_SETTLE_MS, fileReloadSettle } from "../config/reload-settle.js"
+
+/**
+ * Runs `onSettled` once after file changes from any of `changes` stop for `settle`: a trailing debounce, so edits that keep
+ * arriving keep postponing it. The consumers start before this returns (a change that races the start is not lost).
+ */
+export const settleFileChanges = Effect.fnUntraced(function* (
+  changes: ReadonlyArray<Stream.Stream<unknown>>,
+  settle: Duration.Duration,
+  onSettled: Effect.Effect<void>,
+) {
+  const pending = yield* Queue.sliding<void>(1)
+  for (const stream of changes) {
+    yield* stream.pipe(
+      Stream.runForEach(() => Queue.offer(pending, undefined)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+  }
+  yield* Stream.fromQueue(pending).pipe(
+    Stream.debounce(settle),
+    Stream.runForEach(() => onSettled),
+    Effect.forkScoped({ startImmediately: true }),
+  )
+})
 
 const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
   modules: Effect.Success<ReturnType<typeof PluginModule.make>>,
@@ -242,8 +268,8 @@ export const layer = Layer.effectDiscard(
         Stream.runForEach(() => notify),
         Effect.forkScoped({ startImmediately: true }),
       )
-    yield* watch(sources.changes())
-    yield* watch(modules.changes())
+    // File-driven triggers settle before they reach `notify`, so one burst of saves is one activation.
+    yield* settleFileChanges([sources.changes(), modules.changes()], fileReloadSettle(), notify)
     yield* watch(updates.intervals().pipe(Stream.tap((next) => Effect.sync(() => (cycle = next)))))
     yield* watch(bus.subscribe([Event.Updated, SdkPlugins.Updated]))
     yield* watch(
