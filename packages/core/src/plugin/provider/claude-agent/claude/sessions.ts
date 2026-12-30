@@ -287,6 +287,8 @@ export function registry() {
 
       const addsUserMessage = !continuation || content.length > 0
       const userID = addsUserMessage ? crypto.randomUUID() : undefined
+      // Claude may drop queued input or absorb it into an attachment without creating a user message.
+      let checkpoint = continuation ? undefined : userID
 
       const reply: Array<LanguageModelV3TextPart | LanguageModelV3ToolCallPart> = []
       const toolMessages = new Map<string, string>()
@@ -330,6 +332,14 @@ export function registry() {
             reply.push({ type: "tool-call", toolCallId: part.id, toolName: name, input: part.input })
           }
         }
+        if (
+          message.type === "user" &&
+          message.parent_tool_use_id === null &&
+          !message.isSynthetic &&
+          message.uuid === userID
+        ) {
+          checkpoint = userID
+        }
         if (message.type === "user" && message.uuid && Array.isArray(message.message.content)) {
           for (const part of message.message.content) {
             if (part.type === "tool_result") toolMessages.set(part.tool_use_id, message.uuid)
@@ -370,7 +380,7 @@ export function registry() {
             ? Checkpoints.build({
                 prompt: request.prompt,
                 previous: entry.record,
-                userID,
+                userID: checkpoint,
                 reply: completed ? reply : [],
                 messageID: completed ? messageID : undefined,
                 toolMessages,
