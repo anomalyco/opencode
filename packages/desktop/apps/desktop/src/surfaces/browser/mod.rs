@@ -9,7 +9,7 @@
 pub use opencode_feature_browser::{PLUGIN, host, links};
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_browser::{
-    BrowserPane, PendingDevtools, activity, audio, comment, context_menu, cookie_import,
+    BrowserPane, PendingDevtools, activity, audio, browse, comment, context_menu, cookie_import,
     extensions, keys, openers, persist, poll, poll_fast, preview, prompts, residency, view,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,12 +18,18 @@ pub mod rpc {
     pub use super::rpc_host::BROWSER_RPC;
 }
 #[cfg(not(target_arch = "wasm32"))]
+mod browse_host;
+#[cfg(not(target_arch = "wasm32"))]
 mod rpc_host;
 #[cfg(not(target_arch = "wasm32"))]
 mod scene;
 mod host_impl;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use host_impl::from_session_pane as pane_target;
+#[cfg(not(target_arch = "wasm32"))]
+pub use browse_host::BrowseBridgeFeature;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use browse_host::maybe_fetch_nested_children;
 #[cfg(not(target_arch = "wasm32"))]
 pub use host_impl::{BrowserFeature, claims_app_shortcut_for};
 #[cfg(not(target_arch = "wasm32"))]
@@ -567,6 +573,14 @@ mod native {
                 }
                 id
             } else {
+                let mut context = context;
+                if let browser_pane::ContextKind::RemoteServer { ref server_id, ref mut proxy } = context {
+                    let key = owner.cloned().unwrap_or_else(|| self.browser_server_for_session(sid));
+                    super::rpc::ensure_remote_tunnel(self, &key);
+                    if proxy.is_none() {
+                        *proxy = self.workspace_panes.browser.host.remote_proxy(server_id.trim()).cloned();
+                    }
+                }
                 self.grant_remote_if_needed_for(owner, sid, candidate, agent_driven, &context);
                 self.workspace_panes.browser.host.open_tab_with_context(url, Vec::new(), context, from_address, agent_driven)
             }

@@ -14,7 +14,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::types::{
-    AttachOutcome, BROWSER_TUNNEL_PATH, BrowserState, Command, LocationRef, Outcome,
+    AttachOutcome, BROWSER_TUNNEL_GRANT_PATH, BROWSER_TUNNEL_PATH, BROWSER_TUNNEL_TOKEN_HEADER,
+    BROWSER_TUNNEL_TOKEN_HEADER_VALUE, BROWSER_TUNNEL_TOKEN_PATH, BrowserState, Command,
+    LocationRef, Outcome,
     PROTOCOL_VERSION, RPC_ID, RpcCallError, RpcCallErrorKind, STREAM_PROTOCOL_VERSION,
     TUNNEL_CHUNK_BYTES,
     TunnelRead, TunnelTarget, TunnelTicket, TunnelUpgradeError, TunnelUpgradeFailureKind, WireFile,
@@ -307,39 +309,43 @@ impl Server {
         self.browser_rpc_void("result", location, &input, SHORT_TIMEOUT)
     }
 
-    /// Requests a short-lived single-use upgrade ticket for the binary WebSocket tunnel
-    /// (`experimental.browser/tunnel.ticket`, `packages/gui-plugins/src/browser/network.ts:125-130`).
+    /// Requests a short-lived single-use upgrade ticket for the per-server binary WebSocket tunnel
+    /// (`POST /api/experimental/browser/tunnel/token`).
     /// Strictly validates `protocol == 1` and `path == "/api/experimental/browser/tunnel"`.
     pub fn browser_rpc_tunnel_ticket(
         &self,
-        location: &LocationRef,
-        session_id: &str,
         connection_id: &str,
         protocol: u8,
         abort: &AbortHandle,
     ) -> Result<TunnelTicket, TunnelUpgradeError> {
         let proto_err = |msg: String| TunnelUpgradeError::new(TunnelUpgradeFailureKind::Protocol, msg);
-        let input = TunnelTicketInput { session_id, connection_id, protocol };
-        let (path, payload) = Self::encode_rpc_input("tunnel.ticket", location, &input).map_err(|e| match e.into_kind() {
-            RpcCallErrorKind::InvalidInput(m) => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, m),
-            other => TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, other.to_string()),
-        })?;
+        let input = TunnelTicketInput { connection_id, protocol };
+        let payload = serde_json::to_vec(&input)
+            .map_err(|e| TunnelUpgradeError::new(TunnelUpgradeFailureKind::Ticket, e.to_string()))?;
+        let headers = [(BROWSER_TUNNEL_TOKEN_HEADER, BROWSER_TUNNEL_TOKEN_HEADER_VALUE)];
         let (status, body) = self
-            .abortable_post_limited(&path, &payload, abort, Some(TUNNEL_OPEN_TIMEOUT), DEFAULT_RPC_LIMIT, false)
+            .abortable_post_with_headers(
+                BROWSER_TUNNEL_TOKEN_PATH,
+                &payload,
+                &headers,
+                abort,
+                Some(TUNNEL_OPEN_TIMEOUT),
+                DEFAULT_RPC_LIMIT,
+                false,
+            )
             .map_err(|e| classify_ticket_error(&e.to_string(), None))?;
         if status >= 300 {
-            let err = classify_error("tunnel.ticket", &path, status, &body);
+            let err = classify_error("tunnel.token", BROWSER_TUNNEL_TOKEN_PATH, status, &body);
             return Err(classify_ticket_error(&err.to_string(), Some(status)));
         }
-        let val: Value = crate::json::from_slice(&body)
-            .map_err(|e| proto_err(format!("Invalid JSON from tunnel.ticket: {e}")))?;
-        let out = val.get("output").unwrap_or(&Value::Null);
+        let out: Value = crate::json::from_slice(&body)
+            .map_err(|e| proto_err(format!("Invalid JSON from tunnel/token: {e}")))?;
         let ticket = out
             .get("ticket")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| proto_err("tunnel.ticket did not return a ticket.".into()))?
+            .ok_or_else(|| proto_err("tunnel/token did not return a ticket.".into()))?
             .to_owned();
         let expires_in = out.get("expiresIn").and_then(Value::as_u64).unwrap_or(0);
         let proto = out
@@ -358,23 +364,33 @@ impl Server {
         Ok(TunnelTicket { ticket, expires_in, protocol: proto, path: reply_path })
     }
 
-    /// Explicitly grants a private preview target for this attachment via trusted desktop RPC
-    /// (`experimental.browser/tunnel.grant`, `packages/gui-plugins/src/browser/network.ts:195-217`).
+    /// Explicitly grants a private or loopback preview target on a per-server tunnel connection
+    /// (`POST /api/experimental/browser/tunnel/grant`, `204 No Content`).
     pub fn browser_rpc_tunnel_grant(
         &self,
-        location: &LocationRef,
-        session_id: &str,
         connection_id: &str,
         target: &TunnelTarget,
         extra_ports: &[u16],
     ) -> Result<(), RpcCallError> {
         let input = TunnelGrantInput {
-            session_id,
             connection_id,
             target,
             ports: (!extra_ports.is_empty()).then_some(extra_ports),
         };
-        self.browser_rpc_void("tunnel.grant", location, &input, TUNNEL_CLOSE_TIMEOUT)
+        let payload = serde_json::to_vec(&input)
+            .map_err(|e| RpcCallError::invalid_input(e.to_string()))?;
+        let ans = crate::async_task::block_on_fast(self.exchange(
+            "POST",
+            BROWSER_TUNNEL_GRANT_PATH,
+            Some(&payload),
+            Some(TUNNEL_CLOSE_TIMEOUT),
+            &[],
+        ))
+        .map_err(RpcCallError::transport)?;
+        if ans.status >= 300 {
+            return Err(classify_error("tunnel.grant", BROWSER_TUNNEL_GRANT_PATH, ans.status, &ans.body));
+        }
+        Ok(())
     }
 
     /// Opens an outbound TCP tunnel on the connected server (`experimental.browser/tunnel.open`).
@@ -491,11 +507,26 @@ impl Server {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
     fn abortable_post_limited(
         &self,
         path: &str,
         payload: &[u8],
+        abort: &AbortHandle,
+        timeout: Option<Duration>,
+        ok_limit: u64,
+        reuse: bool,
+    ) -> Result<(u16, Vec<u8>), RpcCallError> {
+        self.abortable_post_with_headers(path, payload, &[], abort, timeout, ok_limit, reuse)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::too_many_arguments)]
+    fn abortable_post_with_headers(
+        &self,
+        path: &str,
+        payload: &[u8],
+        extra_headers: &[(&str, &str)],
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
@@ -528,6 +559,9 @@ impl Server {
         };
         let url = format!("{}{path}", self.base);
         let mut req = agent.post(url).header("Content-Type", "application/json");
+        for &(name, value) in extra_headers {
+            req = req.header(name, value);
+        }
         if let Some(auth) = &self.auth {
             req = req.header("Authorization", auth);
         }
@@ -577,10 +611,12 @@ impl Server {
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn abortable_post_limited(
+    #[allow(clippy::too_many_arguments)]
+    fn abortable_post_with_headers(
         &self,
         path: &str,
         payload: &[u8],
+        extra_headers: &[(&str, &str)],
         abort: &AbortHandle,
         timeout: Option<Duration>,
         ok_limit: u64,
@@ -590,7 +626,7 @@ impl Server {
             return Err(RpcCallError::aborted());
         }
         let ans = self
-            .exchange("POST", path, Some(payload), timeout.or(Some(SHORT_TIMEOUT)), &[])
+            .exchange("POST", path, Some(payload), timeout.or(Some(SHORT_TIMEOUT)), extra_headers)
             .map_err(RpcCallError::transport)?;
         if abort.is_aborted() {
             return Err(RpcCallError::aborted());

@@ -466,7 +466,7 @@ fn is_settled_core(app: &dyn BrowserRpcHost, mut now: Option<Instant>, browser_d
     {
         return false;
     }
-    let tunnel_wake = st.tunnels.next_wake();
+    let tunnel_wake = st.tunnels.next_wake(&st.sse_connected);
     if tunnel_wake.is_some_and(|d| clock() >= d) {
         return false;
     }
@@ -579,7 +579,7 @@ pub fn next_due_clock(app: &dyn BrowserRpcHost, now_clock: f64) -> Option<f64> {
     };
     let wake_due = st.wake.get().next_due();
     let idle_due = super::super::idle_prune::next_wake(st);
-    let earliest = [wake_due, idle_due, st.tunnels.next_wake()].into_iter().flatten().min();
+    let earliest = [wake_due, idle_due, st.tunnels.next_wake(&st.sse_connected)].into_iter().flatten().min();
     match earliest {
         None => Some(f64::INFINITY),
         Some(due) => {

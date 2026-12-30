@@ -18,6 +18,8 @@ pub mod app_icons;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod audio;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod browse;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod comment;
 #[cfg(not(target_arch = "wasm32"))]
 mod comment_describe;
@@ -222,6 +224,8 @@ mod state {
         pub proxy_wake_tried: FxHashMap<u64, String>,
         /// Saved tab ID -> rekeyed runtime tab ID while Stage B lazy favicons hydrate.
         pub restored_id_map: FxHashMap<u64, u64>,
+        /// Window ID registered with the process-wide `browse` relay hub (`0` before setup).
+        pub browse_window_id: u64,
     }
 }
 

@@ -92,6 +92,10 @@ pub use policy::{
 };
 #[cfg(feature = "engine")]
 pub use profile::shared_profile_dir;
+#[cfg(feature = "engine")]
+pub use background::pid_alive;
+#[cfg(not(feature = "engine"))]
+pub fn pid_alive(_pid: u32) -> bool { true }
 pub use cookies::{
     BrowserEngineKind, BrowserProfileInfo, BrowserSource, CookieHost, CookieRead, ImportFailure,
     ImportResult, ProfileEvent, ProfileSite, SiteList, SiteListOrder,

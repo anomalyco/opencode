@@ -65,7 +65,7 @@ pub use self::stamp::{cert_epochs, is_quiet_settled_poll, next_due_clock};
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};
-pub use self::tunnel::grant_remote_navigation_for;
+pub use self::tunnel::{close_all_tunnels, ensure_remote_tunnel, grant_remote_navigation_for};
 
 pub(super) enum WorkerMsg {
     AttachEnded {
@@ -79,8 +79,10 @@ pub(super) enum WorkerMsg {
     /// it names a plugin, and `browser_active` when `opencode.browser` is listed active.
     PluginsListed { server_key: ServerKey, session_id: String, generation: u64, attempt: u64, any: bool, browser_active: bool },
     /// Prewarmed binary WebSocket stream connected and now owns attachment liveness (`opencode#66217`).
+    #[allow(dead_code)]
     StreamActivated { server_key: ServerKey, session_id: String, attempt: u64 },
     /// Liveness-owning binary WebSocket stream closed or was replaced (`opencode#66217`).
+    #[allow(dead_code)]
     StreamEnded { server_key: ServerKey, session_id: String, attempt: u64, replaced: bool, reason: String },
     CommandFetched {
         server_key: ServerKey,
@@ -106,6 +108,11 @@ pub(super) enum ServerRpcVerdict {
 }
 
 type LiveTabsCache = Option<((u64, u64), (u64, u32))>;
+
+/// True when legacy `browser_rpc` currently has at least one active session attachment.
+pub fn has_sessions(st: &BrowserRpcState) -> bool {
+    !st.sessions.is_empty()
+}
 
 pub struct BrowserRpcState {
     sessions: BTreeMap<(ServerKey, String), SessionAttachment>,
@@ -421,7 +428,7 @@ fn min_wake(cur: &mut Option<Instant>, next: Instant) {
 }
 
 fn finish_poll_wake(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant, earliest: Option<Instant>, needs_rearm_wake: bool, tx: &mut Tx) {
-    let combined = [earliest, idle_prune::next_wake(st), st.tunnels.next_wake()].into_iter().flatten().min();
+    let combined = [earliest, idle_prune::next_wake(st), st.tunnels.next_wake(&st.sse_connected)].into_iter().flatten().min();
     let mut wake = st.wake.get();
     let effect = wake.step(now, combined);
     st.wake.set(wake);
@@ -491,7 +498,7 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
     // 2. Reconcile open sessions across all live servers (active and parked), and enforce any
     //    expired SSE-disconnect grace deadlines on remote tunnels.
     rpc_mutated |= reconcile_sessions(app, now);
-    if app.rpc_untracked().tunnels.next_wake().is_some_and(|due| now >= due) {
+    if app.rpc_untracked().tunnels.next_wake(&app.rpc_untracked().sse_connected).is_some_and(|due| now >= due) {
         tunnel::sync_remote_tunnels(app);
     }
 

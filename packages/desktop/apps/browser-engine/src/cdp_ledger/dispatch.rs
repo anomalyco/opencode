@@ -68,13 +68,35 @@ pub(crate) fn handle_typed_cdp_call(
         t.cdp_ledger.lock().unwrap().reach(&method, session_id.as_deref(), frame_id.as_deref(), &params)
     });
     let oopif_inherited_blocked = reach.as_ref().is_some_and(|r| granted_origin(t, permissions, r).is_some());
-    if method == "Page.handleJavaScriptDialog" && (t.prompts.has_leave_dialog() || t.prompts.is_covered()) {
-        return send_cdp_err(
-            out_tx,
-            tab_id,
-            request_id,
-            "The user is answering a prompt over this page. Wait for them, or use another tab.",
-        );
+    if method == "Page.handleJavaScriptDialog" {
+        if t.prompts.has_leave_dialog() || t.prompts.has_non_js_prompt() {
+            return send_cdp_err(
+                out_tx,
+                tab_id,
+                request_id,
+                "The user is answering a prompt over this page. Wait for them, or use another tab.",
+            );
+        }
+        if not_ready_reason.is_none()
+            && !oopif_inherited_blocked
+            && surface != crate::engine::Surface::WholeTab
+            && session_id.is_none()
+        {
+            let accept = params.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            let prompt_text = params.get("promptText").and_then(Value::as_str).unwrap_or("");
+            if let Some(now_empty) = t.prompts.answer_next_js_dialog(accept, prompt_text) {
+                if now_empty {
+                    let _ = out_tx.send(EngineMsg::DialogsReset { tab_id });
+                }
+                let _ = out_tx.send(EngineMsg::CdpEvent {
+                    tab_id,
+                    method: "Page.javascriptDialogClosed".into(),
+                    params: json!({ "result": accept, "userInput": prompt_text }),
+                    session_id: None,
+                });
+                return send_cdp_reply(out_tx, tab_id, request_id, true, json!({}));
+            }
+        }
     }
     if method.starts_with("Input.") {
         let pre = if let Some(reason) = not_ready_reason {

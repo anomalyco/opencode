@@ -549,6 +549,7 @@ fn engine_fetch(s: &mut App, tx: &mut Tx) {
     s.launch.engine_fetch = EngineFetch::Asked;
     wake::sync_engine(rune::Tracked::untracked(&s.launch), None, now, tx);
     crate::surfaces::browser::cookie_import::sweep_left_copies();
+    crate::surfaces::browser::browse::start_after_launch(s);
     #[cfg(target_os = "macos")]
     boot::prewarm::schedule();
     if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {

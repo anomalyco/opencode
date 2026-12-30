@@ -360,6 +360,10 @@ pub(super) fn dispatch_cdp_events(app: &mut dyn BrowserRpcHost, started: Instant
         return CdpDispatchOutcome { yielded: false, unblocked_ui_cdp: false };
     }
     if app.rpc_untracked().sessions.is_empty() {
+        if crate::browse::any_owned_tabs() {
+            // Leave queued CDP events for `browse_bridge.poll` to drain and forward in FIFO order.
+            return CdpDispatchOutcome { yielded: false, unblocked_ui_cdp: false };
+        }
         let pre_ver = app.browser_cell().1;
         app.browser_mut().host.clear_cdp_events();
         let post_ver = app.browser_cell().1;
@@ -398,6 +402,7 @@ pub(super) fn dispatch_cdp_events(app: &mut dyn BrowserRpcHost, started: Instant
             break;
         };
         popped_any = true;
+        crate::browse::on_cdp_event(app.browser_untracked().browse_window_id, &ev);
         let is_trace_ev = matches!(
             ev.method.as_str(),
             "Tracing.dataCollected" | "Tracing.tracingComplete"

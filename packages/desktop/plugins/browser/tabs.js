@@ -76,6 +76,7 @@ function create(deps) {
         getImportDialogs,
         hasImportDialogs,
         isServerConnected,
+        bannerGate,
         preferences,
         pageUrl,
         isServerFile,
@@ -302,6 +303,11 @@ function create(deps) {
 
     function signInOffer(view, tab, variant, width) {
         if (typeof Browser.ImportSignInsAsync !== "function" || !Browser.Available()) {
+            return null;
+        }
+        // Single authoritative gate shared with Rust's Browse pairing banner (`rune.bannerGate`).
+        const gate = bannerGate();
+        if (gate !== "cookie-import" && gate !== "cookie-import-ineligible") {
             return null;
         }
         const offering = !preferences().welcomed;

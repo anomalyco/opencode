@@ -135,6 +135,7 @@ impl BrowserSurfaceHost for App {
         crate::plugin_host::services::store =>
             fn store_generation(&self) -> u64 = generation;
             fn store_version(&self, plugin: &str, key: &str) -> u64 = store_version;
+            fn notify_store_changed(&self, plugin: &str, key: &str) = store_changed;
     }
 
     crate::kernel::forward_self_to! {

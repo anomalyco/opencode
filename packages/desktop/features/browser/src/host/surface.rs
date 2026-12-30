@@ -236,6 +236,7 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
 
     fn store_generation(&self) -> u64;
     fn store_version(&self, plugin: &str, key: &str) -> u64;
+    fn notify_store_changed(&self, plugin: &str, key: &str);
     fn core_host_cells(&self) -> CoreHostCells;
     fn vis_host_cells(&self) -> VisHostCells;
     fn residency_host_cells(&self) -> ResidencyHostCells;

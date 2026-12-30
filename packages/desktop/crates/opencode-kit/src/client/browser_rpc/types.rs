@@ -21,8 +21,18 @@ pub const PROTOCOL_VERSION: u32 = 4;
 /// (`packages/plugin-browser/src/tunnel-host.ts:7`).
 pub const STREAM_CAPABILITY: &str = "tunnel.ws.v1";
 
-/// Fixed experimental WebSocket upgrade path (`packages/plugin-browser/src/tunnel-host.ts:8`).
+/// Fixed experimental WebSocket upgrade path (`packages/protocol/src/groups/experimental/browser-tunnel.ts`).
 pub const BROWSER_TUNNEL_PATH: &str = "/api/experimental/browser/tunnel";
+
+/// Fixed experimental per-server tunnel ticket endpoint.
+pub const BROWSER_TUNNEL_TOKEN_PATH: &str = "/api/experimental/browser/tunnel/token";
+
+/// Fixed experimental per-server tunnel egress-grant endpoint.
+pub const BROWSER_TUNNEL_GRANT_PATH: &str = "/api/experimental/browser/tunnel/grant";
+
+/// Required CSRF-preflight header for minting a browser tunnel ticket.
+pub const BROWSER_TUNNEL_TOKEN_HEADER: &str = "x-opencode-ticket";
+pub const BROWSER_TUNNEL_TOKEN_HEADER_VALUE: &str = "1";
 
 /// Binary stream protocol version (`packages/plugin-browser/src/stream-wire.ts:3`).
 pub const STREAM_PROTOCOL_VERSION: u8 = 1;

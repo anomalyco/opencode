@@ -22,6 +22,7 @@ browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
 getrandom = "0.4"
 jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
+net-trust = { path = "../../crates/net-trust" }
 opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-platform = { path = "../../crates/opencode-platform" }
 opencode-servers = { path = "../../crates/opencode-servers" }
@@ -38,6 +39,7 @@ rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+ureq.workspace = true
 url.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]

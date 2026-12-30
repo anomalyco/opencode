@@ -338,6 +338,7 @@ pub fn close_browser_tabs_for_session(app: &mut dyn BrowserSurfaceHost, server: 
 }
 
 pub fn purge_browser_tab_state(app: &mut dyn BrowserSurfaceHost, id: u64) {
+    crate::browse::on_tab_closed(app.browser_untracked().browse_window_id, id);
     app.rpc_on_tab_closed(id);
     app.browser_mut().proxy_wake_tried.remove(&id);
     forget_tab_marks(app, id);
@@ -384,6 +385,7 @@ pub fn open_new_browser_tab_beside_for(
         super::preview::PreviewTarget::NotPreview => {}
     }
     let id = app.open_web_or_mock_tab(owner, sid, url, &candidate, false, context, agent_driven, false);
+    crate::browse::pairing::on_new_browser_tab_opened(app);
     if let Some(d) = driver {
         app.browser_mut().host.set_tab_driver(id, d);
     }
@@ -607,6 +609,7 @@ pub(super) fn drain_browser_popups(app: &mut dyn BrowserSurfaceHost) -> bool {
             driver,
         );
         app.browser_mut().page_opened_tabs.insert(opened);
+        crate::browse::on_popup_opened(app.browser_untracked().browse_window_id, popup.opener_tab_id, opened, &popup.url);
         changed = true;
     }
     changed

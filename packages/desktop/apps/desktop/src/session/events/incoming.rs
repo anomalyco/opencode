@@ -453,6 +453,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Children { parent, sessions } => {
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::surfaces::browser::maybe_fetch_nested_children(s, &parent, &sessions);
             let listed = s.children_listed(sessions);
             if listed {
                 s.reconcile_child_tabs(Some(tx));
