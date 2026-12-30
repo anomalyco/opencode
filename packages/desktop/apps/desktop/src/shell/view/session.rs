@@ -401,15 +401,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let hide_composer = crate::shell::focus_mode::is_active_for_shell(s, p)
             || crate::panels::leaving_panel_w(s).is_some();
         let dock = if hide_composer {
-            let gap_h = rune::memo::layout_with("composer-dock", |r| r[3].max(0.0))
-                .filter(|h| h.is_finite())
-                .unwrap_or(0.0);
-            el().key("composer-flight-gap")
-                .transition(rune::Transition::none())
-                .w_full()
-                .h(gap_h)
-                .inert()
-                .a11y_hidden()
+            regions::composer_flight_gap()
         } else {
             let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
             composer_dock_with(s, p, composer_hash)

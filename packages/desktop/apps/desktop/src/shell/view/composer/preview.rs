@@ -2,6 +2,17 @@ use super::*;
 use crate::restore::{ParkedFile, RESTORE};
 use session_view::composer::{ComposerPreview, attachments, preview};
 
+/// Desktop's composer/model.ts:113-120, for both live and parked documents.
+pub(super) fn placeholder(shell: bool, follow_up: bool) -> String {
+    if shell {
+        t!("prompt.placeholder.shell", example = "git status")
+    } else if follow_up {
+        t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
+    } else {
+        t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
+    }
+}
+
 /// Read the whole parked document, including compressed text and inline mentions.
 /// Keep decompression out of live edits and streaming timeline rebuilds.
 pub(in crate::shell::view) fn parked_composer(s: &App, p: &Pal, id: &str, session: bool) -> El {

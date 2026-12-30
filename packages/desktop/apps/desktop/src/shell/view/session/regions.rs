@@ -14,7 +14,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{SessionInfo, SharedStr, intern_directory};
-use rune::{Cx, El, RetainedRegion, Tx, col};
+use rune::{Cx, El, RetainedRegion, Tx, col, el};
 
 use super::super::chrome::{WindowChrome, chrome, replace_chrome};
 use super::super::header::{self, plugins as header_plugins};
@@ -513,4 +513,17 @@ pub(crate) fn invalidate_session_jump_controls_for(s: &App, shown: &str) -> bool
         return false;
     }
     slot.jump_controls.invalidate()
+}
+
+/// Holds the dock's height while the composer floats over the full panel.
+pub(super) fn composer_flight_gap() -> El {
+    let gap_h = rune::memo::layout_with("composer-dock", |r| r[3].max(0.0))
+        .filter(|h| h.is_finite())
+        .unwrap_or(0.0);
+    el().key("composer-flight-gap")
+        .transition(rune::Transition::none())
+        .w_full()
+        .h(gap_h)
+        .inert()
+        .a11y_hidden()
 }

@@ -162,17 +162,6 @@ pub(super) fn queue_editing_for_session(app: &App, id: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
 
-/// Desktop's composer/model.ts:113-120, for both live and parked documents.
-fn placeholder(shell: bool, follow_up: bool) -> String {
-    if shell {
-        t!("prompt.placeholder.shell", example = "git status")
-    } else if follow_up {
-        t!("ui.promptInput.placeholder.followUp", slash = "/", at = "@")
-    } else {
-        t!("ui.promptInput.placeholder.normal", slash = "/", at = "@")
-    }
-}
-
 fn sidebar_shows_draft_title(s: &App) -> bool {
     use crate::tabs::actions::NavSurface;
     s.shows_sidebar()
@@ -597,7 +586,7 @@ impl ComposerHost for App {
     }
     fn composer_placeholder(&self) -> String {
         let queued = matches!(rune::Tracked::untracked(&self.route), Route::Session { id, .. } if self.inbox_for(id).is_some_and(|i| i.queued().next().is_some()));
-        placeholder(self.composer_shell_mode(), self.composer_busy() || queued)
+        preview::placeholder(self.composer_shell_mode(), self.composer_busy() || queued)
     }
     fn composer_ghost_text(&self) -> Option<(&str, &str)> {
         crate::plugin_host::services::composer_state::active_ghost_text(self)
