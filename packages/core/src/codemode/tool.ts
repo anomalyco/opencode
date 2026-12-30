@@ -164,8 +164,8 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 )
 
 /**
- * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global
- * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global,
+ * `agents` (`codemode_agents`) adds agent() and llm().
  */
 export type Mode = {
   readonly full: boolean
@@ -307,9 +307,9 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
     full
       ? "Await every call whose completion matters; pending calls are interrupted when the script ends. Minimize turns: batch all independent calls you already need in one `Promise.allSettled` (all tool calls run concurrently), and chain ready edits with their check in the same script. Do not spend a separate call on each command or edit."
       : "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
     ...(full
       ? [
-          `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
           // Only described with full Code Mode, where scripts pass multi-line text to calls.
           `Put any multi-line text (a file body, patch, replacement, or command) in an input block at the top of \`code\` and read it as \`inputs.<name>\`. Nothing inside needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.${repl ? " Input blocks only exist for the call that defines them and do not carry over." : ""}`,
           "// @input: readme <<'END'",
@@ -321,7 +321,7 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
       : []),
   ].join("\n")
 
-// Mirrors the shell tool's `timeout` and `background`; only with `full_codemode`, where every script runs as a job.
+// Mirrors the shell tool's `timeout` and `background`; every script in a session drain runs as a job.
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
@@ -881,7 +881,7 @@ export const create = (options: {
                   }),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
+                const executed = yield* CodeModeDiffs.around(diffs, name, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
                   Effect.onExit(() => {
                     if (callContext.suspending?.() !== true) beforeCalls.delete(key)
@@ -940,7 +940,7 @@ export const create = (options: {
                 if (result.status !== "interrupted") durableCalls.delete(call.key)
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* CodeModeDiffs.around(diffs, settled.name, Effect.succeed(settled.result))
                 yield* collect(settled.index, settled.result)
               }),
             ),
@@ -1165,7 +1165,7 @@ export const create = (options: {
   const created = {
     name: "execute",
     description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.fetch ?? true),
-    input: options.mode.full ? FullInput : CodeMode.Input,
+    input: FullInput,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     // Typed by what wait settles, which the phases' generic result type widens.

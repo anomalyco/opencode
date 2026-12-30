@@ -391,7 +391,7 @@ impl Writer {
                 }
             }
             Cmd::PluginRecord { id, record, done } => {
-                let r = self.durable(true, |c, now| crate::plugins::native::write(c, &id, &record, now));
+                let r = self.durable(true, |c, _| crate::plugins::native::write(c, &id, &record));
                 answer(done, r);
             }
             Cmd::Outbox { op, done } => match outbox::native::prepare(op) {

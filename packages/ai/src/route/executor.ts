@@ -294,9 +294,11 @@ export const make = (http: HttpClient.HttpClient): Interface => {
       Effect.gen(function* () {
         const middleware = composeMiddleware(yield* ClientMiddleware, composeMiddleware(yield* CurrentMiddleware, next))
         const timeouts = yield* CurrentTimeout
+        const redacted = yield* Headers.CurrentRedactedNames
         return yield* executeOnce(request, middleware, timeouts).pipe(
           Effect.provideService(CurrentMiddleware, undefined),
           Effect.provideService(CurrentTimeout, CurrentTimeout.defaultValue()),
+          Effect.provideService(Headers.CurrentRedactedNames, [...redacted, "api-key", "x-goog-api-key"]),
         )
       }),
   })

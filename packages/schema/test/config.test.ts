@@ -217,4 +217,20 @@ describe("Config.Patch", () => {
 
     expect(() => decode({ agents: { title: { model: "not-a-model-ref" } } })).toThrow()
   })
+
+  test("accepts experimental remote_gui_plugins updates, clears, and omits undefined keys", () => {
+    const decode = Schema.decodeUnknownSync(Config.Patch)
+    const encode = Schema.encodeSync(Config.Patch)
+
+    const on = decode({ experimental: { remote_gui_plugins: true } })
+    expect(on.experimental?.remote_gui_plugins).toBe(true)
+    expect(encode(on)).toEqual({ experimental: { remote_gui_plugins: true } })
+    expect(encode(on).experimental).not.toHaveProperty("mcp_apps")
+
+    expect(decode({ experimental: { remote_gui_plugins: false } }).experimental?.remote_gui_plugins).toBe(false)
+    expect(encode(decode({ experimental: { remote_gui_plugins: null } }))).toEqual({
+      experimental: { remote_gui_plugins: null },
+    })
+    expect(() => decode({ experimental: { remote_gui_plugins: "yes" } })).toThrow()
+  })
 })

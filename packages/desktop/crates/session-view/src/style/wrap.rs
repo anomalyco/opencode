@@ -611,7 +611,7 @@ fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardM
         .pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
         .clip_fade_linear(24.0, 0.0, 0.0, 8.0)
         .inert()
-        .child(el().w_full().h_full().radius(5.0).fill(p.code_bg));
+        .child(el().w_full().h_full().radius(5.0).fill(if opencode_ui::glass::is_active() { p.bg_base } else { p.code_bg }));
     let buttons = row()
         .key("code-actions")
         .gap(2.0)

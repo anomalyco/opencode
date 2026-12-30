@@ -98,6 +98,7 @@ type Body = {
   readonly previous_interaction_id?: string
   readonly continuation_token?: string
   readonly system_instruction?: string
+  readonly cache_control?: { readonly mode: "off" }
   readonly service_tier?: string
   readonly safety_settings?: ReadonlyArray<{ readonly type: string; readonly threshold: string }>
   readonly tools?: ReadonlyArray<FunctionTool>
@@ -480,6 +481,10 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
     store: options.store ?? false,
     previous_interaction_id: options.previousInteractionId,
     system_instruction: request.system.length ? ProviderShared.joinText(request.system) : undefined,
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cache_control.
+    ...(request.cache === "none" && request.model.provider === "google"
+      ? { cache_control: { mode: "off" as const } }
+      : {}),
     service_tier: options.serviceTier,
     safety_settings: options.safetySettings?.map((setting) => ({
       type: setting.category.replace(/^HARM_CATEGORY_/, "").toLowerCase(),

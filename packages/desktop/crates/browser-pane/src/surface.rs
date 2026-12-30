@@ -202,8 +202,14 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                         access(s).step_zoom(spec.tab_id, dir);
                         return true;
                     }
-                    WheelStep::Scroll if read.is_none() => access(s).note_wheel_scroll(spec.tab_id),
-                    WheelStep::Scroll => {}
+                    WheelStep::Scroll => {
+                        if read.is_none() {
+                            access(s).note_wheel_scroll(spec.tab_id);
+                        }
+                        if let Some(t) = read_host(s, read, access).tab(spec.tab_id) {
+                            t.surface.luma().note_scroll();
+                        }
+                    }
                 }
             }
             input::wheel_send(read_host(s, read, access), spec.tab_id, spec.z, w, tx)

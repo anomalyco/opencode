@@ -32,7 +32,7 @@ pub enum Kind {
     Document = 2,
     Window = 3,
     Plugin = 4,
-    Trust = 5,
+    // Discriminant 5 is reserved (legacy `Trust` entries in `RNB2`; never reuse).
     Preview = 6,
     /// A plugin value the first frame may read (`plugins::boot_slice`).
     PluginValue = 7,
@@ -267,10 +267,6 @@ impl BootPacket {
         self.of(Kind::Plugin).map(|e| (self.str_of(&e.a), self.bytes.get(e.value.start) == Some(&1)))
     }
 
-    pub fn trusted(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.of(Kind::Trust).map(|e| (self.str_of(&e.a), self.str_of(&e.value)))
-    }
-
     /// The preview of the session a window shows: its `updated_at` and bytes, borrowed.
     pub fn preview(&self, server: &str, session: &str) -> Option<(i64, &[u8])> {
         let e = self.find_entry(Kind::Preview, server, Some(session))?;
@@ -299,9 +295,6 @@ impl BootPacket {
         }
         for (id, on) in self.plugins() {
             cache.plugins.entry(id.to_owned()).or_insert(on);
-        }
-        for (id, sha) in self.trusted() {
-            cache.trust.entry(id.to_owned()).or_insert_with(|| sha.to_owned());
         }
         for (name, key, value) in self.plugin_values() {
             if matches!(cache.get(name, key), crate::Lookup::Ready(None)) {
@@ -494,9 +487,6 @@ pub(crate) fn from_cache(cache: &crate::cache::Cache) -> BootPacket {
     }
     for (id, on) in &cache.plugins {
         w.push(Kind::Plugin, id, "", &[u8::from(*on)]);
-    }
-    for (id, sha) in &cache.trust {
-        w.push(Kind::Trust, id, "", sha.as_bytes());
     }
     BootPacket::parse(w.finish(0)).unwrap_or_default()
 }

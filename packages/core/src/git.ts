@@ -954,6 +954,7 @@ const layer = Layer.effect(
       from: TreeID
       to: TreeID
     }) {
+      if (input.from === input.to) return []
       // Undo needs both paths of a rename, not only its destination.
       return nuls(
         (yield* repositoryOperation("list_files", input.repository, [
@@ -975,7 +976,7 @@ const layer = Layer.effect(
       paths?: readonly RelativePath[]
       maxTotalPatchBytes?: number
     }) {
-      if (input.paths?.length === 0) return []
+      if (input.from === input.to || input.paths?.length === 0) return []
       const groups = input.paths ? pathGroups(input.paths) : [undefined]
       const diffs: FileDiff.Info[] = []
       let patchBudget = input.maxTotalPatchBytes ?? VcsPatch.MAX_TOTAL_PATCH_BYTES
@@ -992,6 +993,9 @@ const layer = Layer.effect(
       patchBudget: number,
     ) {
       const args = ["--no-renames", input.from, input.to, "--", ...(input.paths ?? [])]
+      // Trees hold raw bytes, so a file Git rewrote from CRLF to LF would count every line as changed. The name list
+      // stays exact: undo restores the files it names, including those where only line endings changed.
+      const content = ["--ignore-cr-at-eol", ...args]
       // Patch headers have no -z form: unquoted paths keep chunksByFile matching non-ASCII names.
       const [names, numbers, patch] = yield* Effect.all(
         [
@@ -1002,7 +1006,7 @@ const layer = Layer.effect(
             "-z",
             ...args,
           ]),
-          repositoryOperation("diff", input.repository, ["--literal-pathspecs", "diff", "--numstat", "-z", ...args]),
+          repositoryOperation("diff", input.repository, ["--literal-pathspecs", "diff", "--numstat", "-z", ...content]),
           patchBudget > 0
             ? repositoryOperation(
                 "diff",
@@ -1014,7 +1018,7 @@ const layer = Layer.effect(
                   "diff",
                   "--no-ext-diff",
                   `--unified=${input.context ?? 3}`,
-                  ...args,
+                  ...content,
                 ],
                 { maxOutputBytes: patchBudget },
               )
@@ -1151,7 +1155,11 @@ const layer = Layer.effect(
                 { discard: true },
               )
             const groups = new Map<TreeID, RelativePath[]>()
-            input.files.forEach((tree, file) => groups.set(tree, [...(groups.get(tree) ?? []), file]))
+            input.files.forEach((tree, file) => {
+              const list = groups.get(tree)
+              if (list) return void list.push(file)
+              groups.set(tree, [file])
+            })
             const plan = yield* Effect.forEach(groups, ([tree, files]) =>
               pathsInTree(input.repository, tree, files).pipe(
                 Effect.map((present) => ({

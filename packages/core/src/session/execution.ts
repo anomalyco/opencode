@@ -184,7 +184,7 @@ export const layer = Layer.effect(
         Effect.suspend<void, never, never>(() =>
           holder.coordinator ? holder.coordinator.awaitIdle(sessionID) : Effect.void,
         ),
-      pending: (sessionID) => SessionBackground.pendingInbox(db, store, sessionID),
+      pending: (sessionID) => SessionBackground.pendingInbox(db, store, sessionID, { skipIdleNotices: true }),
     })
     yield* Effect.acquireRelease(
       jobs.onSettled(() => subagentReport.recheckAll()),

@@ -510,7 +510,10 @@ fn create_shader(app: &App, plugin: &str, vm: Option<u64>, source: String, entry
     Some(id)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct ShadersHost(Rc<Vmx>);
+#[cfg(target_arch = "wasm32")]
+struct ShadersHost;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ShadersHost {
@@ -523,14 +526,12 @@ impl ShadersHost {
 #[cfg(not(target_arch = "wasm32"))]
 impl svc_bindings::shaders::Service for ShadersHost {
     fn create(&self, _ctx: &mut HostCtx<'_>, source: String, entry_point: Option<String>) -> JsResult<Option<String>> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Create")?;
         let plugin = self.0.half.id.as_ref();
         let vm = self.vm();
         with_app("Shaders.Create", |app| Ok(create_shader(app, plugin, vm, source, entry_point)))
     }
 
     fn load(&self, _ctx: &mut HostCtx<'_>, rel_path: String, entry_point: Option<String>) -> JsResult<Option<String>> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Load")?;
         let plugin = self.0.half.id.as_ref();
         let vm = self.vm();
         with_app("Shaders.Load", |app| {
@@ -542,7 +543,6 @@ impl svc_bindings::shaders::Service for ShadersHost {
     }
 
     fn release(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Release")?;
         let plugin = self.0.half.id.as_ref();
         with_app("Shaders.Release", |app| {
             let mut store = app.kernel.slots.untracked(&PLUGIN_SHADERS).borrow_mut();
@@ -562,7 +562,6 @@ impl svc_bindings::shaders::Service for ShadersHost {
     }
 
     fn status(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<spec::ShaderStatus> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Status")?;
         cx::read(Dep::Shaders);
         let plugin = self.0.half.id.as_ref();
         with_app("Shaders.Status", |app| {
@@ -597,22 +596,18 @@ impl svc_bindings::shaders::Service for ShadersHost {
 #[cfg(target_arch = "wasm32")]
 impl svc_bindings::shaders::Service for ShadersHost {
     fn create(&self, _ctx: &mut HostCtx<'_>, _source: String, _entry_point: Option<String>) -> JsResult<Option<String>> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Create")?;
         with_app("Shaders.Create", |_| Ok(None))
     }
 
     fn load(&self, _ctx: &mut HostCtx<'_>, _rel_path: String, _entry_point: Option<String>) -> JsResult<Option<String>> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Load")?;
         with_app("Shaders.Load", |_| Ok(None))
     }
 
     fn release(&self, _ctx: &mut HostCtx<'_>, _id: String) -> JsResult<bool> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Release")?;
         with_app("Shaders.Release", |_| Ok(false))
     }
 
     fn status(&self, _ctx: &mut HostCtx<'_>, _id: String) -> JsResult<spec::ShaderStatus> {
-        self.0.half.require(spec::Capability::Shaders, "Shaders.Status")?;
         with_app("Shaders.Status", |_| Ok(spec::ShaderStatus::Missing))
     }
 
@@ -659,7 +654,6 @@ fn register_wgsl_methods(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) {
 
     let v_ws = vmx.clone();
     method(ctx, obj, "SetWindowShader", move |ctx, args| {
-        v_ws.half.require(spec::Capability::Shaders, "Shaders.SetWindowShader")?;
         let target = parse_target(&super::arg_str(ctx, args, 0)?)?;
         let spec_data = super::val_to_data(ctx, arg_val(args, 1))?;
         let shader_id = spec_data.get("shader").as_str().unwrap_or_default().to_owned();
@@ -701,7 +695,7 @@ fn register_wgsl_methods(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn register_wgsl_methods(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) {
+fn register_wgsl_methods(ctx: &mut HostCtx<'_>, _vmx: &Rc<Vmx>, obj: Val) {
     method(ctx, obj, "Uniforms", |_, _| {
         with_app("Shaders.Uniforms", |_| Ok(()))?;
         Ok(Val::NULL)
@@ -715,9 +709,7 @@ fn register_wgsl_methods(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) {
         Ok(Val::bool(false))
     });
 
-    let v_ws = vmx.clone();
-    method(ctx, obj, "SetWindowShader", move |ctx, args| {
-        v_ws.half.require(spec::Capability::Shaders, "Shaders.SetWindowShader")?;
+    method(ctx, obj, "SetWindowShader", |ctx, args| {
         let _target = parse_target(&super::arg_str(ctx, args, 0)?)?;
         let spec_data = super::val_to_data(ctx, arg_val(args, 1))?;
         if spec_data.get("shader").as_str().is_none_or(str::is_empty) {
@@ -729,15 +721,16 @@ fn register_wgsl_methods(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) {
 }
 
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    svc_bindings::shaders::register(ctx, obj, super::spec_half(vmx.half.kind), Rc::new(ShadersHost(vmx.clone())))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let host = ShadersHost(vmx.clone());
+    #[cfg(target_arch = "wasm32")]
+    let host = ShadersHost;
+    svc_bindings::shaders::register(ctx, obj, super::spec_half(vmx.half.kind), Rc::new(host))?;
     register_wgsl_methods(ctx, vmx, obj);
 
     let v_wf = vmx.clone();
     method(ctx, obj, "SetWindowFilter", move |ctx, args| {
         let target = parse_target(&super::arg_str(ctx, args, 0)?)?;
-        if target == spec::ShaderTarget::Window {
-            v_wf.half.require(spec::Capability::Shaders, "Shaders.SetWindowFilter(\"window\")")?;
-        }
         let filter_data = super::val_to_data(ctx, arg_val(args, 1))?;
         let order = arg_opt_f64(args, 2)?.map_or(0.0, |n| f64::from(sanitize_f32(n)));
         let matrix = parse_color_filter(&filter_data).map_err(JsError::runtime)?;

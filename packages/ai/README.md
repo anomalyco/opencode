@@ -1309,8 +1309,8 @@ their mapped aliases, and `http.body` is the final deep overlay. The selected mo
 
 Select `{ api: "interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
 `/v1beta1/.../interactions` endpoint, or `@opencode/ai/providers/google/interactions-images`) to run Google image
-models on the Interactions API (`/v1beta/interactions`), including Interactions-only models such as
-`paper-volcano-eap` and GA models such as `gemini-nano-banana-3`. Providers with bundled catalogs (see
+models on the Interactions API (`/v1beta/interactions`), including Interactions-only models and GA models such as
+`gemini-nano-banana-3`. Providers with bundled catalogs (see
 [Bundled models](#bundled-models)) select a model's catalog-recommended image API automatically when `{ api }` is
 omitted. Requests send `background: true` and `store: true` by default so long 4K/8K or multi-layer generations
 return headers immediately without hitting HTTP header timeouts: `ai.image.generate` and `ai.image.stream` poll
@@ -1635,11 +1635,8 @@ export const program = Effect.gen(function* () {
   const response = yield* ai.speech.generate({
     model,
     text: "Hello from OpenCode.",
-    voice: "coral",
-    format: "mp3",
-    instructions: "Warm and unhurried.",
   })
-  const received = yield* ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }).pipe(
+  const received = yield* ai.speech.stream({ model, text: "Hello from OpenCode.", format: "pcm" }).pipe(
     Stream.runFold(
       () => 0,
       (total, event) => (event.type === "audio-delta" ? total + event.chunk.byteLength : total),
@@ -1657,9 +1654,10 @@ produce fails as `Unsupported`. Streams buffer every chunk so `finish` can carry
 
 Provider notes:
 
-- **OpenAI** streams over SSE (`stream_format: "sse"`), which is also the only place it reports token usage; `tts-1`
-  and `tts-1-hd` do not support SSE and stream the raw audio body instead. `pcm` is 24 kHz 16-bit mono. `language`
-  and `timestamps` are not supported.
+- **OpenAI** shuts down `gpt-4o-mini-tts`, `tts-1`, and `tts-1-hd` on January 6, 2027. It streams over SSE
+  (`stream_format: "sse"`), which is also the only place it reports token usage; `tts-1` and `tts-1-hd` do not support
+  SSE and stream the raw audio body instead. `pcm` is 24 kHz 16-bit mono. `language` and `timestamps` are not
+  supported.
 - **Gemini TTS** returns the provider's default output: WAV for Gemini 3.8 TTS `generate`, raw 16-bit PCM
   (`audio/L16;codec=pcm;rate=24000`) otherwise. `pcm` is the only explicit `format` it accepts, and it fails typed on
   Gemini 3.8 `generate`; the route never wraps PCM as WAV. Style is directed in the text, so `instructions` and
@@ -1686,19 +1684,16 @@ The promise client mirrors the Effect API; `ai.speech.stream` is an `AsyncIterab
 <!-- example: media/speech#speech -->
 
 ```ts
-// The whole file.
+// The whole file, MP3 unless `format` says otherwise.
 const response = await ai.speech.generate({
   model,
   text: "Hello from OpenCode.",
-  voice: "coral",
-  format: "mp3",
-  instructions: "Warm and unhurried.",
 })
 response.audio // a Media.Asset; save it with ai.media.write(response.audio, "hello.mp3")
 
 // Chunks as they arrive, then one finish with the assembled clip.
 let received = 0
-for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }))
+for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", format: "pcm" }))
   if (event.type === "audio-delta") received += event.chunk.byteLength
 ```
 
@@ -2099,7 +2094,7 @@ Provider references: [OpenAI](https://developers.openai.com/api/docs/guides/comp
 
 ## Caching
 
-Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there).
+Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there; on the `google` provider, `cache: "none"` sends top-level `cacheControl: { mode: "OFF" }` for `generate-content` and `cache_control: { mode: "off" }` for `interactions`).
 
 ### Auto placement
 
@@ -2314,7 +2309,7 @@ const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bund
 
 Request options in order of stability:
 
-1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`), plus `reasoning?: ReasoningEffort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, or any provider string). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Unknown strings pass through unclamped; known values are clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field with precedence `model.options.native < reasoning < request.native`.
+1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai/effect`), plus `reasoning?: ReasoningEffort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, or any provider string). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Unknown strings pass through unclamped; known values are clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field with precedence `model.options.native < reasoning < request.native`.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`native: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing). Every API maps the keys it types to its own fields and sends any other key as written, so a parameter the API doesn't type yet still reaches the provider. A text request puts unknown keys at the top level of the body, except Gemini, which puts them in `generationConfig` with its other generation settings, and Bedrock Converse, which puts them in `additionalModelRequestFields`. A field the API maps from a typed key wins over the same field written directly, and a typed key the API has no field for, such as `reasoningSummary` on Chat Completions, isn't sent. Media routes put unknown keys where their provider takes parameters: the top level, `generationConfig`, `parameters`, the query or a multipart field. A language model's `model.api.nativeKeys` lists the keys its API types.
 4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; zero, negative, and non-finite values are rejected with `InvalidRequest` (matching `HttpTimeout`). `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.
