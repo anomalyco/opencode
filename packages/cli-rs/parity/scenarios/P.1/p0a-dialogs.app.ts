@@ -5,7 +5,7 @@
 import { defineApp } from "../../lib/app"
 
 // The composer's placeholder example is random in TS and Rust. A dialog covers it but for "Ask".
-const placeholder = { x: 16, y: 14, width: 84, height: 1, reason: "the placeholder example: random in TS and Rust" }
+const placeholder = { x: 16, y: 12, width: 84, height: 1, reason: "the placeholder example: random in TS and Rust" }
 // TS shows "Finishing startup…" for three seconds once loading the local TSX plugin took over half a second
 // (`component/startup-loading.tsx`); Rust loads no TS plugin (F16).
 const startup = { x: 39, y: 28, width: 22, height: 1, reason: "TS plugin loading notice (F16)" }

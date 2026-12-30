@@ -28,7 +28,7 @@ export default defineApp({
       masks: [
         {
           x: 14,
-          y: 16,
+          y: 14,
           width: 86,
           height: 1,
           reason: "the placeholder example: random in TS and Rust",
