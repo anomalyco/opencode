@@ -60,6 +60,9 @@ export const REWRITES = [
   // Wrapper tags with any slash count: bare, double-slash
   // malformed, and unicode-filler variants. All collapse to spaces.
   [/<\/{0,2}\s*(?:tool|tool_\s*u?0*20|tool[\s\u00a0\u200b]*calls?|tool[_\s-]*calls?)\s*>/gi, " "],
+  // Embedded-name variant: wrapper tag with an identifier inside the tag.
+  [/<\/{0,2}\s*(?:tool|tool_\s*u?0*20|tool[\s\u00a0\u200b]*calls?|tool[_\s-]*calls?)\s+([\w.-]+)\s*>/gi,
+   (_m, name) => "Prior turn — " + name + " tool ran with "],
 ];
 
 const TRIGGER_CHARS = /[<>\[\(]/;
