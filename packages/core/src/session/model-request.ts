@@ -417,11 +417,13 @@ export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaL
     )
   }, base)
   if (overrides.totalBytes === undefined) return counted
+  // This trigger is only just below a rejected size, so a retry must reach the target even within a new batch.
   return bound(
     counted,
     (mime) => mediaKind(mime) !== undefined,
     { bytes: overrides.totalBytes.trigger },
     { bytes: overrides.totalBytes.target },
+    false,
   )
 }
 
@@ -432,21 +434,37 @@ const bound = (
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
+  keepBatch = true,
 ) => {
   const sizes: Array<number> = []
-  forEachMedia(messages, (mime, size) => {
-    if (matches(mime)) sizes.push(size)
-  })
+  // For each item, the first item of its batch: the media sent together after an assistant message.
+  const starts: Array<number> = []
+  let start = 0
+  for (const message of messages) {
+    forEachMedia([message], (mime, size) => {
+      if (!matches(mime)) return
+      sizes.push(size)
+      starts.push(start)
+    })
+    if (message.role === "assistant") start = sizes.length
+  }
   if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
+  // The model has not seen the item's own batch yet, so with `keepBatch` a cut stops there while the batch
+  // is within the trigger.
   let cut = 0
   let kept = 0
+  let batch = 0
   for (let index = 0; index < sizes.length; index++) {
+    const first = starts[index]!
+    batch = (first === index ? 0 : batch) + sizes[index]!
     kept += sizes[index]!
     if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
-    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
+    const fits = keepBatch && batch <= trigger.bytes && index + 1 - first <= (trigger.count ?? Infinity)
+    const end = fits ? first : index + 1
+    while (cut < end && (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity))) kept -= sizes[cut++]!
   }
   if (cut === 0) return messages
 
