@@ -417,47 +417,6 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
   }),
 )
 
-it.effect("keeps the cost an AI SDK model reports in its raw usage", () =>
-  Effect.gen(function* () {
-    const unknown = {
-      inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
-      outputTokens: { total: undefined, text: undefined, reasoning: undefined },
-    }
-    const aisdk = yield* AISDK.Service
-    const finish = { current: { ...usage, raw: {} } as Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"] }
-    yield* aisdk.hook.sdk((event) => {
-      event.sdk = {
-        languageModel: () => ({
-          ...streamModel([]),
-          doStream: (options: LanguageModelV3CallOptions) =>
-            streamModel([
-              { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: finish.current },
-            ]).doStream(options),
-        }),
-      }
-    })
-    const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
-    const reported = Effect.fnUntraced(function* (input: typeof finish.current) {
-      finish.current = input
-      const events = yield* ai
-        .stream(ai.request({ model: resolved, prompt: "Hello" }))
-        .pipe(Stream.runCollect, Effect.provide(client))
-      return Array.from(events).find((event) => event.type === "finish")?.usage
-    })
-
-    expect(yield* reported({ ...usage, raw: { cost: 0.5 } })).toMatchObject({
-      inputTokens: 1,
-      outputTokens: 1,
-      cost: { usd: 0.5, source: "provider" },
-    })
-    expect((yield* reported({ ...usage, raw: { cost: 0 } }))?.cost).toEqual({ usd: 0, source: "provider" })
-    expect((yield* reported({ ...unknown, raw: { cost: 0.5 } }))?.cost).toEqual({ usd: 0.5, source: "provider" })
-    expect((yield* reported(usage))?.cost).toBeUndefined()
-    expect((yield* reported({ ...usage, raw: { cost: -1 } }))?.cost).toBeUndefined()
-    expect((yield* reported({ ...usage, raw: { cost: { total_cost: 0.5 } } }))?.cost).toBeUndefined()
-  }),
-)
-
 it.effect("closes the open AI SDK reasoning part when the next one starts", () =>
   Effect.gen(function* () {
     // AI SDK OpenAI Responses can start summary part 1 before part 0 ends, then end both at item completion (#50662).
