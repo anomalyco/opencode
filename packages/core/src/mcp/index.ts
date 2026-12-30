@@ -736,6 +736,12 @@ export const layer = (options?: Options) =>
         return [key(cwd), key()]
       })
 
+      // Track the last seen listing per KV key so unchanged reconnects/boots skip re-encoding and writing
+      // large tool catalogs, while still refreshing `updated` daily (well inside the 30-day TTL).
+      // Keyed per KV key (not per server) so a local server seeded from the fallback key still writes its cwd key.
+      const SAVED_REFRESH_MS = 24 * 60 * 60 * 1000
+      const lastSaved = new Map<string, { readonly updated: number; readonly retained: McpResilience.Retained }>()
+
       // A server that uses an identity keeps no listing across restarts: another account (or none) could load it.
       const readSaved = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         if (entry.config.disabled || entry.identity) return undefined
@@ -744,9 +750,23 @@ export const layer = (options?: Options) =>
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (!saved) continue
           // Saved skills are checked with the SDK's skill schema, so the SDK loads only when there are some to use.
-          if (saved.skills.length === 0) return { tools: saved.tools, instructions: saved.instructions, skills: [] }
+          if (saved.skills.length === 0) {
+            const retained: McpResilience.Retained = {
+              tools: saved.tools,
+              instructions: saved.instructions,
+              skills: [],
+            }
+            lastSaved.set(key, { updated: saved.updated, retained })
+            return retained
+          }
           const { McpClient } = yield* Effect.promise(() => import("./client.js"))
-          return { tools: saved.tools, instructions: saved.instructions, skills: McpClient.decodeSkills(saved.skills) }
+          const retained: McpResilience.Retained = {
+            tools: saved.tools,
+            instructions: saved.instructions,
+            skills: McpClient.decodeSkills(saved.skills),
+          }
+          lastSaved.set(key, { updated: saved.updated, retained })
+          return retained
         }
         return undefined
       })
@@ -761,15 +781,30 @@ export const layer = (options?: Options) =>
       const save = Effect.fnUntraced(function* (entry: ServerEntry) {
         const tools = entry.connection.tools
         if (!tools || entry.identity) return
-        const value = McpResilience.encodeSaved({
-          updated: yield* Clock.currentTimeMillis,
+        const now = yield* Clock.currentTimeMillis
+        const retained: McpResilience.Retained = {
           tools,
           instructions: entry.connection.client?.instructions,
           skills: entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? [],
-        })
+        }
         const keys = yield* savedKeys(entry, entry.credentialID ?? undefined)
+        const pending = keys.filter((key) => {
+          const previous = lastSaved.get(key)
+          if (!previous) return true
+          if (now - previous.updated >= SAVED_REFRESH_MS) return true
+          return !isDeepStrictEqual(previous.retained, retained)
+        })
+        if (pending.length === 0) return
+        const value = McpResilience.encodeSaved({ updated: now, ...retained })
         // Connection callbacks are ordered. Awaiting both writes keeps a later skills/tools change from overtaking them.
-        yield* Effect.forEach(keys, (key) => kv.set(key, value), { discard: true })
+        yield* Effect.forEach(
+          pending,
+          (key) =>
+            kv.set(key, value).pipe(
+              Effect.tap(() => Effect.sync(() => lastSaved.set(key, { updated: now, retained }))),
+            ),
+          { discard: true },
+        )
       })
 
       // Captures the last listed tools, instructions and skills for retention across a drop or restart.
@@ -979,9 +1014,14 @@ export const layer = (options?: Options) =>
                       ? McpResilience.nextColdStartRetry(previous, now)
                       : undefined
                 if (gone)
-                  yield* Effect.forEach(yield* savedKeys(entry, entry.credentialID ?? undefined), kv.remove, {
-                    discard: true,
-                  })
+                  yield* Effect.forEach(
+                    yield* savedKeys(entry, entry.credentialID ?? undefined),
+                    (key) => {
+                      lastSaved.delete(key)
+                      return kv.remove(key)
+                    },
+                    { discard: true },
+                  )
                 const toolsChanged = advance(entry, fail(failure, kept, nextRetry))
                 if (kept) yield* Effect.logWarning("mcp reconnect failed", { server: name, error: failure.error })
                 else yield* Effect.logWarning("mcp connect failed", { server: name, status: failure })
