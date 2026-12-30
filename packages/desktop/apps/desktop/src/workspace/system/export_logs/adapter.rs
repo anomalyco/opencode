@@ -461,6 +461,7 @@ mod imp {
             st.effective_tab_layout().name().into(),
         );
         s.insert("sharedSidePanel".into(), st.shared_side_panel.into());
+        s.insert("dictationKeepUnfocused".into(), st.dictation_keep_unfocused.into());
         s.insert("mobileDiffWrap".into(), st.mobile_diff_wrap.into());
         s.insert(
             "mobileTitlebarPosition".into(),

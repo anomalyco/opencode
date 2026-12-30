@@ -212,6 +212,10 @@ impl DictationHost for App {
         }
     }
 
+    fn dictation_keep_unfocused(&self) -> bool {
+        self.settings.dictation_keep_unfocused
+    }
+
     fn dictation_can_deliver(&self, target: &DictationTarget<'_>) -> bool {
         use session_view::dock::DockHost as _;
         match target {

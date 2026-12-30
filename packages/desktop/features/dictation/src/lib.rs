@@ -172,6 +172,10 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     fn dictation_key_target(&self, tx: &Tx) -> Option<DictationTarget<'_>>;
     /// Whether the original editor still exists, independent of focus and covers.
     fn dictation_target_valid(&self, target: &DictationTarget<'_>) -> bool;
+    /// Continue listening when focus leaves the composer or the window is hidden.
+    fn dictation_keep_unfocused(&self) -> bool {
+        false
+    }
     /// Delivery can outlive focus, but never the owner.
     fn dictation_can_deliver(&self, target: &DictationTarget<'_>) -> bool;
     fn dictation_editor(&mut self, target: &DictationTarget<'_>) -> Option<&mut TextEdit>;
@@ -606,6 +610,7 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// A hidden window may stop ticking, and a key released outside it may never send
 /// a key-up. Otherwise give a tapped mic the usual grace period on focus loss.
 pub fn window_left(host: &mut dyn DictationHost, hidden: bool, tx: &mut Tx) {
+    if host.dictation_keep_unfocused() { return; }
     if !host.dictation().recording() { return; }
     let now = tx.clock();
     if !cancel_stale(host) {
@@ -722,6 +727,12 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
 /// A cover can swallow key-up even if it closes immediately. Finish a held take
 /// on interruption; a tapped mic gets one deadline per continuous cover.
 fn cover(host: &mut dyn DictationHost, now: f64, tx: &Tx) -> bool {
+    if host.dictation_keep_unfocused() {
+        if let Phase::Starting { rec, .. } | Phase::Listening { rec, .. } = &mut host.dictation_mut().phase {
+            rec.covered_until = None;
+        }
+        return false;
+    }
     let Some(rec) = host.dictation().rec() else { return false };
     let hidden = owner_covered(host, tx);
     let held = matches!(host.dictation().phase, Phase::Starting { hold: Some(_), .. } | Phase::Listening { hold: Some(_), .. });
