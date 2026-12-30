@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::protocols::prepare::tools_update;
 use crate::schema::messages::{Message, SystemMessage, ToolMessage, ToolResultPart};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChanges, ToolDefinition, ToolEntry, ToolNamespace};
 
 /// Whether the request's route sends async tools: its protocol lowers them and its model accepts them.
-pub fn async_tools_enabled(request: &Request, protocol_supports_async: bool) -> bool {
+pub fn async_tools_enabled(request: &TextRequest, protocol_supports_async: bool) -> bool {
     protocol_supports_async
         && request
             .model
@@ -23,7 +23,7 @@ pub fn async_tools_enabled(request: &Request, protocol_supports_async: bool) -> 
 
 /// Return `request` unchanged when async tools are enabled on this route, or fold running/final
 /// tool results into ordinary calls and strip `async` from tool definitions elsewhere.
-pub fn apply_async_tools(request: &Request, protocol_supports_async: bool) -> Request {
+pub fn apply_async_tools(request: &TextRequest, protocol_supports_async: bool) -> TextRequest {
     if async_tools_enabled(request, protocol_supports_async) {
         return request.clone();
     }

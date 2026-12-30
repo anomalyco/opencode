@@ -17,7 +17,7 @@ use crate::media::protocol::{
 use crate::protocols::shared::{is_http_url, subtract_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new("google-images", "Google Images", "google");
@@ -33,6 +33,8 @@ const CONTENT_FILTER_REASONS: &[&str] = &[
     "IMAGE_PROHIBITED_CONTENT",
     "IMAGE_RECITATION",
     "LANGUAGE",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
 ];
 
 pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
@@ -53,7 +55,7 @@ pub struct GoogleImageOptions {
     pub include_thoughts: Option<bool>,
 }
 
-impl From<GoogleImageOptions> for NativeOptions {
+impl From<GoogleImageOptions> for NativeMap {
     fn from(options: GoogleImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -121,12 +123,12 @@ fn build_generation_config(request: &ImageRequest) -> Map<String, Value> {
     }
 
     let mut thinking_config = Map::new();
-    if let Some(level) = request.native.get("thinkingLevel")
+    if let Some(level) = request.native_raw.get("thinkingLevel")
         && !level.is_null()
     {
         thinking_config.insert("thinkingLevel".into(), level.clone());
     }
-    if let Some(inc) = request.native.get("includeThoughts")
+    if let Some(inc) = request.native_raw.get("includeThoughts")
         && !inc.is_null()
     {
         thinking_config.insert("includeThoughts".into(), inc.clone());
@@ -136,7 +138,7 @@ fn build_generation_config(request: &ImageRequest) -> Map<String, Value> {
     }
 
     let mut rest = Map::new();
-    for (k, v) in &request.native {
+    for (k, v) in &request.native_raw {
         if matches!(k.as_str(), "thinkingLevel" | "includeThoughts") {
             continue;
         }

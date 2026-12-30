@@ -1,7 +1,8 @@
 //! Freeform (OpenAI custom) tool — mirrors `packages/ai/examples/tools/freeform.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, Freeform, JsonSchema, Model, Request, Result, Tool, ToolChoice};
+use opencode_ai::{Client, Freeform, Model, Result, TextRequest, Tool, ToolChoice};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -24,7 +25,7 @@ pub async fn run(client: &Client, model: Model) -> Result<Vec<Value>> {
 
     let response = client
         .generate(
-            Request::prompt(model, "What is 12 times 7? Use the calculator.")
+            TextRequest::prompt(model, "What is 12 times 7? Use the calculator.")
                 .tools([calculate])
                 .tool_choice(ToolChoice::required())
                 .reasoning(opencode_ai::ReasoningEffort::Low),

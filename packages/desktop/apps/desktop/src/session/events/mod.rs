@@ -637,6 +637,7 @@ impl App {
     }
     fn showing_transcript_directly(&self, sid: &str) -> bool {
         matches!(&*self.route, Route::Session { id: open, .. } if open.as_str() == sid || self.displayed_session(open) == Some(sid))
+            || crate::plugin_host::native::thread::contains(self, sid)
     }
 
     /// Whether `sid`'s server-reported cost (`session.usage.updated`) is visible in this window:
@@ -701,7 +702,11 @@ impl App {
             }
             "session.archived" => {
                 let Some(idx) = self.session_index(sid) else {
-                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) { crate::inbox_model::reset_archived(self); }
+                    if !data["parentID"].as_str().is_some_and(|p| !p.is_empty()) {
+                        crate::inbox_model::reset_archived(self);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        crate::restore::copies::meta::set_archived_if_cached(self, &crate::servers::runtime::active(self).clone(), sid, true);
+                    }
                     return false;
                 };
                 let at = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));

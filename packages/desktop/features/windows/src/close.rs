@@ -137,6 +137,9 @@ pub fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
         tx.close_window();
         return;
     }
+    if host.try_close_session_page(tx) {
+        return;
+    }
     let (current_tab, has_tabs) = host.tab_close_state();
     match close_key(current_tab, has_tabs, other_windows(host)) {
         CloseKey::Tab(id) => host.close_tab_animated(&id, tx),

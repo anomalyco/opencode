@@ -40,7 +40,7 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
@@ -71,9 +71,9 @@ pub fn api() -> Api {
     Api::language("chat-completions", Arc::new(OpenAiChatProtocol))
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat Completions JSON body.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat Completions JSON body.
 #[cfg(any(feature = "minimax", feature = "moonshot", feature = "zai"))]
-pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_request(request: &TextRequest) -> Result<Map<String, Value>> {
     encode_request_with_hooks(request, &LoweringHooks::default())
 }
 
@@ -84,13 +84,13 @@ pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     feature = "moonshot",
     feature = "zai"
 ))]
-pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     decode_chat_stream(request, response)
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat JSON body with optional dialect hooks.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat JSON body with optional dialect hooks.
 pub fn encode_request_with_hooks(
-    request: &Request,
+    request: &TextRequest,
     hooks: &LoweringHooks<'_>,
 ) -> Result<Map<String, Value>> {
     if let Some(field) = request.model.compatibility().reasoning_field.as_deref()
@@ -244,7 +244,7 @@ enum DecodePhase {
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
-pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub fn decode_chat_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     let include_raw = request.include_raw;
     let state = ParserState::from_request(request);
     let sse = SseStream::new(
@@ -274,6 +274,7 @@ pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> Even
                 match sse.next().await {
                     Some(Ok(frame)) => {
                         if frame.data == "[DONE]" {
+                            sse.drain_in_background();
                             phase = DecodePhase::Done;
                             match state.finalize() {
                                 Ok(events) => pending.extend(events),
@@ -351,11 +352,11 @@ impl LanguageProtocol for OpenAiChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_request_with_hooks(request, &LoweringHooks::default())
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_chat_stream(request, response)
     }
 }
@@ -499,12 +500,12 @@ fn lower_tool_choice(choice: &ToolChoice, custom: &BTreeMap<String, CustomToolSp
 }
 
 fn lower_native_options(
-    request: &Request,
+    request: &TextRequest,
     supports_store: bool,
     has_active_tools: bool,
     body: &mut Map<String, Value>,
 ) {
-    let native = &request.native;
+    let native = &request.native_raw;
     if supports_store {
         let store = native
             .get("store")
@@ -580,7 +581,7 @@ fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     metadata_key: &str,
     custom_tools: &BTreeMap<String, CustomToolSpec>,
     mut cache_budget: Option<&mut CacheControlBudget>,
@@ -1412,7 +1413,7 @@ fn append_reasoning_details(acc: &mut Vec<Value>, incoming: &[Value]) {
     }
 }
 
-fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
+fn detail_text(details: &[Value]) -> Option<String> {
     let mut buf = String::new();
     for d in details {
         let Some(obj) = d.as_object() else {
@@ -1426,14 +1427,7 @@ fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
                     buf.push_str(t);
                 }
             }
-            Some("reasoning.summary") => {
-                if let Some(s) = obj.get("summary").and_then(Value::as_str)
-                    && !s.is_empty()
-                {
-                    buf.push_str(s);
-                }
-            }
-            Some("summary") if !hide_kimi_summary => {
+            Some("reasoning.summary" | "summary") => {
                 if let Some(s) = obj.get("summary").and_then(Value::as_str)
                     && !s.is_empty()
                 {
@@ -2192,7 +2186,7 @@ pub struct ParserState {
 }
 
 impl ParserState {
-    pub fn from_request(request: &Request) -> Self {
+    pub fn from_request(request: &TextRequest) -> Self {
         Self {
             metadata_key: request.model.metadata_key().to_owned(),
             configured_reasoning_field: request.model.compatibility().reasoning_field.clone(),
@@ -2410,11 +2404,15 @@ impl ParserState {
                 self.reasoning_opaque = Some(op.into_owned());
             }
 
-            let reasoning_text = detail_delta
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .and_then(|d| detail_text(d, self.reasoning_text == ReasoningTextState::Seen))
-                .or_else(|| scalar.map(Cow::into_owned));
+            // Prefer scalar reasoning and only fall back to `reasoning_details` before any
+            // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
+            // Kimi `summary` entries do not duplicate it.
+            let reasoning_text = scalar.map(Cow::into_owned).or_else(|| {
+                (self.reasoning_text == ReasoningTextState::Unseen)
+                    .then_some(detail_delta.as_deref()?)
+                    .filter(|d| !d.is_empty())
+                    .and_then(detail_text)
+            });
 
             let has_visible_or_tool = delta.content.as_deref().is_some_and(|s| !s.is_empty())
                 || delta.refusal.as_deref().is_some_and(|s| !s.is_empty())
@@ -3005,7 +3003,7 @@ mod tests {
             .build_builtin()
             .try_model("gpt-4.1-mini")
             .unwrap();
-        ParserState::from_request(&Request::prompt(model, "hi"))
+        ParserState::from_request(&TextRequest::prompt(model, "hi"))
     }
 
     #[test]
@@ -3275,7 +3273,7 @@ there"));
             .build_builtin()
             .try_model("gpt-4.1-mini")
             .unwrap();
-        let request = Request::prompt(model, "hi");
+        let request = TextRequest::prompt(model, "hi");
         let payload = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
             "data: [DONE]\n\n",
@@ -3344,7 +3342,7 @@ there"));
             )
             .unwrap();
         let req = apply_cache_policy(
-            Request::prompt(enabled, "hi")
+            TextRequest::prompt(enabled, "hi")
                 .system("sys")
                 .affinity("sess-1"),
         );
@@ -3369,7 +3367,7 @@ there"));
             .unwrap();
         let mut part = SystemPart::new("sys");
         part.cache = Some(CacheHint::ephemeral());
-        let req = Request::prompt(disabled, "hi").system_parts([part]);
+        let req = TextRequest::prompt(disabled, "hi").system_parts([part]);
         let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
         let serialized = serde_json::to_string(&body).unwrap();
         assert!(
@@ -3401,7 +3399,7 @@ there"));
                     }),
                 )
                 .unwrap();
-            let mut state = ParserState::from_request(&Request::prompt(model, "hi"));
+            let mut state = ParserState::from_request(&TextRequest::prompt(model, "hi"));
             let mut out = VecDeque::new();
             for raw in chunks {
                 if use_value_step {
@@ -3442,6 +3440,57 @@ there"));
                 _ => None,
             });
             assert_eq!(end_field, Some("thought"));
+        }
+    }
+
+    #[test]
+    fn skips_trailing_reasoning_detail_text_after_scalar_reasoning() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"Think "}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"hard."}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"Think hard.","signature":"sig-abc","format":"anthropic-claude-v1","index":0}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let reasoning: String = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some(d.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, "Think hard.");
+
+            let details = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("openai"))
+                    .and_then(|m| m.get("reasoningDetails")),
+                _ => None,
+            });
+            assert_eq!(
+                details,
+                Some(&json!([{
+                    "type": "reasoning.text",
+                    "text": "Think hard.",
+                    "signature": "sig-abc",
+                    "format": "anthropic-claude-v1",
+                    "index": 0,
+                }]))
+            );
         }
     }
 

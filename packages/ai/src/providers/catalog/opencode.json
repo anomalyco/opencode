@@ -240,7 +240,7 @@
 "minimax-h3-image":{}
 },
 "mistral-chat":{
-"mistral-large-4":{"capabilities":{"tools":{"supported":true,"strict":true,"choice":["auto","none","required","tool"]},"reasoning":{"supported":true,"effort":["none","high"]},"cache":{"implicit":true},"structuredOutput":true,"temperature":true,"topP":true,"topK":false,"systemUpdates":true},"limits":{"context":524288,"output":262144},"cost":{"text":{"input":{"price":0.68,"cache":{"read":0.07}},"output":{"price":2.09}}},"modalities":{"input":["text","image/png","image/jpeg","image/webp","image/gif"],"output":["text"]}}
+"mistral-large-4":{"capabilities":{"tools":{"supported":true,"strict":true,"choice":["auto","none","required","tool"]},"reasoning":{"supported":true,"default":{"type":"effort","value":"high"},"effort":["low","medium","high"]},"cache":{"implicit":true},"structuredOutput":true,"temperature":true,"topP":true,"topK":false,"systemUpdates":true},"limits":{"context":524288,"output":262144},"cost":{"text":{"input":{"price":0.68,"cache":{"read":0.07}},"output":{"price":2.09}}},"modalities":{"input":["text","image/png","image/jpeg","image/webp","image/gif"],"output":["text"]}}
 },
 "meta-video":{
 "muse-video-2.0":{}

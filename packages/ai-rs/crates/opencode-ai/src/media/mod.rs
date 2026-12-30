@@ -20,7 +20,7 @@ macro_rules! define_media_await_call {
 
         impl<'a> $Name<'a> {
             /// Configure queued-job polling interval and deadline.
-            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+            pub fn poll(mut self, poll: crate::media::job::PollOptions) -> Self {
                 self.options.poll = poll;
                 self
             }
@@ -251,8 +251,8 @@ use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBody
 ))]
 pub(crate) fn merge_native_defaults(
     model: &crate::provider::Model,
-    native: &crate::schema::options::NativeOptions,
-) -> crate::schema::options::NativeOptions {
+    native: &crate::schema::options::NativeMap,
+) -> crate::schema::options::NativeMap {
     if model.native_defaults().is_empty() {
         return native.clone();
     }

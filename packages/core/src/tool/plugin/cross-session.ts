@@ -12,6 +12,7 @@ import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Location } from "../../location.js"
 import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
@@ -49,6 +50,8 @@ export const Plugin = {
     const config = yield* Config.Service
     const models = yield* Model.Service
     const fs = yield* FSUtil.Service
+    const access = yield* FileAccess.Service
+    const permission = yield* Permission.Service
     const environment = yield* Environment.Service
 
     // A prompt from another session reads like one from the user, so say where it came from and that it needs no reply.
@@ -100,6 +103,33 @@ export const Plugin = {
               const directory = AbsolutePath.make(
                 FileAccess.resolvePath(from.location.directory, input.directory?.trim() ?? "."),
               )
+              // The destination becomes the new session's internal directory, so authorize leaving the project
+              // before checking whether it exists. Project worktrees are exempt.
+              const target = yield* access.resolve({
+                path: directory,
+                kind: "directory",
+                base: { absolute: from.location.directory, environment: { id: environment.id } },
+              })
+              if (target.externalDirectory) {
+                const worktrees = yield* ctx.worktree.list({ projectID: ctx.location.project.id })
+                if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
+                  yield* access.authorizeExternal([target], context)
+              }
+              yield* permission.assert({
+                action: "opencode_session_create",
+                resources: [directory],
+                save: ["*"],
+                metadata: {
+                  input: {
+                    directory,
+                    ...(input.title === undefined ? {} : { title: input.title }),
+                    ...(input.agent === undefined ? {} : { agent: input.agent }),
+                    ...(input.model === undefined ? {} : { model: input.model }),
+                    ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+                  },
+                },
+                ...Permission.invocation(context),
+              })
               if (!(yield* fs.isDir(directory)))
                 return yield* new ToolFailure({ message: `Directory does not exist: ${directory}` })
               const agent = yield* agents.resolve(input.agent)
@@ -138,6 +168,18 @@ export const Plugin = {
             Effect.gen(function* () {
               const from = yield* caller(context.sessionID)
               const target = yield* sessions.get(input.sessionID)
+              yield* permission.assert({
+                action: "opencode_session_prompt",
+                resources: [input.sessionID],
+                save: ["*"],
+                metadata: {
+                  input: {
+                    sessionID: input.sessionID,
+                    text: input.text,
+                  },
+                },
+                ...Permission.invocation(context),
+              })
               yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,

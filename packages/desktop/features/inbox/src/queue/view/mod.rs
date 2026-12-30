@@ -15,6 +15,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_kit::model::{self, Delivery, Inbox, InboxItem};
+use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::odometer::odometer_reduced;
@@ -232,7 +233,7 @@ fn panel_version(inputs: &PanelInputs<'_>, p: &Pal, inbox: Option<&Inbox>) -> u6
     // Hash untrusted strings (`session`, queued item ids/text) with SipHash (`DefaultHasher`).
     (inputs.host_type, inputs.session, inputs.busy, inputs.dock_shown, inputs.reduced_motion, inputs.dismissed, inputs.reveals_empty, inputs.bypass_epoch, model::prompt_extras_generation()).hash(&mut h);
     (p.generation, p.theme, p.dark, p.forced, p.readable).hash(&mut h);
-    (opencode_ui::style::settled_software(), opencode_ui::themes::raised_contrast(), opencode_ui::readability::stamp(), rune::theme::blends_srgb(), opencode_ui::style::hover_none(), opencode_ui::keymap::overrides::version()).hash(&mut h);
+    (opencode_ui::style::settled_software(), opencode_ui::themes::raised_contrast(), opencode_ui::readability::stamp(), opencode_ui::glass::stamp(), rune::theme::blends_srgb(), opencode_ui::style::hover_none(), opencode_ui::keymap::overrides::version()).hash(&mut h);
     (inputs.metrics, rune::text::font_epoch(), rune::text::system_fonts_enabled(), f32_bits(opencode_ui::scroller::device_scale()), f32_bits(opencode_ui::style::dock_w()), f32_bits(inputs.panel_w)).hash(&mut h);
     // `locale()` records the reactive i18n read outside `rune::memo` (which pauses tracking).
     (opencode_i18n::locale().id(), opencode_i18n::I18N.locale_revision(), opencode_i18n::direction() as u8)
@@ -313,17 +314,22 @@ fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     } else {
         rune::Curve::tween(0.18, rune::Easing::LINEAR).into()
     };
+    let glass = opencode_ui::glass::is_active();
     let surface = el().key("queue-surface").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .radius(10.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border))
+        .radius(10.0)
         .opacity(if n == 0 { 0.0 } else { 1.0 })
         .opacity_motion(fade)
         .inert().a11y_hidden();
+    let surface = if glass { surface } else { surface.fill(p.bg_base).box_shadow(Pal::ring_in(p.border)) };
     let shell = col().w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
     if n == 0 {
         return retire(shell).h(0.0);
     }
+    let shell = if glass { opencode_ui::glass::apply(shell, opencode_ui::glass::GlassTier::Composer) } else { shell };
     let make_virtual = |rows, keys_version: u64| {
-        let keys_version = keys_version ^ (u64::from(f32_bits(panel_w)).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut h = DefaultHasher::new();
+        (keys_version, f32_bits(panel_w), p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::glass::stamp()).hash(&mut h);
+        let keys_version = h.finish();
         ops.virtual_list(
             col().key("queue-list").w_full().growth(rune::GrowthSpec::default()),
             VirtualQueueList { pal: *p, session: Rc::from(session), busy, panel_w, keys_version, rows },
@@ -355,7 +361,7 @@ fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     // `Transition::none()` retires the last departing row's words immediately on takeoff while
     // `shell` closes smoothly on its height spring, preventing duplicate ink during upward exits.
     let mut tray = col().key("queue-tray").transition(rune::Transition::none())
-        .motion_intent(rune::MotionIntent::CUT).w_full().px(6.0).pt(6.0).pb(if !fits(n) { TUCK } else { TUCK + 6.0 });
+        .motion_intent(rune::MotionIntent::CUT).w_full().px(6.0).pt(6.0).pb(if glass { 6.0 } else if !fits(n) { TUCK } else { TUCK + 6.0 });
     if n > 3 {
         let label = opencode_i18n::plural!("session.queue.count", n).to_uppercase();
         tray = tray.child(hrow().key("queue-count").px(6.0).pt(4.0).pb(1.0).child(odometer_reduced(format!("queue-count-{session}"), label, n as f64, LABEL, p.muted, host.reduced_motion())));
@@ -367,7 +373,7 @@ fn build_panel(host: &dyn QueueHost, p: &Pal, session: &str, busy: bool, ops: &d
     // Feather linear fades at paint time (0 pt when an edge has nothing hidden) without reading
     // scroll offset in `view()`, leaving `vis.clip` unset for retained-layer `PoseOnly` scrolling.
     let viewport = if fits(n) { viewport } else { viewport.scroll_fade(rune::ScrollFade::feather(8.0).with_end(rune::ScrollFade::feather(12.0))) };
-    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
+    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(if glass { 6.0 } else { -TUCK }).child(tray.child(viewport.child(retire(list))))
 }
 
 type HintWordCache = ((u64, u64), &'static str, [Option<f32>; 2]);
@@ -437,7 +443,7 @@ pub fn alternate_hint<H: QueueHost + 'static>(p: &Pal, room: f32, sm: bool, stee
 fn alternate_hint_el<H: QueueHost + 'static>(p: &Pal, word: &'static str, labels: Vec<String>, show_keys: bool, steer: bool, has_queue: bool) -> El {
     let hint = hrow().key("alternate-delivery").role("button").label(word)
         .h(24.0).px(6.0).mr(10.0).gap(6.0).center_y().radius(4.0)
-        .hover(p.hover).press(p.pressed).transition(rune::Transition::opacity())
+        .hover(p.hover).press(p.pressed).focus_inset(p).transition(rune::Transition::opacity())
         .on_press(|s: &mut H, tx: &mut Tx| on_alternate_press(s, tx))
         .child(text(word).font(UI_MED).color(p.faint))
         .children((show_keys && !labels.is_empty()).then(|| keycap::chord(p, &labels, KeycapSize::Sm, KeycapTone::Row)));

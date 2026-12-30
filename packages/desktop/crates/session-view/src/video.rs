@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
+use opencode_ui::video_overlay::{self, sound, speed, Effect, Event as OverlayEvent, Overlay};
 use opencode_ui::virtual_key::{format_index_key, format_u64};
 use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, WakeKey, col, el, icon, text};
@@ -65,17 +65,21 @@ struct Presentation {
     length: Option<f64>,
     shown: bool,
     inspecting: bool,
-    compact: bool,
+    layout: seek::Layout,
+    muted: bool,
+    volume: f32,
+    sound: Option<bool>,
     speed: speed::State,
     rate: f32,
     accessible_second: Option<u64>,
 }
 
-struct Clip {
-    player: Player,
+pub(crate) struct Clip {
+    pub(crate) player: Player,
     overlay: Cell<Overlay>,
     overlay_wake_key: WakeKey,
     speed: Cell<speed::State>,
+    volume: Cell<sound::State>,
     reported: Cell<Option<Presentation>>,
     track: seek::Track,
 }
@@ -85,12 +89,13 @@ impl AsRef<Player> for Clip {
 }
 
 impl Clip {
-    fn new(player: Player) -> Self {
+    pub(crate) fn new(player: Player) -> Self {
         Self {
             player,
             overlay: Cell::default(),
             overlay_wake_key: WakeKey::new(NEXT_VIDEO_OVERLAY_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
             speed: Cell::default(),
+            volume: Cell::default(),
             reported: Cell::default(),
             track: Default::default(),
         }
@@ -118,14 +123,15 @@ impl Clip {
     }
 
     fn shown(&self) -> bool {
-        self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
+        self.player.is_audio() || self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
     }
 
     fn presentation_changed(&self, animate_hide: bool, tx: &mut Tx) -> bool {
         let next = Presentation {
             face: ClipFace::of(&self.player), size: self.player.natural_size(), length: self.player.duration(),
             speed: self.speed.get(), rate: self.player.rate(),
-            inspecting: self.track.dragging(), shown: self.shown(), compact: self.track.compact(&self.player),
+            inspecting: self.track.dragging(), shown: self.shown(), layout: self.track.layout(&self.player),
+            muted: self.player.muted(), volume: self.player.volume(), sound: self.player.has_sound(),
             accessible_second: tx.assistive_technology().then(|| self.track.position(&self.player) as u64),
         };
         let last = self.reported.replace(Some(next));
@@ -135,8 +141,15 @@ impl Clip {
     }
 
     fn refresh<S: TimelineHost>(&self, s: &mut S, tx: &mut Tx) {
-        if self.presentation_changed(s.smooth_timeline() && !s.reduced_motion(), tx) { s.media_store_mut().videos.slots.invalidate(); }
-        else { tx.live_only(); }
+        if !self.presentation_changed(s.smooth_timeline() && !s.reduced_motion(), tx) {
+            tx.live_only();
+            return;
+        }
+        if self.player.is_audio() {
+            s.media_store_mut().audio.invalidate(tx);
+        } else {
+            s.media_store_mut().videos.slots.invalidate();
+        }
     }
 }
 
@@ -416,7 +429,7 @@ fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, load
     let play = opencode_i18n::t!("rune.video.playInline");
     let shown_path = middle_truncate(display_path, 48);
     let badge = if loading {
-        rune_kit::Loader::new().size(16.0).color(p.text).build(&crate::palette::kit(p))
+        opencode_ui::widgets::loader().size(16.0).color(p.text).build(&crate::palette::kit(p))
     } else {
         icon(&PLAY_ICON, 16.0).color(p.text)
     };

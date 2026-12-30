@@ -48,7 +48,7 @@ struct SessionsHost {
 
 impl sessions_binding::Service for SessionsHost {
     fn get(&self, ctx: &mut HostCtx<'_>, id: String, server: Option<String>) -> JsResult<Encoded<Option<spec::Session>>> {
-        let Some(target) = super::session_peer::scoped_server_key(self.vmx.half.server.as_deref(), server.as_deref().filter(|s| !s.is_empty())) else { return Ok(Encoded::Ready(TypedVal::null())); };
+        let target = server.as_deref().filter(|s| !s.is_empty()).map(resolve_server_key);
         with_app("Sessions.Get", |app| {
             let active = crate::servers::runtime::active(app);
             if let Some(key) = target.filter(|k| !super::session_peer::is_active_server(k, active)) {
@@ -69,17 +69,13 @@ impl sessions_binding::Service for SessionsHost {
             let dir_filter = opts.directory.as_deref().filter(|d| !d.is_empty());
             let active = crate::servers::runtime::active(app).clone();
             let srv_opt = opts.server.as_deref().filter(|s| !s.is_empty());
-            let origin = self.vmx.half.server.as_deref();
-            if srv_opt == Some("*") && origin.is_none() {
+            if srv_opt == Some("*") {
                 cx::read(Dep::Sessions);
                 cx::read(Dep::Servers);
                 cx::read(Dep::AllSessions);
                 push_active_sessions(ctx, app, &active, dir_filter, &mut items)?;
                 for key in distinct_other_listed_keys(&active) { push_peer_sessions(ctx, &mut items, &key, dir_filter)?; }
-            } else if let Some(key) = match super::session_peer::scoped_server_key(origin, srv_opt) {
-                Some(t) => t.filter(|k| !super::session_peer::is_active_server(k, &active)),
-                None => return Ok(Encoded::Ready(items.finish(ctx))),
-            } {
+            } else if let Some(key) = srv_opt.map(resolve_server_key).filter(|k| !super::session_peer::is_active_server(k, &active)) {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
@@ -93,22 +89,23 @@ impl sessions_binding::Service for SessionsHost {
 
     fn routed(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::Session>>> {
         cx::read(Dep::Routed);
-        let origin = self.vmx.half.server.as_deref();
-        with_app("Sessions.Routed", |app| match app.active_session_id().filter(|_| self.window && origin.is_none_or(|o| super::session_peer::origin_matches_key(o, crate::servers::runtime::active(app)))) {
-            Some(id) => { cx::read(Dep::Session(id.to_owned())); session_value(ctx, app, id).map(Encoded::Ready) }
+        with_app("Sessions.Routed", |app| match app.active_session_id().filter(|_| self.window) {
+            Some(id) => {
+                cx::read(Dep::Session(id.to_owned()));
+                session_value(ctx, app, id).map(Encoded::Ready)
+            }
             None => Ok(Encoded::Ready(TypedVal::null())),
         })
     }
 
     fn open(&self, ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Vec<spec::Session>>> {
         cx::read(Dep::Sessions);
-        let origin = self.vmx.half.server.as_deref();
         with_app("Sessions.Open", |app| {
             let mut items = TypedVec::with_capacity(app.tabs.len());
             let active = crate::servers::runtime::active(app).clone();
-            let use_batch = app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session && crate::servers::runtime::same_peer_key(&t.server, &active) && origin.is_none_or(|o| super::session_peer::origin_matches_key(o, &t.server))).nth(BATCH_THRESHOLD - 1).is_some();
+            let use_batch = app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session && crate::servers::runtime::same_peer_key(&t.server, &active)).nth(BATCH_THRESHOLD - 1).is_some();
             let mut index = use_batch.then(|| super::watch::SessionIndex::new(app));
-            for tab in app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session && origin.is_none_or(|o| super::session_peer::origin_matches_key(o, &t.server))) {
+            for tab in app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session) {
                 // A tab of another server is what the window last read of it (its title and folder,
                 // its mark): the window works with one server at a time.
                 if crate::servers::runtime::same_peer_key(&tab.server, &active) {
@@ -534,7 +531,8 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, opts_val))
                 .map_err(|e| JsError::runtime(format!("ServerResourceOptions: {e}")))?
         };
-        let explicit_server = super::net::enforce_server_scope(half.server.as_deref(), opts.server.filter(|s| !s.is_empty()), &path).map_err(JsError::runtime)?;
+        super::net::validate_server_path(&path).map_err(JsError::runtime)?;
+        let explicit_server = opts.server.filter(|s| !s.is_empty());
         with_app("Server.Resource", |app| {
             // Each server's reads are cached apart: a panel in a tab from another server reads that
             // server's answer, never this one's. Strip any `local:` prefix when an explicit server
@@ -643,7 +641,10 @@ impl server_binding::Service for ServerHost {
         prefix: String,
         options: Option<spec::ServerEventOptions>,
     ) -> JsResult<HostHandle<spec::Signal>> {
-        let server_filter = super::session_peer::scoped_event_filter(self.vmx.half.server.as_deref(), options)?;
+        let server_filter = match options {
+            Some(o) => o.server.filter(|s| !s.is_empty()).or_else(|| (o.all_servers == Some(true)).then(|| "*".to_owned())),
+            None => None,
+        };
         let sig_fn = self.vmx.script_signal.val(ctx);
         let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
         let pin = JsVal::pin(ctx, s).ok_or_else(|| JsError::runtime("Server.OnEvent: failed to pin signal"))?;
@@ -694,7 +695,7 @@ impl server_binding::Service for ServerHost {
         options: Option<spec::ServerRequestOptions>,
         done: TypedCompleter<Option<spec::PairingCode>>,
     ) -> JsResult<()> {
-        super::net::pair_spec(&self.vmx.half, options, done, !self.window)
+        super::net::pair_spec(options, done, !self.window)
     }
 
     fn rpc_async(
@@ -706,7 +707,7 @@ impl server_binding::Service for ServerHost {
         options: Option<spec::ServerRequestOptions>,
         done: TypedCompleter<spec::ServerResponse>,
     ) -> JsResult<()> {
-        super::net::rpc_spec(ctx, &self.vmx.half, rpc_id, method, input, options, done, !self.window)
+        super::net::rpc_spec(ctx, rpc_id, method, input, options, done, !self.window)
     }
 }
 

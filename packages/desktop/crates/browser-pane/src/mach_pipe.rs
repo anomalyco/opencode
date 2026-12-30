@@ -129,6 +129,21 @@ fn is_valid_port(port: MachPort) -> bool {
     port != MACH_PORT_NULL && port != MACH_PORT_DEAD
 }
 
+/// RAII guard for a single owned `IOSurfaceRef` returned by `IOSurfaceLookupFromMachPort`.
+struct OwnedIoSurface(*mut c_void);
+
+impl Drop for OwnedIoSurface {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `OwnedIoSurface` owns one CoreFoundation retain on `self.0` returned by
+            // `IOSurfaceLookupFromMachPort` and releases it exactly once.
+            unsafe { CFRelease(self.0.cast_const()) };
+            self.0 = std::ptr::null_mut();
+        }
+    }
+}
+
 /// RAII guard for a single owned Mach `MACH_PORT_RIGHT_SEND` right.
 struct OwnedSendPort(MachPort);
 
@@ -435,27 +450,32 @@ impl MachReceiver {
                     if io_surface.is_null() {
                         continue;
                     }
-                    // SAFETY: `io_surface` is a non-null owned `IOSurfaceRef` returned by
-                    // `IOSurfaceLookupFromMachPort` above.
+                    let owned_surface = OwnedIoSurface(io_surface);
+                    // SAFETY: `owned_surface.0` is a non-null owned `IOSurfaceRef` returned by
+                    // `IOSurfaceLookupFromMachPort` above and kept alive by `owned_surface`.
                     let pb_res = unsafe {
                         rune::native_surface::macos::PixelBuffer::from_iosurface(
-                            io_surface,
+                            owned_surface.0,
                             ColorInfo::default(),
                         )
                     };
-                    // SAFETY: `io_surface` is a non-null owned `IOSurfaceRef` returned by
-                    // `IOSurfaceLookupFromMachPort`, and `from_iosurface` retained its own reference.
-                    unsafe {
-                        CFRelease(io_surface);
-                    }
                     if let Ok(pb) = pb_res {
                         let pb = match pool_release.disarm() {
                             Some(target) => pb.on_release(move || target.release(tab_id, pool, frame_id)),
                             None => pb,
                         };
-                        if surface
+                        let pushed = surface
                             .push_gpu_frame(|ns| ns.push(pb, frame_id))
-                            .unwrap_or(false)
+                            .unwrap_or(false);
+                        if pushed && surface.luma().is_enabled() {
+                            // SAFETY: `owned_surface.0` is a live, non-null owned `IOSurfaceRef`
+                            // retained by `owned_surface` until dropped right below.
+                            if unsafe { surface.luma().sample_iosurface(owned_surface.0) } {
+                                surface.wake_if_set();
+                            }
+                        }
+                        drop(owned_surface);
+                        if pushed
                             && let Some((shared, probe)) = &ack_link
                         {
                             sync_ack_epoch(shared, probe, &mut last_status_seq, &mut last_generation, &mut acked_tabs);

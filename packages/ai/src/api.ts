@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import type { HttpClientError } from "effect/http"
-import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
+import type { DecisionCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
 import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
@@ -24,8 +24,8 @@ import {
   mergeRequestOptions,
   UserMessage,
   type Capabilities,
-  type LanguageModelCompatibility,
-  type LLMRequest,
+  type Compatibility,
+  type TextRequest,
   type NativeOptions,
   type NativeOptionsOf,
   type RequestOptions,
@@ -88,7 +88,7 @@ export interface HostSettings {
 export interface LanguageSettings extends HostSettings {
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility
+  readonly compatibility?: Compatibility
 }
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
@@ -161,7 +161,7 @@ export interface DecisionApi<Name extends string = string, Options extends Decis
   extends Ref<Name, "decision"> {
   /** `compatibility`: how the host takes media, for every model on this API. */
   readonly with: <Next extends DecisionOptions = Options>(
-    settings: MediaSettings & { readonly compatibility?: DecisionModelCompatibility },
+    settings: MediaSettings & { readonly compatibility?: DecisionCompatibility },
   ) => DecisionApi<Name, Next>
   /** Type only: the provider options this API's models take. */
   readonly "~options"?: Options
@@ -209,7 +209,7 @@ export type ByModel<A> = A | ((modelID: string) => A | undefined)
 export interface LanguagePatch extends Connection {
   readonly options?: ByModel<RequestOptions>
   readonly capabilities?: ByModel<Capabilities>
-  readonly compatibility?: ByModel<LanguageModelCompatibility>
+  readonly compatibility?: ByModel<Compatibility>
 }
 
 /**
@@ -231,7 +231,7 @@ export interface Http<
   readonly protocol: Protocol<Body, unknown, any, any>
   readonly path: EndpointPart<Body>
   /** Wire headers every request on this API sends, such as a version pin. */
-  readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
+  readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
   readonly transport: Transport<Body, any, unknown>
   readonly compact: Compact
@@ -270,7 +270,7 @@ type MediaProtocolOf<Request> =
 /** What `with` sets on a decision API. */
 export interface DecisionPatch extends MediaPatch {
   /** How the host takes media, for every model on this API. */
-  readonly compatibility?: DecisionModelCompatibility
+  readonly compatibility?: DecisionCompatibility
 }
 
 /** A built-in decision API: a JSON request and response on one path. */
@@ -317,7 +317,7 @@ export interface Custom<Name extends string = string, Options extends NativeOpti
   readonly compact: undefined
   /** Normalizes the request and streams the function's events, sending its HTTP through `runtime`. */
   readonly run: (
-    request: LLMRequest,
+    request: TextRequest,
     runtime: TransportRuntime,
     options?: ExecuteOptions,
   ) => Stream.Stream<StreamEvent, AIError>
@@ -336,7 +336,7 @@ export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> =
   readonly kind: "language"
   readonly protocol: Protocol<Body, Frame, Event, State>
   readonly path: EndpointPart<Body>
-  readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
+  readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   readonly capabilities?: ByModel<Capabilities>
   readonly compact?: Compact
 } & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
@@ -483,7 +483,7 @@ export interface Context {
  * status fails with the classified `AIError` as the `HttpClientError`'s cause.
  */
 export type StreamFunction = (
-  request: LLMRequest,
+  request: TextRequest,
   context: Context,
 ) => Stream.Stream<StreamEvent, AIError | HttpClientError.HttpClientError, RequestExecutor.Http>
 
@@ -530,7 +530,7 @@ export const fromClientError = (error: HttpClientError.HttpClientError) => {
   })
 }
 
-const normalize = (request: LLMRequest): LLMRequest => {
+const normalize = (request: TextRequest): TextRequest => {
   const flat = flattenRequest(request)
   return {
     ...flat,

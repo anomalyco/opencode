@@ -12,7 +12,7 @@ use crate::media::job::{BoxCancelFn, StartedJob, poll_stream_with_clock, poll_wa
 use crate::transport::BoxFuture;
 
 pub use crate::media::job::{
-    AwaitOptions, Clock, Job, JobOptions, JobProgress, JobStatus, PollConfig, ProgressEvent,
+    AwaitOptions, Clock, Job, JobOptions, JobProgress, JobStatus, PollOptions, ProgressEvent,
 };
 
 /// Alias for [`Job`] matching `packages/ai/src/generation.ts`.
@@ -64,7 +64,7 @@ pub struct StartedGeneration<R> {
 /// Poll a started generation until it reaches a terminal status, then fetch its result.
 pub async fn wait<R: Send + 'static>(
     started: StartedGeneration<R>,
-    poll: PollConfig,
+    poll: PollOptions,
     clock: &Arc<dyn Clock>,
 ) -> Result<R> {
     let route = started.route;
@@ -91,7 +91,7 @@ pub fn result_events<R, E, F, M>(
     started: StartedGeneration<R>,
     map_progress: M,
     expand: F,
-    poll: PollConfig,
+    poll: PollOptions,
     clock: Arc<dyn Clock>,
 ) -> Pin<Box<dyn Stream<Item = Result<E>> + Send>>
 where

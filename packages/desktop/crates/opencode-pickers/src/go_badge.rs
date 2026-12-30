@@ -47,8 +47,15 @@ pub fn is_go(provider: &str) -> bool {
 /// The plate, pulled in to sit 1 before the button's `chevron` when it has one: titanium GO on a whisper of tint (dark) or graphite on porcelain with a 0.5 pt lift
 /// (light).
 pub fn badge(p: &Pal, chevron: bool) -> El {
+    let glass = opencode_ui::glass::is_active();
     let (rim_top, rim_bottom) = if p.dark { (Color::WHITE.alpha(0.22), Color::WHITE.alpha(0.08)) } else { (Color::BLACK.alpha(0.10), Color::BLACK.alpha(0.16)) };
-    let (fill_top, fill_bottom) = if p.dark { (rgb(0x222226), rgb(0x1b1b1e)) } else { (rgb(0xffffff), rgb(0xececef)) };
+    let (fill_top, fill_bottom) = if glass {
+        if p.dark { (Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.08)) } else { (Color::WHITE.alpha(0.65), Color::WHITE.alpha(0.45)) }
+    } else if p.dark {
+        (rgb(0x222226), rgb(0x1b1b1e))
+    } else {
+        (rgb(0xffffff), rgb(0xececef))
+    };
     let ink = if p.dark { rgb(0xf3f5f8) } else { rgb(0x17181b) };
     let plate = el()
         .key("go-badge")
@@ -57,7 +64,7 @@ pub fn badge(p: &Pal, chevron: bool) -> El {
         .mr(if chevron { AFTER - 4.0 } else { 0.0 })
         .radius(RADIUS)
         .center()
-        .fill(fill_top.mix(fill_bottom, 0.5))
+        .fill(if glass { Color::TRANSPARENT } else { fill_top.mix(fill_bottom, 0.5) })
         .gradient(fill_top, fill_bottom)
         .border_gradient(RIM, rim_top, rim_bottom)
         .a11y_hidden()

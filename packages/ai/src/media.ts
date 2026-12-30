@@ -100,8 +100,8 @@ export interface Inline {
 }
 
 /**
- * Media as plain data: a serializable `source` and caller metadata. Read its payload with `ai.bytes`, `ai.base64`,
- * `ai.dataUrl`, `ai.chunks` and `ai.materialize`.
+ * Media as plain data: a serializable `source` and caller metadata. Read its payload with `ai.media.bytes`,
+ * `ai.media.base64`, `ai.media.dataUrl`, `ai.media.chunks` and `ai.media.materialize`.
  */
 export class Asset {
   readonly source: Source
@@ -161,7 +161,7 @@ export namespace Asset {
     /**
      * Headers required to download a `url` source, such as a provider API key.
      * They are runtime-only: never part of `source`, `toJSON()`, or `AssetSchema`, so a persisted asset cannot leak
-     * credentials and cannot be downloaded again after a round-trip. Call `ai.materialize(asset)` before persisting.
+     * credentials and cannot be downloaded again after a round-trip. Call `ai.media.materialize(asset)` before persisting.
      */
     readonly headers?: Record<string, string>
     /**
@@ -292,15 +292,17 @@ export const make = (input: Input, mediaType?: string): Asset => {
   }
   if (input instanceof URL || /^https?:\/\//i.test(value)) return url(value, { mediaType })
   if (!BASE64.test(value))
-    throw invalid("Media strings must be base64, a data URL or an http(s) URL; read files with ai.file")
+    throw invalid("Media strings must be base64, a data URL or an http(s) URL; read files with ai.media.file")
   return base64(value, mediaType ?? requireMediaType(sniffBase64(value)))
 }
 
 const BASE64 = /^[A-Za-z0-9+/\-_\s]*={0,2}\s*$/
 
-// 64 characters decode to 48 bytes, enough for every signature `detectMediaType` reads.
+// 88 characters decode to 66 bytes, covering the full 64-byte EBML scan in `detectMediaType`.
 const sniffBase64 = (value: string) => {
-  const head = Result.getOrUndefined(Base64.decode(value.slice(0, 64)))
+  const sample = /\s/.test(value.slice(0, 88)) ? value.slice(0, 256).replace(/\s+/g, "") : value
+  const prefix = sample.slice(0, 88)
+  const head = Result.getOrUndefined(Base64.decode(prefix.slice(0, prefix.length - (prefix.length % 4))))
   return head === undefined ? undefined : detectMediaType(head)
 }
 

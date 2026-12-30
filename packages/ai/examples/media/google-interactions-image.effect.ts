@@ -34,7 +34,7 @@ export const program = Effect.gen(function* () {
     },
     { poll: { interval: "5 seconds", timeout: "10 minutes" } },
   )
-  const bytes = yield* ai.bytes(edited.images[0])
+  const bytes = yield* ai.media.bytes(edited.images[0])
   return { mediaType: edited.images[0].mediaType, size: bytes.byteLength }
 })
 // #endregion

@@ -547,8 +547,13 @@ pub(super) fn interactive_valid_shallow(s: &App, item: &PendingInteractive) -> b
     }
     match &item.kind {
         InteractiveKind::OpenMenu { target, .. }
-        | InteractiveKind::BeginRename { target }
         | InteractiveKind::Run { target, .. } => target.spot != Spot::Tab || tab_exists_exact(s, target),
+        InteractiveKind::BeginRename { target } => {
+            target.spot != Spot::Tab
+                || tab_exists_exact(s, target)
+                || (!Tracked::untracked(&s.layout).narrow.is_narrow()
+                    && Tracked::untracked(&s.settings).new_navigation.recent_list())
+        }
     }
 }
 

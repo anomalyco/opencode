@@ -1,10 +1,43 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.6.7",
+  "version": "2.7.0",
   "name": "@opencode/ai",
+  "description": "Type-safe, multi-provider AI SDK for TypeScript with Promise and Effect APIs for text, streaming, tools, agent loops, embeddings, and media.",
   "type": "module",
   "sideEffects": false,
   "license": "MIT",
+  "homepage": "https://opencode.ai/docs/build/ai",
+  "bugs": {
+    "url": "https://github.com/anomalyco/opencode/issues"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "sdk",
+    "typescript",
+    "effect",
+    "opencode",
+    "streaming",
+    "tool-calling",
+    "agent",
+    "multimodal",
+    "embeddings",
+    "image-generation",
+    "video-generation",
+    "speech",
+    "transcription",
+    "openai",
+    "anthropic",
+    "gemini",
+    "bedrock",
+    "xai"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "catalog": "bun run script/catalog.ts",
     "setup:recording-env": "bun run script/setup-recording-env.ts",
@@ -22,7 +55,6 @@
     ".": "./src/index.ts",
     "./effect": "./src/effect.ts",
     "./apis": "./src/apis.ts",
-    "./testing": "./src/testing.ts",
     "./experimental": "./src/experimental.ts",
     "./providers": "./src/providers.ts",
     "./providers/alibaba": "./src/providers/alibaba.ts",
@@ -183,7 +215,6 @@
     "@standard-schema/spec": "catalog:",
     "@smithy/eventstream-codec": "4.2.14",
     "@smithy/util-utf8": "4.2.2",
-    "@opencode/schema": "workspace:*",
     "aws4fetch": "1.0.20",
     "effect": "catalog:",
     "google-auth-library": "10.9.1"

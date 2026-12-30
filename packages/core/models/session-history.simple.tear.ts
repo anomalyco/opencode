@@ -1,6 +1,6 @@
 import { assert, choice, host, test, type Choice, type HostCtx } from "@anomaly/tear/mbt"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { BlobStore } from "@opencode/core/blob-store"
 import { Bus } from "@opencode/core/bus"

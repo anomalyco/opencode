@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import { type AIError, AssistantMessage, StreamEvent, type LLMRequest, ToolResultPart } from "../schema/index.js"
+import { type AIError, AssistantMessage, StreamEvent, type TextRequest, ToolResultPart } from "../schema/index.js"
 import { OpenResponses } from "./open-responses.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
@@ -56,14 +56,17 @@ interface ParserState extends OpenResponses.ParserState {
 const adapter = {
   id: ADAPTER,
   name: NAME,
-  lowerMedia: ({ part, media }) =>
-    part.media.kind === "audio" && media ? { type: "input_audio", audio_url: media.dataUrl } : undefined,
+  lowerMedia: ({ part, media }) => {
+    if (part.media.kind !== "audio") return undefined
+    const url = media?.dataUrl ?? ProviderShared.mediaUrl(part.media)
+    return url === undefined ? undefined : { type: "input_audio", audio_url: url }
+  },
   nativeTool: (native) => ProviderShared.validateWith(Schema.decodeUnknownEffect(NativeTool))(native.meta),
   restoreHostedToolItem: (item: unknown) => (Schema.is(ImageItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter
 
 const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<OpenResponses.OpenResponsesBody, AIError> {
   const key = request.model.api.metadataKey ?? String(request.model.provider)
   const body = yield* OpenResponses.fromRequestWithAdapter(

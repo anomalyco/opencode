@@ -694,6 +694,24 @@ pub(crate) fn decode_base64_str(raw: &str) -> std::result::Result<Vec<u8>, base6
         .or_else(|_| URL_SAFE_NO_PAD.decode(&cleaned))
 }
 
+// Callers sniff short prefixes (48–64 bytes), so cap `ftyp` size instead of requiring the full box
+// to be present. 1024 bytes allows 252 compatible brands, forces two leading NUL bytes (rejecting
+// plain text), and bounds scanning.
+const MAX_FTYP_BOX_SIZE: usize = 1024;
+
+fn is_mp4_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        [b'm', b'p', b'4', _]
+            | b"isom"
+            | [b'i', b's', b'o', b'2'..=b'9']
+            | b"avc1"
+            | b"M4V "
+            | b"dash"
+            | b"f4v "
+    )
+}
+
 /// Sniff a MIME type from leading magic bytes (`packages/ai/src/utils/media-type.ts`).
 pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -702,7 +720,7 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         return Some("image/jpeg");
     }
-    if bytes.starts_with(&[0x47, 0x49, 0x46, 0x38]) {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some("image/gif");
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
@@ -716,32 +734,34 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 12 && &bytes[0..4] == b"FORM" && matches!(&bytes[8..12], b"AIFF" | b"AIFC") {
         return Some("audio/aiff");
     }
-    if bytes.starts_with(&[0x25, 0x50, 0x44, 0x46]) {
+    if bytes.starts_with(b"%PDF-") {
         return Some("application/pdf");
     }
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let brand = &bytes[8..12];
         let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        let box_end = box_size.min(bytes.len());
-        let compat_count = box_end.saturating_sub(16) / 4;
-        let has_compat =
-            |needle: &[u8; 4]| (0..compat_count).any(|i| &bytes[16 + i * 4..20 + i * 4] == needle);
-        let generic = matches!(brand, b"mif1" | b"msf1");
-        if matches!(brand, b"avif" | b"avis")
-            || (generic && (has_compat(b"avif") || has_compat(b"avis")))
-        {
-            return Some("image/avif");
+        if (12..=MAX_FTYP_BOX_SIZE).contains(&box_size) && box_size.is_multiple_of(4) {
+            let brand = &bytes[8..12];
+            let box_end = box_size.min(bytes.len());
+            let (compat, _) = bytes[16.min(box_end)..box_end].as_chunks::<4>();
+            let generic = matches!(brand, b"mif1" | b"msf1");
+            if matches!(brand, b"avif" | b"avis")
+                || (generic && (compat.contains(b"avif") || compat.contains(b"avis")))
+            {
+                return Some("image/avif");
+            }
+            if generic || matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx") {
+                return Some("image/heic");
+            }
+            if brand == b"qt  " {
+                return Some("video/quicktime");
+            }
+            if brand == b"M4A " {
+                return Some("audio/mp4");
+            }
+            if is_mp4_brand(brand) || compat.iter().any(|c| is_mp4_brand(c)) {
+                return Some("video/mp4");
+            }
         }
-        if generic || matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx") {
-            return Some("image/heic");
-        }
-        if brand == b"qt  " {
-            return Some("video/quicktime");
-        }
-        if brand == b"M4A " {
-            return Some("audio/mp4");
-        }
-        return Some("video/mp4");
     }
     if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
         let head = &bytes[4..bytes.len().min(64)];
@@ -773,7 +793,12 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
         }
         return Some("audio/ogg");
     }
-    if bytes.starts_with(&[0x66, 0x4c, 0x61, 0x43]) {
+    // FLAC stream marker followed by the mandatory 34-byte STREAMINFO metadata block header (RFC 9639 §8.1).
+    if bytes.len() >= 8
+        && &bytes[0..4] == b"fLaC"
+        && (bytes[4] & 0x7f) == 0
+        && &bytes[5..8] == b"\x00\x00\x22"
+    {
         return Some("audio/flac");
     }
     None
@@ -822,7 +847,12 @@ const EXTENSION_ALIASES: &[(&str, &str)] = &[
 /// Media type of a file's contents: sniffed magic bytes first, then the path's extension.
 pub(crate) fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> {
     detect_media_type(bytes).or_else(|| {
-        let ext = path.rsplit('.').next()?.to_ascii_lowercase();
+        let name = path.rsplit(['/', '\\']).next()?;
+        let (stem, ext) = name.rsplit_once('.')?;
+        if stem.is_empty() || ext.is_empty() {
+            return None;
+        }
+        let ext = ext.to_ascii_lowercase();
         EXTENSIONS
             .iter()
             .find(|(e, _)| *e == ext)

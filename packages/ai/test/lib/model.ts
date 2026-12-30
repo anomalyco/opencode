@@ -4,7 +4,6 @@ import {
   Provider,
   ProviderID,
   type AuthSource,
-  type LanguageModel,
   type Model,
   type ModelOptions,
   type NativeOptions,
@@ -29,7 +28,7 @@ export const languageModel = <
     readonly auth?: AuthSource
     readonly options?: RequestOptions
   },
-): LanguageModel<Options, Compact> => {
+): Model<"language", Options, Compact> => {
   const model = Provider.make({ id: input.provider, apis: { language: input.api } })().model(input.id, {
     capabilities: input.capabilities,
     compatibility: input.compatibility,
@@ -41,7 +40,7 @@ export const languageModel = <
     ...model,
     auth: input.auth ?? model.auth,
     options: mergeRequestOptions(model.options, input.options),
-  } as LanguageModel<Options, Compact>
+  } as Model<"language", Options, Compact>
 }
 
 /** A model on `api` for `provider`, as a provider's accessor builds one. */

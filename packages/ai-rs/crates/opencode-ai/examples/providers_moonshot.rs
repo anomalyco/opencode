@@ -3,7 +3,7 @@
 #[cfg(feature = "moonshot")]
 mod example {
     use opencode_ai::providers::moonshot;
-    use opencode_ai::{Client, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region moonshot
@@ -16,7 +16,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     chat,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )

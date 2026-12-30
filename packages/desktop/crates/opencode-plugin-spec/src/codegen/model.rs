@@ -151,10 +151,6 @@ pub struct Member {
     #[serde(default, rename = "rustReason")]
     pub rust_reason: Option<String>,
     #[serde(default)]
-    pub capability: Option<String>,
-    #[serde(default)]
-    pub tier: Option<String>,
-    #[serde(default)]
     pub channels: Vec<String>,
     #[serde(default)]
     pub platforms: Vec<String>,
@@ -165,26 +161,19 @@ pub struct Member {
 /// Borrowed access-gate metadata shared across services, members, and contributions.
 #[derive(Clone, Copy, Default)]
 pub struct Gate<'a> {
-    pub capability: Option<&'a str>,
-    pub tier: Option<&'a str>,
     pub channels: &'a [String],
     pub platforms: &'a [String],
 }
 
 impl Gate<'_> {
     pub fn is_empty(self) -> bool {
-        self.capability.is_none()
-            && self.tier.is_none()
-            && self.channels.is_empty()
-            && self.platforms.is_empty()
+        self.channels.is_empty() && self.platforms.is_empty()
     }
 }
 
 impl Member {
     pub fn gate(&self) -> Gate<'_> {
         Gate {
-            capability: self.capability.as_deref(),
-            tier: self.tier.as_deref(),
             channels: &self.channels,
             platforms: &self.platforms,
         }
@@ -213,10 +202,6 @@ pub struct ContributionDef {
     pub halves: Vec<String>,
     pub doc: String,
     #[serde(default)]
-    pub capability: Option<String>,
-    #[serde(default)]
-    pub tier: Option<String>,
-    #[serde(default)]
     pub channels: Vec<String>,
     #[serde(default)]
     pub platforms: Vec<String>,
@@ -226,8 +211,6 @@ pub struct ContributionDef {
 impl ContributionDef {
     pub fn gate(&self) -> Gate<'_> {
         Gate {
-            capability: self.capability.as_deref(),
-            tier: self.tier.as_deref(),
             channels: &self.channels,
             platforms: &self.platforms,
         }
@@ -251,10 +234,6 @@ pub struct Service {
     pub doc: String,
     pub members: Vec<Member>,
     #[serde(default)]
-    pub capability: Option<String>,
-    #[serde(default)]
-    pub tier: Option<String>,
-    #[serde(default)]
     pub channels: Vec<String>,
     #[serde(default)]
     pub platforms: Vec<String>,
@@ -264,8 +243,6 @@ pub struct Service {
 impl Service {
     pub fn gate(&self) -> Gate<'_> {
         Gate {
-            capability: self.capability.as_deref(),
-            tier: self.tier.as_deref(),
             channels: &self.channels,
             platforms: &self.platforms,
         }

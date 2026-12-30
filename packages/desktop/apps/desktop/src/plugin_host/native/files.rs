@@ -189,6 +189,10 @@ pub(crate) fn open_file_spec(
                 s.open_workspace_file_source(&sid, &path, preview, lines, false, tx);
                 return;
             }
+            if caller.as_deref() == Some(PLUGIN) && lines.is_none() {
+                s.open_workspace_file_from(&sid, &path, preview, None, false, crate::files::ops::OpenOrigin::Sidebar, tx);
+                return;
+            }
             s.open_workspace_file_for_session(&sid, &path, preview, lines, false, tx);
             // When opened explicitly via Workspace.OpenFile (for example browser's "View source"),
             // show raw HTML source rather than Rune's simplified static HTML reader.
@@ -392,12 +396,7 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "OpenFileSource", |ctx, args| {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;
-        let caller_vmx = vmx_of(ctx);
-        super::super::services::require_active_server(
-            caller_vmx.as_ref().and_then(|v| v.half.server.as_deref()),
-            "Workspace.OpenFileSource",
-        )?;
-        let caller = caller_vmx.map(|v| v.half.id.to_string());
+        let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
         let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
             let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;

@@ -22,7 +22,9 @@ use crate::prefs::Choice;
 pub enum PreferencePage {
     General,
     Appearance,
+    Chat,
     Notifications,
+    Terminal,
     Experimental,
 }
 
@@ -32,7 +34,9 @@ impl PreferencePage {
         match self {
             Self::General => Page::General,
             Self::Appearance => Page::Appearance,
+            Self::Chat => Page::Chat,
             Self::Notifications => Page::Notifications,
+            Self::Terminal => Page::Terminal,
             Self::Experimental => Page::Experimental,
         }
     }
@@ -391,14 +395,16 @@ impl PreferenceRow {
 
 /// Every static preference descriptor slice across Settings, in canonical page order.
 pub const GROUPS: &[&[PreferenceRow]] = &[
+    pages::general::PREFERENCES,
     pages::sidebar_nav::PREFERENCES,
-    pages::general::MAIN_PREFERENCES,
-    pages::general::TAIL_PREFERENCES,
-    pages::timeline::PREFERENCES,
-    pages::experimental::PREFERENCES,
     pages::appearance::PREFERENCES,
+    pages::chat::DEFAULT_PREFERENCES,
+    pages::chat::COMPOSER_PREFERENCES,
+    pages::timeline::PREFERENCES,
     pages::notifications::NOTIFY_PREFERENCES,
     pages::notifications::SOUND_PREFERENCES,
+    pages::terminal::PREFERENCES,
+    pages::experimental::PREFERENCES,
 ];
 
 /// Iterates every static [`PreferenceRow`] descriptor without allocating.
