@@ -6,6 +6,7 @@ import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Permission } from "@opencode/core/permission"
+import { Plugin } from "@opencode/core/plugin"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/schema/agent"
@@ -55,6 +56,8 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
     const parent = Schema.decodeUnknownSync(Schema.Struct({ data: Session.Info }))(created).data
     const locations = Context.get(app, LocationServiceMap.Service)
     const result = yield* Effect.gen(function* () {
+      // Permission evaluations fail closed until the Location's plugins finish activating.
+      yield* Plugin.awaitActivation
       const permission = yield* Permission.Service
       const api = Context.make(CodeModeApi.Service, Context.get(app, CodeModeApi.Service)).pipe(
         Context.add(Location.Service, yield* Location.Service),

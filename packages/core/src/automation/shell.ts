@@ -20,7 +20,7 @@ export const authorize = Effect.fnUntraced(function* (
   action: Automation.ShellAction,
   invocation?: Invocation,
 ) {
-  if (invocation) yield* Plugin.awaitActivation
+  yield* Plugin.awaitActivation
   const agents = yield* Agent.Service
   const agent = yield* agents.select(owner.agent)
   if (invocation && !matchesAuthor(owner, agent.info, invocation))

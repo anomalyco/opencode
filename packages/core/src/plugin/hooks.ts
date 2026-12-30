@@ -62,6 +62,9 @@ export interface Interface {
     name: Name,
     event: Domains[Domain][Name],
   ) => Effect.Effect<Domains[Domain][Name], Failures[Domain][Name]>
+  /** False while plugin activation or reload is in flight; defaults to true when no activator runs. */
+  readonly ready: () => boolean
+  readonly setReady: (ready: boolean) => void
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/PluginHooks") {}
@@ -71,6 +74,7 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const callbacks = new Map<string, Entry[]>()
     const key = (domain: keyof Domains, name: PropertyKey) => `${domain}.${String(name)}`
+    let ready = true
 
     const register: Interface["register"] = Effect.fn("PluginHooks.register")(
       function* (domain, name, callback, options) {
@@ -113,7 +117,15 @@ const layer = Layer.effect(
         ),
       )
 
-    return Service.of({ has, register, trigger })
+    return Service.of({
+      has,
+      register,
+      trigger,
+      ready: () => ready,
+      setReady: (value) => {
+        ready = value
+      },
+    })
   }),
 )
 

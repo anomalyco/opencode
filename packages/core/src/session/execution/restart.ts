@@ -320,14 +320,22 @@ export const layer = (options?: Options) =>
           return yield* recoverToolJob(background, recovery, notices, undefined, "its session no longer exists")
         const optional = <I, S>(service: Context.Service<I, S>) =>
           Effect.map(Effect.serviceOption(service), Option.getOrUndefined)
-        const recovered = yield* Effect.all([
-          optional(VideoGeneration.Service),
-          optional(BlobStore.Service),
-          optional(Environment.Service),
-          optional(Environments.Service),
-          optional(FileAccess.Service),
-          optional(Permission.Service),
-        ]).pipe(
+        const recovered = yield* Effect.gen(function* () {
+          // Cold-boot Locations activate plugins asynchronously; wait so permission rules and hooks are loaded
+          // before VideoGenerateTool.track checks the output path on recovery.
+          if (recovery.target) {
+            const plugins = yield* optional(Plugin.Service)
+            if (plugins) yield* plugins.awaitActivation
+          }
+          return yield* Effect.all([
+            optional(VideoGeneration.Service),
+            optional(BlobStore.Service),
+            optional(Environment.Service),
+            optional(Environments.Service),
+            optional(FileAccess.Service),
+            optional(Permission.Service),
+          ])
+        }).pipe(
           instances.provide(session),
           Effect.map((services) => ({ _tag: "Available" as const, services })),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () =>
