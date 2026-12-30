@@ -127,14 +127,17 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         let known = tui.data.read(|state| state.location(Some(&location)).and_then(|data| data.skill.clone()));
         if let Some(known) = known.filter(|list| !list.is_empty()) {
             let ids: Vec<&str> = known.iter().map(|skill| skill.id.0.as_str()).collect();
-            let typed = parts::typed_skill_mentions(&entry, &ids, |slice| {
-                opencode_tui_ui::prompt_input::parse::measure(&tui.app, slice)
-            });
-            if !typed.is_empty()
+            let measure = |slice: &str| opencode_tui_ui::prompt_input::parse::measure(&tui.app, slice);
+            let picked = parts::current_skill_mentions(&entry, &ids, measure);
+            let typed = parts::typed_skill_mentions_with(&entry, &picked, &ids, &measure);
+            let superseded = picked.len() != entry[parts::Kind::Skill.key()].as_array().map_or(0, Vec::len);
+            if (!typed.is_empty() || superseded)
                 && let Some(skills) = entry.as_object_mut().and_then(|object| {
                     object.entry(parts::Kind::Skill.key()).or_insert_with(|| json!([])).as_array_mut()
                 })
             {
+                skills.clear();
+                skills.extend(picked);
                 skills.extend(typed);
             }
         }

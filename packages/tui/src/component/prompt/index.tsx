@@ -1375,13 +1375,14 @@ export function Prompt(props: PromptProps) {
     // A picked skill whose text was extended into another skill's ID (`@grill-me` to `@grill-me-html`) is replaced.
     const skillIDs =
       currentMode === "shell" ? [] : (data.location.skill.list(currentLocation.ref) ?? []).map((skill) => skill.id)
-    const pickedSkills = store.prompt.skills
-      ? currentSkillMentions(store.prompt, store.prompt.skills, skillIDs, renderer.widthMethod)
-      : undefined
+    const pickedSkills =
+      currentMode === "shell" || !store.prompt.skills
+        ? store.prompt.skills
+        : currentSkillMentions(store.prompt, store.prompt.skills, skillIDs, renderer.widthMethod)
     const typedSkills =
       currentMode === "shell"
         ? []
-        : typedSkillMentions(store.prompt, skillIDs, renderer.widthMethod).map((skill) => ({
+        : typedSkillMentions(store.prompt, skillIDs, renderer.widthMethod, pickedSkills).map((skill) => ({
             id: Skill.ID.make(skill.id),
             mention: skill.mention,
           }))

@@ -118,17 +118,19 @@ export function currentSkillMentions<T extends { mention?: PromptMention }>(
   skillIDs: readonly string[],
   widthMethod: WidthMethod,
 ): T[] {
+  if (!skills.length || !skillIDs.length) return skills.slice()
   const known = new Set(skillIDs)
   const tokens = new Map<number, string>()
-  for (const match of prompt.text.matchAll(/(?<=^|\s)@(\S+)/g))
-    tokens.set(measureEditText(prompt.text.slice(0, match.index), { widthMethod }), match[1]!)
+  for (const match of prompt.text.matchAll(/(?<=^|\s)@(\S+)/g)) {
+    const id = typedSkillID(match[1]!, known)
+    if (!known.has(id)) continue
+    tokens.set(measureEditText(prompt.text.slice(0, match.index), { widthMethod }), id)
+  }
   return skills.filter((skill) => {
     const mention = skill.mention
     if (!mention?.text) return true
-    const token = tokens.get(mention.start)
-    if (token === undefined) return true
-    const id = typedSkillID(token, known)
-    return !known.has(id) || "@" + id === mention.text
+    const id = tokens.get(mention.start)
+    return id === undefined || "@" + id === mention.text
   })
 }
 
@@ -142,9 +144,10 @@ export function typedSkillMentions(
   prompt: PromptInput.Prompt,
   skillIDs: readonly string[],
   widthMethod: WidthMethod,
+  pickedSkills = currentSkillMentions(prompt, prompt.skills ?? [], skillIDs, widthMethod),
 ): Array<{ id: string; mention: PromptMention }> {
   const known = new Set(skillIDs)
-  const skills = currentSkillMentions(prompt, prompt.skills ?? [], skillIDs, widthMethod)
+  const skills = pickedSkills
   const attached = new Set(skills.map((skill) => skill.id as string))
   const taken: TextRange[] = [
     ...(prompt.files ?? []).map((file) => file.mention),

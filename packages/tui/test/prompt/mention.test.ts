@@ -145,6 +145,7 @@ test("finds skills typed as @skill-id without the popup", () => {
 
 test("a picked skill extended into a longer skill ID is replaced by the typed one", () => {
   const ids = ["grill-me", "grill-me-html"]
+  const cell = (text: string) => measureEditText(text, { widthMethod: "unicode" })
   const picked = { id: "grill-me", mention: { start: 0, end: 9, text: "@grill-me" } }
   const prompt = { text: "@grill-me-html review this", skills: [picked] } as unknown as PromptInput.Prompt
   expect(currentSkillMentions(prompt, [picked], ids, "unicode")).toEqual([])
@@ -154,4 +155,42 @@ test("a picked skill extended into a longer skill ID is replaced by the typed on
   // An unchanged chip, one followed by punctuation, or one extended into unknown text keeps its skill.
   for (const text of ["@grill-me review", "@grill-me, review", "@grill-mex review"])
     expect(currentSkillMentions({ text }, [picked], ids, "unicode")).toEqual([picked])
+
+  // Cell offsets after a tab and wide character, with prose punctuation after the longer skill ID.
+  const prefix = "\t中 "
+  const start = cell(prefix)
+  const widePicked = {
+    id: "grill-me",
+    mention: { start, end: start + cell("@grill-me"), text: "@grill-me" },
+  }
+  const widePrompt = { text: prefix + "@grill-me-html, review", skills: [widePicked] } as unknown as PromptInput.Prompt
+  expect(currentSkillMentions(widePrompt, [widePicked], ids, "unicode")).toEqual([])
+  expect(typedSkillMentions(widePrompt, ids, "unicode")).toEqual([
+    {
+      id: "grill-me-html",
+      mention: { start, end: start + cell("@grill-me-html"), text: "@grill-me-html" },
+    },
+  ])
+
+  // The longer skill already picked stays once; a second plain-typed shorter skill still attaches.
+  const duplicateText = "@grill-me-html and @grill-me-html"
+  const long = {
+    id: "grill-me-html",
+    mention: {
+      start: cell("@grill-me-html and "),
+      end: cell(duplicateText),
+      text: "@grill-me-html",
+    },
+  }
+  const duplicate = { text: duplicateText, skills: [picked, long] } as unknown as PromptInput.Prompt
+  expect(currentSkillMentions(duplicate, [picked, long], ids, "unicode")).toEqual([long])
+  expect(typedSkillMentions(duplicate, ids, "unicode")).toEqual([])
+  const second = { text: "@grill-me-html and @grill-me", skills: [picked] } as unknown as PromptInput.Prompt
+  expect(typedSkillMentions(second, ids, "unicode")).toEqual([
+    { id: "grill-me-html", mention: { start: 0, end: 14, text: "@grill-me-html" } },
+    {
+      id: "grill-me",
+      mention: { start: cell("@grill-me-html and "), end: cell("@grill-me-html and @grill-me"), text: "@grill-me" },
+    },
+  ])
 })
