@@ -35,6 +35,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { App } from "@opencode/core/app"
 import { Agent } from "@opencode/core/agent"
+import { SessionAffinity } from "@opencode/core/session/affinity"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -724,12 +725,13 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     ])
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.affinity).toBe(parentID)
+    const affinity = SessionAffinity.cacheKey(session, Agent.defaultID)
+    expect(requests[0]?.affinity).toBe(affinity)
     expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": session.id,
       "x-opencode-parent-session-id": parentID,
-      "x-session-affinity": parentID,
-      "X-Session-Id": parentID,
+      "x-session-affinity": affinity,
+      "X-Session-Id": affinity,
       "x-parent-session-id": parentID,
       "User-Agent": App.useragent(App.make()),
       "x-opencode-project": Project.ID.global,

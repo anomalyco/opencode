@@ -27,6 +27,7 @@ import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
+import { SessionAffinity } from "@opencode/core/session/affinity"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -833,7 +834,7 @@ describe("ChatGPTPlugin", () => {
       const parent = yield* sessions.create({ location: { directory: location.directory } })
       const child = yield* sessions.create({ parentID: parent.id })
       expect((yield* request(Provider.ID.openai, "https://api.openai.com/v1", child.id)).headers).toEqual({
-        "session-id": parent.id,
+        "session-id": SessionAffinity.cacheKey(child, "build"),
         "thread-id": child.id,
         "x-client-request-id": child.id,
       })
