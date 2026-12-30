@@ -135,6 +135,54 @@ jobs:
     with:
       check: true
 
+  # @opencode/ai releases independently via release-ai.yml. Stops a stable release before tagging if
+  # packages/ai/package.json's version is unpublished or behind HEAD's shipped source.
+  verify-ai:
+    needs: plan
+    if: needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify @opencode/ai is published and matches HEAD
+        run: |
+          set -euo pipefail
+          ver=$(jq -r .version packages/ai/package.json)
+          meta=$(mktemp)
+          status=$(curl -sS -o "$meta" -w '%{http_code}' "https://registry.npmjs.org/@opencode%2fai/$ver")
+          if [ "$status" != 200 ]; then
+            echo "::error::@opencode/ai@$ver is not published on npm (HTTP $status); publish it via release-ai.yml first" >&2
+            exit 1
+          fi
+          mismatches=$(jq -rn --slurpfile root package.json --slurpfile ai packages/ai/package.json --slurpfile pub "$meta" '
+            ($ai[0].dependencies // {}) | to_entries[] | select(.value == "catalog:") | .key as $k |
+            ($root[0].workspaces.catalog[$k] // "missing") as $want |
+            ($pub[0].dependencies[$k] // "missing") as $got |
+            select($want == "missing" or $want != $got) | "\($k): published=\($got), HEAD=\($want)"
+          ')
+          rm -f "$meta"
+          if [ -n "$mismatches" ]; then
+            echo "::error::@opencode/ai@$ver catalog dependencies differ from HEAD; bump and publish it via release-ai.yml first:" >&2
+            echo "$mismatches" >&2
+            exit 1
+          fi
+          ai_tag="ai-v$ver"
+          if ! git fetch -q --depth=1 origin "refs/tags/$ai_tag:refs/tags/$ai_tag" 2>/dev/null; then
+            ai_tag="v$ver"
+            git fetch -q --depth=1 origin "refs/tags/$ai_tag:refs/tags/$ai_tag" || {
+              echo "::error::Neither ai-v$ver nor v$ver tag exists; publish @opencode/ai via release-ai.yml first" >&2
+              exit 1
+            }
+          fi
+          # Exclude bundled catalogs (refreshed daily); packages/core loads its own models.dev snapshot.
+          if ! git diff --quiet "$ai_tag"..HEAD -- packages/ai/src ':!packages/ai/src/providers/catalog' packages/ai/package.json; then
+            echo "::error::packages/ai has unreleased changes since $ai_tag; bump and publish @opencode/ai via release-ai.yml first" >&2
+            git diff --stat "$ai_tag"..HEAD -- packages/ai/src ':!packages/ai/src/providers/catalog' packages/ai/package.json >&2
+            exit 1
+          fi
+
   # Plans sidecar engines on dev and latest releases (all-or-nothing with the rest of the release).
   plan-engines:
     needs: [plan]
@@ -171,8 +219,8 @@ jobs:
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
   # tagged v<version>. Runs git only. Waits for the verify jobs, so a stable release is tagged only after the gate passes.
   tag:
-    needs: [plan, verify, verify-cli-rs, verify-nix-hashes, plan-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success' && needs.verify-nix-hashes.result == 'success' && needs.plan-engines.result == 'success' }}
+    needs: [plan, verify, verify-cli-rs, verify-nix-hashes, verify-ai, plan-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success' && needs.verify-nix-hashes.result == 'success' && needs.verify-ai.result == 'success' && needs.plan-engines.result == 'success' }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}

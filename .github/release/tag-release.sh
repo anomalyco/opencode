@@ -15,8 +15,14 @@ if ! dry_run; then
   export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
   git remote set-url origin git@github.com:anomalyco/opencode.git
 fi
-# @opencode/pty is versioned separately, by process-daemon-v<version> tags.
-git ls-files -z -- '*package.json' bun.lock ':!packages/process-daemon/**' ':!packages/desktop/**' | xargs -0 sed -i -E "s/\"version\": \"[^\"]+\"/\"version\": \"$OPENCODE_VERSION\"/g"
+# @opencode/pty (process-daemon-v<version>) and @opencode/ai (ai-v<version>) are versioned separately.
+ai_version=$(jq -r .version packages/ai/package.json)
+git ls-files -z -- '*package.json' bun.lock ':!packages/process-daemon/**' ':!packages/desktop/**' ':!packages/ai/**' | xargs -0 sed -i -E "s/\"version\": \"[^\"]+\"/\"version\": \"$OPENCODE_VERSION\"/g"
+awk -v v="$ai_version" '
+  /"packages\/ai": \{/ { in_ai = 1 }
+  in_ai && /"version": "/ { sub(/"version": "[^"]+"/, "\"version\": \"" v "\""); in_ai = 0 }
+  { print }
+' bun.lock > bun.lock.tmp && mv bun.lock.tmp bun.lock
 
 if [ -n "${OPENCODE_RELEASE_NOTES:-}" ] && ! grep -qF -x "## $tag" CHANGELOG.md && ! grep -qF "## $tag " CHANGELOG.md; then
   notes=$(mktemp)

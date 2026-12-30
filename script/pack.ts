@@ -14,8 +14,12 @@ console.log(`=== packing ${Script.version} (${Script.channel}) ===\n`)
 await rm("dist/npm", { recursive: true, force: true })
 await rm("dist/archives", { recursive: true, force: true })
 
+// @opencode/ai releases independently on latest via release-ai.yml; keep it on preview channels (dev, pr).
+const aiDir = path.join(root, "packages", "ai") + path.sep
 const pkgjsons = await Array.fromAsync(new Bun.Glob("**/package.json").scan({ absolute: true })).then((files) =>
-  files.filter((file) => !file.includes("node_modules") && !file.includes("dist")),
+  files.filter(
+    (file) => !file.includes("node_modules") && !file.includes("dist") && (Script.preview || !file.startsWith(aiDir)),
+  ),
 )
 for (const file of pkgjsons) {
   const text = await Bun.file(file).text()
@@ -27,7 +31,7 @@ for (const name of [
   "schema",
   "codemode",
   "theme",
-  "ai",
+  ...(Script.preview ? ["ai"] : []),
   "util",
   "protocol",
   "client",

@@ -1,0 +1,154 @@
+name: release-ai
+
+# Verifies and publishes `@opencode/ai` (packages/ai) to npm, mirroring release-ai-rs.yml.
+# Bump packages/ai/package.json (and bun.lock) and stamp packages/ai/CHANGELOG.md in a PR first.
+#
+#   gh workflow run release-ai.yml --ref dev -f version=2.8.0
+#     Rehearsal: typecheck, tests, pack, smoke-import, and `npm publish --dry-run`.
+#   gh workflow run release-ai.yml --ref dev -f version=2.8.0 -f publish=true
+#     Publishes via npm OIDC trusted publishing in the `release` environment and tags ai-v<version>.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package semver to publish (must match packages/ai/package.json)"
+        required: true
+        type: string
+      publish:
+        description: "Publish to npm and push ai-v<version> tag (false runs verification + --dry-run)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Check actor and version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          actor=${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}
+          if ! (shopt -s nocasematch; [[ "$actor" = thdxr || "$actor" = Hona || "$actor" = rekram1-node || "$actor" = simonklee ]]); then
+            echo "::error::$actor is not allowed to release @opencode/ai" >&2
+            exit 1
+          fi
+          if ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "$INPUT_VERSION" == 0.0.0-* ]]; then
+            echo "::error::Invalid version: $INPUT_VERSION" >&2
+            exit 1
+          fi
+          pkg_version=$(jq -r .version packages/ai/package.json)
+          if [ "$pkg_version" != "$INPUT_VERSION" ]; then
+            echo "::error::Requested version ($INPUT_VERSION) does not match packages/ai/package.json ($pkg_version)" >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+          cache: "false"
+      - working-directory: packages/ai
+        run: bun run typecheck:tsc && bun run test && bun run pack
+      - name: Verify packed tarball and dry-run publish
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          file="dist/npm/opencode-ai-$INPUT_VERSION.tgz"
+          manifest=$(tar -xzOf "$file" package/package.json)
+          jq -e --arg v "$INPUT_VERSION" '
+            .name == "@opencode/ai" and .version == $v and
+            ([(.dependencies // {})[] | select(startswith("workspace:") or startswith("catalog:"))] | length == 0)
+          ' <<<"$manifest" > /dev/null
+          # Smoke-import the packed tarball in an isolated directory (outside the workspace).
+          tmp=$(mktemp -d)
+          npm --prefix "$tmp" install --no-save --ignore-scripts "$PWD/$file"
+          (cd "$tmp" && node --input-type=module -e 'await import("@opencode/ai"); await import("@opencode/ai/effect"); await import("@opencode/ai/providers")')
+          rm -rf "$tmp"
+          case "$INPUT_VERSION" in *-*) npm_tag=next ;; *) npm_tag=latest ;; esac
+          npm publish "$file" --dry-run --tag "$npm_tag" --access public --ignore-scripts
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: build-ai-npm
+          path: dist/npm
+          compression-level: "0"
+
+  publish:
+    needs: verify
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.publish == true &&
+      github.repository == 'anomalyco/opencode' &&
+      github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.11.0"
+      - uses: ./.github/release/download
+        with:
+          pattern: build-ai-npm
+          digests: build-ai-npm=${{ needs.verify.outputs.digest }}
+          require-digests: "true"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/in/build-ai-npm/*.tgz
+      - name: Publish @opencode/ai and tag release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/in/build-ai-npm/opencode-ai-$VERSION.tgz"
+          tar -xzOf "$file" package/package.json | jq -e --arg v "$VERSION" '
+            .name == "@opencode/ai" and .version == $v and
+            ((.publishConfig // {}) | del(.access) == {}) and
+            ((.scripts // {}) | (has("preinstall") or has("install") or has("postinstall")) | not) and
+            ([(.dependencies // {})[] | select(startswith("workspace:") or startswith("catalog:"))] | length == 0)
+          ' > /dev/null
+          printf 'registry=https://registry.npmjs.org/\n' > "$RUNNER_TEMP/npmrc"
+          export NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/npmrc"
+          cd "$(mktemp -d)" || exit 1
+          case "$VERSION" in *-*) npm_tag=next ;; *) npm_tag=latest ;; esac
+          if npm view --prefer-online "@opencode/ai@$VERSION" version > /dev/null 2>&1; then
+            local_int="sha512-$(openssl dgst -sha512 -binary "$file" | base64 | tr -d '\r\n')"
+            remote_int=$(npm view --prefer-online "@opencode/ai@$VERSION" dist.integrity 2>/dev/null | tr -d ' \t\r\n')
+            [ "$remote_int" = "$local_int" ] || { echo "::error::@opencode/ai@$VERSION already published with mismatched integrity" >&2; exit 1; }
+          else
+            npm publish "$file" --tag "$npm_tag" --access public --ignore-scripts --provenance
+          fi
+          tag="ai-v$VERSION"
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" > /dev/null 2>&1; then
+            existing=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)
+            [ "$existing" = "$GITHUB_SHA" ] || { echo "::error::Tag $tag already points at $existing, expected $GITHUB_SHA" >&2; exit 1; }
+          fi
