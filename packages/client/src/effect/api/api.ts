@@ -234,6 +234,9 @@ export type SessionCommandInput = {
   readonly agents?: ReadonlyArray<AgentAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
   readonly delivery?: SessionInbox.Delivery | undefined
+  readonly experimental?:
+    | { readonly context?: string | undefined; readonly metadata?: { readonly [x: string]: unknown } | undefined }
+    | undefined
 }
 export type SessionCommandOutput = void
 export type SessionCommandOperation<E = never> = (input: SessionCommandInput) => Effect.Effect<SessionCommandOutput, E>

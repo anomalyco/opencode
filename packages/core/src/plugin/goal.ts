@@ -7,6 +7,7 @@ import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Cause, Clock, Context, DateTime, Duration, Effect, FiberMap, Layer, Option, Schema, Stream } from "effect"
+import { Command } from "../command.js"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
@@ -132,7 +133,7 @@ export const Plugin = define({
           cursor: cursor ? { id: cursor, direction: "next" } : undefined,
         })
         for (const message of messages) {
-          // Kickoffs with attachments are stored as user messages.
+          // Kickoffs with attachments, extra context or metadata are stored as user messages.
           if (
             (message.type === "synthetic" || message.type === "user") &&
             message.metadata?.goalID === goalID &&
@@ -496,14 +497,22 @@ export const Plugin = define({
             )
               yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
             const kickoff = render(KICKOFF, { objective: escape(text) })
-            const metadata = { source: "goal", goalID: created.id }
+            const metadata = { ...input.metadata, source: "goal", goalID: created.id }
             const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
               (items) => items !== undefined && items.length > 0,
             )
+            const hasContext = Boolean(input.context?.trim())
+            const hasMetadata = input.metadata !== undefined && Object.keys(input.metadata).length > 0
             // Timelines show a described synthetic message as one notice row instead of the whole kickoff. Only a
-            // prompt can carry attachments, so those still go through as the user's message.
-            const message = { sessionID: input.sessionID, text: kickoff, metadata, delivery: input.delivery }
-            yield* attached
+            // prompt can carry attachments and show extra context and metadata, so those still go through as the
+            // user's message.
+            const message = {
+              sessionID: input.sessionID,
+              text: Command.appendContext(kickoff, input.context),
+              metadata,
+              delivery: input.delivery,
+            }
+            yield* attached || hasContext || hasMetadata
               ? ctx.session.prompt({ ...input.prompt, ...message })
               : ctx.session.synthetic({ ...message, description: `Goal: ${truncate(text, 120)}` })
             yield* write(input.sessionID, created)

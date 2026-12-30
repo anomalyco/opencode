@@ -84,7 +84,11 @@ export const Plugin = define({
                   yield* sessions.prompt({
                     ...input.prompt,
                     sessionID: child.id,
-                    text: ["You are a subagent spawned by another session.", text].join("\n"),
+                    text: [
+                      "You are a subagent spawned by another session.",
+                      Command.appendContext(text, input.context),
+                    ].join("\n"),
+                    metadata: input.metadata,
                     resume: false,
                   })
                   const recovery = {
@@ -105,7 +109,8 @@ export const Plugin = define({
                 yield* ctx.session.prompt({
                   ...input.prompt,
                   sessionID: input.sessionID,
-                  text,
+                  text: Command.appendContext(text, input.context),
+                  metadata: input.metadata,
                   delivery: input.delivery,
                 })
               }).pipe(Effect.asVoid),

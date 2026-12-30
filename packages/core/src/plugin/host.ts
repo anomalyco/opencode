@@ -672,7 +672,13 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       switchModel: sessions.switchModel,
       prompt: sessions.prompt,
       generate: sessions.generate,
-      command: (input) => sessions.command({ ...input, command: input.name }),
+      command: (input) =>
+        sessions.command({
+          ...input,
+          command: input.name,
+          context: input.experimental?.context,
+          metadata: input.experimental?.metadata,
+        }),
       compact: sessions.compact,
       update: Effect.fn(function* (input) {
         yield* sessions.get(input.sessionID)

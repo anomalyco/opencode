@@ -5910,6 +5910,10 @@ declare module "opencode:plugin" {
         agents?: PromptAgentAttachment[]
         skills?: PromptInputSkillAttachment[]
         delivery?: SessionInboxDelivery | null
+        experimental?: {
+          context?: string
+          metadata?: Record<string, unknown>
+        }
       }) => Promise<void>
       compact: (input: {
         sessionID: string

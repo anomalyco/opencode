@@ -8,6 +8,8 @@ export interface CommandInvocation {
   readonly sessionID: Session.ID
   readonly prompt: PromptInput.Prompt
   readonly delivery: SessionInbox.Delivery
+  readonly context?: string
+  readonly metadata?: Record<string, unknown>
 }
 
 export interface CommandDefinition {

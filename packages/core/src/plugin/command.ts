@@ -39,7 +39,11 @@ export const Plugin = define({
               .prompt({
                 ...input.prompt,
                 sessionID: input.sessionID,
-                text: append(template.replace("${path}", location.project.directory), input.prompt.text),
+                text: Command.appendContext(
+                  append(template.replace("${path}", location.project.directory), input.prompt.text),
+                  input.context,
+                ),
+                metadata: input.metadata,
                 delivery: input.delivery,
               })
               .pipe(Effect.asVoid),
@@ -84,10 +88,14 @@ export const Plugin = define({
               yield* ctx.session.prompt({
                 ...input.prompt,
                 sessionID: input.sessionID,
-                text: result.messages
-                  .map((message) => promptMessageText(message.content))
-                  .join("\n")
-                  .trim(),
+                text: Command.appendContext(
+                  result.messages
+                    .map((message) => promptMessageText(message.content))
+                    .join("\n")
+                    .trim(),
+                  input.context,
+                ),
+                metadata: input.metadata,
                 delivery: input.delivery,
               })
             }).pipe(Effect.asVoid),

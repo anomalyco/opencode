@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { optional } from "@opencode/schema/schema"
 import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
+import { Command } from "../../command.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -197,7 +198,11 @@ export const Plugin = {
             .prompt({
               ...input.prompt,
               sessionID: input.sessionID,
-              text: PROMPT_AUTOMATION.replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
+              text: Command.appendContext(
+                PROMPT_AUTOMATION.replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
+                input.context,
+              ),
+              metadata: input.metadata,
               delivery: input.delivery,
             })
             .pipe(Effect.asVoid),

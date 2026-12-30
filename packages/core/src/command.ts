@@ -17,6 +17,8 @@ export interface Invocation {
   readonly sessionID: Session.ID
   readonly prompt: PromptInput.Prompt
   readonly delivery: SessionInbox.Delivery
+  readonly context?: string
+  readonly metadata?: Record<string, unknown>
 }
 
 export interface Definition {
@@ -106,6 +108,14 @@ export const node = makeLocationNode({
  */
 export function parseArguments(input: string) {
   return (input.match(argsRegex) ?? []).map((argument) => argument.replace(quotedRegex, "$2"))
+}
+
+export function appendContext(text: string, context: string | undefined) {
+  const extra = context?.trim()
+  if (!extra) return text
+  const base = text.trimEnd()
+  if (!base.trim()) return extra
+  return `${base}\n\n${extra}`
 }
 
 const argsRegex = /\[Image\s+\d+\]|(?<!\S)"[^"]*"(?!\S)|(?<!\S)'[^']*'(?!\S)|\S+/gi

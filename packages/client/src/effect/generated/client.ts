@@ -642,6 +642,7 @@ const EndpointSessionCommand = (raw: RawClient["server.session"]) => (input: Ses
         agents: input["agents"],
         skills: input["skills"],
         delivery: input["delivery"],
+        experimental: input["experimental"],
       },
     }).pipe(Effect.mapError(mapClientError)),
   )

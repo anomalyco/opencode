@@ -4190,6 +4190,9 @@ export type SessionCommandInput = {
       }>
     | undefined
   readonly delivery?: ("steer" | "queue") | null | undefined
+  readonly experimental?:
+    | { readonly context?: string; readonly metadata?: { readonly [x: string]: JsonValue } }
+    | undefined
 }
 
 export type SessionCommandOutput = void

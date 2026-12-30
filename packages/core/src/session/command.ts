@@ -16,6 +16,8 @@ export const execute = Effect.fn("SessionCommand.execute")(function* (input: {
   agents?: PromptInput.Prompt["agents"]
   skills?: PromptInput.Prompt["skills"]
   delivery?: SessionInbox.Delivery
+  context?: string
+  metadata?: Record<string, unknown>
 }) {
   const instances = yield* Instance.Service
   yield* Effect.gen(function* () {
@@ -32,6 +34,8 @@ export const execute = Effect.fn("SessionCommand.execute")(function* (input: {
           skills: input.skills,
         },
         delivery: input.delivery ?? "steer",
+        context: input.context,
+        metadata: input.metadata,
       },
     })
   }).pipe(instances.provide(input.session))

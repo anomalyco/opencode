@@ -2715,6 +2715,21 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "experimental": {
+                    "type": "object",
+                    "properties": {
+                      "context": {
+                        "type": "string",
+                        "description": "Experimental: may change without compatibility guarantees. Extra text appended after command template expansion, kept out of argument parsing and shell interpolation."
+                      },
+                      "metadata": {
+                        "type": "object",
+                        "description": "Experimental: may change without compatibility guarantees. Stored on the message created by the command. The model doesn't see it."
+                      }
+                    },
+                    "additionalProperties": false,
+                    "description": "Experimental: may change without compatibility guarantees."
                   }
                 },
                 "required": ["name", "text"],
