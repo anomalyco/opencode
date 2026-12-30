@@ -15,7 +15,7 @@
   [32m--model[0m, [32m-m[0m [2mstring[0m        Model to use in the format provider/model#variant
   [32m--agent[0m [2mstring[0m            Agent to use
   [32m--format[0m [2mchoice[0m           Output format (choices: default, json)
-  [32m--file[0m, [32m-f[0m [2mstring[0m         File to attach to the message
+  [32m--file[0m, [32m-f[0m [2mfile[0m           File to attach to the message
   [32m--title[0m [2mstring[0m            Session title
   [32m--archived[0m                Create the session archived so it stays out of session lists (useful for scripted or CI runs)
   [32m--thinking[0m                Show thinking blocks

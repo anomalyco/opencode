@@ -666,7 +666,7 @@ fn one(name: &str, kind: Kind, check: Check, what: &str, raw: &str) -> Result<Pa
                 "Expected \"true\" | \"yes\" | \"on\" | \"1\" | \"y\" | \"false\" | \"no\" | \"off\" | \"0\" | \"n\"",
             )
         })?),
-        Kind::String => Parsed::Text(raw.into()),
+        Kind::String | Kind::File => Parsed::Text(raw.into()),
         Kind::Int => Parsed::Int(parse_int(raw).map_err(|expected| invalid(raw, expected))?),
         Kind::Choice(choices) => match choices.contains(&raw) {
             true => Parsed::Text(raw.into()),
