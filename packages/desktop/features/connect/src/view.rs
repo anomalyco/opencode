@@ -40,7 +40,10 @@ pub(crate) fn listed_under(id: &str) -> Option<&'static str> {
 
 /// Extra search terms for providers people look up by a related product name, without changing
 /// the displayed label.
-const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
+const SEARCH_TERMS: [(&str, &[&str]); 2] = [
+    ("opencode", &["console", "go", "zen", "plus", "account"]),
+    ("google-ai-plan", &["antigravity", "agy", "gemini"]),
+];
 
 fn search_terms(id: &str) -> &'static [&'static str] {
     SEARCH_TERMS.iter().find(|(provider, _)| *provider == id).map_or(&[], |(_, terms)| *terms)
@@ -299,9 +302,14 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     }
     // A stray press beside it mustn't drop a sign-in the user is finishing in the browser.
     .modal_tx(true, move |s: &mut H, tx| close_on_backdrop(s, authorizing, tx));
-    // `<Dialog size="large" fit>` (`providers/connect/dialog.tsx`, `#64882`): every step fits its
-    // content within the large height, and the top edge stays put.
-    ui::sized_modal("connect", p, DialogSize::Large, Fit::Content, win, surface)
+    // Console's start/API-key steps and all browser sign-in steps use `DialogSize::Tall`: 480 pt
+    // wide while sharing `DialogSize::Large`'s fixed top edge so the dialog doesn't jump vertically
+    // between steps. The picker and remaining provider steps stay `DialogSize::Large` (`#64882`).
+    let size = match dialog::body(&open.dialog) {
+        dialog::Body::ConsoleStart { .. } | dialog::Body::Browser { .. } | dialog::Body::ConsoleKey { .. } => DialogSize::Tall,
+        _ => DialogSize::Large,
+    };
+    ui::sized_modal("connect", p, size, Fit::Content, win, surface)
 }
 
 #[inline(never)]
