@@ -5,6 +5,17 @@
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
 - The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
 
+## New Features in This Fork
+
+- This repository is a fork. For each new feature request, compare a plugin with a change to OpenCode's source. Consider what the plugin API supports and how each option affects future upstream merges. Before implementation, tell the user which approach you recommend and why.
+- If you change OpenCode's source to implement the feature, rebuild and reinstall OpenCode locally.
+
+## Session Worktrees
+
+- OpenCode session worktrees start on a detached HEAD with no upstream, so `git push` cannot work from them as created. They also cannot check out a branch that another worktree already has checked out (for example `dev` in the main checkout).
+- Before the first commit or push in a detached session worktree, create a branch here, for example `git checkout -b <name>`, following the Branch Names section below. Git keeps uncommitted edits on the new branch. Then commit there and push with an explicit upstream, for example `git push -u origin <name>`, so later `git push` works without arguments.
+- To create a worktree folder manually with a branch in one step, use `git worktree add -b <name> <path> origin/dev`.
+
 ## Live TUI Testing
 
 - Run `bun run dev:live` from a development worktree to test its TUI against the currently elected `opencode` background server and live sessions.
