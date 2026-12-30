@@ -1,6 +1,6 @@
 //! `@alias/…` completion inside a configured reference (`reference-completion.ts`). A reference's directory is
-//! listed in the active location, one directory per typed segment, so no other location starts and nothing outside
-//! the reference shows.
+//! listed in the active location, one directory per typed segment, so no other location starts. Symlinks are
+//! followed, so a link inside the reference can show entries from outside it.
 
 use std::future::Future;
 
