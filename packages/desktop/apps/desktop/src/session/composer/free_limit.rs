@@ -178,7 +178,9 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
         .key("session-free-limit")
         .role("status")
         .w_full()
-        .max_w(dock_w())
+        .max_w(460.0)
+        .min_w(0.0)
+        .shrink()
         .corners([RADIUS; 4]);
     let card = if opencode_ui::glass::is_active() {
         opencode_ui::glass::apply(card, opencode_ui::glass::GlassTier::Composer)
@@ -187,12 +189,13 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
             .fill(composer_fill(p))
             .elevate(p.raised)
     };
-    card.padding(8.0)
-        .gap(16.0)
+    let card = card
+        .padding(8.0)
+        .gap(12.0)
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(12.0)
                 .child(
                     col()
                         .grow(1.0)
@@ -206,7 +209,9 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
                 )
                 .child(dismiss),
         )
-        .child(row().w_full().justify_end().center_y().gap(6.0).child(connect).child(subscribe))
+        .child(row().w_full().justify_end().center_y().gap(6.0).child(connect).child(subscribe));
+
+    row().w_full().max_w(dock_w()).justify_end().child(card)
 }
 
 /// Kernel feature registration for the Free Limit Reached panel.
