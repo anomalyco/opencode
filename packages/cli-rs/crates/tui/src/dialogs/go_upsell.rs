@@ -1,9 +1,11 @@
 //! OpenCode Go subscription offer and device sign-in.
 
+use std::time::Instant;
+
 use opencode_api::generated::{
-    ConnectionInfo, IntegrationAttempt, IntegrationAttemptID, IntegrationID, IntegrationMethod, IntegrationMethodID,
-    IntegrationOauthCancelInput, IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput,
-    ModelInfoStatus,
+    ConnectionInfo, IntegrationAttempt, IntegrationAttemptID, IntegrationAttemptStatus, IntegrationID,
+    IntegrationMethod, IntegrationMethodID, IntegrationOauthCancelInput, IntegrationOauthConnectInput,
+    IntegrationOauthStatusInput, LocationQueryInput, ModelInfoStatus,
 };
 use opencode_local::model_pref::Model;
 use opencode_store::Catalog;
@@ -14,8 +16,36 @@ use crate::local::Local;
 use crate::prelude::*;
 
 pub const GO_URL: &str = "https://opencode.ai/go";
+pub const GO_UPSELL_URL: &str = "https://opencode.ai/go?utm_source=opencode-tui&utm_medium=app&utm_campaign=go-upsell";
 const ACTIONS: [&str; 3] = ["don't show again", "dismiss", "subscribe"];
 const DAY_MS: f64 = 86_400_000.0;
+const WAIT_POLL: Duration = Duration::from_secs(5);
+const WAIT_POLL_SLOW: Duration = Duration::from_secs(15);
+const WAIT_POLL_BACKOFF: Duration = Duration::from_secs(2 * 60);
+const WAIT_POLL_MAX: Duration = Duration::from_secs(10 * 60);
+const MISSING_INTEGRATION: &str = "OpenCode Console integration is unavailable. Retry to check again.";
+const MISSING_METHOD: &str = "OpenCode Console device sign-in is unavailable. Retry or connect with /connect.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectPhase {
+    Loading,
+    Auth,
+    Waiting,
+    Error,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorKind {
+    Missing,
+    Request,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SyncSource {
+    Initial,
+    Manual,
+    Poll,
+}
 /// Go models Console serves only to workspaces that allow Global regions, which a new workspace has off. Mirrors
 /// `GLOBAL_REGION_MODELS` in `packages/util/src/go-models.ts`.
 const GLOBAL_REGION_MODELS: [&str; 3] = ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"];
@@ -174,7 +204,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>, offer: Offer) -> View {
         Rc::new(bind!(local, |local, index| {
             match ACTIONS[index] {
                 "subscribe" => {
-                    let _ = (local.open_url.borrow())(GO_URL);
+                    open_go_url(&local);
                     connect(&local, offer.clone());
                 }
                 action => {
@@ -269,8 +299,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>, offer: Offer) -> View {
         .fg(theme.text.muted)
         .bg(text_bg)
         .wrap(WrapMode::Word);
-    let link = Text::new(app, vec![GO_URL.fg(primary).link(GO_URL)]).bg(text_bg).wrap(WrapMode::None);
-    crate::features::links::open_on_click(app, &link, GO_URL.to_owned());
+    let link = go_link(app, primary).bg(text_bg).wrap(WrapMode::None);
     let compact = short || height < if narrow { 26 } else { 22 };
     let mut art = None;
     if compact {
@@ -341,18 +370,41 @@ fn dont_show_again(local: &Rc<Local>) {
     });
 }
 
+fn open_go_url(local: &Local) {
+    if (local.open_url.borrow())(GO_UPSELL_URL).is_err() {
+        local
+            .toasts
+            .show(ToastOptions::new(Variant::Warning, format!("Could not open the browser. Open {GO_URL} manually.")));
+    }
+}
+
+fn go_link(app: &App, fg: Color) -> Text {
+    let link = Text::new(app, vec![GO_URL.fg(fg).link(GO_UPSELL_URL)]);
+    crate::features::links::open_on_click(app, &link, GO_UPSELL_URL.to_owned());
+    link
+}
+
 fn connect(local: &Rc<Local>, offer: Offer) {
     let state = Rc::new_cyclic(|me| Connect {
         local: local.clone(),
         offer,
         ui: RefCell::new(None),
-        label: RefCell::new(None),
         me: me.clone(),
+        phase: Cell::new(ConnectPhase::Loading),
         attempt: RefCell::new(None),
+        error: RefCell::new(None),
+        checking: Cell::new(false),
+        checked_once: Cell::new(false),
+        check_error: RefCell::new(None),
+        polling_paused: Cell::new(false),
         started: Cell::new(false),
+        loading_integrations: Cell::new(false),
+        syncing: Cell::new(false),
         settled: Cell::new(false),
         closed: Cell::new(false),
         timer: Cell::new(None),
+        wait_started_at: Cell::new(None),
+        pending_attempt_id: RefCell::new(None),
     });
     local.dialogs.replace(move |cx| build_connect(cx, &state), None, DialogOptions::default());
 }
@@ -361,14 +413,22 @@ struct Connect {
     local: Rc<Local>,
     offer: Offer,
     ui: RefCell<Option<ConnectUi>>,
-    /// The method's label once it started, which replaces the title.
-    label: RefCell<Option<String>>,
     me: Weak<Connect>,
+    phase: Cell<ConnectPhase>,
     attempt: RefCell<Option<IntegrationAttempt>>,
+    error: RefCell<Option<(String, ErrorKind)>>,
+    checking: Cell<bool>,
+    checked_once: Cell<bool>,
+    check_error: RefCell<Option<String>>,
+    polling_paused: Cell<bool>,
     started: Cell<bool>,
+    loading_integrations: Cell<bool>,
+    syncing: Cell<bool>,
     settled: Cell<bool>,
     closed: Cell<bool>,
     timer: Cell<Option<TimerId>>,
+    wait_started_at: Cell<Option<Instant>>,
+    pending_attempt_id: RefCell<Option<IntegrationAttemptID>>,
 }
 
 struct ConnectUi {
@@ -380,27 +440,42 @@ struct ConnectUi {
 
 fn build_connect(cx: &Rc<DialogCx>, state: &Rc<Connect>) -> View {
     let app = &cx.app;
-    let label = state.label.borrow().clone();
-    let title = Text::new(app, label.unwrap_or_else(|| "Connect an integration".to_owned())).fg(cx.theme.text.base);
+    let title = Text::new(app, state.title()).fg(cx.theme.text.base);
     let head = header(cx, HeaderProps { title_view: Some(title.as_any()), ..HeaderProps::default() });
     let body = View::new(app).gap(1);
     let footer_slot = View::new(app);
     *state.ui.borrow_mut() = Some(ConnectUi { cx: cx.clone(), title, body: body.clone(), footer: footer_slot.clone() });
-    state.render();
-    let open = bind!(state, |state, _: Option<&str>, _: Option<&KeyEvent>| state.open());
-    let copy = bind!(state, |state, _: Option<&str>, _: Option<&KeyEvent>| state.copy());
-    let enabled = Condition::when(bind!(state, |state| state.attempt.borrow().is_some()));
+    let cmd = |key: &str, title: &str, run: fn(&Rc<Connect>)| {
+        TuiCommand::inline(key, bind!(state, |state, _: Option<&str>, _: Option<&KeyEvent>| run(&state)))
+            .title(title)
+            .group("Dialog")
+    };
     cx.layer(
         KeymapLayer::new(vec![
-            TuiCommand::inline("return", open).title("Open authorization URL").group("Dialog"),
-            TuiCommand::inline("c", copy).title("Copy authorization details").group("Dialog"),
+            cmd("return", "Open authorization URL", |state| state.open_auth()),
+            cmd("c", "Copy authorization details", |state| state.copy_auth()),
         ])
-        .enabled(enabled),
+        .enabled(Condition::when(bind!(state, |state| {
+            state.phase.get() == ConnectPhase::Auth && state.attempt.borrow().is_some()
+        }))),
     );
+    cx.layer(
+        KeymapLayer::new(vec![
+            cmd("return", "Open OpenCode Go", |state| state.open_go()),
+            cmd("r", "Check Go subscription", Connect::check_again),
+        ])
+        .enabled(Condition::when(bind!(state, |state| state.phase.get() == ConnectPhase::Waiting))),
+    );
+    cx.layer(
+        KeymapLayer::new(vec![cmd("r", "Retry connecting", Connect::retry)])
+            .enabled(Condition::when(bind!(state, |state| state.phase.get() == ConnectPhase::Error))),
+    );
+    cx.on_close(state.local.subscribe(bind!(state, |state| state.on_change())));
     // Closing cancels a pending attempt.
     let closing = state.clone();
     cx.on_dismiss(move || closing.close());
-    state.start();
+    state.render();
+    state.begin();
     layout_view(cx, &head, &body, Some(&footer_slot), DIALOG_INSET, 1)
 }
 
@@ -409,44 +484,90 @@ impl Connect {
         self.local.location()
     }
 
+    fn clear_timer(&self) {
+        if let Some(timer) = self.timer.take() {
+            self.local.app.cancel_timer(timer);
+        }
+    }
+
+    fn title(&self) -> String {
+        let fallback = match self.phase.get() {
+            ConnectPhase::Waiting => return "Waiting for OpenCode Go".to_owned(),
+            ConnectPhase::Error => "Connect OpenCode Console",
+            ConnectPhase::Loading | ConnectPhase::Auth => "Connect an integration",
+        };
+        self.method().map_or_else(|| fallback.to_owned(), |(label, _)| label)
+    }
+
     fn render(&self) {
         let ui = self.ui.borrow();
         let Some(ui) = ui.as_ref() else { return };
         let app = &ui.cx.app;
         let theme = &ui.cx.theme;
+        ui.title.set_text(self.title());
         ui.body.clear();
         ui.footer.clear();
-        let attempt = self.attempt.borrow().clone();
-        if let Some(attempt) = &attempt {
-            let link = Text::new(app, vec![attempt.url.as_str().fg(theme.markdown.link).link(attempt.url.clone())])
-                .wrap(WrapMode::Word);
-            crate::features::links::open_on_click(app, &link, attempt.url.clone());
-            let details = View::new(app).gap(1).child(&link);
-            if !attempt.instructions.is_empty() {
-                details.add(&Text::new(app, attempt.instructions.clone()).fg(theme.text.muted));
-            }
-            ui.body.add(&details);
-        }
-        let action = |title: &str, key: &str, run: fn(&Connect)| {
+        let action = |title: &str, key: &str, run: fn(&Rc<Connect>)| {
             let me = self.me.clone();
             FooterAction::new(title).key(key).on_trigger(bind!(me, |state| run(&state)))
         };
-        let primary = match &attempt {
-            Some(attempt) => vec![
-                action(
-                    if integration::oauth_code(&attempt.instructions).is_some() { "copy code" } else { "copy link" },
-                    "c",
-                    Connect::copy,
-                ),
-                action("open link", "enter", Connect::open),
-            ],
-            None => Vec::new(),
-        };
-        ui.footer.add(&footer(&ui.cx, FooterProps { primary, ..FooterProps::default() }));
-        ui.body.add(
-            &Text::new(app, if attempt.is_some() { "Waiting for authorization…" } else { "Starting authorization…" })
-                .fg(theme.text.muted),
-        );
+        let attempt = self.attempt.borrow().clone();
+        let mut props = FooterProps::default();
+        match (self.phase.get(), &attempt) {
+            (ConnectPhase::Auth, Some(attempt)) => {
+                let link = Text::new(app, vec![attempt.url.as_str().fg(theme.markdown.link).link(attempt.url.clone())])
+                    .wrap(WrapMode::Word);
+                crate::features::links::open_on_click(app, &link, attempt.url.clone());
+                ui.body.add(&link);
+                if !attempt.instructions.is_empty() {
+                    ui.body.add(&Text::new(app, attempt.instructions.clone()).fg(theme.text.muted));
+                }
+                ui.body.add(&Text::new(app, "Waiting for authorization…").fg(theme.text.muted));
+                let copy =
+                    if integration::oauth_code(&attempt.instructions).is_some() { "copy code" } else { "copy link" };
+                props.primary = vec![
+                    action(copy, "c", |state| state.copy_auth()),
+                    action("open link", "enter", |state| state.open_auth()),
+                ];
+            }
+            (ConnectPhase::Waiting, _) => {
+                ui.body.add(
+                    &Text::new(app, "Finish subscribing to OpenCode Go in your browser, then check again.")
+                        .fg(theme.text.muted)
+                        .wrap(WrapMode::Word),
+                );
+                ui.body.add(&go_link(app, theme.markdown.link).wrap(WrapMode::Word));
+                match self.check_error.borrow().clone() {
+                    Some(message) => {
+                        ui.body.add(&Text::new(app, message).fg(theme.text.feedback.error.base).wrap(WrapMode::Word));
+                    }
+                    None => {
+                        let status = if self.checking.get() {
+                            "Checking subscription…"
+                        } else if self.polling_paused.get() {
+                            "Automatic checks paused. Press r to check again."
+                        } else if self.checked_once.get() {
+                            "No active Go subscription found yet. Checking automatically…"
+                        } else {
+                            "Checking automatically…"
+                        };
+                        ui.body.add(&Text::new(app, status).fg(theme.text.muted).wrap(WrapMode::Word));
+                    }
+                }
+                props.secondary = vec![action("check again", "r", Connect::check_again).disabled(self.checking.get())];
+                props.primary = vec![action("open link", "enter", |state| state.open_go())];
+            }
+            (ConnectPhase::Error, _) => {
+                let message = self.error.borrow().as_ref().map(|(msg, _)| msg.clone()).unwrap_or_default();
+                ui.body.add(&Text::new(app, message).fg(theme.text.feedback.error.base).wrap(WrapMode::Word));
+                ui.body.add(&go_link(app, theme.markdown.link).wrap(WrapMode::Word));
+                props.primary = vec![action("retry", "r", Connect::retry)];
+            }
+            _ => {
+                ui.body.add(&Text::new(app, "Starting authorization…").fg(theme.text.muted));
+            }
+        }
+        ui.footer.add(&footer(&ui.cx, props));
         app.request_redraw();
     }
 
@@ -476,34 +597,94 @@ impl Connect {
             .unwrap_or(false)
     }
 
-    fn start(self: &Rc<Self>) {
+    fn begin(self: &Rc<Self>) {
         if self.started.get() || self.closed.get() {
             return;
         }
-        let Some((label, form)) = self.method() else {
-            // Wait for the integrations, which the dialog asks for again.
-            if let Some(ui) = self.ui.borrow().as_ref() {
-                ui.cx.on_close(self.local.subscribe(bind!(self, |state| state.start())));
+        if self.local.integrations().is_none() {
+            if self.loading_integrations.get() {
+                return;
             }
-            if self.local.integrations().is_none() {
-                self.local.load_integrations();
-            }
+            self.loading_integrations.set(true);
+            let reload = self.local.reload(Catalog::Integration);
+            self.local.app.spawn(
+                reload,
+                bind!(self, |state, _, result| {
+                    state.loading_integrations.set(false);
+                    if state.closed.get() {
+                        return;
+                    }
+                    match result {
+                        Ok(()) if state.local.integrations().is_some() => state.begin(),
+                        Err(error) if state.local.integrations().is_none() => {
+                            state.started.set(true);
+                            state.fail(error.tui_message(), ErrorKind::Request);
+                        }
+                        _ => {}
+                    }
+                }),
+            );
             return;
-        };
+        }
         self.started.set(true);
         if let Some(ui) = self.ui.borrow().as_ref() {
-            ui.title.set_text(label.clone());
+            ui.title.set_text(self.title());
         }
-        *self.label.borrow_mut() = Some(label);
-
         if self.valid() {
-            self.sync(false, bind!(self, |state| state.start_oauth(&form)));
+            self.sync(false, SyncSource::Initial, bind!(self, |state| state.reauth()));
             return;
         }
-        self.start_oauth(&form);
+        self.reauth();
+    }
+
+    fn on_change(self: &Rc<Self>) {
+        if self.closed.get() {
+            return;
+        }
+        // Recover automatically if the opencode integration loads asynchronously after an initial empty list.
+        let missing = matches!(*self.error.borrow(), Some((_, ErrorKind::Missing)));
+        if self.phase.get() == ConnectPhase::Error && missing && (self.valid() || self.method().is_some()) {
+            self.started.set(false);
+            *self.error.borrow_mut() = None;
+            self.phase.set(ConnectPhase::Loading);
+            self.render();
+        }
+        self.begin();
+        if self.closed.get() {
+            return;
+        }
+        if self.phase.get() == ConnectPhase::Waiting && self.valid() && self.go_model().is_some() {
+            self.finish();
+            return;
+        }
+        if let Some(ui) = self.ui.borrow().as_ref() {
+            ui.title.set_text(self.title());
+        }
+    }
+
+    fn reauth(self: &Rc<Self>) {
+        if let Some((_, form)) = self.method() {
+            self.start_oauth(&form);
+            return;
+        }
+        let message = if self.local.integration("opencode").is_some() { MISSING_METHOD } else { MISSING_INTEGRATION };
+        self.fail(message, ErrorKind::Missing);
+    }
+
+    fn reset_loading(&self) {
+        self.clear_timer();
+        self.settled.set(false);
+        *self.pending_attempt_id.borrow_mut() = None;
+        *self.attempt.borrow_mut() = None;
+        *self.error.borrow_mut() = None;
+        self.phase.set(ConnectPhase::Loading);
+        self.render();
     }
 
     fn start_oauth(self: &Rc<Self>, form: &[Value]) {
+        self.wait_started_at.set(None);
+        self.polling_paused.set(false);
+        self.reset_loading();
         let mut answer: serde_json::Map<String, Value> = form
             .iter()
             .filter(|field| field["type"] != "external" && !field["default"].is_null())
@@ -526,18 +707,21 @@ impl Connect {
                 match result {
                     Ok(output) if state.closed.get() => state.cancel(output.data.attempt_id),
                     Ok(output) => {
-                        *state.attempt.borrow_mut() = Some(output.data.clone());
+                        let id = output.data.attempt_id.clone();
+                        *state.pending_attempt_id.borrow_mut() = Some(id.clone());
+                        *state.attempt.borrow_mut() = Some(output.data);
+                        state.phase.set(ConnectPhase::Auth);
                         state.render();
-                        state.poll(output.data.attempt_id);
+                        state.poll_oauth(id);
                     }
-                    Err(error) if !state.closed.get() => state.fail(error.tui_message()),
+                    Err(error) if !state.closed.get() => state.fail(error.tui_message(), ErrorKind::Request),
                     Err(_) => {}
                 }
             }),
         );
     }
 
-    fn poll(self: &Rc<Self>, attempt: IntegrationAttemptID) {
+    fn poll_oauth(self: &Rc<Self>, attempt: IntegrationAttemptID) {
         let input = IntegrationOauthStatusInput {
             integration_id: IntegrationID("opencode".into()),
             attempt_id: attempt.clone(),
@@ -547,66 +731,152 @@ impl Connect {
         self.local.app.spawn(
             async move {
                 let output = client.integration_oauth_status(&input).await.map_err(|error| error.tui_message())?;
-                integration::oauth_complete(output.data)
+                match output.data {
+                    IntegrationAttemptStatus::Pending(_) => Ok(false),
+                    IntegrationAttemptStatus::Complete(_) => Ok(true),
+                    IntegrationAttemptStatus::Failed(failed) => Err(failed.message),
+                    _ => Err("Authorization expired. Retry to get a new code.".to_owned()),
+                }
             },
             bind!(self, |state, cx, result| {
                 if state.closed.get() {
                     return;
                 }
                 if matches!(result, Ok(false)) {
-                    state.timer.set(Some(
-                        cx.set_timeout(Duration::from_millis(500), bind!(state, |state, _| state.poll(attempt))),
-                    ));
+                    state.timer.set(Some(cx.set_timeout(
+                        Duration::from_millis(500),
+                        bind!(state, |state, _| {
+                            state.timer.set(None);
+                            state.poll_oauth(attempt);
+                        }),
+                    )));
                     return;
                 }
                 state.settled.set(true);
+                *state.pending_attempt_id.borrow_mut() = None;
                 match result {
-                    Ok(_) => state.sync(true, bind!(state, |state| state.local.dialogs.clear())),
-                    Err(error) => state.fail(error),
+                    Ok(_) => state.sync(true, SyncSource::Initial, bind!(state, |state| state.local.dialogs.clear())),
+                    Err(error) => state.fail(error, ErrorKind::Request),
                 }
             }),
         );
     }
 
-    // Reloads the integrations, models, and providers into the store, one after another, and finishes. `invalid` runs
-    // instead when the dialog is open and the connection is not valid yet.
-    fn sync(self: &Rc<Self>, announce: bool, invalid: impl FnOnce() + 'static) {
-        let local = &self.local;
-        let (integrations, models, providers) =
-            (local.reload(Catalog::Integration), local.reload(Catalog::Model), local.reload(Catalog::Provider));
-        self.local.app.spawn(
-            async move {
-                integrations.await?;
-                models.await?;
-                providers.await
-            },
-            bind!(self, |state, _, result| {
-                if state.closed.get() || state.local.dialogs.is_empty() {
-                    return;
-                }
-                if let Err(error) = result {
-                    return state.fail(error.tui_message());
-                }
-                if !state.valid() {
-                    return invalid();
-                }
-                if announce {
-                    let name =
-                        state.local.integration("opencode").map_or("OpenCode Console".to_owned(), |item| item.name);
-                    state.local.toasts.show(ToastOptions::new(Variant::Success, format!("Connected {name}")));
-                }
-                state.finish();
-            }),
-        );
-    }
-
-    fn finish(&self) {
-        let local = &self.local;
-        if !(self.offer.can_continue)() {
-            local.dialogs.clear();
+    fn schedule_wait_poll(self: &Rc<Self>) {
+        if self.closed.get() {
             return;
         }
-        let go = local.models(|models| {
+        self.clear_timer();
+        let now = self.local.app.now();
+        let started = self.wait_started_at.get().unwrap_or_else(|| {
+            self.wait_started_at.set(Some(now));
+            now
+        });
+        let elapsed = now.saturating_duration_since(started);
+        if elapsed >= WAIT_POLL_MAX {
+            self.polling_paused.set(true);
+            return;
+        }
+        self.polling_paused.set(false);
+        let interval = if elapsed < WAIT_POLL_BACKOFF { WAIT_POLL } else { WAIT_POLL_SLOW };
+        self.timer.set(Some(self.local.app.set_timeout(
+            interval,
+            bind!(self, |state, _| {
+                state.timer.set(None);
+                if state.closed.get() || state.phase.get() != ConnectPhase::Waiting {
+                    return;
+                }
+                state.sync(false, SyncSource::Poll, bind!(state, |state| state.reauth()));
+            }),
+        )));
+    }
+
+    // Refreshes usage first, then reloads integrations, models, and providers into the store. `invalid` runs when the
+    // dialog is still open and the connection is not valid.
+    fn sync(self: &Rc<Self>, announce: bool, source: SyncSource, invalid: impl FnOnce() + 'static) {
+        if self.syncing.get() {
+            return;
+        }
+        self.syncing.set(true);
+        self.clear_timer();
+        if source == SyncSource::Manual {
+            *self.check_error.borrow_mut() = None;
+            self.wait_started_at.set(Some(self.local.app.now()));
+            self.polling_paused.set(false);
+        }
+        if source != SyncSource::Initial {
+            self.checking.set(true);
+            self.render();
+        }
+        // Refresh usage first so the server triggers an opencode provider reload once Go becomes active.
+        let usage = self.local.reload(Catalog::UsageLimits);
+        self.local.app.spawn(
+            usage,
+            bind!(self, |state, _, _| {
+                if state.closed.get() || state.local.dialogs.is_empty() {
+                    state.syncing.set(false);
+                    if !state.closed.get() {
+                        state.checking.set(false);
+                    }
+                    return;
+                }
+                let local = &state.local;
+                let reload = futures_util::future::try_join3(
+                    local.reload(Catalog::Integration),
+                    local.reload(Catalog::Model),
+                    local.reload(Catalog::Provider),
+                );
+                local.app.spawn(
+                    reload,
+                    bind!(state, |state, _, result| {
+                        state.syncing.set(false);
+                        if !state.closed.get() {
+                            state.checking.set(false);
+                        }
+                        if state.closed.get() || state.local.dialogs.is_empty() {
+                            return;
+                        }
+                        if let Err(error) = result {
+                            if source == SyncSource::Initial {
+                                state.local.toasts.show(ToastOptions::new(Variant::Error, error.tui_message()));
+                                state.local.dialogs.clear();
+                                return;
+                            }
+                            if source == SyncSource::Manual {
+                                *state.check_error.borrow_mut() = Some(error.tui_message());
+                            }
+                            state.schedule_wait_poll();
+                            state.render();
+                            return;
+                        }
+                        if !state.valid() {
+                            return invalid();
+                        }
+                        if announce {
+                            let name = state
+                                .local
+                                .integration("opencode")
+                                .map_or("OpenCode Console".to_owned(), |item| item.name);
+                            state.local.toasts.show(ToastOptions::new(Variant::Success, format!("Connected {name}")));
+                        }
+                        if state.finish() {
+                            return;
+                        }
+                        if source == SyncSource::Manual {
+                            state.checked_once.set(true);
+                        }
+                        *state.attempt.borrow_mut() = None;
+                        state.phase.set(ConnectPhase::Waiting);
+                        state.schedule_wait_poll();
+                        state.render();
+                    }),
+                );
+            }),
+        );
+    }
+
+    fn go_model(&self) -> Option<Model> {
+        self.local.models(|models| {
             models
                 .iter()
                 .find(|item| {
@@ -615,20 +885,31 @@ impl Connect {
                         && !GLOBAL_REGION_MODELS.contains(&item.id.as_str())
                 })
                 .map(|item| Model::new(&item.provider_id.0, &item.id))
-        });
-        match go {
-            Some(go) => {
-                local.set(&go, true);
-                local.dialogs.clear();
-                (self.offer.on_subscribe)();
-            }
-            None => crate::dialogs::model::show(local, None),
-        }
+        })
     }
 
-    fn fail(&self, message: String) {
-        self.local.toasts.show(ToastOptions::new(Variant::Error, message));
+    fn finish(&self) -> bool {
+        if !(self.offer.can_continue)() {
+            self.clear_timer();
+            self.closed.set(true);
+            self.local.dialogs.clear();
+            return true;
+        }
+        let Some(selected) = self.go_model() else { return false };
+        self.clear_timer();
+        self.closed.set(true);
+        self.local.set(&selected, true);
         self.local.dialogs.clear();
+        (self.offer.on_subscribe)();
+        true
+    }
+
+    fn fail(&self, message: impl Into<String>, kind: ErrorKind) {
+        self.clear_timer();
+        *self.attempt.borrow_mut() = None;
+        *self.error.borrow_mut() = Some((message.into(), kind));
+        self.phase.set(ConnectPhase::Error);
+        self.render();
     }
 
     fn cancel(&self, attempt: IntegrationAttemptID) {
@@ -643,29 +924,61 @@ impl Connect {
 
     fn close(&self) {
         self.closed.set(true);
-        if let Some(timer) = self.timer.take() {
-            self.local.app.cancel_timer(timer);
-        }
+        self.clear_timer();
+        self.ui.borrow_mut().take();
         if self.settled.get() {
             return;
         }
-        if let Some(attempt) = self.attempt.borrow().clone() {
-            self.cancel(attempt.attempt_id);
+        if let Some(attempt) = self.pending_attempt_id.borrow_mut().take() {
+            self.cancel(attempt);
         }
     }
 
-    fn open(&self) {
+    fn open_auth(&self) {
         let Some(attempt) = self.attempt.borrow().clone() else { return };
         if (self.local.open_url.borrow())(&attempt.url).is_err() {
-            self.local.toasts.show(ToastOptions::new(
-                Variant::Error,
-                "Could not open the browser. Copy the URL and continue manually.",
-            ));
+            self.local
+                .toasts
+                .show(ToastOptions::new(Variant::Warning, "Could not open the browser. Open the link above manually."));
         }
     }
 
-    fn copy(&self) {
+    fn copy_auth(&self) {
         let Some(attempt) = self.attempt.borrow().clone() else { return };
         integration::copy_oauth(&self.local, &attempt, "Could not copy to the clipboard");
+    }
+
+    fn open_go(&self) {
+        open_go_url(&self.local);
+    }
+
+    fn check_again(self: &Rc<Self>) {
+        if self.closed.get() || self.syncing.get() {
+            return;
+        }
+        self.sync(false, SyncSource::Manual, bind!(self, |state| state.reauth()));
+    }
+
+    fn retry(self: &Rc<Self>) {
+        if self.closed.get() {
+            return;
+        }
+        self.started.set(true);
+        self.reset_loading();
+        let reload = self.local.reload(Catalog::Integration);
+        self.local.app.spawn(
+            reload,
+            bind!(self, |state, _, result| {
+                if state.closed.get() {
+                    return;
+                }
+                if let Err(error) = result {
+                    state.fail(error.tui_message(), ErrorKind::Request);
+                    return;
+                }
+                state.started.set(false);
+                state.begin();
+            }),
+        );
     }
 }
