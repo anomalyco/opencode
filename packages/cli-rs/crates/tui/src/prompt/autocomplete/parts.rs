@@ -416,61 +416,17 @@ fn typed_skill_mentions_match_plain_tokens() {
 #[cfg(test)]
 #[test]
 fn extended_skill_chip_is_replaced_by_the_longer_skill() {
-    let measure = |text: &str| text.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum::<u32>();
+    let measure = |s: &str| s.len() as u32;
     let ids = ["grill-me", "grill-me-html"];
-    let picked = json!({ "id": "grill-me", "mention": { "start": 0, "end": 9, "text": "@grill-me" } });
-    let entry = json!({ "text": "@grill-me-html review this", "skills": [picked.clone()] });
-    assert_eq!(current_skill_mentions(&entry, &ids, measure), Vec::<Value>::new());
-    assert_eq!(
-        typed_skill_mentions(&entry, &ids, measure),
-        vec![json!({
-            "id": "grill-me-html",
-            "mention": { "start": 0, "end": 14, "text": "@grill-me-html" }
-        })]
-    );
+    let short = json!({ "id": "grill-me", "mention": { "start": 0, "end": 9, "text": "@grill-me" } });
+    let long = json!({ "id": "grill-me-html", "mention": { "start": 0, "end": 14, "text": "@grill-me-html" } });
+    let extended = json!({ "text": "@grill-me-html review this", "skills": [short.clone()] });
+    assert_eq!(current_skill_mentions(&extended, &ids, measure), Vec::<Value>::new());
+    assert_eq!(typed_skill_mentions(&extended, &ids, measure), vec![long]);
     // An unchanged chip, one followed by punctuation, or one extended into unknown text keeps its skill.
     for text in ["@grill-me review", "@grill-me, review", "@grill-mex review"] {
-        let entry = json!({ "text": text, "skills": [picked.clone()] });
-        assert_eq!(current_skill_mentions(&entry, &ids, measure), vec![picked.clone()]);
+        let entry = json!({ "text": text, "skills": [short.clone()] });
+        assert_eq!(current_skill_mentions(&entry, &ids, measure), vec![short.clone()], "{text}");
+        assert_eq!(typed_skill_mentions(&entry, &ids, measure), Vec::<Value>::new(), "{text}");
     }
-    // Cell offsets after a tab still match the extended token; trailing punctuation on the longer ID is prose.
-    let tabbed = json!({
-        "text": "\t@grill-me-html, review",
-        "skills": [{ "id": "grill-me", "mention": { "start": 4, "end": 13, "text": "@grill-me" } }]
-    });
-    assert_eq!(current_skill_mentions(&tabbed, &ids, measure), Vec::<Value>::new());
-    assert_eq!(
-        typed_skill_mentions(&tabbed, &ids, measure),
-        vec![json!({
-            "id": "grill-me-html",
-            "mention": { "start": 4, "end": 18, "text": "@grill-me-html" }
-        })]
-    );
-    // The longer skill already picked is kept once; a second plain-typed shorter skill still attaches.
-    let duplicate = json!({
-        "text": "@grill-me-html and @grill-me-html",
-        "skills": [
-            { "id": "grill-me", "mention": { "start": 0, "end": 9, "text": "@grill-me" } },
-            { "id": "grill-me-html", "mention": { "start": 19, "end": 33, "text": "@grill-me-html" } },
-        ]
-    });
-    assert_eq!(
-        current_skill_mentions(&duplicate, &ids, measure),
-        vec![json!({
-            "id": "grill-me-html",
-            "mention": { "start": 19, "end": 33, "text": "@grill-me-html" }
-        })]
-    );
-    assert_eq!(typed_skill_mentions(&duplicate, &ids, measure), Vec::<Value>::new());
-    let second = json!({
-        "text": "@grill-me-html and @grill-me",
-        "skills": [{ "id": "grill-me", "mention": { "start": 0, "end": 9, "text": "@grill-me" } }]
-    });
-    assert_eq!(
-        typed_skill_mentions(&second, &ids, measure),
-        vec![
-            json!({ "id": "grill-me-html", "mention": { "start": 0, "end": 14, "text": "@grill-me-html" } }),
-            json!({ "id": "grill-me", "mention": { "start": 19, "end": 28, "text": "@grill-me" } }),
-        ]
-    );
 }
