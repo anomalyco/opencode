@@ -65,11 +65,6 @@ jobs:
           # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
           fetch-depth: ${{ (github.event_name == 'pull_request' || inputs.packages) && 2 || 0 }}
 
-      - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "24"
-
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
         with:
@@ -132,8 +127,28 @@ jobs:
           fi
           bun turbo test:tear
 
-      - name: Verify packed codemode package
+      - name: Detect extra checks
+        id: scope
         if: runner.os == 'Linux' && !inputs.packages
+        run: |
+          if [ "$AFFECTED" != "true" ] || ! changed=$(git diff --name-only "$TURBO_SCM_BASE" "$TURBO_SCM_HEAD" 2>/dev/null); then
+            echo "codemode=true" >> "$GITHUB_OUTPUT"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(packages/codemode/|bun\.lock$|package\.json$)'; then
+            echo "codemode=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "codemode=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(packages/(protocol|server|client|schema|httpapi-codegen|plugin|cli-rs|tui|util)/|bun\.lock$|package\.json$)'; then
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify packed codemode package
+        if: runner.os == 'Linux' && !inputs.packages && steps.scope.outputs.codemode == 'true'
         working-directory: packages/codemode
         run: bun run pack
 
@@ -148,17 +163,17 @@ jobs:
           bun turbo verify:package --filter=@opencode/sdk
 
       - name: Install Rust toolchain
-        if: runner.os == 'Linux' && !inputs.packages
+        if: runner.os == 'Linux' && !inputs.packages && steps.scope.outputs.generated == 'true'
         working-directory: packages/cli-rs
         run: rustup toolchain install
 
       - name: Check generated client
-        if: runner.os == 'Linux' && !inputs.packages
+        if: runner.os == 'Linux' && !inputs.packages && steps.scope.outputs.generated == 'true'
         working-directory: packages/client
         run: bun run check:generated
 
       - name: Check generated OpenAPI document
-        if: runner.os == 'Linux' && !inputs.packages
+        if: runner.os == 'Linux' && !inputs.packages && steps.scope.outputs.generated == 'true'
         working-directory: packages/protocol
         run: bun run check:generated
 
