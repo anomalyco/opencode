@@ -3178,7 +3178,7 @@ mod tests {
     #[test]
     fn keeps_a_new_items_own_id_when_its_output_slot_is_reused() {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
         let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
         let mut fold = ResponseFold::new();
         let call = json!({"type":"function_call","id":"fc_test","call_id":"call_test","name":"lookup","arguments":"{}"});
@@ -3195,7 +3195,7 @@ mod tests {
                 fold.push(event);
             }
         }
-        let replay = Request::messages(
+        let replay = TextRequest::messages(
             provider.try_model("model").unwrap(),
             [Message::Assistant(fold.assistant_message())],
         );
@@ -3215,7 +3215,7 @@ mod tests {
         let arguments = |key: &str| json!({ "key": key }).to_string();
         for with_done in [true, false] {
             let provider = Provider::builder("fixture").api(api()).build().unwrap();
-            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
             let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
             let mut fold = ResponseFold::new();
             let mut frames = Vec::new();
@@ -3241,7 +3241,7 @@ mod tests {
                     fold.push(event);
                 }
             }
-            let replay = Request::messages(
+            let replay = TextRequest::messages(
                 provider.try_model("model").unwrap(),
                 [Message::Assistant(fold.assistant_message())],
             );
@@ -3270,7 +3270,7 @@ mod tests {
     #[test]
     fn output_slot_wins_over_an_id_opened_in_another_slot() {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
         let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
         for (index, id) in [(1, "fc_1"), (3, "fc_2")] {
             let frame = json!({"type":"response.output_item.added","output_index":index,"item":{"type":"function_call","id":id,"call_id":id,"name":"lookup","arguments":""}});
@@ -3304,7 +3304,7 @@ mod tests {
     #[test]
     fn normalize_event_keeps_own_id_on_added_slot_reuse() {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
-        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let request = TextRequest::prompt(provider.try_model("model").unwrap(), "Hi");
         let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
         parser.output_items.insert(0, "fc_test".to_owned());
         let mut added = json!({
