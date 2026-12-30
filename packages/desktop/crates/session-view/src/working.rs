@@ -496,6 +496,9 @@ pub const LANE: f32 = LANE_PAD + H;
 pub const LINE: f32 = 16.0;
 /// Room remaining below the 16 pt status line inside `LANE` (36 - 11 - 16 = 9 pt).
 pub const LANE_TEXT_BOTTOM: f32 = LANE - LANE_TEXT_TOP - LINE;
+/// What the lane keeps under a live thought row standing in for it: that row's trigger leaves only
+/// `TRIGGER_INSET` below its words, so the rows above would move 3 pt on each Working/Thinking swap.
+pub(crate) const LANE_UNDER_THOUGHT: f32 = LANE_TEXT_BOTTOM - crate::style::TRIGGER_INSET;
 /// The lane's row (`timeline-status-lane`: flex, centred, 8 apart): the status line and what
 /// sits beside it, the background hint's 24 pt button centred on the line and reaching 4 past it.
 pub const ROW_TOP: f32 = LANE_TEXT_TOP - (H - LINE) / 2.0;
