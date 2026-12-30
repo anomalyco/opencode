@@ -102,6 +102,7 @@ export const switched = <A>(load: (options: Options) => Effect.Effect<A>, apply:
  */
 export const start = Effect.fnUntraced(function* <A>(input: {
   readonly integrationID: string
+  readonly discoveryProviderID?: string
   readonly initial: A
   readonly interval?: Duration.Input
   readonly active: Effect.Effect<Connection>
@@ -113,7 +114,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
 }): Effect.fn.Return<
   { readonly current: A; readonly refresh: Effect.Effect<void>; readonly settled: Effect.Effect<void> },
   never,
-  Bus.Service | Scope.Scope
+  Bus.Service | Scope.Scope | Service
 > {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
@@ -149,6 +150,9 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       .pipe(Effect.uninterruptible)
   const refresh = load({}).pipe(Effect.flatMap(apply))
   yield* onSwitch(input.integrationID, FiberHandle.run(loading, switched(load, apply)))
+  const refreshes = yield* Service
+  const ready =
+    input.discoveryProviderID === undefined ? undefined : yield* refreshes.beginDiscovery(input.discoveryProviderID)
   // Yield before running so callers can finish registering transforms, while keeping the fiber visible to `settled`.
   yield* FiberHandle.run(loading, Effect.yieldNow.pipe(Effect.andThen(refresh)), { onlyIfMissing: true })
   const settled: Effect.Effect<void> = Effect.suspend(() => {
@@ -157,6 +161,7 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     // A switch or manual refresh replaces the running fiber, so keep waiting until the handle is empty.
     return Fiber.await(fiber.value).pipe(Effect.andThen(settled))
   })
+  if (ready !== undefined) yield* settled.pipe(Effect.andThen(ready), Effect.forkScoped)
   return {
     get current() {
       return state.current

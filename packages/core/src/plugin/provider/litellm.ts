@@ -266,6 +266,7 @@ function register(ctx: Context, id: string, gateway: Gateway) {
 
     const discovered = yield* ProviderRefresh.start({
       integrationID,
+      discoveryProviderID: providerID,
       initial: undefined as
         | {
             readonly key: string
