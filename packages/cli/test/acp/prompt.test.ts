@@ -355,8 +355,8 @@ describe("acp prompt turns over the wire", () => {
   test("completes an edit whose recorded patch cannot be parsed (#54831)", async () => {
     await using dir = await tmpdir()
     await Bun.write(path.resolve(dir.path, "notes.txt"), "world\n")
-    // A newline in a file name breaks the patch header the same way.
-    const patch = createTwoFilesPatch("notes.txt\nx", "notes.txt\nx", "hello\n", "world\n")
+    // A newline in a file name breaks the patch header the same way. Core writes names unquoted, unlike `diff`.
+    const patch = createTwoFilesPatch("NAME", "NAME", "hello\n", "world\n").replaceAll("NAME", "notes.txt\nx")
     await using acp = await startWire({
       onPrompt: ({ sessionID, id }) =>
         turn(
