@@ -788,7 +788,23 @@ enum Step {
     Failed,
 }
 
-type HeldLines = Vec<(bool, String)>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolMode {
+    Commit,
+    Now,
+    Hold,
+}
+
+enum HeldOutput {
+    Line { is_text: bool, line: String },
+    Tool(Value),
+}
+
+struct Held {
+    id: String,
+    previous: Option<String>,
+    output: HeldOutput,
+}
 
 struct Renderer {
     session_id: String,
@@ -801,8 +817,9 @@ struct Renderer {
     retried: RefCell<HashSet<String>>,
     // The session can go idle before the last live events arrive; reconcile prints what they missed.
     printed: RefCell<HashMap<String, String>>,
-    // Default-format text/reasoning lines of a step that has not ended yet, in insertion order.
-    held: RefCell<Vec<(String, HeldLines)>>,
+    // Uncommitted default-format output (text, reasoning, and hosted/uncalled tools) of a step that has not
+    // ended yet, in insertion order.
+    held: RefCell<Vec<(String, Vec<Held>)>>,
 }
 
 struct Text<'a> {
@@ -826,45 +843,88 @@ impl Renderer {
         self.block(&format!("{}\x1b[3m{line}\x1b[0m{}", ui::TEXT_DIM, ui::TEXT_NORMAL));
     }
 
-    fn hold(&self, message_id: &str, is_text: bool, line: String) {
+    fn write_tool(&self, item: &Value) {
+        let state = &item["state"];
+        if state["status"] == "completed" {
+            return self.render_tool(item);
+        }
+        let name = text(&item["name"]);
+        if truthy(&state["content"]) && !output_text(name, state.get("content")).trim_matches(is_whitespace).is_empty()
+        {
+            let mut shown = item.clone();
+            shown["state"] = json_object! { "status": "completed", "input"?: state.get("input"), "metadata"?: state.get("metadata"), "content"?: state.get("content") };
+            self.render_tool(&shown);
+        }
+        if let Some(info) = inline(item, &self.directory) {
+            ui::println(&[&format!("{}✗", ui::TEXT_NORMAL), &format!("{}{} failed", ui::TEXT_NORMAL, info.title)]);
+        }
+        ui::error(text(&state["error"]["message"]));
+    }
+
+    fn write_held(&self, output: HeldOutput) {
+        match output {
+            HeldOutput::Line { is_text, line } => self.write_line(is_text, &line),
+            HeldOutput::Tool(item) => self.write_tool(&item),
+        }
+    }
+
+    fn hold(&self, message_id: &str, id: String, previous: Option<String>, output: HeldOutput) {
+        let entry = Held { id, previous, output };
         let mut held = self.held.borrow_mut();
-        if let Some((_, lines)) = held.iter_mut().find(|(id, _)| id == message_id) {
-            lines.push((is_text, line));
+        if let Some((_, entries)) = held.iter_mut().find(|(id, _)| id == message_id) {
+            entries.push(entry);
             return;
         }
-        held.push((message_id.to_owned(), vec![(is_text, line)]));
+        held.push((message_id.to_owned(), vec![entry]));
     }
 
     fn drop_held(&self, message_id: &str) {
-        self.held.borrow_mut().retain(|(id, _)| id != message_id);
-    }
-
-    fn flush(&self, message_id: &str) {
-        let lines = {
+        let entries = {
             let mut held = self.held.borrow_mut();
             held.iter().position(|(id, _)| id == message_id).map(|index| held.remove(index).1)
         };
-        for (is_text, line) in lines.into_iter().flatten() {
-            self.write_line(is_text, &line);
+        let Some(entries) = entries else { return };
+        // Restore printed state so reconcile can still emit a kept prefix if a local tool.called event was missed.
+        let mut printed = self.printed.borrow_mut();
+        for entry in entries.into_iter().rev() {
+            match entry.previous {
+                Some(previous) => {
+                    printed.insert(entry.id, previous);
+                }
+                None => {
+                    printed.remove(&entry.id);
+                }
+            }
+        }
+    }
+
+    fn flush(&self, message_id: &str) {
+        let entries = {
+            let mut held = self.held.borrow_mut();
+            held.iter().position(|(id, _)| id == message_id).map(|index| held.remove(index).1)
+        };
+        for entry in entries.into_iter().flatten() {
+            self.write_held(entry.output);
         }
     }
 
     fn flush_all(&self) {
         let entries = std::mem::take(&mut *self.held.borrow_mut());
-        for (_, lines) in entries {
-            for (is_text, line) in lines {
-                self.write_line(is_text, &line);
+        for (_, items) in entries {
+            for entry in items {
+                self.write_held(entry.output);
             }
         }
     }
 
     fn is_superseded(&self, messages: &[Value], index: usize, message: &Value) -> bool {
-        if self.retried.borrow().contains(text(&message["id"])) {
-            return true;
-        }
+        // A retry before any output reuses the same message ID, so an error-free message is never superseded.
         let error = &message["error"];
         if !error.is_object() || text(&error["type"]) == "aborted" {
             return false;
+        }
+        if self.retried.borrow().contains(text(&message["id"])) {
+            return true;
         }
         for item in &messages[index + 1..] {
             match text(&item["type"]) {
@@ -900,8 +960,8 @@ impl Renderer {
         if previous.as_ref().is_some_and(|previous| previous == part.text || !part.text.starts_with(previous)) {
             return;
         }
-        self.printed.borrow_mut().insert(id, part.text.to_owned());
-        let value = &part.text[previous.map_or(0, |previous| previous.len())..];
+        self.printed.borrow_mut().insert(id.clone(), part.text.to_owned());
+        let value = &part.text[previous.as_ref().map_or(0, String::len)..];
         let json = json_object! { "id": part.id, "sessionID": self.session_id, "messageID": part.message_id, "type": part.kind, "text": value, "metadata"?: part.metadata.filter(|_| part.kind == "reasoning"), "time": json!({ "start": start, "end": end }) };
         if self.emit(part.kind, end, json!({ "part": json })) {
             return;
@@ -914,18 +974,26 @@ impl Renderer {
         let is_text = part.kind == "text";
         let line = if is_text { trimmed.to_owned() } else { format!("Thinking: {trimmed}") };
         if self.steps.borrow().get(part.message_id).copied() == Some(Step::Started) {
-            return self.hold(part.message_id, is_text, line);
+            return self.hold(part.message_id, id, previous, HeldOutput::Line { is_text, line });
         }
         self.write_line(is_text, &line);
     }
 
     /// `item` is a `SessionMessageAssistantTool` whose state is completed or error.
-    fn tool(&self, part_id: String, message_id: &str, item: &Value, metadata: Value, timestamp: &Value, commit: bool) {
+    fn tool(
+        &self,
+        part_id: String,
+        message_id: &str,
+        item: &Value,
+        metadata: Value,
+        timestamp: &Value,
+        mode: ToolMode,
+    ) {
         let id = key(&[message_id, text(&item["id"])]);
         if self.printed.borrow().contains_key(&id) {
             return;
         }
-        self.printed.borrow_mut().insert(id, String::new());
+        self.printed.borrow_mut().insert(id.clone(), String::new());
         let name = text(&item["name"]);
         let state = &item["state"];
         let time = json!({
@@ -942,22 +1010,13 @@ impl Renderer {
         if self.emit("tool_use", timestamp, json!({ "part": part })) {
             return;
         }
-        if commit {
+        if mode == ToolMode::Hold && self.steps.borrow().get(message_id).copied() == Some(Step::Started) {
+            return self.hold(message_id, id, None, HeldOutput::Tool(item.clone()));
+        }
+        if mode == ToolMode::Commit {
             self.flush(message_id);
         }
-        if completed {
-            return self.render_tool(item);
-        }
-        if truthy(&state["content"]) && !output_text(name, state.get("content")).trim_matches(is_whitespace).is_empty()
-        {
-            let mut shown = item.clone();
-            shown["state"] = json_object! { "status": "completed", "input"?: state.get("input"), "metadata"?: state.get("metadata"), "content"?: state.get("content") };
-            self.render_tool(&shown);
-        }
-        if let Some(info) = inline(item, &self.directory) {
-            ui::println(&[&format!("{}✗", ui::TEXT_NORMAL), &format!("{}{} failed", ui::TEXT_NORMAL, info.title)]);
-        }
-        ui::error(text(&state["error"]["message"]));
+        self.write_tool(item);
     }
 
     fn step(&self, kind: &str, timestamp: &Value, id: String, message_id: &str, rest: Value) -> bool {
@@ -1025,15 +1084,10 @@ impl Renderer {
                     ),
                 ]);
             }
-            // Each retried attempt of a step starts it again; a same-ID restart clears its prior retry/failed state.
+            // A retry before any output reuses the same message ID; clear its prior retry flag.
             "session.step.started" => {
                 self.retried.borrow_mut().remove(message);
-                let seen = self.steps.borrow().get(message).copied();
-                if seen == Some(Step::Failed) {
-                    self.steps.borrow_mut().insert(message.to_owned(), Step::Started);
-                    return;
-                }
-                if seen.is_some() {
+                if self.steps.borrow().contains_key(message) {
                     return;
                 }
                 let rest = json_object! { "snapshot"?: data.get("snapshot") };
@@ -1084,7 +1138,7 @@ impl Renderer {
                 };
                 tools.insert(id, tool);
                 drop(tools);
-                // A local tool call commits text emitted before it (not text emitted after it, nor hosted/uncalled tools).
+                // A local tool call commits output emitted before it (not output emitted after it, nor hosted/uncalled tools).
                 if called && data["executed"] != true {
                     self.flush(message);
                 }
@@ -1134,8 +1188,16 @@ impl Renderer {
             (state, call)
         };
         let item = json_object! { "type": "tool", "id"?: data.get("id"), "name": current.name, "executed"?: data.get("executed"), "native"?: move native, "time": json!({ "created": current.timestamp, "ran": current.timestamp, "completed": time }), "state": move state };
-        let commit = success && data["executed"] != true && !had_call;
-        self.tool(current.id, message, &item, metadata, &time, commit);
+        let mode = if data["executed"] == true {
+            ToolMode::Hold
+        } else if had_call {
+            ToolMode::Now
+        } else if success {
+            ToolMode::Commit
+        } else {
+            ToolMode::Hold
+        };
+        self.tool(current.id, message, &item, metadata, &time, mode);
     }
 
     fn reconcile(&self, messages: &[Value]) {
@@ -1152,7 +1214,7 @@ impl Renderer {
             let content = array(&message["content"]);
             let superseded = !self.json && self.is_superseded(messages, index, message);
             // Match to-llm-message.ts: a retried failed step keeps only what preceded and included its last local tool
-            // call that ran; trailing partial text is dropped in default format.
+            // call that ran; trailing partial output is dropped in default format.
             let kept_count =
                 if superseded { content.iter().rposition(ran_local).map_or(0, |pos| pos + 1) } else { content.len() };
             if superseded {
@@ -1166,7 +1228,7 @@ impl Renderer {
                 self.step("step-start", created, id("step-start"), message_id, rest);
             }
             let (mut texts, mut reasonings) = (0u64, 0u64);
-            for (item_index, item) in content.iter().enumerate() {
+            for item in &content[..kept_count] {
                 let kind = text(&item["type"]);
                 if kind == "tool" {
                     let status = text(&item["state"]["status"]);
@@ -1176,14 +1238,8 @@ impl Renderer {
                     let state = &item["state"];
                     let metadata =
                         json_object! { "metadata"?: state.get("metadata"), "content"?: state.get("content") };
-                    self.tool(
-                        id(&format!("tool-{}", text(&item["id"]))),
-                        message_id,
-                        item,
-                        metadata,
-                        &timestamp,
-                        ran_local(item),
-                    );
+                    let mode = if ran_local(item) { ToolMode::Commit } else { ToolMode::Hold };
+                    self.tool(id(&format!("tool-{}", text(&item["id"]))), message_id, item, metadata, &timestamp, mode);
                     continue;
                 }
                 let counter = match kind {
@@ -1193,9 +1249,6 @@ impl Renderer {
                 };
                 let ordinal = counter.to_string();
                 *counter += 1;
-                if item_index >= kept_count {
-                    continue;
-                }
                 let body = text(&item["text"]);
                 // A part never printed live and still empty has nothing to show.
                 if body.is_empty() && !self.printed.borrow().contains_key(&key(&[kind, message_id, &ordinal])) {

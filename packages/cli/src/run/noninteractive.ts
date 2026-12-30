@@ -331,7 +331,7 @@ export async function runNonInteractivePrompt(input: Input) {
     const error = finalError(settled, state)
     if (!error) return
     process.exitCode = 1
-    render.error(error)
+    await render.error(error)
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})
@@ -393,19 +393,40 @@ function renderer(input: Input) {
   const retried = new Set<string>()
   // The session can go idle before the last live events arrive; reconcile prints what they missed.
   const printed = new Map<string, string>()
-  // Text output of a step that has not ended yet. A failed step is retried as a new assistant message,
-  // so its partial text is dropped once the retry is scheduled (or seen superseded in reconcile) instead of
-  // reaching stdout.
-  const held = new Map<string, Array<() => void>>()
+  // Uncommitted default-format output (text, reasoning, and hosted/uncalled tools) of a step that has not
+  // ended yet. A failed step is retried as a new assistant message, so its held output is dropped once the
+  // retry is scheduled (or seen superseded in reconcile) instead of reaching stdout.
+  const held = new Map<string, Array<{ id: string; previous: string | undefined; write: () => void | Promise<void> }>>()
 
-  const flush = (messageID: string) => {
-    const writes = held.get(messageID)
-    held.delete(messageID)
-    writes?.forEach((write) => write())
+  const hold = (messageID: string, id: string, previous: string | undefined, write: () => void | Promise<void>) => {
+    const entries = held.get(messageID)
+    if (entries) return void entries.push({ id, previous, write })
+    held.set(messageID, [{ id, previous, write }])
   }
 
-  const flushAll = () => {
-    for (const messageID of [...held.keys()]) flush(messageID)
+  const drop = (messageID: string) => {
+    const entries = held.get(messageID)
+    if (!entries) return
+    held.delete(messageID)
+    // Restore printed state so reconcile can still emit a kept prefix if a local tool.called event was missed.
+    for (const entry of entries.toReversed()) {
+      if (entry.previous === undefined) {
+        printed.delete(entry.id)
+        continue
+      }
+      printed.set(entry.id, entry.previous)
+    }
+  }
+
+  const flush = async (messageID: string) => {
+    const entries = held.get(messageID)
+    if (!entries) return
+    held.delete(messageID)
+    for (const entry of entries) await entry.write()
+  }
+
+  const flushAll = async () => {
+    for (const messageID of [...held.keys()]) await flush(messageID)
   }
 
   const isSuperseded = (
@@ -413,8 +434,9 @@ function renderer(input: Input) {
     index: number,
     message: Extract<SessionMessageInfo, { type: "assistant" }>,
   ) => {
-    if (retried.has(message.id)) return true
+    // A retry before any output reuses the same message ID, so an error-free message is never superseded.
     if (!message.error || message.error.type === "aborted") return false
+    if (retried.has(message.id)) return true
     for (let next = index + 1; next < messages.length; next++) {
       const item = messages[next]!
       if (item.type === "idle") return false
@@ -449,10 +471,10 @@ function renderer(input: Input) {
   ) => {
     if (part.kind === "reasoning" && !input.thinking) return
     const id = key(part.kind, part.messageID, part.ordinal)
-    const previous = printed.get(id) ?? ""
-    if (printed.has(id) && (previous === part.text || !part.text.startsWith(previous))) return
+    const previous = printed.get(id)
+    if (previous !== undefined && (previous === part.text || !part.text.startsWith(previous))) return
     printed.set(id, part.text)
-    const value = part.text.slice(previous.length)
+    const value = part.text.slice(previous?.length ?? 0)
     const json = {
       id: part.id,
       sessionID: input.sessionID,
@@ -471,7 +493,7 @@ function renderer(input: Input) {
       block(part.kind === "text" ? line : `${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)
     }
     if (steps.get(part.messageID) !== "started") return write()
-    held.set(part.messageID, [...(held.get(part.messageID) ?? []), write])
+    hold(part.messageID, id, previous, write)
   }
 
   const tool = async (
@@ -480,7 +502,7 @@ function renderer(input: Input) {
     item: SessionMessageAssistantTool & { state: { status: "completed" | "error" } },
     metadata: Record<string, unknown>,
     timestamp: number,
-    commit: boolean,
+    mode: "commit" | "now" | "hold",
   ) => {
     const id = key(messageID, item.id)
     if (printed.has(id)) return
@@ -507,20 +529,24 @@ function renderer(input: Input) {
       state,
     }
     if (emit("tool_use", timestamp, { part: part satisfies MiniToolPart })) return
-    if (commit) flush(messageID)
-    if (item.state.status === "completed") return input.renderTool(item)
-    if (item.state.content && toolOutputText(item.name, item.state.content).trim())
-      await input.renderTool({
-        ...item,
-        state: {
-          status: "completed",
-          input: item.state.input,
-          metadata: item.state.metadata,
-          content: item.state.content,
-        },
-      })
-    await input.renderToolError(item)
-    UI.error(item.state.error.message)
+    const write = async () => {
+      if (item.state.status === "completed") return input.renderTool(item)
+      if (item.state.content && toolOutputText(item.name, item.state.content).trim())
+        await input.renderTool({
+          ...item,
+          state: {
+            status: "completed",
+            input: item.state.input,
+            metadata: item.state.metadata,
+            content: item.state.content,
+          },
+        })
+      await input.renderToolError(item)
+      UI.error(item.state.error.message)
+    }
+    if (mode === "hold" && steps.get(messageID) === "started") return hold(messageID, id, undefined, write)
+    if (mode === "commit") await flush(messageID)
+    return write()
   }
 
   const step = (type: "step-start" | "step-finish", timestamp: number, id: string, messageID: string, rest: object) => {
@@ -530,8 +556,8 @@ function renderer(input: Input) {
   }
 
   return {
-    error: (error: RunError) => {
-      flushAll()
+    error: async (error: RunError) => {
+      await flushAll()
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     },
 
@@ -555,7 +581,7 @@ function renderer(input: Input) {
       }
       if (event.type === "session.retry.scheduled") {
         retried.add(event.data.assistantMessageID)
-        held.delete(event.data.assistantMessageID)
+        drop(event.data.assistantMessageID)
         const retry = {
           messageID: event.data.assistantMessageID,
           attempt: event.data.attempt,
@@ -569,16 +595,11 @@ function renderer(input: Input) {
         )
         return
       }
-      // Each retried attempt of a step starts it again; a same-ID restart clears its prior retry/failed state.
+      // A retry before any output reuses the same message ID; clear its prior retry flag.
       if (event.type === "session.step.started") {
         const messageID = event.data.assistantMessageID
         retried.delete(messageID)
-        const seen = steps.get(messageID)
-        if (seen === "failed") {
-          steps.set(messageID, "started")
-          return
-        }
-        if (seen) return
+        if (steps.has(messageID)) return
         const rest = { snapshot: event.data.snapshot }
         if (!step("step-start", time, partID(event.id), messageID, rest))
           block(`> ${event.data.agent} · ${event.data.model.id}`)
@@ -588,7 +609,7 @@ function renderer(input: Input) {
         const data = event.data
         const rest = { reason: data.finish, snapshot: data.snapshot, cost: data.cost, tokens: data.tokens }
         step("step-finish", time, partID(event.id), data.assistantMessageID, rest)
-        flush(data.assistantMessageID)
+        await flush(data.assistantMessageID)
         return
       }
       if (event.type === "session.text.started" || event.type === "session.reasoning.started") {
@@ -626,8 +647,9 @@ function renderer(input: Input) {
               : undefined,
           metadata: {},
         })
-        // A local tool call commits text emitted before it (not text emitted after it, nor hosted/uncalled tools).
-        if (event.type === "session.tool.called" && event.data.executed !== true) flush(event.data.assistantMessageID)
+        // A local tool call commits output emitted before it (not output emitted after it, nor hosted/uncalled tools).
+        if (event.type === "session.tool.called" && event.data.executed !== true)
+          await flush(event.data.assistantMessageID)
         return
       }
       if (
@@ -679,11 +701,15 @@ function renderer(input: Input) {
             content: event.data.content,
             error: event.data.error,
           }
-      const commit = success && event.data.executed !== true && !current.call
-      return tool(current.id, event.data.assistantMessageID, { ...item, state }, metadata, time, commit)
+      const mode = event.data.executed === true ? "hold" : current.call ? "now" : success ? "commit" : "hold"
+      return tool(current.id, event.data.assistantMessageID, { ...item, state }, metadata, time, mode)
     },
 
     reconcile: async (messages: SessionMessageInfo[]) => {
+      const ranLocal = (item: Extract<SessionMessageInfo, { type: "assistant" }>["content"][number]) =>
+        item.type === "tool" &&
+        item.executed !== true &&
+        (item.time.ran !== undefined || item.state.status === "completed")
       for (let index = 0; index < messages.length; index++) {
         const message = messages[index]!
         if (message.type !== "assistant") continue
@@ -691,33 +717,25 @@ function renderer(input: Input) {
         const seen = steps.get(message.id)
         const superseded = input.format !== "json" && isSuperseded(messages, index, message)
         // Match to-llm-message.ts: a retried failed step keeps only what preceded and included its last local tool
-        // call that ran; trailing partial text is dropped in default format.
-        const keptCount = superseded
-          ? message.content.findLastIndex(
-              (item) =>
-                item.type === "tool" &&
-                item.executed !== true &&
-                (item.time.ran !== undefined || item.state.status === "completed"),
-            ) + 1
-          : message.content.length
-        if (superseded) held.delete(message.id)
-        else if (seen === "failed") flush(message.id)
+        // call that ran; trailing partial output is dropped in default format.
+        const kept = superseded
+          ? message.content.slice(0, message.content.findLastIndex(ranLocal) + 1)
+          : message.content
+        if (superseded) drop(message.id)
+        if (!superseded && seen === "failed") await flush(message.id)
         const id = (part: string) => projectedPartID(message.id, part)
         if (!seen)
           step("step-start", message.time.created, id("step-start"), message.id, { snapshot: message.snapshot?.start })
         const ordinals = { text: 0, reasoning: 0 }
-        for (let itemIndex = 0; itemIndex < message.content.length; itemIndex++) {
-          const item = message.content[itemIndex]!
+        for (const item of kept) {
           if (item.type === "tool") {
             if (item.state.status === "streaming" || item.state.status === "running") continue
             const metadata = { metadata: item.state.metadata, content: item.state.content }
             const done = { ...item, state: item.state }
-            const ranLocal = item.executed !== true && (item.time.ran !== undefined || item.state.status === "completed")
-            await tool(id(`tool-${item.id}`), message.id, done, metadata, timestamp, ranLocal)
+            await tool(id(`tool-${item.id}`), message.id, done, metadata, timestamp, ranLocal(item) ? "commit" : "hold")
             continue
           }
           const ordinal = ordinals[item.type]++
-          if (itemIndex >= keptCount) continue
           // A part never printed live and still empty has nothing to show.
           if (!item.text && !printed.has(key(item.type, message.id, ordinal))) continue
           const metadata = item.type === "reasoning" ? item.native : undefined
@@ -741,9 +759,9 @@ function renderer(input: Input) {
             cost: message.cost ?? 0,
             tokens: message.tokens,
           })
-        flush(message.id)
+        await flush(message.id)
       }
-      flushAll()
+      await flushAll()
     },
   }
 }
