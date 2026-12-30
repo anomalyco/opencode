@@ -61,6 +61,16 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Invoked after updating the global `experimental.mcp_apps` flag and reloading locations.
     fn on_mcp_apps_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
+    /// Whether `server` loads GUI plugins over `/gui/bundle` (remote servers and `wasm32` web).
+    fn server_uses_remote_gui_plugins(&self, _server: &ServerKey) -> bool {
+        false
+    }
+    /// State of `remote_gui_plugins` on `server`, or `None` while loading or omitted by older servers.
+    fn remote_gui_plugins_flag(&self, _server: &ServerKey) -> Option<bool> {
+        None
+    }
+    /// Invoked after updating the global `experimental.remote_gui_plugins` flag on `server`.
+    fn on_remote_gui_plugins_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None

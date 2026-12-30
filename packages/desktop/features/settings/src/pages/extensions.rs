@@ -45,6 +45,7 @@ pub struct State {
     pub plugins: Option<Result<Vec<PluginInfo>, ()>>,
     pub skills: Option<Vec<SkillInfo>>,
     pub sources: ConsoleSources,
+    pub remote_gui_flag: Option<bool>,
     pub updates: UpdateState,
     /// Servers whose `/api/plugin/{check,update}` answered 404/405/501; cleared on reconnect.
     pub unsupported_update_servers: HashSet<ServerKey>,
@@ -58,10 +59,64 @@ impl Default for State {
             plugins: None,
             skills: None,
             sources: ConsoleSources::default(),
+            remote_gui_flag: None,
             updates: UpdateState::default(),
             unsupported_update_servers: HashSet::new(),
         }
     }
+}
+
+pub(crate) const REMOTE_GUI_TARGET: &str = "settings-remote-gui-plugins";
+
+fn remote_gui_plugins_value(s: &dyn SettingsHost, server: &ServerKey) -> Option<bool> {
+    s.remote_gui_plugins_flag(server).or_else(|| {
+        let st = &s.settings_pages().extensions;
+        (st.server == *server).then_some(st.remote_gui_flag).flatten()
+    })
+}
+
+/// Shown only on remote servers and the web app, where GUI plugins load over `/gui/bundle`.
+pub fn remote_gui_plugins_visible(s: &dyn SettingsHost) -> bool {
+    let server = &s.settings_pages().server.key;
+    s.can_write() && s.server_uses_remote_gui_plugins(server) && remote_gui_plugins_value(s, server).is_some()
+}
+
+fn remote_gui_plugins_checked(s: &dyn SettingsHost, server: &ServerKey) -> bool {
+    if let super::experimental::ServerFlagState::Saving { server: saving, optimistic } = &s.settings_pages().remote_gui_plugins
+        && *saving == *server
+    {
+        return *optimistic;
+    }
+    remote_gui_plugins_value(s, server) == Some(true)
+}
+
+fn toggle_remote_gui_plugins(host: &mut dyn SettingsHost) {
+    if !host.can_write() { return; }
+    let server = host.settings_pages().server.key.clone();
+    let next = !remote_gui_plugins_checked(host, &server);
+    super::experimental::step_server_flag(
+        &mut host.settings_pages_mut().remote_gui_plugins,
+        super::experimental::ServerFlagEvent::Toggle { server: server.clone(), value: next },
+    );
+    host.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::SetRemoteGuiPlugins { key: server, value: next },
+    });
+}
+
+/// Single-row toggle card shown above the plugin list on remote servers and the web app.
+/// Uses `catalog_with` (`px(16)`) so its switch aligns with the plugin row switches below it.
+pub(crate) fn remote_gui_plugins_card<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    if !remote_gui_plugins_visible(s) { return None; }
+    let checked = remote_gui_plugins_checked(s, &s.settings_pages().server.key);
+    let control = crate::switch(p, "remote-gui-plugins-switch", checked)
+        .on_press(|host: &mut H| toggle_remote_gui_plugins(host));
+    let copy = col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+        .child(text(t!("rune.settings.extensions.remoteGuiPlugins.title")).key("title").font(NAME).color(p.text))
+        .child(text(t!("rune.settings.extensions.remoteGuiPlugins.description")).key("about").font(UI_SMALL).color(p.muted).wrap());
+    let r = row().key("setting-settings-remote-gui-plugins").w_full().min_h(56.0).py(14.0).gap(16.0).center_y()
+        .child(copy).child(control);
+    Some(super::catalog_with(p, "settings-remote-gui-plugins-card", vec![super::revealable(s, p, REMOTE_GUI_TARGET, 16.0, r)], false))
 }
 
 pub(super) fn default_dir_for(s: &dyn SettingsHost, server: &ServerKey) -> Option<String> {
@@ -81,6 +136,7 @@ pub fn load(s: &mut dyn SettingsHost) {
         st.plugins = None;
         st.skills = None;
         st.sources = ConsoleSources::default();
+        st.remote_gui_flag = None;
         let unsupported = st.unsupported_update_servers.contains(&key);
         plugin_update::reset_for_server(&mut st.updates, unsupported);
     }
@@ -240,7 +296,7 @@ fn extensions_page_frame(
     tab_id: &'static str,
     link: El,
     content: Vec<El>,
-    extra: Option<El>,
+    (lead, extra): (Option<El>, Option<El>),
 ) -> El {
     let heading = row()
         .w_full()
@@ -262,6 +318,7 @@ fn extensions_page_frame(
         .role("tabpanel")
         .labelled_by(format!("settings-extensions-tab-{tab_id}"))
         .w_full()
+        .children(lead.map(|e| e.mt(24.0)))
         .child(col().w_full().pt(24.0).gap(16.0).child(heading).children(content))
         .children(extra.map(|e| e.mt(32.0)));
     let body = col()
@@ -294,6 +351,7 @@ fn catalog_card(p: &Pal, key: &str, rows: Vec<El>, rules: bool) -> El { split_br
 
 trait ExtensionsOps {
     fn switcher(&self, p: &Pal) -> Option<El>;
+    fn remote_gui_card(&self, p: &Pal) -> Option<El>;
     fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El;
     fn wire_check_updates(&self, btn: Button) -> Button;
     fn wire_update_plugin(&self, btn: Button, target: String) -> Button;
@@ -321,6 +379,7 @@ fn wire_update_plugin_for<H: ConsoleHost>(btn: Button, target: String) -> Button
 #[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> ExtensionsOps for H {
     fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn remote_gui_card(&self, p: &Pal) -> Option<El> { remote_gui_plugins_card(self, p) }
     fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El { wire_tab_for::<H>(pill, tab) }
     fn wire_check_updates(&self, btn: Button) -> Button { wire_check_updates_for::<H>(btn) }
     fn wire_update_plugin(&self, btn: Button, target: String) -> Button { wire_update_plugin_for::<H>(btn, target) }
@@ -345,6 +404,7 @@ struct WasmExtensionsOps<'a, H> {
 #[cfg(target_arch = "wasm32")]
 impl<H: 'static> ExtensionsOps for WasmExtensionsOps<'_, H> {
     fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn remote_gui_card(&self, p: &Pal) -> Option<El> { split_bridge::remote_gui_card(self.host, p) }
     fn wire_tab(&self, pill: El, tab: ExtensionsTab) -> El { wire_tab_for::<H>(pill, tab) }
     fn wire_check_updates(&self, btn: Button) -> Button { wire_check_updates_for::<H>(btn) }
     fn wire_update_plugin(&self, btn: Button, target: String) -> Button { wire_update_plugin_for::<H>(btn, target) }
@@ -389,6 +449,7 @@ pub(crate) fn view_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
 #[inline(never)]
 fn view_inner(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
     let tab = s.settings_pages().tab;
+    let lead = (tab == ExtensionsTab::Plugins).then(|| ops.remote_gui_card(p)).flatten();
     let extra = (tab == ExtensionsTab::Plugins).then(|| s.plugin_extensions_section(p)).flatten();
     let (link, content) = match tab {
         ExtensionsTab::Mcps => (manage(p), mcps(s, ops, p)),
@@ -407,7 +468,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ExtensionsOps, p: &Pal) -> El {
         tab_id,
         link,
         content,
-        extra,
+        (lead, extra),
     )
 }
 
