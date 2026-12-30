@@ -1,8 +1,11 @@
 export * as PluginSupervisor from "./supervisor.js"
 
-import { Event } from "@opencode/schema/config"
+import { type Document, type Entry, Event } from "@opencode/schema/config"
 import { Cause, Effect, Layer, Queue, Stream } from "effect"
+import { isDeepStrictEqual } from "node:util"
+import { Config } from "../config.js"
 import { ConfigPluginSource } from "../config/plugin/source.js"
+import { ManagedPolicy } from "../managed-policy.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../bus.js"
 import { Npm } from "@opencode/util/npm"
@@ -121,6 +124,7 @@ export const layer = Layer.effectDiscard(
     const registry = yield* Plugin.Service
     const sdk = yield* SdkPlugins.Service
     const instance = yield* InstancePlugins.Service
+    const config = yield* Config.Service
     const sources = yield* ConfigPluginSource.Service
     const modules = yield* PluginModule.make()
     const bus = yield* Bus.Service
@@ -245,7 +249,24 @@ export const layer = Layer.effectDiscard(
     yield* watch(sources.changes())
     yield* watch(modules.changes())
     yield* watch(updates.intervals().pipe(Stream.tap((next) => Effect.sync(() => (cycle = next)))))
-    yield* watch(bus.subscribe([Event.Updated, SdkPlugins.Updated]))
+    yield* watch(bus.subscribe(SdkPlugins.Updated))
+    // Skip plugin reloads on unrelated config updates (such as integration documents without plugins
+    // or plugin.use policies); file edits arrive through sources.changes() and modules.changes().
+    let seenConfig = pluginInputs(yield* config.entries())
+    yield* watch(
+      bus.subscribe(Event.Updated).pipe(
+        Stream.filterEffect(() =>
+          Effect.map(config.entries(), (entries) => {
+            const next = pluginInputs(entries)
+            if (isDeepStrictEqual(seenConfig, next)) return false
+            seenConfig = next
+            return true
+          }),
+        ),
+      ),
+    )
+    // Close the race between the initial read and subscribing; initial activation starts below.
+    seenConfig = pluginInputs(yield* config.entries())
     yield* watch(
       updates.changes().pipe(
         Stream.filter((update) => packages.has(update.target)),
@@ -273,10 +294,23 @@ export const layer = Layer.effectDiscard(
   }),
 )
 
+function pluginInputs(entries: readonly Entry[]) {
+  return {
+    directories: entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
+    plugins: entries
+      .filter((entry): entry is Document => entry.type === "document" && (entry.info.plugins?.length ?? 0) > 0)
+      .map((entry) => [entry.path, entry.info.plugins] as const),
+    policies: ManagedPolicy.statements(entries)
+      .filter((policy) => policy.action === "plugin.use")
+      .map((policy) => [policy.effect, policy.resource] as const),
+  }
+}
+
 const nodeDeps = [
   Plugin.node,
   SdkPlugins.node,
   InstancePlugins.node,
+  Config.node,
   ConfigPluginSource.node,
   PluginUpdate.node,
   Bus.node,

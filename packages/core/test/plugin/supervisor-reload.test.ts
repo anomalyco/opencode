@@ -27,7 +27,7 @@ import { tempGlobalLayer } from "../fixture/global"
 import { organizationPolicy } from "../fixture/policy"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
-import { advance } from "../lib/clock"
+import { advance, drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { makeLocationServiceMap } from "../fixture/location-service-map"
 
@@ -270,7 +270,7 @@ describe("PluginSupervisor reload", () => {
           await fs.utimes(file, mtime, mtime)
         })
       yield* write(greeter("greet-v1"), new Date(Date.now() - 60_000))
-      const bus = yield* Bus.Service
+      const watcher = yield* Watcher.Test
       const locations = yield* LocationServiceMap.Service
       yield* Effect.gen(function* () {
         const plugins = yield* Plugin.Service
@@ -279,7 +279,7 @@ describe("PluginSupervisor reload", () => {
         expect(yield* commands.get("greet-v1")).toBeDefined()
 
         yield* write("export default {", new Date())
-        yield* bus.publish(Event.Updated, {})
+        yield* watcher.emit({ path: file, type: "update" })
         const failure = yield* failed(plugins)
 
         expect(failure).toMatchObject({ source: { type: "local", path: file }, state: { status: "failed" } })
@@ -327,7 +327,7 @@ describe("PluginSupervisor reload", () => {
           JSON.stringify({ plugins: ["../gui-plugin"] }),
         )
       })
-      const bus = yield* Bus.Service
+      const watcher = yield* Watcher.Test
       const locations = yield* LocationServiceMap.Service
       yield* Effect.gen(function* () {
         const plugins = yield* Plugin.Service
@@ -341,7 +341,7 @@ describe("PluginSupervisor reload", () => {
           await Bun.write(manifest, 'id = "fixture-gui"\nname = "Fixture GUI v2"\nversion = "0.1.0"\ncontract = "1.19"\n')
           await fs.utimes(manifest, new Date(), new Date())
         })
-        yield* bus.publish(Event.Updated, {})
+        yield* watcher.emit({ path: manifest, type: "update" })
         yield* plugins.awaitActivation
 
         const after = yield* plugins.gui(id)
@@ -561,7 +561,12 @@ describe("PluginSupervisor reload", () => {
         npm.gate = gate
         npm.inflight = 0
         npm.peak = 0
+        // An unrelated config update must not re-resolve plugins.
         yield* bus.publish(Event.Updated, {})
+        yield* drain
+        expect(npm.inflight).toBe(0)
+
+        yield* bus.publish(SdkPlugins.Updated, {})
         yield* TestClock.adjust("100 millis")
         yield* settle(() => npm.inflight === 1)
         yield* TestClock.adjust("24 hours")
