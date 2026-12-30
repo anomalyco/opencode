@@ -3,9 +3,28 @@ name: check-nix
 on:
   push:
     branches: [dev]
+    paths: &nix_paths
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - .github/nix-hashes/**
+      - .github/workflows/check-nix.yml
+      - .github/workflows/bot-nix-hashes.yml
+      - .github/workflows/compute-nix-hashes.yml
+      - bun.lock
+      - package.json
+      - packages/cli/package.json
+      - patches/**
+      - install
+      - .github/TEAM_MEMBERS
+      - packages/desktop/Cargo.toml
+      - packages/desktop/Cargo.lock
+      - packages/desktop/crates/terminal/build.rs
+      - packages/desktop/crates/terminal/build_support.rs
   pull_request:
     branches: [dev]
     types: [opened, synchronize, reopened, ready_for_review]
+    paths: *nix_paths
   workflow_dispatch:
 
 concurrency:
