@@ -844,7 +844,13 @@ function fragmentEnd(kind: Fragment, id: string, native?: NativeMetadata) {
 }
 
 function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
+  const cost = input.raw?.cost
   const output = {
+    // Same rule as native protocols: a malformed or negative amount counts as not reported.
+    cost:
+      typeof cost === "number" && Number.isFinite(cost) && cost >= 0
+        ? { usd: cost, source: "provider" as const }
+        : undefined,
     inputTokens: input.inputTokens.total,
     nonCachedInputTokens: input.inputTokens.noCache,
     cacheReadInputTokens: input.inputTokens.cacheRead,

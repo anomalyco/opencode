@@ -1148,3 +1148,36 @@ it.effect("classifies a failed response an SDK reports without our fetch like on
     expect(error.reason.http?.status).toBe(429)
   }),
 )
+
+it.effect("records the cost an AI SDK model reports in raw usage and ignores a malformed one", () =>
+  Effect.gen(function* () {
+    let raw = {}
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          ...streamModel([]),
+          doStream: (options: LanguageModelV3CallOptions) =>
+            streamModel([
+              { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { ...usage, raw } },
+            ]).doStream(options),
+        }),
+      }
+    })
+    const resolved = yield* aisdk.model(model("@ai-sdk/gateway"))
+    const reported = Effect.fnUntraced(function* (cost: number | string) {
+      raw = { cost }
+      const events = yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Hello" }))
+        .pipe(Stream.runCollect, Effect.provide(client))
+      const finish = Array.from(events).find((event) => event.type === "finish")
+      expect(finish?.usage?.inputTokens).toBe(1)
+      return finish?.usage?.cost
+    })
+
+    expect(yield* reported(0.5)).toEqual({ usd: 0.5, source: "provider" })
+    expect(yield* reported(0)).toEqual({ usd: 0, source: "provider" })
+    expect(yield* reported(-1)).toBeUndefined()
+    expect(yield* reported("0.5")).toBeUndefined()
+  }),
+)
