@@ -72,6 +72,9 @@ const tests = [
   String.raw`\displaylines{x=1\\y=2}`,
   String.raw`\begin{aligned}&=x\\&=y\end{aligned}`,
   String.raw`\begin{aligned}{}&=x\\{}&=y\end{aligned}`,
+  "\\begin{aligned}x &= 1 \\\\\n[A, B] &= C\\end{aligned}",
+  String.raw`\begin{aligned}x &= 1 \\ [A, B] &= C\end{aligned}`,
+  String.raw`\begin{aligned}x &= 1 \\[2pt][A, B] &= C\end{aligned}`,
   // parser.test.ts
   String.raw`\frac{x^2+1}{y_0}`,
   String.raw`\begin{array}{cc}a & b \\ c & d\end{array}`,
