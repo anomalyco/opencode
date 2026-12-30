@@ -184,6 +184,11 @@ const resolveRequestOptions = (request: TextRequest): TextRequest => {
     normalized.reasoning !== undefined && protocol !== undefined
       ? lowerReasoning(normalized.reasoning, capabilities?.reasoning, protocol.id, normalized.model.id)
       : undefined
+  const modelInclude = options?.native?.include
+  const reasoningNative =
+    Array.isArray(modelInclude) && Array.isArray(lowered?.include)
+      ? { ...lowered, include: [...modelInclude, ...lowered.include.filter((item) => !modelInclude.includes(item))] }
+      : lowered
   return {
     ...normalized,
     ...generation,
@@ -191,7 +196,7 @@ const resolveRequestOptions = (request: TextRequest): TextRequest => {
     temperature: capabilities?.temperature === false ? undefined : generation.temperature,
     topP: capabilities?.topP === false ? undefined : generation.topP,
     topK: capabilities?.topK === false ? undefined : generation.topK,
-    native: mergeNativeOptions(options?.native, lowered, normalized.native),
+    native: mergeNativeOptions(options?.native, reasoningNative, normalized.native),
     // Only a request carries `fetch`; the merge keeps the settings models and routes share.
     http: normalized.http?.fetch === undefined ? http : { ...http, fetch: normalized.http.fetch },
   }

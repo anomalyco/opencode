@@ -1,3 +1,4 @@
+import { claudeVersion } from "./protocols/utils/claude-model.js"
 import { ReasoningEfforts, type Capabilities, type NativeOptions, type ReasoningEffort } from "./schema/options.js"
 
 type KnownReasoningEffort = (typeof ReasoningEfforts)[number]
@@ -76,12 +77,22 @@ const clampBudget = (tokens: number, budget: { readonly min?: number; readonly m
   return budget.max === undefined ? floored : Math.min(budget.max, floored)
 }
 
+// Claude 4.6+ pairs effort with adaptive thinking; earlier Claude models (such as claude-opus-4-5) are manual-only.
+// Non-Claude models reusing anthropic-messages accept adaptive thinking.
+const supportsAdaptiveThinking = (modelID: string) => {
+  const version = claudeVersion(modelID)
+  return version === undefined || version.major > 4 || (version.major === 4 && version.minor >= 6)
+}
+
 const toNative = (resolved: ResolvedReasoning, protocolID: string, modelID: string): NativeOptions | undefined => {
   switch (protocolID) {
     case "anthropic-messages":
       if (resolved.type === "disabled") return { thinking: { type: "disabled" } }
-      if (resolved.type === "enabled") return { thinking: { type: "adaptive" } }
-      if (resolved.type === "effort") return { effort: resolved.value }
+      if (resolved.type === "enabled") return { thinking: { type: "adaptive", display: "summarized" } }
+      if (resolved.type === "effort")
+        return supportsAdaptiveThinking(modelID)
+          ? { thinking: { type: "adaptive", display: "summarized" }, effort: resolved.value }
+          : { effort: resolved.value }
       return { thinking: { type: "enabled", budgetTokens: resolved.tokens } }
     case "bedrock-converse":
       if (modelID.includes("anthropic")) return toNative(resolved, "anthropic-messages", modelID)
@@ -112,8 +123,23 @@ const toNative = (resolved: ResolvedReasoning, protocolID: string, modelID: stri
       return { thinkingConfig: { thinkingBudget: resolved.tokens } }
     case "google-interactions":
       if (resolved.type === "disabled") return { thinkingLevel: "minimal" }
-      if (resolved.type === "enabled") return { thinkingLevel: "high" }
-      if (resolved.type === "effort") return { thinkingLevel: resolved.value }
+      if (resolved.type === "enabled") return { thinkingLevel: "high", thinkingSummaries: "auto" }
+      if (resolved.type === "effort") return { thinkingLevel: resolved.value, thinkingSummaries: "auto" }
+      return undefined
+    case "openai-responses":
+    case "open-responses":
+    case "openrouter-responses":
+    case "xai-responses":
+    case "meta-responses":
+    case "vercel-ai-gateway-responses":
+      if (resolved.type === "disabled" || (resolved.type === "effort" && resolved.value === "none"))
+        return { reasoningEffort: "none" }
+      if (resolved.type === "effort")
+        return {
+          reasoningEffort: resolved.value,
+          reasoningSummary: "auto",
+          include: ["reasoning.encrypted_content"],
+        }
       return undefined
     case "openrouter-chat":
       if (resolved.type === "disabled") return { reasoning: { enabled: false } }
