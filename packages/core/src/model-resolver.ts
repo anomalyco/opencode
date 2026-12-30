@@ -117,6 +117,8 @@ export interface Resolved {
   readonly model: AIModel
   /** Selected catalog identity. Durable records and displays must use this, never the API model id. */
   readonly ref: Ref
+  /** Catalog model family, when the provider supplies one. */
+  readonly family?: Info["family"]
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
   readonly credentialID?: Credential.ID
   /** Catalog capabilities used to shape requests before provider lowering. */
@@ -671,6 +673,7 @@ export const layer = Layer.effect(
           providerID: selected.providerID,
           ...(variant === undefined ? {} : { variant }),
         }),
+        ...(selected.family === undefined ? {} : { family: selected.family }),
         credentialID,
         capabilities: selected.capabilities,
         cost: selected.cost,

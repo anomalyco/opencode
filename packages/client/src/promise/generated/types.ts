@@ -3156,7 +3156,6 @@ export type ConfigEntry =
           console_watches?: boolean
           model_promotions?: boolean
           model_speeds?: boolean
-          full_codemode?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
           machines?: boolean
@@ -3171,6 +3170,7 @@ export type ConfigEntry =
           sidebar_multi_select?: boolean
           side_threads?: boolean
           remote_gui_plugins?: boolean
+          full_codemode?: boolean | { [x: string]: boolean }
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
