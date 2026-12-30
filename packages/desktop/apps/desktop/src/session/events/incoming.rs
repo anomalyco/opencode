@@ -208,6 +208,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::automations::source::invalidate_commands(s, &active_server, None, true);
             s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&active_server, None, crate::servers::runtime::same_peer_key);
             reconnect::back(s);
+            crate::servers::health::reconnected(s, &active_server, tx);
             reconnect::sync_current_retry_wakes(s, tx);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             // Terminals that failed under the old connection attach again (`server.connected`).

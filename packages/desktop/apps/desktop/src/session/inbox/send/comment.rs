@@ -147,7 +147,7 @@ impl App {
         if self.run_slash_with_mode(text, mode, tx) {
             return Some(CommentSlash::Handled);
         }
-        self.slash_command(text).map(|_| CommentSlash::Server)
+        (self.server_supports_command_context() && self.slash_command(text).is_some()).then_some(CommentSlash::Server)
     }
 
     /// On the web, `run_slash_with_mode` defers through the composer's own replay, and a `/btw`
@@ -155,7 +155,7 @@ impl App {
     #[cfg(target_arch = "wasm32")]
     pub(super) fn run_comment_slash(&mut self, text: &str, _mode: SubmitMode, tx: &mut Tx) -> Option<CommentSlash> {
         if self.slash_command(text).is_some() {
-            return Some(CommentSlash::Server);
+            return self.server_supports_command_context().then_some(CommentSlash::Server);
         }
         let (name, args) = crate::slash::parse_slash(text)?;
         // `/side` is `/btw`'s alias in `opencode_feature_composer_input::slash`.

@@ -364,7 +364,7 @@ impl App {
         }
         let take_quotes = match &command {
             None => true,
-            Some((name, args)) => App::command_consumes_quotes(name, args),
+            Some((name, args)) => self.server_supports_command_context() && App::command_consumes_quotes(name, args),
         };
         let quotes = if take_quotes { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.

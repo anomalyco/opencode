@@ -572,6 +572,17 @@ pub async fn probe_info_cached(
     (result, pid)
 }
 
+/// Forgets `server`'s cached `/api/info` answer so its next probe asks the network again.
+pub fn forget_cached_info(server: &Server) {
+    let key = InfoKey::of(server);
+    INFO_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if matches!(map.get(&key), Some(InfoSlot::Cached { .. })) {
+            map.remove(&key);
+        }
+    });
+}
+
 pub(super) async fn probe_info_ok(server: &Server, timeout: Duration, policy: ProbePolicy, abort: &web_sys::AbortController) -> bool {
     matches!(probe_info_cached(server, timeout, policy, Some(abort)).await.0, ProbeResult::Healthy { .. })
 }
@@ -724,7 +735,7 @@ fn decode_info_body(server: &Server, text_val: JsValue) -> InfoAttempt {
             clear_intercepted(&server.base);
             notify_page_auth_confirmed(&server.base, server.auth.as_deref());
             let pid = info.pid.and_then(|p| u32::try_from(p).ok());
-            (ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname.filter(|h| !h.is_empty()) }, pid)
+            (info.into_healthy(), pid)
         })
         .unwrap_or((ProbeResult::Unreachable, None));
     InfoAttempt::Settled(result, pid)

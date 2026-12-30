@@ -220,7 +220,8 @@ pub fn loopback_origin(url: &str) -> Option<String> {
 /// The answer of one `/api/info` probe (`ServerProbeResult`, `health-machine.ts:7-11`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ProbeResult {
-    Healthy { version: Option<String>, hostname: Option<String> },
+    /// `command_context`: [`ServerInfo::command_context`], false while unconfirmed.
+    Healthy { version: Option<String>, hostname: Option<String>, command_context: bool },
     Unauthorized,
     Unreachable,
 }
@@ -242,6 +243,9 @@ pub struct ServerInfo {
     pub urls: Vec<String>,
     pub tmp: Option<String>,
     pub persistent_pty: bool,
+    /// `capabilities.commandContext`: `session.command` takes `experimental.context` and
+    /// `experimental.metadata`. Older servers omit it and silently ignore those fields.
+    pub command_context: bool,
 }
 
 impl ServerInfo {
@@ -254,7 +258,17 @@ impl ServerInfo {
             urls: v["urls"].as_array().into_iter().flatten().filter_map(text).collect(),
             tmp: text(&v["paths"]["tmp"]),
             persistent_pty: v["capabilities"]["persistentPty"].as_bool().unwrap_or(false),
+            command_context: v["capabilities"]["commandContext"].as_bool() == Some(true),
         })
+    }
+
+    /// The healthy probe answer this is, dropping an empty hostname.
+    pub fn into_healthy(self) -> ProbeResult {
+        ProbeResult::Healthy {
+            version: Some(self.version),
+            hostname: self.hostname.filter(|h| !h.is_empty()),
+            command_context: self.command_context,
+        }
     }
 
     /// Streams `GET /api/info` JSON bytes directly into [`ServerInfo`] without building an
@@ -317,27 +331,33 @@ impl ServerInfo {
             }
         }
 
-        struct Capabilities(bool);
+        #[derive(Default)]
+        struct Capabilities { persistent_pty: bool, command_context: bool }
         impl<'de> Deserialize<'de> for Capabilities {
             fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 struct V;
                 impl<'de> Visitor<'de> for V {
-                    lenient_arms!(Capabilities, Capabilities(false));
+                    lenient_arms!(Capabilities, Capabilities::default());
                     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                         strict_drain_seq(seq)?;
-                        Ok(Capabilities(false))
+                        Ok(Capabilities::default())
                     }
                     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                        let mut persistent_pty = false;
+                        let mut caps = Capabilities::default();
                         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                            if &*k == "persistentPty" {
-                                persistent_pty =
-                                    map.next_value::<StrictLenientBool>()?.0.unwrap_or(false);
-                            } else {
-                                map.next_value::<StrictIgnored>()?;
+                            match &*k {
+                                "persistentPty" => {
+                                    caps.persistent_pty = map.next_value::<StrictLenientBool>()?.0.unwrap_or(false);
+                                }
+                                "commandContext" => {
+                                    caps.command_context = map.next_value::<StrictLenientBool>()?.0 == Some(true);
+                                }
+                                _ => {
+                                    map.next_value::<StrictIgnored>()?;
+                                }
                             }
                         }
-                        Ok(Capabilities(persistent_pty))
+                        Ok(caps)
                     }
                 }
                 d.deserialize_any(V)
@@ -360,7 +380,7 @@ impl ServerInfo {
                         let mut hostname = None;
                         let mut urls = Vec::new();
                         let mut tmp = None;
-                        let mut persistent_pty = false;
+                        let mut capabilities = Capabilities::default();
                         while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                             match &*k {
                                 "version" => version = map.next_value::<StrictLenientString>()?.0,
@@ -368,7 +388,7 @@ impl ServerInfo {
                                 "hostname" => hostname = map.next_value::<StrictLenientString>()?.0,
                                 "urls" => urls = map.next_value::<StringSeq>()?.0,
                                 "paths" => tmp = map.next_value::<PathsTmp>()?.0,
-                                "capabilities" => persistent_pty = map.next_value::<Capabilities>()?.0,
+                                "capabilities" => capabilities = map.next_value::<Capabilities>()?,
                                 _ => {
                                     map.next_value::<StrictIgnored>()?;
                                 }
@@ -383,7 +403,8 @@ impl ServerInfo {
                             hostname,
                             urls,
                             tmp,
-                            persistent_pty,
+                            persistent_pty: capabilities.persistent_pty,
+                            command_context: capabilities.command_context,
                         })))
                     }
                 }
@@ -483,7 +504,11 @@ fn classify_probe_attempt(
     match res {
         Ok(Some(info)) => {
             clear_intercepted(url);
-            ProbeStep::Done(ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname })
+            ProbeStep::Done(ProbeResult::Healthy {
+                version: Some(info.version),
+                hostname: info.hostname,
+                command_context: info.command_context,
+            })
         }
         Ok(None) => ProbeStep::Done(ProbeResult::Unreachable),
         Err(RequestError::Intercepted(_)) => {

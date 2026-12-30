@@ -135,7 +135,8 @@ fn plugin_slash_strokes(app: &App, id: &str, default_chord: Option<rune::Chord>)
 const BTW_ASK: &str = "btw.ask";
 const MAX_QUOTE_SLASH_ITEMS: usize = 50;
 
-/// Whether the open quote-comment `/` picker may still retry a failed catalog fetch. One retry
+/// Whether the open quote-comment `/` picker may still retry a failed catalog fetch or
+/// `/api/info` probe. One retry
 /// per `scope` (server, directory and quote), so neither keystrokes nor the retry's own failure
 /// refetch in a loop.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -504,6 +505,16 @@ impl App {
         crate::attachments::split::ready_module(self).and_then(|m| (m.slash_command)(self, text))
     }
 
+    /// Whether the active server takes quotes and comments with a server command
+    /// (`capabilities.commandContext` of its `/api/info`). Older servers silently drop them, so
+    /// a live server counts only once it has confirmed support.
+    pub(crate) fn server_supports_command_context(&self) -> bool {
+        match &*self.source {
+            Source::Fixture => true,
+            Source::Live { .. } => crate::servers::health::command_context(crate::servers::runtime::active(self)),
+        }
+    }
+
     /// Whether server command `/name args` carries attached quotes. `/goal` does only when it
     /// sets an objective; parsing matches `unquote` and the controls in `core/src/plugin/goal.ts`.
     pub(crate) fn command_consumes_quotes(name: &str, args: &str) -> bool {
@@ -537,6 +548,7 @@ impl App {
             server,
             dir,
             self.slash().catalog_stamp(live, server, dir),
+            self.server_supports_command_context(),
             self.active_session_id(),
             opencode_i18n::locale().id(),
             App::narrow(self),
@@ -549,20 +561,27 @@ impl App {
         h.finish()
     }
 
-    /// Ranked commands matching `query` that can run with a quote: the server's and `/btw`.
-    /// Starts loading the `composer_input` chunk and the server catalog when needed.
+    /// Ranked commands matching `query` that can run with a quote: `/btw`, and the server's when
+    /// it supports command context. Starts loading the `composer_input` chunk and the server
+    /// catalog when needed.
     pub(crate) fn quote_slash_items(&mut self, query: &str, tx: &mut Tx) -> Vec<QuoteSlashItem> {
         use crate::attachments::split;
+        let supported = self.server_supports_command_context();
+        if !supported {
+            self.retry_quote_server_info(tx);
+        }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         let Some(module) = split::lazy::ensure_input_module(self, query.is_empty(), tx) else {
             return Vec::new();
         };
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         let module = split::eager_module();
-        self.ensure_quote_catalog(module, tx);
+        if supported {
+            self.ensure_quote_catalog(module, tx);
+        }
         (module.slash_matches)(self, query)
             .into_iter()
-            .filter(|item| item.builtin.is_none_or(|id| id == BTW_ASK))
+            .filter(|item| item.builtin.map_or(supported, |id| id == BTW_ASK))
             .take(MAX_QUOTE_SLASH_ITEMS)
             .map(|item| QuoteSlashItem { name: item.name, description: item.description })
             .collect()
@@ -574,13 +593,32 @@ impl App {
         let trimmed = text.trim();
         let Some((name, args)) = parse_slash(trimmed) else { return false };
         if self.slash_command(trimmed).is_some() {
-            return App::command_consumes_quotes(name, args);
+            return self.server_supports_command_context() && App::command_consumes_quotes(name, args);
         }
         // `side` aliases `btw` in `opencode_feature_composer_input::slash`.
         matches!(name, "btw" | "side")
             && !args.trim().is_empty()
             && self.active_session_id().is_some()
             && crate::plugin_host::slash_commands(self).iter().any(|c| c.id == BTW_ASK)
+    }
+
+    /// Retries a failed `/api/info` probe once ([`QuoteRetry`]) when the quote `/` picker opens.
+    /// `servers::health` probes every listed server on its own and again on reconnect.
+    fn retry_quote_server_info(&mut self, tx: &mut Tx) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let server = crate::servers::runtime::active(self);
+        if !matches!(*self.source, Source::Live { requests: Some(_), .. })
+            || !crate::servers::health::probe_failed(server)
+        {
+            return;
+        }
+        let server = server.clone();
+        let mut h = DefaultHasher::new();
+        (&server, crate::mentions::composer_dir(self).unwrap_or_default(), quote_slash_draft(self)).hash(&mut h);
+        let event = QuoteRetryEvent::Failed { scope: h.finish() };
+        if step_quote_retry(self.kernel.slots.get_or_default_mut_untracked(&QUOTE_RETRY), event) {
+            crate::servers::health::nudge(self, &server, tx);
+        }
     }
 
     /// Fetches the active server catalog for the quote `/` picker when it has none or a stale
