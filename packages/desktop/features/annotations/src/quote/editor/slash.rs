@@ -1,20 +1,38 @@
-//! The quote comment editor's inline `/` picker: typing a leading `/query` lists the commands the
-//! host can run with this quote. Picking one fills in `/name `; Return then runs it.
+//! The quote comment editor's `/` picker: typing a leading `/query` lists, in a popover floating
+//! beside the editor, the commands the host can run with this quote. Picking one fills in
+//! `/name `; Return then runs it.
 
 use opencode_ui::compact_comment::FieldKey;
+use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::virtual_key::with_u64_key;
 use rune::machine::Effects;
-use rune::{Color, El, Mods, TextEdit, TextStyle, Tx, col, row, text};
-use session_view::palette::Pal;
+use rune::{Color, El, Mods, ScrollFade, Spring, TextEdit, TextStyle, Transition, Tx, col, row, text};
+use session_view::palette::{Elevate as _, Pal};
 
+use super::super::place;
 use super::super::{QuoteHost, QuoteSlashItem};
+use super::layout::{EditorLayout, popover_spot};
 
 pub(crate) const MAX_SLASH_ITEMS: usize = 50;
 
 const LIST_KEY: &str = "quote-comment-slash";
 const ROW_PREFIX: &str = "quote-slash-";
-/// The `@` mention rows' 12/16 face, on their 28 pt row.
-const ROW: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
+const POP_GAP: f32 = 6.0;
+const ROW_H: f32 = 26.0;
+const LIST_PAD: f32 = 4.0;
+/// Half a row peeks under the top padding, so overflow shows without a count.
+const MAX_VISIBLE_ROWS: f32 = 7.5;
+const MAX_LIST_H: f32 = MAX_VISIBLE_ROWS * ROW_H + LIST_PAD;
+const ROW_PAD_X: f32 = 8.0;
+const ROW_GAP: f32 = 8.0;
+/// Less room than this beside the name drops the description rather than showing a stub.
+const MIN_DESC_W: f32 = 72.0;
+/// Less room than this for a cut `server` prefix drops the prefix.
+const MIN_PREFIX_W: f32 = 28.0;
+const FADE_TOP: f32 = 18.0;
+const FADE_BOTTOM: f32 = 24.0;
+const NAME: TextStyle = opencode_ui::style::UI;
+const DESC: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 
 /// The `/query` leading the draft: what lies between the `/` and the caret, and where its word
 /// ends, in bytes.
@@ -59,6 +77,10 @@ pub enum SlashState {
 }
 
 impl SlashState {
+    pub(super) fn is_open(&self) -> bool {
+        matches!(self, SlashState::Open { .. })
+    }
+
     fn stamp(&self) -> Option<u64> {
         match self {
             SlashState::Waiting { stamp, .. } | SlashState::Open { stamp, .. } => Some(*stamp),
@@ -293,6 +315,13 @@ pub(super) fn key(host: &mut dyn QuoteHost, key: FieldKey, mods: Mods, tx: &mut 
     true
 }
 
+pub(super) fn dismiss(host: &mut dyn QuoteHost, tx: &mut Tx) {
+    if active(host).is_some() {
+        tx.instant();
+        run(host, SlashEvent::Dismiss, tx);
+    }
+}
+
 fn hovered(host: &mut dyn QuoteHost, i: usize, tx: &mut Tx) {
     if active(host).is_none_or(|at| at == i) {
         tx.live_only();
@@ -307,51 +336,131 @@ fn picked(host: &mut dyn QuoteHost, i: usize, tx: &mut Tx) {
     run(host, SlashEvent::Picked(i), tx);
 }
 
-#[inline]
-pub(super) fn slash_rows<H: QuoteHost + 'static>(p: &Pal, state: &SlashState) -> Option<El> {
-    slash_rows_inner(p, state, &|item, i| {
-        item.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hovered(s, i, tx))
-            .on_press(move |s: &mut H, tx: &mut Tx| picked(s, i, tx))
-    })
+/// The open picker's rect in the editor's own points, which places it and tells a press on it.
+pub(super) fn slash_rect(state: &SlashState, l: &EditorLayout) -> Option<[f32; 4]> {
+    let SlashState::Open { items, .. } = state else { return None };
+    let chrome = 2.0 * LIST_PAD;
+    let wanted = (items.len() as f32 * ROW_H + chrome).min(MAX_LIST_H);
+    // Never shorter than a row: an open picker takes Return, so its lit row has to show.
+    let (dy, h) = popover_spot(l, wanted, ROW_H + chrome, POP_GAP)?;
+    Some([0.0, dy, l.width, h])
 }
 
-fn slash_row(p: &Pal, i: usize, item: &QuoteSlashItem, active: bool) -> El {
+#[inline]
+pub(super) fn slash_popover<H: QuoteHost + 'static>(
+    p: &Pal, state: &SlashState, rect: [f32; 4], spring: Spring, measured: bool,
+) -> El {
+    let (pop, list) = popover_parts(p, state, rect, spring, measured, &|item, i| {
+        item.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hovered(s, i, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| picked(s, i, tx))
+    });
+    pop.on_background_press(|_: &mut H| {}).child(list)
+}
+
+fn width(s: &str) -> f32 {
+    let w = rune::text::measure(s, &[], NAME, None).0;
+    if w.is_finite() && w > 0.0 { w } else { s.chars().count() as f32 * 7.0 }
+}
+
+fn part(key: &'static str, s: &str, ink: Color) -> El {
+    text(s.to_owned()).key(key).font(NAME).color(ink)
+}
+
+/// `/server:` muted before the command, giving up its width first; and the name's whole width.
+fn name(p: &Pal, item: &str, label: &str, inner_w: f32) -> (El, f32) {
+    let Some((server, rest)) = item.split_once(':').filter(|(a, b)| !a.is_empty() && !b.is_empty()) else {
+        return (part("label", label, p.text).truncate().shrink().min_w(0.0), width(label));
+    };
+    let at = server.len() + 1;
+    let head = &label[..=at];
+    let (head_w, rest_w) = (width(head), width(rest));
+    let whole = head_w + rest_w;
+    let group = row().key("label").dir(rune::Direction::Ltr).center_y().shrink().min_w(0.0);
+    if whole <= inner_w {
+        return (group.child(part("server", head, p.muted)).child(part("name", rest, p.text)), whole);
+    }
+    // Cut, the prefix keeps its colon after the ellipsis while a few of its letters fit.
+    let room = inner_w - rest_w - width(":");
+    if room < MIN_PREFIX_W {
+        return (part("label", &format!("/{rest}"), p.text).truncate().shrink().min_w(0.0), whole);
+    }
+    let cut = group
+        .w(inner_w)
+        .child(part("server", &label[..at], p.muted).truncate().shrink().min_w(0.0))
+        .child(part("colon", ":", p.muted).shrink_by(0.0))
+        .child(part("name", rest, p.text).shrink_by(0.0));
+    (cut, whole)
+}
+
+fn slash_row(p: &Pal, i: usize, item: &QuoteSlashItem, active: bool, inner_w: f32) -> El {
     let label = format!("/{}", item.name);
-    // The description's basis is 0 (`grow`), so the name keeps its width until it alone overflows.
-    let description = (!item.description.is_empty()).then(|| {
-        text(item.description.clone()).key("description").font(ROW).color(p.muted).truncate().grow(1.0).min_w(0.0)
+    let (name, name_w) = name(p, &item.name, &label, inner_w);
+    let described = !item.description.is_empty();
+    // `grow` starts it at no width, so it only takes what the name leaves.
+    let description = (described && inner_w - name_w - ROW_GAP >= MIN_DESC_W).then(|| {
+        text(item.description.clone()).key("description").font(DESC).color(p.muted).truncate().grow(1.0).min_w(0.0)
     });
     let r = with_u64_key(ROW_PREFIX, i as u64, |k| row().key(k))
         .role("option")
-        .label(label.clone())
+        .label(label)
         .w_full()
-        .gap(8.0)
-        .px(8.0)
-        .py(6.0)
+        .h(ROW_H)
+        .shrink_by(0.0)
+        .gap(ROW_GAP)
+        .px(ROW_PAD_X)
         .radius(4.0)
         .center_y()
         .fill(if active { p.layer3 } else { Color::TRANSPARENT })
-        .child(text(label).key("label").font(ROW).color(p.text).truncate().shrink().min_w(0.0))
+        .child(name)
         .children(description);
-    if item.description.is_empty() { r } else { r.description(item.description.clone()) }
+    if described { r.description(item.description.clone()) } else { r }
 }
 
-/// The picker's list, in the `@` mention list's frame.
+/// The surface, on the editor's own `place::AT` so both glide as one, and the list inside it.
 #[inline(never)]
-fn slash_rows_inner(p: &Pal, state: &SlashState, wire: &dyn Fn(El, usize) -> El) -> Option<El> {
-    let SlashState::Open { items, active, .. } = state else { return None };
-    let rows = items.iter().enumerate().map(|(i, item)| wire(slash_row(p, i, item, i == *active), i));
-    Some(opencode_ui::scroller::scroller(LIST_KEY).build::<()>(
-        p,
-        col()
-            .w_full()
-            .mt(8.0)
-            .padding(4.0)
-            .max_h(180.0)
-            .radius(6.0)
-            .fill(p.layer2)
-            .border(0.5, p.border_muted)
-            .border_layout(),
-        col().w_full().gap(4.0).children(rows),
-    ))
+fn popover_parts(
+    p: &Pal, state: &SlashState, rect: [f32; 4], spring: Spring, measured: bool, wire: &dyn Fn(El, usize) -> El,
+) -> (El, El) {
+    let [x, y, w, h] = rect;
+    let (items, active): (&[QuoteSlashItem], usize) = match state {
+        SlashState::Open { items, active, .. } => (items, *active),
+        _ => (&[], 0),
+    };
+    let inner_w = (w - 2.0 * LIST_PAD - 2.0 * ROW_PAD_X).max(0.0);
+    let list = col()
+        .w_full()
+        .padding(LIST_PAD)
+        .instant_changes()
+        .children(items.iter().enumerate().map(|(i, item)| wire(slash_row(p, i, item, i == active, inner_w), i)));
+    let viewport = col()
+        .role("listbox")
+        .label_static(opencode_i18n::t!("ui.promptInput.commands"))
+        .w_full()
+        .h(h)
+        .scroll_fade(ScrollFade::feather(FADE_TOP).with_end(ScrollFade::feather(FADE_BOTTOM)))
+        .scroll_margin(if h > 3.0 * ROW_H { FADE_BOTTOM } else { LIST_PAD });
+    // An overlay thumb takes no gutter, so `inner_w` holds whether or not the list scrolls.
+    let list = scroller(LIST_KEY).bar(Bar::MenuScroll).build::<()>(p, viewport, list);
+    let pop = col()
+        .key("quote-comment-slash-popover")
+        .absolute(x, y)
+        .unmirrored()
+        .live_offset(place::AT.with(|at| at.smooth(spring)))
+        .w(w)
+        .h(h)
+        .radius(8.0)
+        .clip_soft(0.0)
+        .opacity(if measured { 1.0 } else { 0.0 })
+        .opacity_motion(rune::Anim::INSTANT)
+        .transition(Transition::none())
+        .motion(Spring::NONE)
+        .preserve_focus_on_press(true)
+        .keeps_text_selection();
+    // `p.floating` carries the hairline ring, so no laid-out border adds to the height.
+    let pop = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(pop, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        pop.fill(p.layer1).elevate(p.floating)
+    };
+    (pop, list)
 }
