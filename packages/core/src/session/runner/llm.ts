@@ -183,6 +183,7 @@ const layer = Layer.effect(
                         model,
                         initial: history.initial,
                         messages: history.messages,
+                        messageSeqs: history.messageSeqs,
                       },
                     })
                     if (result.status === "completed") mediaLimits.clearSession(sessionID)

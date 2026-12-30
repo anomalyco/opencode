@@ -54,6 +54,7 @@ trait ModelsHost: 'static + Sized {
         tx: &mut Tx,
         on_pick: impl FnOnce(&mut dyn SettingsHost, Option<&str>, &mut Tx) + 'static,
     );
+    fn subtabs(_host: &Self, _p: &Pal) -> Option<El> { None }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -66,6 +67,7 @@ impl<H: SettingsHost + PopupHost + 'static> ModelsHost for H {
     fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { f(host); }
     #[inline]
     fn title_model_section(host: &Self, p: &Pal) -> El { pages::roles::title_model_section(host, p) }
+    fn subtabs(host: &Self, p: &Pal) -> Option<El> { pages::subtabs::models::<H>(host, p, &pages::Page::Models) }
     #[inline]
     fn switcher(host: &Self, p: &Pal) -> Option<El> { pages::servers::switcher(host, p) }
     #[inline]
@@ -109,6 +111,8 @@ impl<H: 'static> ModelsHost for H {
     fn title_model_section(host: &Self, p: &Pal) -> El { split_bridge::title_model_section(host, p) }
     #[inline]
     fn switcher(host: &Self, p: &Pal) -> Option<El> { split_bridge::switcher(host, p) }
+    #[inline]
+    fn subtabs(host: &Self, p: &Pal) -> Option<El> { split_bridge::subtabs(host, p) }
     #[inline]
     fn search_filter(p: &Pal, edit: &TextEdit) -> El { split_bridge::search_filter(p, edit) }
     #[inline]
@@ -291,10 +295,11 @@ fn models_empty_state(p: &Pal, searching: bool, query: &str) -> El {
 }
 
 #[inline(never)]
-fn models_page_frame(p: &Pal, switcher: Option<El>, filter: El, sections: Vec<El>) -> El {
+fn models_page_frame(p: &Pal, switcher: Option<El>, subtabs: Option<El>, filter: El, sections: Vec<El>) -> El {
     let body = col().key("settings-models").w_full().gap(12.0).children(sections);
-    let head = col().w_full().gap(24.0)
+    let head = col().w_full().gap(20.0)
         .child(header_with(p, t!("settings.models.title"), t!("settings.models.description"), switcher))
+        .children(subtabs)
         .child(filter);
     page(p, "settings-models-page", head, body)
 }
@@ -370,7 +375,7 @@ fn view_inner<H: ModelsHost>(s: &H, p: &Pal) -> El {
         }
     }
     let filter = <H as ModelsHost>::search_filter(p, &host.settings_pages().search);
-    models_page_frame(p, <H as ModelsHost>::switcher(s, p), filter, sections)
+    models_page_frame(p, <H as ModelsHost>::switcher(s, p), <H as ModelsHost>::subtabs(s, p), filter, sections)
 }
 
 #[inline(never)]

@@ -29,7 +29,8 @@ pub(crate) struct NestRow {
     pub connector_top: f32,
 }
 
-/// One row in the activity list's hierarchy: a subagent or a background Code Mode script.
+/// One row in the activity list's hierarchy: a subagent, a background Code Mode script, or a
+/// shell a script invoked.
 pub(crate) struct Node {
     /// Row index of the parent row, or `None` for a direct child of the listed session.
     pub parent: Option<usize>,
@@ -40,7 +41,7 @@ pub(crate) struct Node {
 }
 
 /// Orders activity rows depth-first under the listed session, keeping start-time order among
-/// siblings, so each nested subagent and script sits under the row that started it.
+/// siblings, so each nested subagent, script, and script shell sits under the row that started it.
 pub(crate) fn rows(nodes: &[Node]) -> Vec<NestRow> {
     let mut children: FxHashMap<Option<usize>, Vec<usize>> = FxHashMap::default();
     for (i, node) in nodes.iter().enumerate() {
