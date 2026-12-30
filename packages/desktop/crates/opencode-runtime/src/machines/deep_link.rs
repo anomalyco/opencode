@@ -91,8 +91,16 @@ pub fn jump(url: &str, own: &str) -> Option<Jump> {
     }
 }
 
-/// The window a `<own>://console/authorized?window=<id>` link names.
-pub fn console_return(url: &str, own: &str) -> Option<String> {
+/// What a `<own>://console/authorized` link returns to: a window id, or the device code whose
+/// pending sign-in in a window lets Desktop derive the window.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConsoleReturn {
+    Window(String),
+    DeviceCode(String),
+}
+
+/// The window or device code a `<own>://console/authorized` link names.
+pub fn console_return(url: &str, own: &str) -> Option<ConsoleReturn> {
     let (scheme, rest) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
@@ -103,8 +111,16 @@ pub fn console_return(url: &str, own: &str) -> Option<String> {
     if !host.eq_ignore_ascii_case("console") || tail.trim_end_matches('/') != "authorized" {
         return None;
     }
-    let id = query.split('&').find_map(|pair| pair.strip_prefix("window=")).map(unpercent)?;
-    (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
+    let param = |name: &str| query.split('&').find_map(|pair| pair.strip_prefix(name).and_then(|v| v.strip_prefix('='))).map(unpercent);
+    if let Some(id) = param("window") {
+        if !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control) {
+            return Some(ConsoleReturn::Window(id));
+        }
+        return None;
+    }
+    let code = param("user_code")?;
+    let valid = !code.is_empty() && code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    valid.then_some(ConsoleReturn::DeviceCode(code))
 }
 
 /// Whether a notification click id is a single non-empty, non-traversal identifier without path

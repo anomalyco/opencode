@@ -336,7 +336,15 @@ impl ConnectHost for App {
         crate::settings::focus_session_heading_or_composer(self, false, tx);
     }
 
-    fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
+    fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool {
+        if self.connect().dialog().is_some()
+            && let Ok(parsed) = url::Url::parse(url)
+            && let Some(code) = parsed.query_pairs().find_map(|(key, value)| (key == "user_code" && !value.is_empty()).then(|| value.into_owned()))
+        {
+            crate::deep_links::remember_console_device(&code, &self.window.id);
+        }
+        crate::open_in::open_external(tx, url)
+    }
 
     fn spawn_job(&mut self, job: ConnectJob) {
         let server = crate::servers::runtime::active(self).clone();
