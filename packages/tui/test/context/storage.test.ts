@@ -59,28 +59,38 @@ test("createStorage keeps state in memory when its directory cannot be created",
   }
 })
 
-test.each([true, false])("a failed update can be ignored by its caller (usable directory: %p)", async (usable) => {
+// Bun fails a test that leaves a rejection unhandled, so these need no listener.
+test("a failed write can be ignored by its caller", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "storage-test-"))
   // A directory where the value belongs makes its write fail on every platform.
-  if (usable) mkdirSync(path.join(dir, "next", "tui", "kv.json"), { recursive: true })
-  if (!usable) writeFileSync(path.join(dir, "next"), "")
-  const unhandled: unknown[] = []
-  const listener = (error: unknown) => unhandled.push(error)
-  process.on("unhandledRejection", listener)
+  mkdirSync(path.join(dir, "next", "tui", "kv.json"), { recursive: true })
 
   try {
     const result = createStorage(dir, "next")
     const [, update] = result.storage.store("kv", { initial: { count: 0 } })
     void update((draft) => {
-      if (!usable) throw new Error("mutation failed")
       draft.count += 1
     })
     await expect(result.storage.flush()).rejects.toThrow()
-    await Bun.sleep(10)
-    expect(unhandled).toEqual([])
     result.close()
   } finally {
-    process.off("unhandledRejection", listener)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a failed in-memory update can be ignored by its caller", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "storage-test-"))
+  writeFileSync(path.join(dir, "next"), "")
+
+  try {
+    const result = createStorage(dir, "next")
+    const [, update] = result.storage.store("kv", { initial: { count: 0 } })
+    void update(() => {
+      throw new Error("mutation failed")
+    })
+    await expect(result.storage.flush()).rejects.toThrow("mutation failed")
+    result.close()
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })
