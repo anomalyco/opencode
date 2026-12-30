@@ -25,6 +25,9 @@ pub enum Error {
     /// One server-sent event exceeds the size limit.
     #[error("SseEventTooLarge")]
     SseEventTooLarge,
+    /// The server ended the stream with its reserved failure event, carrying an encoded Cause.
+    #[error("StreamFailure{}", .message.as_deref().filter(|value| !value.is_empty()).map(|value| format!(": {value}")).unwrap_or_default())]
+    StreamFailure { cause: Value, message: Option<String> },
     /// A declared error the server returned, such as `SessionNotFoundError`.
     #[error("{0}")]
     Declared(Box<DeclaredError>),
@@ -39,6 +42,7 @@ impl Error {
             Self::UnsupportedContentType(_) => "UnsupportedContentType",
             Self::MalformedResponse(_) => "MalformedResponse",
             Self::SseEventTooLarge => "SseEventTooLarge",
+            Self::StreamFailure { .. } => "StreamFailure",
             Self::Declared(error) => error.tag.as_deref().unwrap_or("DeclaredError"),
         }
     }
@@ -77,6 +81,7 @@ impl From<crate::sse::Error> for Error {
             crate::sse::Error::Transport(cause) => Self::Transport(cause),
             crate::sse::Error::MalformedResponse(cause) => Self::MalformedResponse(cause),
             crate::sse::Error::EventTooLarge => Self::SseEventTooLarge,
+            crate::sse::Error::StreamFailure { cause, message } => Self::StreamFailure { cause, message },
         }
     }
 }
