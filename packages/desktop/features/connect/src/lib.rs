@@ -339,12 +339,12 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn auth_host(&self) -> AuthHost {
         AuthHost::Local
     }
-    /// Stable window identifier passed as Console OAuth `return_window`, or empty if none.
+    /// Stable window identifier passed as Console OAuth `window`, or empty if none.
     fn window_id(&self) -> &str {
         ""
     }
     /// Whether this build handles the production `opencode://` URL scheme so Console OAuth may
-    /// append `client_id=opencode-desktop&return_window=<id>`. False on dev/beta/local/wasm32.
+    /// append `client_id=opencode-desktop&window=<id>`. False on dev/beta/local/wasm32.
     fn console_desktop_return(&self) -> bool {
         false
     }
