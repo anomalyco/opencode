@@ -308,7 +308,7 @@ const MAX_THEME_CACHE: usize = 16;
 
 pub(crate) type ThemeKey = (usize, bool, bool);
 pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool, crate::field_selection::SelectionKey);
-pub(crate) type KitKey = (usize, u64, bool, bool, bool);
+pub(crate) type KitKey = (usize, u64, bool, bool, bool, u8);
 pub(crate) type GenMap<K, V> = RefCell<(u64, HashMap<K, V>)>;
 
 // Thread-local L1 caches avoid locking `THEMED`/`KITS` on steady-state hits; `THEMED`/`KITS` stay
@@ -721,7 +721,7 @@ pub fn pal(dark: bool) -> Arc<Pal> {
     let (srgb, theme) = (rune::theme::blends_srgb(), crate::themes::active());
     let (raised, readable) = (crate::themes::raised_contrast(), crate::readability::active());
     let generation = if theme == 0 { 0 } else { crate::themes::generation() };
-    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable)) { return hit; }
+    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable, crate::glass::stamp())) { return hit; }
     let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
         return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
@@ -739,11 +739,12 @@ pub fn pal(dark: bool) -> Arc<Pal> {
 /// Cached per theme generation and released when themes reload or unload.
 pub fn kit(p: &Pal) -> Arc<Kit> {
     let srgb = rune::theme::blends_srgb();
-    if p.theme == 0 {
+    let glass = crate::glass::stamp();
+    if p.theme == 0 && glass == 0 {
         return Arc::clone(DEFAULT_KITS[p.dark as usize][srgb as usize][p.readable as usize].get_or_init(|| Arc::new(kit_from(p))));
     }
     if p.generation != crate::themes::generation() { return Arc::new(kit_from(p)); }
-    let key = (p.theme, p.generation, p.dark, srgb, p.readable);
+    let key = (p.theme, p.generation, p.dark, srgb, p.readable, glass);
     cached_by_generation(&LOCAL_KITS, &KITS, key, p.generation, |k| k.1, || kit_from(p))
 }
 
@@ -759,7 +760,7 @@ fn kit_from(p: &Pal) -> Kit {
     // The kit's controls ring in the app's `border-focus` (`assets/theme.json`), the same as
     // `crate::focus`, in the default theme too.
     k.c.border_focus = p.v2.border_focus;
-    if p.theme == 0 {
+    if p.theme == 0 && !crate::glass::is_active() {
         return k;
     }
     let c = &mut k.c;

@@ -8,19 +8,16 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use opencode_plugin_runtime::capabilities::{
-    self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
-};
-use opencode_plugin_spec::{Capability, Manifest};
+use opencode_plugin_spec::Manifest;
 use opencode_plugin_runtime::machines::{LiveVm, Ticket};
-use rune_psychoscript::{Data, JsError, JsFn, JsVal};
+use rune_psychoscript::{Data, JsFn, JsVal};
 use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
 
 use crate::plugin_host::cx::Dep;
-use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
+use crate::plugin_host::{Hot, Life, Origin, Tier};
 
 static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
 static NEXT_RECOVERY_GEN: AtomicU64 = AtomicU64::new(1);
@@ -62,11 +59,9 @@ pub struct Half {
     pub id: Rc<str>,
     pub kind: Kind,
     pub tier: crate::plugin_host::Tier,
-    /// Effective capability bitmask (refreshed when an updated `plugin.toml` reloads).
-    pub capabilities: Cell<CapabilitySet>,
     /// Package / host-supplied options merged with `opencode.json` for `ctx.options`.
     pub options: RefCell<Arc<serde_json::Value>>,
-    /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
+    /// Optional provenance label (e.g. npm package name/version) shown in Settings.
     pub provenance: RefCell<Option<String>>,
     /// Originating server key for remote package plugins (None for local or built-in plugins).
     pub server: Option<Arc<str>>,
@@ -315,7 +310,6 @@ impl Half {
         id: &str,
         kind: Kind,
         tier: crate::plugin_host::Tier,
-        capabilities: CapabilitySet,
         options: Arc<serde_json::Value>,
         provenance: Option<String>,
         server: Option<Arc<str>>,
@@ -325,7 +319,6 @@ impl Half {
             id: id.into(),
             kind,
             tier,
-            capabilities: Cell::new(capabilities),
             options: RefCell::new(options),
             provenance: RefCell::new(provenance),
             server,
@@ -378,42 +371,13 @@ impl Half {
         self.tier == crate::plugin_host::Tier::Bundled && &*self.id == id
     }
 
-    /// Whether this half is either the bundled built-in plugin `id` or an explicit user-trusted
+    /// Whether this half is either the bundled built-in plugin `id` or an explicit
     /// `plugins-override/<id>` replacement.
     pub fn is_builtin_or_override(&self, id: &str) -> bool {
         matches!(
             self.tier,
             crate::plugin_host::Tier::Bundled | crate::plugin_host::Tier::Override
         ) && &*self.id == id
-    }
-
-    /// Whether this half is permitted to use `cap` (fail-closed default-deny on `User`/`Package`).
-    #[inline]
-    pub fn allows(&self, cap: Capability) -> bool {
-        capabilities::allows(self.tier, self.capabilities.get(), cap)
-    }
-
-    /// Fails closed with a descriptive JS runtime error unless this half is allowed `cap`.
-    pub fn require(&self, cap: Capability, api: &str) -> Result<(), JsError> {
-        if self.allows(cap) {
-            Ok(())
-        } else {
-            Err(JsError::runtime(denied_error(&self.id, api, cap)))
-        }
-    }
-
-    /// Fails closed unless this half belongs to a built-in/dev/override tier.
-    pub fn require_builtin_tier(&self, api: &str) -> Result<(), JsError> {
-        if is_privileged_tier(self.tier) {
-            Ok(())
-        } else {
-            Err(JsError::runtime(builtin_only_error(&self.id, api)))
-        }
-    }
-
-    /// Refreshes effective capabilities from an updated `manifest`.
-    pub fn set_capabilities(&self, manifest: &Manifest) {
-        self.capabilities.set(CapabilitySet::from_manifest(manifest, self.tier));
     }
 
     /// Effective options JSON object for `ctx.options` and `App.PluginOptions()`: merges cached
@@ -495,7 +459,7 @@ impl Half {
 
     /// Releases all VM-bound GC roots, cached reads, and signal/event tables when this half's VM
     /// stops, sleeps, or disposes. Preserves dormant/static identity metadata (`id`, `kind`,
-    /// `tier`, `capabilities`, `options`, `provenance`, `token`, `owns_redraw`, `catalogs`,
+    /// `tier`, `options`, `provenance`, `token`, `owns_redraw`, `catalogs`,
     /// monotonic resource counters, and broadcast sequence watermarks) so sleeping plugins wake
     /// cleanly without retaining dead VM roots.
     pub fn clear_stopped_vm(&self) {
@@ -573,7 +537,6 @@ pub struct Plugin {
     pub origin: Origin,
     pub tier: Tier,
     pub life: Life,
-    pub trust: Trust,
     pub hot: Hot,
     pub half: Rc<Half>,
     /// Optional precompiled module bundle prepared by batch cold boot (`boot::adopt`), consumed
@@ -617,7 +580,7 @@ impl Plugin {
     }
 
     /// Validates the candidate `plugin.toml` and ID for a folder snapshot, then atomically
-    /// adopts `files`, `manifest`, and `half.capabilities` together (leaving the current
+    /// adopts `files` and `manifest` together (leaving the current
     /// snapshot untouched on error).
     pub fn adopt_dir_snapshot(
         &mut self,
@@ -647,7 +610,6 @@ impl Plugin {
         #[cfg(target_arch = "wasm32")]
         let next_manifest = manifest.unwrap_or_else(|| self.manifest.clone());
         self.origin = Origin::Dir { dir, files };
-        self.half.set_capabilities(&next_manifest);
         self.manifest = next_manifest;
         Ok(())
     }

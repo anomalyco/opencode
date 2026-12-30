@@ -443,6 +443,7 @@ const openrouter: Protocol = (model, support) => {
 const bedrockConverse: Protocol = (model, support) => {
   const id = modelID(model)
   const claude = id.includes("anthropic")
+  const nova = id.includes("amazon.nova")
   const fields = (fields: Record<string, unknown>): Overlay => ({ body: { additionalModelRequestFields: fields } })
   switch (support.type) {
     case "effort":
@@ -452,14 +453,23 @@ const bedrockConverse: Protocol = (model, support) => {
             ...(claudeInfo(model).manual ? {} : { thinking: ADAPTIVE_THINKING }),
             output_config: { effort },
           })
-        if (id.includes("openai.gpt-oss")) return fields({ reasoning_effort: effort })
-        if (id.includes("openai.") || id.includes("xai.")) return fields({ reasoning: { effort } })
-        return fields({ reasoningConfig: { type: "enabled", maxReasoningEffort: effort } })
+        if (nova) return fields({ reasoningConfig: { type: "enabled", maxReasoningEffort: effort } })
+        if (
+          (id.includes("openai.") && !id.includes("openai.gpt-oss")) ||
+          id.includes("xai.") ||
+          id.includes("amazon.ergo")
+        )
+          return fields({ reasoning: { effort } })
+        return fields({ reasoning_effort: effort })
       })
     case "toggle":
-      return claude
-        ? toggle(fields({ thinking: { type: "disabled" } }), fields({ thinking: ADAPTIVE_THINKING }))
-        : toggle(fields({ reasoningConfig: { type: "disabled" } }), fields({ reasoningConfig: { type: "enabled" } }))
+      if (claude) return toggle(fields({ thinking: { type: "disabled" } }), fields({ thinking: ADAPTIVE_THINKING }))
+      if (nova)
+        return toggle(
+          fields({ reasoningConfig: { type: "disabled" } }),
+          fields({ reasoningConfig: { type: "enabled" } }),
+        )
+      return toggle(fields({ reasoning_effort: "none" }), fields({ reasoning_effort: "high" }))
     case "budget_tokens":
       return budgets(
         model,

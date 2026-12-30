@@ -664,12 +664,23 @@ function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
   const withWorktree =
     patch.worktree !== undefined ? editConfigJson(withShell, ["worktree"], patch.worktree ?? undefined) : withShell
-  const withAgents = Object.entries(patch.agents ?? {}).reduce(
-    (current, [id, agent]) => (agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model)),
-    withWorktree,
+  const withAgents = patch.agents
+    ? Object.entries(patch.agents).reduce(
+        (current, [id, agent]) =>
+          agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model),
+        withWorktree,
+      )
+    : withWorktree
+  const withMcpApps =
+    patch.experimental?.mcp_apps === undefined
+      ? withAgents
+      : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  if (patch.experimental?.remote_gui_plugins === undefined) return withMcpApps
+  return editConfigJson(
+    withMcpApps,
+    ["experimental", "remote_gui_plugins"],
+    patch.experimental.remote_gui_plugins ?? undefined,
   )
-  if (patch.experimental?.mcp_apps === undefined) return withAgents
-  return editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {

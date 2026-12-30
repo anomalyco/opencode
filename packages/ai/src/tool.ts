@@ -1,5 +1,4 @@
 import { Effect, Schema, SchemaIssue } from "effect"
-import type { Content } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { ToolFailure } from "./schema/errors.js"
 import type { ToolCallPart } from "./schema/messages.js"
@@ -8,6 +7,7 @@ import {
   ToolDefinition,
   ToolEntry,
   type Freeform,
+  type ToolContent,
   type ToolResultValue,
   type ToolDefinitionInput,
   type ToolEntryInput,
@@ -77,7 +77,7 @@ export interface ToolModelOutputInput<Input, Output> {
 
 export type ToolToModelOutput<Input extends ToolInput, Success extends ToolOutputSchema> = (
   result: ToolModelOutputInput<ToolInputType<Input>, ToolOutputEncoded<Success>>,
-) => ReadonlyArray<Content>
+) => ReadonlyArray<ToolContent>
 
 type FreeformField<T> = {
   [K in keyof T]-?: [Exclude<keyof T, K>] extends [never]

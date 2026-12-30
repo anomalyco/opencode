@@ -1009,6 +1009,8 @@ const GEMINI_CONTENT_FILTER_REASONS: &[&str] = &[
     "IMAGE_PROHIBITED_CONTENT",
     "IMAGE_RECITATION",
     "LANGUAGE",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
 ];
 
 /// Whether a Gemini / Interactions finish reason or error code represents a content/safety block.

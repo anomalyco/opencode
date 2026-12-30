@@ -47,7 +47,7 @@ fn b(a: f32) -> Color {
 
 /// K2's letter ink (`keycap.rs` `letter_ink`): white 80% dark, black 66% light.
 fn tile_ink(p: &Pal) -> Color {
-    if p.dark { w(0.80) } else { b(0.66) }
+    if p.dark { w(0.80) } else if opencode_ui::glass::is_active() { b(0.80) } else { b(0.66) }
 }
 
 /// The provider's own glyph: by the model's vendor prefix or downstream maker, the provider's id,
@@ -81,6 +81,14 @@ pub fn glyph(p: &Pal, look: Look, provider: &str, model: &str, name: &str) -> Op
     Some(match look {
         Look::None => return None,
         Look::Bare => return found.map(|i| icon(i, BARE).key("provider-glyph").color(p.icon_muted)),
-        Look::Whisper => el().key("provider-box").size(BOX, BOX).radius(RADIUS).center().fill(if p.dark { w(0.07) } else { b(0.045) }).child(mark(tile_ink(p), GLYPH)),
+        Look::Whisper => {
+            let box_el = el().key("provider-box").size(BOX, BOX).radius(RADIUS).center();
+            let box_el = if opencode_ui::glass::is_active() {
+                box_el.fill(p.layer2).border(0.5, p.border_muted)
+            } else {
+                box_el.fill(if p.dark { w(0.07) } else { b(0.045) })
+            };
+            box_el.child(mark(tile_ink(p), GLYPH))
+        }
     })
 }

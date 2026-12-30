@@ -6,7 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked **Breaking** under Changed and Removed.
+### Added
+
+- **Gemini (Google provider):** mapped `cache: "none"` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
+- **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
+- **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `content-filter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
+
+### Changed
+
+- **Standalone package:** removed the `@opencode/schema` runtime dependency by defining the shared schema helpers and types locally, leaving `@opencode/ai` with no `@opencode/*` runtime dependencies (matching `opencode-ai`).
+- **Speech examples:** use Deepgram instead of OpenAI's `gpt-4o-mini-tts`, which OpenAI shuts down on January 6, 2027.
+
+### Fixed
+
+- **Auth header errors and redaction:** validate credential header values with Fetch `Headers` before sending so malformed values fail with a sanitized `Authentication` error (`Invalid header value for "<name>"`) without echoing the raw value or `TypeError` cause, and include `api-key` and `x-goog-api-key` in Effect's `Headers.CurrentRedactedNames` during request execution.
+- **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
+- **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
+- **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, decode 88 base64 characters (66 bytes) when sniffing so the full 64-byte EBML `matroska` scan is covered, ignore dotless and leading-dot filenames, and guard extension/alias lookups with `Object.hasOwn`.
+- **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
+- **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.
+- **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.
+- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
+- **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
+- **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
+
+## [2.7.0] - 2026-12-29
+
+Covers changes since `2.5.1` (including changes first released in `2.6.0`–`2.6.7`, before this changelog was split per release). Breaking changes are marked **Breaking** under Changed and Removed.
 
 ### Added
 
@@ -79,13 +105,6 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
-- **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, decode 88 base64 characters (66 bytes) when sniffing so the full 64-byte EBML `matroska` scan is covered, ignore dotless and leading-dot filenames, and guard extension/alias lookups with `Object.hasOwn`.
-- **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
-- **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.
-- **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.
-- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
-- **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
-- **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.
 - **HTTP SSE connection reuse:** drain trailing raw response body bytes in the background (up to 1 s / 64 KiB) after a terminal SSE frame instead of cancelling immediately, so HTTP/1.1 keep-alive connections return to the pool when the final `0\r\n\r\n` chunk arrives late (WebSocket streams and pre-terminal aborts are unchanged).
 - **Anthropic Messages:** fold mid-conversation `Message.tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.

@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Gemini (Google provider):** mapped `CachePolicy::None` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
+- **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
+- **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `FinishReason::ContentFilter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 - **Bundled catalogs for all first-class providers:** added models.dev catalogs (behind the `catalog` feature and each provider's own feature) for the remaining 30 first-class providers present in models.dev (33 total, excluding `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` / `anthropic-compatible` adapters), and added `CloudflareAiGateway::models()`.
 - **Request body compression (`HttpOptions::encoding`):** implemented `RequestEncoding::Gzip` (always available via `flate2`, using level 1 above 2 MiB to match `@opencode/ai`) and `RequestEncoding::Zstd` (behind the new opt-in `zstd` Cargo feature; returns `AiErrorReason::InvalidRequest` when disabled) for non-empty JSON `POST` bodies across language, compaction, continuation, and media routes, applied before `AuthSource::apply_custom` / SigV4 signing and omitted from WebSocket upgrade handshakes unless explicitly set.
 - **Google Vertex AI:** added `GoogleVertexBuilder::no_auth()` to send no authentication header and disable Express Mode routing (including ambient `GOOGLE_VERTEX_API_KEY`), matching `GoogleVertex::no_auth()` and rejecting combination with `api_key`.
@@ -48,6 +51,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Breaking: `CacheWritePrice::ByTtl`:** changed the inner map from `BTreeMap<String, f64>` to `indexmap::IndexMap<String, f64>` (adding `indexmap` 2.x as a public dependency on `CacheWritePrice::ByTtl` and `CostFactor::Map`) so JSON insertion order is preserved when falling back to the first listed cache-write lifetime (such as `"5m"` before `"1h"`).
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
+- **Speech examples:** use Deepgram instead of OpenAI's `gpt-4o-mini-tts`, which OpenAI shuts down on January 6, 2027.
 
 ### Removed
 
@@ -57,6 +61,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
+- **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
 - **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, and ignore dotless and leading-dot filenames (as well as dots in parent directories) when resolving extensions.
 - **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
 - **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.

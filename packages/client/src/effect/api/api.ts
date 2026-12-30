@@ -109,8 +109,6 @@ export type PluginListOperation<E = never> = (input?: PluginListInput) => Effect
 export type PluginGuiInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly id: Plugin.ID
-  readonly include?: "files" | undefined
-  readonly revision?: string | undefined
 }
 export type PluginGuiOutput = { readonly location: Location.PublicRef; readonly data: Plugin.GuiBundle }
 export type PluginGuiOperation<E = never> = (input: PluginGuiInput) => Effect.Effect<PluginGuiOutput, E>
@@ -3366,7 +3364,9 @@ export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly worktree?: { readonly directory: string } | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null | undefined } } | undefined
-  readonly experimental?: { readonly mcp_apps?: boolean | null | undefined } | undefined
+  readonly experimental?:
+    | { readonly mcp_apps?: boolean | null | undefined; readonly remote_gui_plugins?: boolean | null | undefined }
+    | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (
