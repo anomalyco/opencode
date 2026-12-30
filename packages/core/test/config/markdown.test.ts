@@ -48,6 +48,37 @@ body`)
     expect(parsed.content.trim()).toBe("body")
   })
 
+  test("recovers values that start with a quoted word", () => {
+    const parsed = ConfigMarkdown.parse(`---
+description: "Ship it" checklist for releases
+summary: 'Ship it' checklist
+argument-hint: "<task>" [--session] [--plan]
+---
+body`)
+    expect(parsed.data.description).toBe('"Ship it" checklist for releases')
+    expect(parsed.data.summary).toBe("'Ship it' checklist")
+    expect(parsed.data["argument-hint"]).toBe('"<task>" [--session] [--plan]')
+    expect(parsed.content.trim()).toBe("body")
+  })
+
+  test("preserves valid quoted values when repairing another field", () => {
+    const parsed = ConfigMarkdown.parse(`---
+description: "Ship it" checklist
+double: "say \\"hi\\" now" # trailing: comment
+single: 'it''s fine'
+multiline: "first
+Run: build: all
+last"
+note: Remember: check tests
+---
+body`)
+    expect(parsed.data.description).toBe('"Ship it" checklist')
+    expect(parsed.data.double).toBe('say "hi" now')
+    expect(parsed.data.single).toBe("it's fine")
+    expect(parsed.data.multiline).toBe("first Run: build: all last")
+    expect(parsed.data.note).toBe("Remember: check tests")
+  })
+
   test("preserves flow mappings and flow sequences when repairing another field", () => {
     const parsed = ConfigMarkdown.parse(`---
 description: Review changes. Keywords: review, audit
@@ -134,6 +165,10 @@ body`)
   test("still throws on unclosed or mismatched flow collections", () => {
     expect(() => ConfigMarkdown.parse("---\nmodel: { providerID: example\n---\nbody")).toThrow()
     expect(() => ConfigMarkdown.parse("---\ndescription: [Tag} text\n---\nbody")).toThrow()
+  })
+
+  test("still throws on unterminated quotes", () => {
+    expect(() => ConfigMarkdown.parse('---\ndescription: "Ship it\n---\nbody')).toThrow()
   })
 
   test("recovers the same content again after a previous failed parse", () => {
