@@ -286,6 +286,16 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn remote_preview_home(
+        &self,
+        owner: Option<&opencode_kit::servers::ServerKey>,
+        sid: Option<&str>,
+    ) -> Option<String> {
+        let key = owner.cloned().unwrap_or_else(|| self.browser_server_for_session(sid));
+        crate::servers::health::home(&key)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn broad_workspace_refusal_for(
         &self,
         owner: Option<&opencode_kit::servers::ServerKey>,
@@ -304,7 +314,7 @@ impl App {
                 _ => None,
             }
         } else {
-            match browser_policy::classify_workspace_root(&dir, None) {
+            match browser_policy::classify_workspace_root(&dir, self.remote_preview_home(owner, sid).as_deref()) {
                 WorkspaceRootSafety::Home => Some(Refusal::HomeWorkspace),
                 WorkspaceRootSafety::Broad => Some(Refusal::BroadWorkspace),
                 _ => None,

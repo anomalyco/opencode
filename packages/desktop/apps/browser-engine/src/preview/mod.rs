@@ -36,7 +36,7 @@ const MAX_PROXIES_GLOBAL: usize = 64;
 #[derive(Clone, Debug)]
 pub enum PreviewKind {
     Local { root: String, pin: RootPin, document: String, home: Option<String> },
-    Remote { root: String, session_prefix: String, document: String },
+    Remote { root: String, home: Option<String>, session_prefix: String, document: String },
     Artifact { artifact_id: String },
 }
 
@@ -213,9 +213,9 @@ impl PreviewGrant {
                 }
                 local_display_url(root, &rel, &suffix)
             }
-            PreviewKind::Remote { root, session_prefix, document } => {
+            PreviewKind::Remote { root, home, session_prefix, document } => {
                 let (rel, suffix) = parse_preview_url(raw_url, &self.grant_host, root_is_windows(root))?;
-                if !preview_allowed(root, document, &rel, rel == *document, None) {
+                if !preview_allowed(root, document, &rel, rel == *document, home.as_deref()) {
                     return None;
                 }
                 format!("{session_prefix}{}{suffix}", encode_rel_path(&rel))
@@ -328,19 +328,19 @@ impl PreviewRegistry {
                 let display = local_display_url(&root, &doc, "");
                 (PreviewKind::Local { root, pin, document: doc, home: home.map(str::to_owned) }, internal, display)
             }
-            PreviewSpec::Remote { root, session_prefix, document } => {
+            PreviewSpec::Remote { root, home, session_prefix, document } => {
                 let doc = document.replace('\\', "/").trim_start_matches('/').to_owned();
                 let prefix = session_prefix.to_ascii_lowercase();
                 if !prefix.starts_with("workspace://")
                     || !prefix.ends_with('/')
                     || !preview_path_valid(&doc, root_is_windows(&root))
-                    || !preview_allowed(&root, &doc, &doc, true, None)
+                    || !preview_allowed(&root, &doc, &doc, true, home.as_deref())
                 {
                     return Err("browser.address.workspace");
                 }
                 let internal = preview_url(&grant_host, &doc, "");
                 let display = format!("{prefix}{}", encode_rel_path(&doc));
-                (PreviewKind::Remote { root, session_prefix: prefix, document: doc }, internal, display)
+                (PreviewKind::Remote { root, home, session_prefix: prefix, document: doc }, internal, display)
             }
             PreviewSpec::Artifact { artifact_id, path } => {
                 if !is_valid_artifact_id(&artifact_id) {

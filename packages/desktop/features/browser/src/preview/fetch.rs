@@ -204,12 +204,12 @@ fn dispatch_preview_fetch(
     };
     let (route, max_bytes, prefer_server_mime, mime_hint, is_artifact_entry, is_artifact) =
         match (req.kind, spec) {
-            (PreviewKindTag::Remote, Some(PreviewSpec::Remote { root, document, scope, .. })) => {
+            (PreviewKindTag::Remote, Some(PreviewSpec::Remote { root, home, document, scope, .. })) => {
                 let is_win = root_is_windows(&root);
                 // `PreviewFetch.path` arrives per-segment percent-encoded from the engine (#281);
                 // decode ONCE to validate and re-encode ONCE so paths are never double-encoded.
                 let Some(decoded_rel) = parse_prefixed_path(&req.path, "", is_win)
-                    .filter(|rel| preview_path_valid(rel, is_win) && preview_allowed(&root, &document, rel, rel == &document, None))
+                    .filter(|rel| preview_path_valid(rel, is_win) && preview_allowed(&root, &document, rel, rel == &document, home.as_deref()))
                 else {
                     return reject_head(&responder, req.req_id, 403);
                 };

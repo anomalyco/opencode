@@ -63,6 +63,7 @@ impl BrowserSurfaceHost for App {
         fn broad_workspace_refusal_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>) -> Option<Refusal>;
         fn broad_workspace_refusal_for_path(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>, target: &str) -> Option<Refusal>;
         fn browser_server_for_session(&self, sid: Option<&str>) -> ServerKey;
+        fn remote_preview_home(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> Option<String>;
         fn browser_context_for_session_for(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> ContextKind;
         fn browser_file_roots_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>) -> Vec<String>;
         fn navigate_browser_tab(&mut self, tab_id: u64, url: &str);

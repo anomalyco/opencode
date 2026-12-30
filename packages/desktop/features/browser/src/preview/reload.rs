@@ -97,18 +97,19 @@ pub fn plan_preview_reload(
             }
         }
         (
-            PreviewSpec::Remote { root, session_prefix, document, scope: RemoteScope::Workspace },
+            PreviewSpec::Remote { root, home, session_prefix, document, scope: RemoteScope::Workspace },
             Some(PreviewTarget::Preview {
                 spec: PreviewSpec::Remote { root: r_root, session_prefix: r_prefix, document: r_doc, .. },
                 ..
             }),
         ) if same_preview_root(root, r_root) && r_prefix.eq_ignore_ascii_case(session_prefix) => {
-            match retarget_workspace_doc(root, document, r_doc, None) {
+            match retarget_workspace_doc(root, document, r_doc, home.as_deref()) {
                 WorkspaceRetarget::SameDoc | WorkspaceRetarget::Outside => {
                     reopen_stored_if(stored, stored_hidden || degraded)
                 }
                 WorkspaceRetarget::SameFolder(doc) if degraded => reopen_spec(PreviewSpec::Remote {
                     root: root.clone(),
+                    home: home.clone(),
                     session_prefix: session_prefix.clone(),
                     document: doc,
                     scope: RemoteScope::Workspace,
