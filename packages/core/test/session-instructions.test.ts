@@ -126,7 +126,14 @@ const synthetics = (sessionID: Session.ID) =>
     const store = yield* SessionStore.Service
     const { db } = yield* Database.Service
     const visible = (yield* store.context(sessionID)).filter((message) => message.type === "synthetic")
-    expect(yield* SessionHistory.synthetics(db, sessionID)).toEqual(visible)
+    const expectedPaths = visible.flatMap((message) => {
+      const instruction = message.metadata?.instruction
+      if (typeof instruction !== "object" || instruction === null || !("paths" in instruction)) return []
+      return Array.isArray(instruction.paths) && instruction.paths.every((item) => typeof item === "string")
+        ? instruction.paths
+        : []
+    })
+    expect(yield* SessionHistory.injectedInstructionPaths(db, sessionID)).toEqual(expectedPaths)
     return visible
   })
 
