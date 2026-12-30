@@ -457,28 +457,31 @@ function directoryArgs(
   if (head === "popd" || head === "pop-location") return { directories: [], complete: false }
 
   if (!powershell) {
-    const stackRotation =
-      head === "pushd" || ((head === "cd" || head === "chdir") && ShellSelect.name(shell) === "zsh")
+    const zsh = ShellSelect.name(shell) === "zsh"
+    const pushd = head === "pushd"
     let endOfOptions = false
-    const operands = command.slice(1).flatMap((part) => {
-      if (endOfOptions) return [{ part, stack: false }]
-      if (part.text === "--") {
+    const resolved = command.slice(1).flatMap((part) => {
+      if (!endOfOptions && part.text === "--") {
         endOfOptions = true
         return []
       }
-      // `-` is the previous directory, and `+N` (quoted or not) selects from the directory stack in `pushd`, and in
-      // zsh's `cd`: neither is a path. Bash reads the number with `strtoimax` (so `++1`, `'+1 '` and `'+ 1'` rotate too)
-      // and rejects any other `+` operand, so treat every `+`-prefixed operand as a stack selection, never a path.
-      if (part.text === "-") return [{ part, stack: true }]
-      if (part.text.startsWith("-")) return []
-      return [{ part, stack: stackRotation && part.text.startsWith("+") }]
+      // `-` selects `$OLDPWD` in every POSIX shell, even after `--`.
+      if (part.text === "-") return [undefined]
+      // zsh treats only an exact `+N` or `-N` as a stack selection, and still does after `--`;
+      // other `+`-prefixed operands are literal paths that need directory permission checks.
+      if (zsh && /^[+-]\d+$/.test(part.text)) return [undefined]
+      if (!endOfOptions) {
+        // bash `pushd` reads `+` operands with `strtoimax` (so `++1`, `'+1 '` and `'+ 1'` rotate too)
+        // and only `-n` is a flag; other `-`-prefixed operands (e.g. `-0`) also rotate the stack.
+        if (pushd && !zsh && (part.text.startsWith("+") || (part.text.startsWith("-") && part.text !== "-n")))
+          return [undefined]
+        if (part.text.startsWith("-")) return []
+      }
+      return [directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules)]
     })
-    if (operands.length === 0) return { directories: [], complete: false }
-    const resolved = operands.map(({ part, stack }) =>
-      stack ? undefined : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules),
-    )
+    if (resolved.length === 0) return { directories: [], complete: false }
     const directories = resolved.filter((item): item is string => item !== undefined)
-    return { directories, complete: directories.length === operands.length }
+    return { directories, complete: directories.length === resolved.length }
   }
 
   const directories: string[] = []
