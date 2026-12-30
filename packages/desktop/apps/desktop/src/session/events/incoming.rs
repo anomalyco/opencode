@@ -155,9 +155,11 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                         }
                     }
                 }
+                pruned |= crate::view::splits::close_sessions(s, &server, &ids, tx);
             } else if e.ty == "session.archived" && let Some(id) = e.data["sessionID"].as_str() {
                 let server = crate::servers::runtime::active(s).clone();
                 (moved, pruned) = s.close_archived_session_tabs(&server, id, tx);
+                pruned |= crate::view::splits::close_sessions(s, &server, &[id.to_owned()], tx);
             }
             if moved || pruned { *need_heard_check = true; }
             // A session deleted or archived elsewhere leaves the sidebar on its springs, as an

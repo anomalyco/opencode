@@ -195,6 +195,30 @@ pub(crate) fn previews<'a>(s: &'a App, server: &ServerKey) -> impl Iterator<Item
     })
 }
 
+/// Adds the unfocused panes' chats to `ids`, the sessions whose data must stay loaded. A chat
+/// opened from the sessions list has no tab to keep it.
+pub(crate) fn keep(s: &App, server: &ServerKey, ids: &mut Vec<String>) {
+    ids.extend(previews(s, server).map(str::to_owned));
+}
+
+/// Closes the unfocused panes of deleted or archived sessions. With tabs, [`sync`] closes them
+/// as their tabs go; the sessions list has no tabs to watch.
+pub(crate) fn close_sessions(s: &mut App, server: &ServerKey, ids: &[String], tx: &mut Tx) -> bool {
+    if !s.session_list_surface() { return false; }
+    let mut changed = false;
+    while let Some(g) = grid(s).filter(|g| g.server == *server) {
+        let gone = g.panes().find_map(|(pos, r)| match r {
+            Route::Session { id, .. } if pos != g.focus && s.ancestors(id).any(|a| ids.iter().any(|d| d == a)) => Some(pos),
+            _ => None,
+        });
+        let Some(pos) = gone else { break };
+        step(s, Event::Close(pos));
+        changed = true;
+    }
+    if changed { keep_places(s, tx); }
+    changed
+}
+
 pub(crate) fn demote(s: &mut App, id: &str, draft: &str) {
     let Some(g) = grid(s).filter(|g| g.server == *s.checkout.active_untracked()) else { return };
     let pos = g.panes().find_map(|(pos, r)| r.is_session(id).then_some(pos));
@@ -244,9 +268,12 @@ pub(crate) fn sync(s: &mut App, tx: &mut Tx) -> bool {
     let tabs_changed = g.tabs_version != version;
     if changed { step(s, Event::Visit(route.clone())); }
     if tabs_changed {
+        let listed = s.session_list_surface();
         while let Some(g) = grid(s) {
             let missing = g.panes().find(|(pos, r)| *pos != g.focus && match r {
                 Route::Draft(id) => s.tab(id).is_none(),
+                // Chats opened from the sessions list have no tab.
+                Route::Session { .. } if listed => false,
                 Route::Session { id, server } => {
                     let root = crate::session_state::tab_root_of(s, server, id);
                     !s.tabs.iter().any(|tab| tab.is(server, &root))
