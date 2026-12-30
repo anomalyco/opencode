@@ -407,7 +407,7 @@ export function requestFetch(settings: Provider.Settings): typeof globalThis.fet
 
 // The AI SDK reports a failed response as an `APICallError`; the package classifies the response it describes. A
 // successful response the SDK couldn't process isn't a failed one, so it fails by the SDK's message. The SDK's own
-// errors for a request or setup it can't use are raised before anything is sent, so another attempt fails the same way.
+// errors for a request or setup it can't use fail the same way on another attempt, so they aren't retried.
 function failure(error: unknown): never {
   if (LoadAPIKeyError.isInstance(error))
     throw new AIError({ reason: new AIError.Authentication({ message: error.message, cause: error }) })

@@ -1049,7 +1049,7 @@ Object.entries({
   ),
 )
 
-// The SDK raises these before sending anything, so retrying cannot help.
+// Retrying these SDK errors fails the same way, so they map to non-retryable reasons.
 Object.entries({
   "unsupported functionality": () => new UnsupportedFunctionalityError({ functionality: "file part media type x" }),
   "invalid argument": () => new InvalidArgumentError({ argument: "temperature", message: "Bad temperature" }),
