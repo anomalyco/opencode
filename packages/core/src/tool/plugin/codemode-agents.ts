@@ -583,6 +583,7 @@ export const Plugin = {
         childID: id,
         structured: output !== undefined,
         kind: "worker",
+        ...(closed === true || execution.runID === undefined ? {} : { runID: execution.runID }),
         ...(output === undefined ? {} : { schema: output.json as Schema.Json, wrapped: output.wrapped }),
         ...(closed === true ? { closed: true } : {}),
       })

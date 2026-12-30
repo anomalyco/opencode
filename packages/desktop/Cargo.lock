@@ -1636,6 +1636,7 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-knobs",
+ "rune-svg",
  "rune-theme-opencode",
  "rustc-hash",
  "serde_json",
