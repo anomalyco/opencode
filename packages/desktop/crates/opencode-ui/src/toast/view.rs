@@ -125,9 +125,9 @@ fn finish_toast_stack(
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let bottom = if narrow {
         clearance_bottom(clearance, 16.0, 16.0, w, reach)
-    } else if width > 600.0 {
+    } else if width > 600.0 && crate::glass::is_active() {
         let left = if rtl { 32.0 } else { width - 32.0 - w };
-        clearance_bottom(clearance, 48.0, left, w, reach)
+        clearance_bottom(clearance, 32.0, left, w, reach)
     } else {
         32.0
     };

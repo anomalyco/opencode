@@ -255,7 +255,7 @@ pub fn layer(p: &Pal, (w, h): (f32, f32), zone: Dropzone, label: &str, reduced: 
         .child(el().absolute(0.0, 0.0).w_full().h_full().fill(scrim_tint).shape(stripes(w, h, p.text.alpha(stripe * 0.6))))
         .center()
         .child(words);
-    if session_view::style::settled_software() {
+    if session_view::style::settled_software() || opencode_ui::glass::current().fallback_solid {
         return layer.child(content);
     }
     // Desktop's mask: 0→1 over the outer 25% across and 28% down, the two multiplied.

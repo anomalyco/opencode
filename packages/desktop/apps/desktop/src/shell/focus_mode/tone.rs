@@ -244,7 +244,7 @@ pub(super) fn wake_active(s: &App) -> bool {
     s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(|st| {
         st.tone_probe
             .try_borrow()
-            .map_or(true, |p| p.stabilizer.awaits_deadline())
+            .map_or(true, |p| p.stabilizer.awaits_deadline() || p.armed_wake.is_some())
     })
 }
 

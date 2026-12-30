@@ -80,7 +80,8 @@ pub(in crate::plugin_host) fn render_opt_lazy_impl(app: &App, p: &Pal, i: usize,
     }
     struct DarkGuard<'a>(&'a std::cell::Cell<bool>, bool);
     impl Drop for DarkGuard<'_> { fn drop(&mut self) { self.0.set(self.1); } }
-    let _dark = DarkGuard(&plugins.dark, plugins.dark.replace(p.dark));
+    let prev_dark = plugins.dark.replace(p.dark);
+    let _dark = opencode_ui::glass::is_active().then(|| DarkGuard(&plugins.dark, prev_dark));
     let reduced_motion = *app.appearance_state.reduced_motion;
     let dep_stamp = {
         let reads = half.reads.borrow();
