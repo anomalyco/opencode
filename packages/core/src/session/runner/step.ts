@@ -393,7 +393,8 @@ export const make = Effect.gen(function* () {
         const record = publisher.record()
         if (record.finish || record.failure) {
           const startSnapshot = yield* Fiber.join(pendingStartSnapshot)
-          const snapshot = yield* snapshots.capture()
+          // Skip a second full git tree capture when no local tools ran in this step.
+          const snapshot = toolRuns.length === 0 ? startSnapshot : yield* snapshots.capture()
           const files =
             startSnapshot && snapshot
               ? startSnapshot === snapshot
