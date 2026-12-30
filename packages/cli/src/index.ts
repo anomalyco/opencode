@@ -35,6 +35,15 @@ process.env.no_proxy = noProxy
 // The pane's OSC 7577 program resume token must not reach any child: the service, shells or session environments.
 delete process.env.OSC7577_TOKEN
 
+if (
+  !process.env.OPENCODE_SSH_ASKPASS_PORT &&
+  process.argv.length === 3 &&
+  (process.argv[2] === "--version" || process.argv[2] === "-v")
+) {
+  process.stdout.end(`opencode v${OPENCODE_VERSION}\n`, () => process.exit(0))
+  await new Promise(() => {})
+}
+
 ensurePluginRuntime()
 
 if (process.env.OPENCODE_SSH_ASKPASS_PORT) {
