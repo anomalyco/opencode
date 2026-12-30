@@ -687,10 +687,11 @@ describe("acp edit previews over the wire", () => {
     await using dir = await tmpdir()
     await using outside = await tmpdir()
     const secret = path.join(outside.path, "secret.txt")
-    await fs.writeFile(secret, "top secret contents\n")
+    await fs.writeFile(secret, "top secret contents\nline to change\n")
     await fs.writeFile(path.join(dir.path, "inside.ts"), "one\n")
     await fs.writeFile(path.join(dir.path, "big.txt"), "x".repeat(1024 * 1024 + 1))
-    await fs.symlink(secret, path.join(dir.path, "link.txt"))
+    // Creating symlinks requires privileges on Windows.
+    if (process.platform !== "win32") await fs.symlink(secret, path.join(dir.path, "link.txt"))
     const relative = path.relative(dir.path, secret)
     const file = (name: string) => path.join(dir.path, name)
     const patch = (...lines: string[]) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n")
@@ -710,15 +711,27 @@ describe("acp edit previews over the wire", () => {
           id,
           ...edit(sessionID, "call_symlink", "patch", { patchText: patch("*** Delete File: link.txt") }),
           ...edit(sessionID, "call_relative", "patch", {
-            patchText: patch(`*** Update File: ${relative}`, "@@", "-secret", "+changed"),
+            patchText: patch(`*** Update File: ${relative}`, "@@", "-line to change", "+changed"),
           }),
           ...edit(sessionID, "call_big", "patch", { patchText: patch("*** Delete File: big.txt") }),
           ...edit(
             sessionID,
             "call_files",
             "edit",
-            { path: relative, oldString: "secret", newString: "changed" },
-            { files: [fileDiff(relative, "secret\n", "changed\n")] },
+            { path: relative, oldString: "line to change", newString: "changed" },
+            { files: [fileDiff(relative, "top secret contents\nline to change\n", "top secret contents\nchanged\n")] },
+          ),
+          ...edit(
+            sessionID,
+            "call_files_mixed",
+            "edit",
+            { path: "inside.ts", oldString: "one", newString: "two" },
+            {
+              files: [
+                fileDiff("inside.ts", "one\n", "two\n"),
+                fileDiff(relative, "top secret contents\nline to change\n", "top secret contents\nchanged\n"),
+              ],
+            },
           ),
           ...edit(sessionID, "call_mixed", "patch", {
             patchText: patch("*** Delete File: link.txt", "*** Update File: inside.ts", "@@", "-one", "+two"),
@@ -737,12 +750,14 @@ describe("acp edit previews over the wire", () => {
       undefined,
       undefined,
       [{ type: "diff", path: file("inside.ts"), oldText: "one\n", newText: "two\n" }],
+      [{ type: "diff", path: file("inside.ts"), oldText: "one\n", newText: "two\n" }],
     ])
     expect(acp.permissions.map((request) => request.toolCall.title)).toEqual([
-      "link.txt",
+      file("link.txt"),
+      secret,
+      file("big.txt"),
       relative,
-      "big.txt",
-      relative,
+      "2 files",
       "2 files",
     ])
     expect(acp.permissions[0]?.toolCall.locations).toEqual([{ path: file("link.txt") }])
@@ -794,6 +809,38 @@ describe("acp edit previews over the wire", () => {
       [{ type: "diff", path: extra, oldText: "extra\n", newText: "" }],
       undefined,
     ])
+    expect(JSON.stringify(acp.permissions)).not.toContain("top secret contents")
+  })
+
+  test("does not treat a filesystem root project directory as a preview root", async () => {
+    await using dir = await tmpdir()
+    await using outside = await tmpdir()
+    const secret = path.join(outside.path, "secret.txt")
+    await fs.writeFile(secret, "top secret contents\n")
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_outside", "patch"),
+          toolCalled(sessionID, "call_outside", {
+            patchText: ["*** Begin Patch", `*** Delete File: ${secret}`, "*** End Patch"].join("\n"),
+          }),
+          permissionAsked(sessionID, "perm_outside", {
+            action: "edit",
+            metadata: {},
+            source: { type: "tool", messageID: "msg_edit", id: "call_outside" },
+          }),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+    })
+    acp.server.catalog.projectDirectory = path.parse(dir.path).root
+    await acp.initialize()
+    const session = await acp.newSession(dir.path)
+
+    await acp.prompt(session.sessionId, "hello")
+
+    expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([undefined])
     expect(JSON.stringify(acp.permissions)).not.toContain("top secret contents")
   })
 })
