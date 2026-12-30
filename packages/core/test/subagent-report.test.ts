@@ -1006,7 +1006,6 @@ describe("SubagentReport joined settlement", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const inbox = yield* SessionInbox.Service
-      const store = yield* SessionStore.Service
       const parent = sessionID("ses_pending_order_parent")
       const child = sessionID("ses_pending_order_child")
       const grandchild = sessionID("ses_pending_order_grandchild")
@@ -1030,7 +1029,7 @@ describe("SubagentReport joined settlement", () => {
       })
       yield* inbox.admitCompaction({ id: SessionMessage.ID.create(), sessionID: child, delivery: "steer" })
 
-      const items = yield* SessionBackground.pendingInbox(database.db, store, parent)
+      const items = yield* SessionBackground.pendingInbox(database.db, parent)
       expect(items).toHaveLength(3)
       expect(items).toContainEqual({ sessionID: grandchild, type: "synthetic", delivery: "steer" })
       expect(items.filter((item) => item.sessionID === child)).toEqual([
@@ -1190,7 +1189,7 @@ describe("SubagentReport joined settlement", () => {
         draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
-        pending: (id) => SessionBackground.pendingInbox(database.db, store, id),
+        pending: (id) => SessionBackground.pendingInbox(database.db, id),
       })
       yield* report.restoreHeld(child)
       yield* report.recheck(child, { restart: true })

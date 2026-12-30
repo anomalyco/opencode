@@ -220,8 +220,8 @@ export const Plugin = {
     }
 
     const pendingInbox = (sessionID: SessionSchema.ID) =>
-      database && store
-        ? SessionBackground.pendingInbox(database.db, store, sessionID)
+      database
+        ? SessionBackground.pendingInbox(database.db, sessionID)
         : SessionBackground.pendingInboxTree(sessionID, {
             inbox: (id) => sessions.inbox(id).pipe(Effect.orElseSucceed(() => [])),
             children: (id) =>

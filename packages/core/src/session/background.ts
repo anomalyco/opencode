@@ -2,13 +2,15 @@ export * as SessionBackground from "./background.js"
 
 import type { Kind, Status } from "@opencode/schema/job"
 import { ShellPersistent } from "@opencode/schema/shell-persistent"
+import { sql } from "drizzle-orm"
 import { DateTime, Effect } from "effect"
 import { CodeModeAgents } from "../codemode/agents.js"
 import type { Database } from "../database/database.js"
 import type { Job } from "../job.js"
 import type { OutstandingItem } from "../job/recovery.js"
-import { SessionInbox } from "./inbox.js"
 import { SessionSchema } from "./schema.js"
+import { SessionSide } from "./side.js"
+import { SessionInboxTable, SessionTable } from "./sql.js"
 
 export type Lookup = {
   readonly get: (
@@ -156,32 +158,36 @@ const pendingInTree = Effect.fnUntraced(function* (
 /** Pending promotable inbox prompts in a Session's subtree, oldest first. */
 export const pendingInbox = Effect.fn("SessionBackground.pendingInbox")(function* (
   db: Database.Interface["db"],
-  store: Lookup & {
-    readonly list: (input: { readonly parentID: SessionSchema.ID }) => Effect.Effect<
-      ReadonlyArray<{ readonly id: SessionSchema.ID }>
-    >
-  },
   sessionID: SessionSchema.ID,
 ) {
-  const queue = [sessionID]
-  const seen = new Set<SessionSchema.ID>()
-  const sessionIDs: SessionSchema.ID[] = []
-  while (queue.length > 0) {
-    const current = queue.shift()!
-    if (seen.has(current)) continue
-    seen.add(current)
-    sessionIDs.push(current)
-    const children = yield* store.list({ parentID: current })
-    for (const child of children) if (!seen.has(child.id)) queue.push(child.id)
-  }
-  const rows = yield* SessionInbox.listPromotable(db, sessionIDs)
-  return rows.map(
-    (row): PendingInbox => ({
-      sessionID: row.sessionID,
-      type: row.type,
-      delivery: row.delivery,
-    }),
-  )
+  // Walk the subtree in one query (UNION matches the visited set and guards cycles) and join
+  // session_inbox directly so large subtrees stay under SQLite's bound-parameter limit.
+  // Exclude side threads in the recursive branch, matching SessionStore.list.
+  const rows = yield* db
+    .all<{ sessionID: SessionSchema.ID; type: string; delivery: string }>(sql`
+      WITH RECURSIVE subtree(id) AS (
+        SELECT ${sessionID}
+        UNION
+        SELECT child.id
+        FROM ${SessionTable} AS child
+        JOIN subtree ON child.parent_id = subtree.id
+        WHERE child.fork_session_id IS NULL
+          OR child.metadata IS NULL
+          OR json_type(child.metadata, ${SessionSide.METADATA_PATH}) IS NOT 'true'
+      )
+      SELECT i.session_id AS sessionID, i.type AS type, i.delivery AS delivery
+      FROM ${SessionInboxTable} AS i
+      JOIN subtree ON i.session_id = subtree.id
+      WHERE i.type IN ('user', 'synthetic')
+        AND i.delivery IN ('steer', 'queue')
+      ORDER BY i.enqueued_seq ASC
+    `)
+    .pipe(Effect.orDie)
+  return rows.flatMap((row): PendingInbox[] => {
+    if (row.type !== "user" && row.type !== "synthetic") return []
+    if (row.delivery !== "steer" && row.delivery !== "queue") return []
+    return [{ sessionID: row.sessionID, type: row.type, delivery: row.delivery }]
+  })
 })
 
 /** Pending promotable inbox prompts in a Session's subtree through caller-provided session lookups. */
