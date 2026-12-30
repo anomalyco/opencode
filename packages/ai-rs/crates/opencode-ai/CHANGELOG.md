@@ -51,6 +51,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Breaking: `CacheWritePrice::ByTtl`:** changed the inner map from `BTreeMap<String, f64>` to `indexmap::IndexMap<String, f64>` (adding `indexmap` 2.x as a public dependency on `CacheWritePrice::ByTtl` and `CostFactor::Map`) so JSON insertion order is preserved when falling back to the first listed cache-write lifetime (such as `"5m"` before `"1h"`).
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
+- **Speech examples:** use Deepgram instead of OpenAI's `gpt-4o-mini-tts`, which OpenAI shuts down on January 6, 2027.
 
 ### Removed
 

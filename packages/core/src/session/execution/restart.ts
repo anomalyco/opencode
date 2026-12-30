@@ -349,6 +349,7 @@ export const layer = (options?: Options) =>
           sessionID: recovery.sessionID,
           videoID: recovery.videoID,
           path: recovery.path,
+          callID: recovery.callID ?? recovery.target?.callID ?? "",
         }
         if (!recovery.target) return yield* VideoGenerateTool.track({ ...trackBase, files: environment.files })
         if (!environments || !access || !permission)

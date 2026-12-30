@@ -69,6 +69,7 @@ import {
   SessionMessageTable,
   SessionPartTable,
   SessionTable,
+  ToolStateTable,
 } from "@opencode/core/session/sql"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { SessionStore } from "@opencode/core/session/store"
@@ -1981,6 +1982,39 @@ describe("SessionRunnerLLM", () => {
       expect(JSON.stringify(sent.messages)).toContain("<side-thread>")
     },
   )
+
+  scenario("compaction repeats the session's recorded tools without recording new changes", function* (s) {
+    // Anthropic takes tool changes partway through the conversation without changing the leading tool list.
+    s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
+    const recorded = s.db.select().from(ToolStateTable).where(eq(ToolStateTable.session_id, sessionID)).get()
+    yield* s.llm.push(TestLLM.text("First answer", "text-first"))
+    yield* s.runPrompt("First question")
+    const turn = s.requests.at(-1)
+    const before = yield* recorded
+    // Removed after the last step, so only the compaction request has seen the change.
+    yield* s.session.setPermissions({
+      sessionID,
+      permissions: [{ action: "echo", resource: "*", effect: "deny" }],
+    })
+    yield* s.llm.push(TestLLM.text("## Objective\n- Summary", "text-summary"))
+    yield* s.session.compact({ sessionID })
+    const stream = yield* s.llm.gate()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* stream.started
+    const summary = s.requests.at(-1)
+    const during = yield* recorded
+    yield* stream.release
+    yield* Fiber.join(run)
+    if (!turn || !summary) throw new Error("Expected both requests")
+
+    expect(summary).not.toBe(turn)
+    expect(JSON.stringify(summary.tools)).toBe(JSON.stringify(turn.tools))
+    expect(
+      summary.messages.flatMap((message) => (message.role === "system" && message.tools ? [message.tools] : [])),
+    ).toEqual([{ add: [], remove: ["echo"] }])
+    expect(before).toBeDefined()
+    expect(during).toEqual(before)
+  })
 
   scenario(
     "a side thread copies the history from the latest summary on and is listed only with its session",

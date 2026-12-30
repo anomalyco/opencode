@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Changed
 
 - **Standalone package:** removed the `@opencode/schema` runtime dependency by defining the shared schema helpers and types locally, leaving `@opencode/ai` with no `@opencode/*` runtime dependencies (matching `opencode-ai`).
+- **Speech examples:** use Deepgram instead of OpenAI's `gpt-4o-mini-tts`, which OpenAI shuts down on January 6, 2027.
 
 ### Fixed
 
