@@ -351,7 +351,7 @@ pub(super) fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: boo
         clear_pending_image_menu();
         None
     };
-    let Some(menu) = menu(s, &at) else {
+    let Some(menu) = crate::view::splits::menu(s, menu(s, &at)) else {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         clear_pending_image_menu();
         return;
@@ -370,6 +370,7 @@ pub(super) fn show_with(s: &mut App, at: MenuAt, anchor: PopupAnchor, drawn: boo
         drop(pending_alive);
         clear_message_menu_snapshot(s);
         let Some(id) = picked else { return };
+        if crate::view::splits::pick(s, id, tx) { return; }
         match id {
             COPY_SELECTION => {
                 if let Some(text) = &selected {

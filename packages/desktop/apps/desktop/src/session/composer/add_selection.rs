@@ -58,7 +58,7 @@ pub fn chips(s: &App, p: &Pal) -> Vec<El> {
     s.composer_ext.attach.context.iter().map(|f| chip(p, f)).collect()
 }
 
-fn chip(p: &Pal, f: &ContextFile) -> El {
+pub(crate) fn chip(p: &Pal, f: &ContextFile) -> El {
     let name = opencode_kit::path::basename(&f.path);
     // One buffer: the type label, then the line range written straight onto it.
     let mut label = session_view::composer::attachments::type_label(name);

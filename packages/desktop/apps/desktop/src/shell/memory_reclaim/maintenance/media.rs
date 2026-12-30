@@ -30,10 +30,11 @@ pub(super) fn trim_media_after_tab_close_keep_viewing(s: &mut App, was_shown: bo
         s.composer_ext.attach.store.trim_active();
         if dropped_any && Tracked::untracked(&s.composer_ext.attach.store).ref_bytes() > 0 {
             let active_server = crate::servers::runtime::active(s);
-            let other_shown = crate::windows::other_windows_shown(
+            let mut other_shown = crate::windows::other_windows_shown(
                 &Tracked::untracked(&s.window).id,
                 active_server,
             );
+            crate::view::splits::keep(s, active_server, &mut other_shown);
             let active_refs = collect_visible_ref_hashes(s, &other_shown);
             let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
             Tracked::untracked(&s.composer_ext.attach.store)

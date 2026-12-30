@@ -107,11 +107,15 @@ pub struct SideToggle {
 }
 
 pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<SideToggle> {
-    let toggle = side_toggle_shell(host, p)?;
+    let toggle = side_toggle_shell(host, p, host.active_session_id()?)?;
     if host.layout_tray() {
         return Some(toggle);
     }
     Some(SideToggle { el: toggle.el.on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)), ..toggle })
+}
+
+pub fn side_toggle_preview(host: &dyn PanelsHost, p: &Pal, id: &str) -> Option<El> {
+    Some(side_toggle_shell(host, p, id)?.el.key(format!("side-toggle-{id}")).inert())
 }
 
 /// Whether the floating top-end `side-toggle` chrome button is shown: active session header in a
@@ -138,9 +142,9 @@ pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
     side_open(host) && toggle_in_strip_when_open(host)
 }
 
-fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<SideToggle> {
+fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal, id: &str) -> Option<SideToggle> {
     // A narrow window has none (`screen.tsx:456`).
-    if !side_toggle_shown(host) {
+    if host.settings_open() || host.narrow() || host.stage_active() || !host.session_has_header(id) {
         return None;
     }
     let open = side_open(host);

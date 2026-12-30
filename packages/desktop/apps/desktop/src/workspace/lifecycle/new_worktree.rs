@@ -6,7 +6,7 @@
 
 pub(crate) mod split;
 
-pub use opencode_feature_workspace_tools::new_worktree::{NewWorktree, TriggerBranch};
+pub use opencode_feature_workspace_tools::new_worktree::{NewWorktree, TriggerBranch, branch_trigger};
 use opencode_feature_workspace_tools::new_worktree::NewWorktreeHost;
 
 use std::cell::Cell;

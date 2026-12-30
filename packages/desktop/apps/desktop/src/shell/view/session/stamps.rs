@@ -432,7 +432,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
 /// Computed outside `session-content-*`, `timeline-area`, and `timeline-fade-*` so toggling a
 /// disclosure, copying, streaming, or scrolling in Tab B changes zero bits for resident Tab A
 /// while any change in the displayed session immediately invalidates its own region.
-pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
+pub(in crate::shell::view) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     let mut h = FxHasher::default();
 
     let expanded = rune::Tracked::untracked(&s.timeline_fx.expanded).session_stamp(shown);

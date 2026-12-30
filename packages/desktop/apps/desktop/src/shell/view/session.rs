@@ -68,6 +68,7 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
 /// tab — even across server switches — reuses the timeline subtree whole and preserves
 /// `"session"` / `"conversation"` and `"timeline-area"` layout keys.
 pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, with_header: bool) -> El {
+    let parked = super::splits::parked_session(s, id);
     // The column's width and window render tier are thread-locals lower views read too: set
     // every build, even when the region is reused or held.
     let content_w = session_view::TimelineHost::content_width(s);
@@ -83,10 +84,11 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let animate_side_slot = with_header
         && s.kernel.slots.untracked(&crate::panels::SIDE).pane_flight.get()
             == crate::panels::state::flight::PaneFlight::Owed
-        && crate::panels::leaving_panel_w(s).is_none();
-    let displayed = s.displayed_session(id);
-    let loading = s.loading_session(id);
-    let opening_inert = s.opening.as_ref().is_some_and(|o| !o.loading());
+        && crate::panels::leaving_panel_w(s).is_none()
+        && !super::splits::shown(s);
+    let displayed = if parked.is_some() { Some(id) } else { s.displayed_session(id) };
+    let loading = parked.is_none() && s.loading_session(id);
+    let opening_inert = parked.is_none() && s.opening.as_ref().is_some_and(|o| !o.loading());
     let opening_err = displayed.and_then(|shown| s.opening.as_ref().filter(|o| o.id == shown).and_then(|o| o.error()));
     let palette_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
     let locale_id = opencode_i18n::locale().id();
@@ -166,14 +168,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let timeline_pose = pose::timeline_owns_pose(s).is_some();
     // Evaluate `location_missing` (reads `&*s.route`) outside the per-session cold timeline region
     // so tab and cross-server switches never attach route subscriptions to `session-content-{target}`.
-    let location_missing = crate::location_missing::replaces_composer(s);
+    let location_missing = parked.is_none() && crate::location_missing::replaces_composer(s);
     // Keep dormant `goal` wake checks strictly outside `timeline_area_inputs` and `pills_inputs`:
     // once `goal` is running, settling `{ output: null }` never changes the timeline or pills;
     // while dormant, waking it only needs `dormant::want_now` until the VM starts and bumps
     // `composer_surfaces_ver`.
     let child = s.session_untracked(id).is_some_and(|i| i.parent.is_some());
     let plugins_untracked = rune::Tracked::untracked(&s.plugins);
-    let dormant_goal_wake = !plugins_untracked.is_builtin_plugin("goal")
+    let dormant_goal_wake = parked.is_none() && !plugins_untracked.is_builtin_plugin("goal")
         && !plugins_untracked.is_disabled("goal")
         && (plugins_untracked
             .dormant
@@ -212,7 +214,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let (has_pills, plugin_pills) =
         regions::probe_pills(s, id, displayed.is_some() && !child && !location_missing);
     let content_prefix = if page_key == "conversation" { "conversation-content-" } else { "session-content-" };
-    let timeline_area_inputs = (page_key, header_target, timeline_area_base, has_pills);
+    let timeline_area_inputs = (page_key, header_target, parked.is_some(), timeline_area_base, has_pills);
     let timeline = with_prefixed_key(content_prefix, header_target, |content_key| {
         rune::region_with(content_key, timeline_area_inputs, || {
             let area = match displayed {
@@ -249,21 +251,27 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             crate::shell::perf::spans::VIEW_TIMELINE,
                             Some("view.timeline"),
                             || with_prefixed_key("timeline-fade-", shown, |fade_key| {
-                                rune::region_with(fade_key, (shown, fade_inputs), || {
+                                rune::region_with(fade_key, (shown, parked.is_some(), fade_inputs), || {
                                     let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
-                                    let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
-                                        .on_focus_within_change(|s: &mut App, focused, tx| {
-                                            if !focused || !crate::panels::blur_side_focus(s) {
-                                                tx.live_only();
-                                            }
-                                        });
+                                    let scroll = if let Some(target) = parked.cloned() {
+                                        session_view::timeline::preview(s, p, shown, t, lane, top)
+                                            .on_background_press(move |s: &mut App, tx: &mut Tx| super::splits::activate(s, &target, tx))
+                                    } else {
+                                        session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
+                                            .on_focus_within_change(|s: &mut App, focused, tx| {
+                                                if !focused || !crate::panels::blur_side_focus(s) {
+                                                    tx.live_only();
+                                                }
+                                            })
+                                    };
                                     session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
                                 })
                             }),
                         );
                         // Previous and Next message read the prompt in view from where it lies (`message_nav`).
-                        session_view::jump::scroll_area(s, p, shown, scroll_fade, top)
-                            .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                        let area = session_view::jump::scroll_area(s, p, shown, scroll_fade, top);
+                        if parked.is_some() { area } else {
+                            area.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                                 let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
                                 if nav.view.get() != Some(r) {
                                     nav.view.set(Some(r));
@@ -278,6 +286,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                                 }
                                 tx.live_only();
                             })
+                        }
                     }
                     None => col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full(),
                 };
@@ -312,9 +321,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let jump_controls = regions::mount_jump_controls(
             s,
             p,
-            regions::JumpMount { id, shown, child, location_missing, has_pills, plugin_pills, env: frame_env },
+            regions::JumpMount { id, shown, child, location_missing, has_pills, plugin_pills, env: frame_env, parked: parked.is_some() },
         );
-        content = content.child(jump_controls);
+        content = content.child(if parked.is_some() { jump_controls.inert() } else { jump_controls });
         if allow_bar_hover {
             content = with_prefixed_key("scroll-", shown, |scroll_key| content.scroll_bar_hover(scroll_key));
         }
@@ -341,7 +350,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         if allow_bar_hover && let Some(shown) = displayed {
             wrap = with_prefixed_key("scroll-", shown, |scroll_key| wrap.scroll_bar_hover(scroll_key));
         }
-        if opening_inert {
+        if opening_inert || parked.is_some() {
             wrap = wrap.inert();
         }
         regions::mount_header(
@@ -354,6 +363,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 toggle_in_strip,
                 animate_side_slot,
                 env: frame_env,
+                parked: parked.is_some(),
             },
         )
     });
@@ -375,33 +385,28 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .then(|| narrow_find_bar(s, p, chrome_now.hairline))
         .flatten()
         .map(|bar| if opening_inert { bar.inert() } else { bar });
-    let hide_composer = crate::shell::focus_mode::is_active_for_shell(s, p)
-        || crate::panels::leaving_panel_w(s).is_some();
-    let dock = if hide_composer {
-        let gap_h = rune::memo::layout_with("composer-dock", |r| r[3].max(0.0))
-            .filter(|h| h.is_finite())
-            .unwrap_or(0.0);
-        el().key("composer-flight-gap")
-            .transition(rune::Transition::none())
-            .w_full()
-            .h(gap_h)
-            .inert()
-            .a11y_hidden()
-    } else {
-        let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
-        composer_dock_with(s, p, composer_hash)
-    };
     // Unconditional `.shrink().min_h(0.0)` keeps the flex spine above `scroll-{id}` definite under
     // Flexbox §4.5 so Rune's bounded `CommitKind::Remount` validates 100% of timeline scrollports.
     let page = col()
-        .key(page_key)
+        .key(super::header::scoped(if super::splits::shown(s) { id } else { "" }, page_key))
         .transition(rune::Transition::none())
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .min_h(0.0)
-        .w_full()
-        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+        .w_full();
+    let page = if parked.is_some() {
+        page.child(timeline_stack).child(super::splits::parked_dock(s, p, id, child))
+    } else {
+        let hide_composer = crate::shell::focus_mode::is_active_for_shell(s, p)
+            || crate::panels::leaving_panel_w(s).is_some();
+        let dock = if hide_composer {
+            regions::composer_flight_gap()
+        } else {
+            let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
+            composer_dock_with(s, p, composer_hash)
+        };
+        page.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
             if nav.page.get() != Some(r) {
                 nav.page.set(Some(r));
@@ -410,7 +415,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         })
         .children(narrow_find)
         .child(timeline_stack)
-        .child(dock);
+        .child(dock)
+    };
     if *s.diag.debug {
         col()
             .key("session-debug-wrap")

@@ -81,6 +81,10 @@ mod picker_ops {
 fn trigger_shell(host: &dyn NewWorktreeHost, p: &Pal, current: TriggerBranch<'_>) -> El {
     let open = host.new_worktree().picker.is_open();
     let display = draft_base(host).map_or(current, TriggerBranch::Branch);
+    branch_trigger(p, display, open)
+}
+
+pub fn branch_trigger(p: &Pal, display: TriggerBranch<'_>, open: bool) -> El {
     let label = match display {
         TriggerBranch::Branch(branch) => Some(opencode_i18n::t!("session.new.workspace.fromBranch", branch = branch)),
         TriggerBranch::Unresolved => Some(opencode_i18n::t!("rune.branch.choose").to_owned()),

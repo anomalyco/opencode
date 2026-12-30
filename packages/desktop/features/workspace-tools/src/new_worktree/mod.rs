@@ -17,7 +17,7 @@ use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::keymap::Bind;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
-pub use self::view::{picker, trigger};
+pub use self::view::{branch_trigger, picker, trigger};
 
 /// Object-safe host boundary for new-worktree draft selection, worktree inventory, and the branch picker.
 pub trait NewWorktreeHost {
@@ -71,6 +71,10 @@ pub struct NewWorktree {
 }
 
 impl NewWorktree {
+    pub fn draft_destination(&self, id: &str) -> Option<Option<&str>> {
+        self.drafts.get(id).map(|branch| branch.as_deref())
+    }
+
     pub fn is_listed(&self, project: &str) -> bool {
         self.listed.contains_key(project)
     }
