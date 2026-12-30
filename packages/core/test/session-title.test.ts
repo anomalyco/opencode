@@ -632,8 +632,8 @@ it.effect("bounds regeneration context while preserving the original request and
     yield* enableTitleAgent
     const sessionID = Session.ID.make("ses_title_regenerate_bounded")
     yield* insertSession(sessionID, "Original title")
-    yield* prompt(sessionID, `ORIGINAL_GOAL ${"a".repeat(3_000)} OMITTED_ORIGINAL_END`)
-    yield* prompt(sessionID, `OMITTED_OLD_CONTEXT ${"b".repeat(9_000)} RECENT_GOAL`)
+    yield* prompt(sessionID, `ORIGINAL_GOAL ${"a".repeat(15_000)} OMITTED_ORIGINAL_END`)
+    yield* prompt(sessionID, `OMITTED_OLD_CONTEXT ${"b".repeat(18_000)} RECENT_GOAL`)
 
     const title = yield* SessionTitle.Service
     yield* title.generate(sessionID)
@@ -641,7 +641,7 @@ it.effect("bounds regeneration context while preserving the original request and
     const content = requests[0]?.messages[0]?.content[0]
     expect(content?.type).toBe("text")
     if (content?.type !== "text") return
-    expect(content.text.length).toBeLessThanOrEqual(8_000)
+    expect(content.text.length).toBeLessThanOrEqual(16_000)
     expect(content.text).toContain("ORIGINAL_GOAL")
     expect(content.text).toContain("RECENT_GOAL")
     expect(content.text).not.toContain("OMITTED_ORIGINAL_END")
@@ -655,8 +655,8 @@ it.effect("keeps the clipped regeneration context well formed", () =>
     const sessionID = Session.ID.make("ses_title_regenerate_emoji")
     yield* insertSession(sessionID, "Original title")
     // The leading x puts both cuts, the original request's head and the recent conversation's tail, inside an emoji.
-    yield* prompt(sessionID, `x${"😀".repeat(1_500)}`)
-    yield* prompt(sessionID, `x${"😀".repeat(5_000)}`)
+    yield* prompt(sessionID, `x${"😀".repeat(7_500)}`)
+    yield* prompt(sessionID, `x${"😀".repeat(10_000)}`)
 
     const title = yield* SessionTitle.Service
     yield* title.generate(sessionID)
@@ -664,8 +664,8 @@ it.effect("keeps the clipped regeneration context well formed", () =>
     const content = requests[0]?.messages[0]?.content[0]
     expect(content?.type).toBe("text")
     if (content?.type !== "text") return
-    expect(content.text.length).toBeLessThanOrEqual(8_000)
-    expect(content.text.length).toBeGreaterThan(7_900)
+    expect(content.text.length).toBeLessThanOrEqual(16_000)
+    expect(content.text.length).toBeGreaterThan(15_900)
     expect(content.text.isWellFormed()).toBe(true)
   }),
 )
