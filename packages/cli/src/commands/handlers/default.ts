@@ -130,7 +130,7 @@ export default Runtime.handler(Commands, (input) =>
           : undefined,
       },
       args: {
-        continue: input.continue,
+        continue: input.continue || input.resume,
         sessionID: sessionExists ? session : undefined,
         newSessionID: sessionExists ? undefined : session,
         prompt: Option.getOrUndefined(input.prompt),
