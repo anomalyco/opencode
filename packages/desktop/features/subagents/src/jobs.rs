@@ -267,6 +267,8 @@ pub enum MediaKind {
 pub struct Media {
     /// Its job's id.
     pub id: String,
+    /// The session that started it.
+    pub session: String,
     pub kind: MediaKind,
     /// The output file's name.
     pub file: String,
@@ -275,6 +277,8 @@ pub struct Media {
     /// The share done ("42%") when the job reports one, else the step it names.
     pub progress: Option<String>,
     pub started: i64,
+    /// The `execute` call that started it (`metadata.callID` of the media tool call).
+    pub call: String,
 }
 
 /// The open session's running image and video generations, oldest first. These jobs can
@@ -283,14 +287,25 @@ pub fn media(host: &dyn SubagentsHost, id: &str) -> Vec<Media> {
     let mut out: Vec<Media> = running(host)
         .filter(|j| j.session_id == id)
         .filter_map(|j| {
-            let (kind, path, model) = match &j.kind {
-                JobKind::Image { path, model } => (MediaKind::Image, path, (!model.is_empty()).then(|| model.clone())),
-                JobKind::Video { path } => (MediaKind::Video, path, None),
+            let (kind, path, model, call) = match &j.kind {
+                JobKind::Image { path, model, call_id } => {
+                    (MediaKind::Image, path, (!model.is_empty()).then(|| model.clone()), call_id.clone())
+                }
+                JobKind::Video { path, call_id } => (MediaKind::Video, path, None, call_id.clone()),
                 _ => return None,
             };
             // The path may come from another machine, so either separator ends the directory.
             let file = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path).to_owned();
-            Some(Media { id: j.id.clone(), kind, file, model, progress: j.progress.as_ref().and_then(progress_label), started: j.time.started })
+            Some(Media {
+                id: j.id.clone(),
+                session: j.session_id.clone(),
+                kind,
+                file,
+                model,
+                progress: j.progress.as_ref().and_then(progress_label),
+                started: j.time.started,
+                call,
+            })
         })
         .collect();
     out.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));

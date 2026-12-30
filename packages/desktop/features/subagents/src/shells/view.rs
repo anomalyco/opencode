@@ -112,16 +112,16 @@ fn script_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sc: &Script,
 /// A running image or video generation's row: its tile, the file it makes, its model and progress,
 /// and its run time in the panel's shared trailing column, which hover swaps for the Stop pill.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn media_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, m: &Media, time_col_w: f32) -> El {
-    media_row_inner::<H>(host, p, m, time_col_w)
+pub fn media_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, m: &Media, nesting: Option<&NestRow>, time_col_w: f32) -> El {
+    media_row_inner::<H>(host, p, m, nesting, time_col_w)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn media_row_any<H: 'static>(host: &dyn Any, p: &Pal, m: &Media, time_col_w: f32) -> El {
-    core_ops::as_host(host).map_or_else(rune::el, |h| media_row_inner::<H>(h, p, m, time_col_w))
+pub(super) fn media_row_any<H: 'static>(host: &dyn Any, p: &Pal, m: &Media, nesting: Option<&NestRow>, time_col_w: f32) -> El {
+    core_ops::as_host(host).map_or_else(rune::el, |h| media_row_inner::<H>(h, p, m, nesting, time_col_w))
 }
 
-fn media_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, m: &Media, time_col_w: f32) -> El {
+fn media_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, m: &Media, nesting: Option<&NestRow>, time_col_w: f32) -> El {
     let kind = match m.kind {
         MediaKind::Image => Kind::Image,
         MediaKind::Video => Kind::Video,
@@ -129,7 +129,7 @@ fn media_row_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, m: &Media, ti
     let key: Rc<str> = Rc::from(m.id.as_str());
     let end_el = end_inner::<H>(host, p, &m.id, Some(&key), kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
     let detail = media_detail(m).map(|words| text(words).key("detail").font(UI).color(p.muted).single_line());
-    with_prefixed_key("media-", &m.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, kind), &m.file, detail, end_el, None))
+    with_prefixed_key("media-", &m.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, kind), &m.file, detail, end_el, nesting))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &key, kind, ev, tx)))
 }
 

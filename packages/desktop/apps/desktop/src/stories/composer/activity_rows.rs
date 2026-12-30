@@ -10,8 +10,8 @@
 //! jobs alone and Videos the two videos alone, so the capsule names them. Nested puts a script under
 //! a nested subagent; Spawned puts a script at the root with the agents it spawned nested under it;
 //! Everything combines nested subagents, scripts, media jobs and shells in one list; Children runs
-//! one script with one subagent and one shell under it. O opens and closes it, C drills into or
-//! leaves the script, R replays.
+//! one script with one subagent and one shell under it. Script-started media and shell rows nest
+//! under their script. O opens and closes it, C drills into or leaves the script, R replays.
 
 use opencode_kit::model::{Assistant, Message, ModelRef, Pending, Retry, SessionInfo, Transcript};
 use rune::{Play, Tx};
@@ -370,6 +370,11 @@ fn open(s: &mut App, play: &mut Play<App>) {
         }
     }
     // The Videos variant runs video generations alone, so the capsule names them.
+    let media_script = match variant {
+        0 | 1 => Some(SCRIPT_ID),
+        6 => Some(SPAWNER_ID),
+        _ => None,
+    };
     for (k, m) in MEDIA
         .iter()
         .enumerate()
@@ -384,6 +389,9 @@ fn open(s: &mut App, play: &mut Play<App>) {
             "path": m.path,
             "model": m.model,
         });
+        if let Some(job) = media_script {
+            info["callID"] = serde_json::json!(format!("call_{job}"));
+        }
         if let Some(done) = m.progress {
             info["progress"] = serde_json::json!({ "progress": done });
         }
