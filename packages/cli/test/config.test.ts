@@ -614,3 +614,41 @@ async function waitForFile(file: string, exited: Promise<number>, stderr: Promis
   }
   throw new Error(`timed out after ${timeoutMs}ms waiting for ${file}`)
 }
+
+test("updates the effective duplicate top-level block without a migration", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  await Bun.write(file, `{"session":{"thinking":"show"},"diffs":{"wrap":"word"},"session":{"image_preview":true}}`)
+
+  const config = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        draft.session = { ...draft.session, thinking: "hide" }
+      })
+    }),
+  )
+
+  expect(config.session).toMatchObject({ thinking: "hide", image_preview: true })
+  expect(parse(await Bun.file(file).text()).session).toMatchObject({ thinking: "hide", image_preview: true })
+})
+
+test("updates a setting shadowed by a duplicate key inside a block", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  await Bun.write(file, `{"session":{"thinking":"show","image_preview":true,"thinking":"show"}}`)
+
+  const config = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        draft.session = { ...draft.session, thinking: "hide" }
+      })
+    }),
+  )
+
+  expect(config.session).toMatchObject({ thinking: "hide", image_preview: true })
+  expect(parse(await Bun.file(file).text()).session).toMatchObject({ thinking: "hide", image_preview: true })
+})

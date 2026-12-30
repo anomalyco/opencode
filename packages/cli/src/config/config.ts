@@ -4,7 +4,7 @@ import { Global } from "@opencode/util/global"
 import { Flock } from "@opencode/util/flock"
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { produce, type Draft } from "immer"
-import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
+import { applyEdits, modify, parse, parseTree, type Node, type ParseError } from "jsonc-parser"
 import path from "path"
 import { ConfigMigration } from "./migrate"
 import { Info, normalizeLegacyTabs, SchemaURL } from "./schema"
@@ -96,14 +96,13 @@ export const layer = Layer.effect(
           const edits = changes(current, next)
           if (!edits.length) return current
           const text = (yield* read) ?? JSON.stringify({ $schema: SchemaURL }, null, 2)
-          const updated = edits.reduce(
-            (text, edit) =>
-              applyEdits(
-                text,
-                modify(text, edit.path, edit.value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
-              ),
-            text,
-          )
+          const updated = edits.reduce((text, edit) => {
+            const target = dropShadowedKeys(text, edit.path)
+            return applyEdits(
+              target,
+              modify(target, edit.path, edit.value, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
+            )
+          }, text)
           const errors: ParseError[] = []
           const config = Option.getOrUndefined(decode(parse(updated, errors, { allowTrailingComma: true })))
           if (errors.length || config === undefined) return yield* Effect.fail(new Error("Invalid CLI config update"))
@@ -151,6 +150,42 @@ function parseRecord(text: string) {
   const value: unknown = parse(text, errors, { allowTrailingComma: true })
   if (errors.length) return undefined
   return Option.getOrUndefined(decodeRecord(value))
+}
+
+/**
+ * A JSON object may name the same key twice. `parse` keeps the last of them while `modify` edits the first, so an
+ * edit under a duplicated key lands in a block the config never reads and the setting appears to do nothing, with
+ * nothing to repair it. The earlier copies cannot reach the parsed config, so dropping them along the path being
+ * written moves the edit to the block that is read, leaving the effective config as it was.
+ */
+function dropShadowedKeys(text: string, path: readonly (string | number)[]) {
+  let result = text
+  for (let depth = 1; depth <= path.length; depth++) {
+    const prefix = path.slice(0, depth)
+    while (isShadowed(result, prefix)) {
+      const edits = modify(result, [...prefix], undefined, {})
+      if (!edits.length) break
+      result = applyEdits(result, edits)
+    }
+  }
+  return result
+}
+
+/** Whether the property `path` names is declared more than once in the object that holds it. */
+function isShadowed(text: string, path: readonly (string | number)[]) {
+  let node: Node | undefined = parseTree(text, [], { allowTrailingComma: true })
+  for (const [index, segment] of path.entries()) {
+    if (node?.type === "array" && typeof segment === "number") {
+      node = node.children?.[segment]
+      continue
+    }
+    if (node?.type !== "object" || typeof segment !== "string") return false
+    const named = (node.children ?? []).filter((child) => child.children?.[0]?.value === segment)
+    if (index === path.length - 1) return named.length > 1
+    // Descend through the copy `parse` keeps, so a nested duplicate is judged where the config reads it.
+    node = named.at(-1)?.children?.[1]
+  }
+  return false
 }
 
 function changes(before: any, after: any, path: (string | number)[] = []): Edit[] {
