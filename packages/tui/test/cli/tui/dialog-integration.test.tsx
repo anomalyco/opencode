@@ -745,6 +745,23 @@ test("invalidates and refreshes usage limits after signing in", async () => {
   expect(fixture.usageFetches()).toBe(2)
 })
 
+test("finishes MCP sign-in before usage loads and leaves the next dialog open", async () => {
+  const usage = Promise.withResolvers<void>()
+  await using fixture = await renderOAuth({ newDesigns: true, signIn: "alice@acme.test", usage: usage.promise })
+  try {
+    await until(() => fixture.usageFetches() === 1)
+    const frame = await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend as alice@acme.test"))
+    expect(frame).not.toContain("Waiting for authorization")
+
+    fixture.openOtherDialog()
+    await fixture.app.waitForFrame((frame) => frame.includes("Unrelated dialog"))
+  } finally {
+    usage.resolve()
+  }
+  await fixture.app.waitForVisualIdle({ quietFrames: 3 })
+  expect(fixture.app.captureCharFrame()).toContain("Unrelated dialog")
+})
+
 async function withBrowserEnv(overrides: Record<string, string | undefined>, fn: () => Promise<void>) {
   const keys = ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"]
   const previous = new Map(keys.map((key) => [key, process.env[key]]))
@@ -776,6 +793,7 @@ async function renderOAuth(input: {
   instructions?: string
   openError?: Error
   preloadUsage?: boolean
+  usage?: Promise<void>
   width?: number
   height?: number
   started?: Promise<void>
@@ -789,7 +807,10 @@ async function renderOAuth(input: {
   const state = { complete: false }
   const requests: Array<{ method: string; path: string }> = []
   const calls = createFetch(async (url, request) => {
-    if (url.pathname === "/api/experimental/usage/limits") usageCount++
+    if (url.pathname === "/api/experimental/usage/limits") {
+      usageCount++
+      await input.usage
+    }
     if (url.pathname.startsWith("/api/integration/opensend/connect/oauth"))
       requests.push({ method: request.method, path: url.pathname })
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
@@ -838,9 +859,11 @@ async function renderOAuth(input: {
     return undefined
   })
 
+  let openOtherDialog!: () => void
   function Probe() {
     const data = useData()
     const dialog = useDialog()
+    openOtherDialog = () => dialog.replace(() => <text>Unrelated dialog</text>)
     onMount(() => {
       void Promise.all([
         data.location.integration.sync(),
@@ -882,6 +905,7 @@ async function renderOAuth(input: {
     requests,
     openSpy,
     usageFetches: () => usageCount,
+    openOtherDialog: () => openOtherDialog(),
     [Symbol.asyncDispose]: async () => {
       app.renderer.destroy()
       openSpy.mockRestore()
