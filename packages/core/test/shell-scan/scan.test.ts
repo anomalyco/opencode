@@ -256,6 +256,7 @@ describe("ShellScan lexical provenance", () => {
           resource: source,
           words: ["git", "status", "a b", ""],
           rawWords: ['g"it"', "'status'", "a\\ b", '""'],
+          wordEnds: [29, 38, 43, 46],
         },
       ],
     })

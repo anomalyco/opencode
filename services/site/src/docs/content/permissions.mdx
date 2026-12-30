@@ -295,6 +295,13 @@ shell proposes command prefixes, web fetches propose the URL's site (such as
 `https://opencode.ai/*`), and skills and subagents propose their IDs.
 Review broad approvals and remove those no longer needed.
 
+A shell prefix includes the command run by a wrapper such as `sudo`, `env`, or
+`timeout`, and the subcommand after git options: `timeout 5 git status` saves
+`timeout 5 git status *` and `git -C repo log` saves `git -C repo log *`. Leading
+assignments stay in the prefix, as in `CI=1 npm test *`. **Allow always** is not
+offered when the prefix would contain `*` or `?`, because rules read those as
+wildcards.
+
 Clients may attach feedback when rejecting. Non-interactive clients must decide
 how to handle approval requests; configured `deny` rules always remain enforced.
 

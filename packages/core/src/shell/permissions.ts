@@ -49,12 +49,14 @@ export const requests = Effect.fnUntraced(function* <E>(
     access.resolve({ path: directory, base: input.target, kind: "directory" }),
   )
   const external = FileAccess.externalDirectoryRequest([input.target, ...directories])
+  const save = parsed.commands.flatMap((command) => command.save ?? [])
   const command =
     parsed.commands.length > 0 || input.once
       ? {
           action: "shell",
           resources: parsed.commands.length > 0 ? parsed.commands.map((command) => command.resource) : [input.command],
-          save: parsed.commands.map((command) => command.save),
+          // Saving only some subcommands would leave the same command asking again.
+          save: save.length === parsed.commands.length ? save : undefined,
         }
       : undefined
   return [external, command].flatMap((request) =>

@@ -176,6 +176,7 @@ type BashState = {
   nestedCommands: Command[]
   words: string[]
   rawWords: string[]
+  wordEnds: number[]
   // Pending heredocs, shared with nested groups: a body starts after the next newline token at any nesting.
   heredocs: BashHeredoc[]
   structures: Array<{
@@ -296,6 +297,7 @@ function finishBashWord(state: BashState) {
     state.words.push(state.word)
     // Unquoted trailing continuations are ignored syntax, not part of the raw token.
     state.rawWords.push(state.input.slice(state.wordStart, state.wordEnd))
+    state.wordEnds.push(state.wordEnd)
   }
   if (state.redirectTarget) {
     if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd)))
@@ -384,11 +386,17 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   if (name >= 0 && !state.words[name]) state.invalid ??= "invalid-structure"
   let owner: Command | undefined
   if (name >= 0 && !inHeader) {
-    const resource = state.input.slice(state.commandStart, state.wordEnd).replace(/^[ \t\n]+|[ \t\n]+$/g, "")
+    const start = state.commandStart ?? 0
+    const resource = state.input.slice(start, state.wordEnd).replace(/^[ \t\n]+|[ \t\n]+$/g, "")
+    const rawWords = state.rawWords.slice(name)
     const command: Command = {
       resource,
       words: state.words.slice(name),
-      rawWords: state.rawWords.slice(name),
+      rawWords,
+      // Only needed when joining the words with single spaces doesn't reproduce the source.
+      ...(resource.startsWith(rawWords.join(" "))
+        ? {}
+        : { wordEnds: state.wordEnds.slice(name).map((end) => end - start) }),
       ...(name === 0 &&
       !state.hasRedirect &&
       BASH_DECLARATIONS.has(state.rawWords[0]) &&
@@ -477,6 +485,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   if (!inHeader && (state.words.length > 0 || state.hasRedirect)) bashStatement(state)
   state.words.length = 0
   state.rawWords.length = 0
+  state.wordEnds.length = 0
   state.commandWordIndex = -1
   state.commandStart = undefined
   state.dupRedirect = false
@@ -507,6 +516,7 @@ function scanBash(
     nestedCommands: [],
     words: [],
     rawWords: [],
+    wordEnds: [],
     heredocs: heredocs ?? [],
     structures: [],
     word: "",

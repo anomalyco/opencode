@@ -1442,7 +1442,7 @@ describe("shell scanner permission impact", () => {
             assertion({
               action: "shell",
               resources: parsed.commands.map((command) => command.resource),
-              save: parsed.commands.map((command) => command.save),
+              save: parsed.commands.flatMap((command) => command.save ?? []),
             }),
           )
           expect(result.effect).toBe(scenario.expected[1])
@@ -1450,7 +1450,7 @@ describe("shell scanner permission impact", () => {
           expect(pending).toHaveLength(result.effect === "ask" ? 1 : 0)
           if (result.effect === "ask") {
             expect(pending[0]?.resources).toEqual(parsed.commands.map((command) => command.resource))
-            expect(pending[0]?.save).toEqual(parsed.commands.map((command) => command.save))
+            expect(pending[0]?.save).toEqual(parsed.commands.flatMap((command) => command.save ?? []))
             yield* service.reply({ requestID: result.id, reply: "once" })
             expect(yield* service.list()).toEqual([])
           }
@@ -1562,7 +1562,7 @@ describe("shell scanner permission impact", () => {
           assertion({
             action: "shell",
             resources: parsed.commands.map((command) => command.resource),
-            save: parsed.commands.map((command) => command.save),
+            save: parsed.commands.flatMap((command) => command.save ?? []),
           }),
         )
         expect(first.effect).toBe("ask")
@@ -1579,7 +1579,7 @@ describe("shell scanner permission impact", () => {
             assertion({
               action: "shell",
               resources: parsed.commands.map((command) => command.resource),
-              save: parsed.commands.map((command) => command.save),
+              save: parsed.commands.flatMap((command) => command.save ?? []),
             }),
           )
           expect(result.effect, command).toBe(command === fixture.next ? fixture.nextEffect[1] : fixture.repeat[1]?.[1])

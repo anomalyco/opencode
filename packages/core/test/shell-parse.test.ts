@@ -35,6 +35,20 @@ describe("ShellParse", () => {
     ])
   })
 
+  test.each([
+    ["bash", "timeout -k 2 5 git status --short", "timeout -k 2 5 git status *"],
+    ["bash", "sudo -u root /usr/bin/env A=1 git push", "sudo -u root /usr/bin/env A=1 git push *"],
+    ["bash", "xargs -0n 1 rm -f", "xargs -0n 1 rm *"],
+    ["bash", "git -C repo --no-pager log -5", "git -C repo --no-pager log *"],
+    ["bash", "git --version", "git --version *"],
+    ["bash", "FOO=1 git  push origin", "FOO=1 git  push *"],
+    ["bash", "env", "env"],
+    ["bash", "gh api 'repos?per_page=5'", undefined],
+    ["pwsh", "& 'git' -C repo status -s", "& 'git' -C repo status *"],
+  ])("%s saves a pattern that names and matches its own command: %s", async (shell, command, save) => {
+    const result = await Effect.runPromise(ShellParse.scan(command, shell, "/workspace"))
+    expect(result.commands).toEqual([{ resource: command, save }])
+  })
   test("rejects malformed syntax with an explicit scanner error", async () => {
     const malformed = await Effect.runPromiseExit(ShellParse.scan('echo "', "/bin/bash", "/workspace"))
     expect(malformed).toMatchObject({
@@ -167,9 +181,9 @@ describe("ShellParse", () => {
     )
     expect(wrapped).toEqual({
       commands: [
-        { resource: "command cd /outside", save: "command *" },
-        { resource: "builtin cd /elsewhere", save: "builtin *" },
-        { resource: "command -v cd", save: "command *" },
+        { resource: "command cd /outside", save: "command cd *" },
+        { resource: "builtin cd /elsewhere", save: "builtin cd *" },
+        { resource: "command -v cd", save: "command -v *" },
       ],
       directories: ["/outside", "/elsewhere"],
     })
