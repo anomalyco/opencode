@@ -10,10 +10,10 @@ use rune::time::Instant;
 use super::PLUGIN;
 use super::host::{BrowserPaneTarget, BrowserRpcHost, BrowserSurfaceHost, browser_panel_key, split_panel_key};
 
-/// Grace window matching `features/panels/src/view/mod.rs::CLOSE_FADE` (400 ms) so closing
+/// Grace window covering `features/panels/src/view/mod.rs::SIDE_SPRING` settle (600 ms) so closing
 /// the side or bottom pane keeps its retained frame visible while sliding out instead of
 /// flashing blank on `surface.clear()`.
-const CLOSE_SLIDE_GRACE: Duration = Duration::from_millis(420);
+const CLOSE_SLIDE_GRACE: Duration = Duration::from_millis(600);
 
 thread_local! {
     /// Buffered `tab_id`s emitted by `ui.browserSurface` during an executing `panels::render` call.

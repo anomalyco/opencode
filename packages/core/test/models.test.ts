@@ -1077,7 +1077,7 @@ describe("ModelsDev Service", () => {
             doc: "https://ai.google.dev",
             env: ["GEMINI_API_KEY"],
             models: {
-              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+              "custom-image-model": sourceModel("custom-image-model", {
                 type: "image",
                 modalities: { input: ["text", "image/png"], output: ["image/png"] },
                 api: {
@@ -1124,7 +1124,7 @@ describe("ModelsDev Service", () => {
             doc: "https://cloud.google.com/vertex-ai",
             env: ["GOOGLE_VERTEX_PROJECT"],
             models: {
-              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+              "custom-image-model": sourceModel("custom-image-model", {
                 type: "image",
                 modalities: { input: ["text", "image/png"], output: ["image/png"] },
                 api: {
@@ -1142,7 +1142,7 @@ describe("ModelsDev Service", () => {
       const google = snapshots.find((s) => s.info.id === Provider.ID.make("google"))
       const vertex = snapshots.find((s) => s.info.id === Provider.ID.googleVertex)
       expect(google?.models.map((item) => [item.id, item.type, item.package ?? google.info.package])).toEqual([
-        [Model.ID.make("paper-volcano-eap"), "image", "@opencode/ai/providers/google/interactions-images"],
+        [Model.ID.make("custom-image-model"), "image", "@opencode/ai/providers/google/interactions-images"],
         [Model.ID.make("gemini-nano-banana-3"), "image", "@opencode/ai/providers/google/images"],
         [Model.ID.make("gemini-nano-banana-explicit"), "image", "@opencode/ai/providers/google/interactions-images"],
       ])

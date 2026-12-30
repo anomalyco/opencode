@@ -6,6 +6,7 @@
 //! 404/405/501 cache `JobLoadPhase::Unsupported` until reconnect, and multi-server switches never
 //! bleed jobs or capability state across servers.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use opencode_kit::model::{
@@ -204,29 +205,47 @@ fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Rc<[CachedScriptCall]
     SCRIPT_CALLS.with_borrow_mut(|c| c.scan(host, id, |c| c.mi, scan_script_calls))
 }
 
-/// The open session's own Code Mode scripts running in the background, oldest first
+/// Prefetches transcripts for sessions in `id`'s tree that own a running Code Mode script, so
+/// script calls and labels resolve even when the owning subagent has never been opened.
+pub fn prefetch_script_owners(host: &dyn SubagentsHost, id: &str) -> bool {
+    let mut requested = false;
+    for job in owned_by(host, id).filter(|j| j.is_codemode()) {
+        let session = job.session_id.as_str();
+        if host.transcript(session).is_none() {
+            host.prefetch_session(session);
+            requested = true;
+        }
+    }
+    requested
+}
+
+/// Code Mode scripts running in the session's tree in the background, oldest first
 /// (`requests/background.ts`'s `scripts`). Each completed `execute` call carrying `metadata.jobID`
-/// names the job by the first non-blank line of `input.code`.
+/// names the job by the first non-blank line of `input.code`; a script started by a subagent
+/// names it on that subagent's transcript and belongs to that subagent's session.
 pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
-    let running: Vec<&JobInfo> = running(host).filter(|j| j.is_codemode() && j.session_id == id).collect();
-    if running.is_empty() {
+    let mut by_session: BTreeMap<&str, Vec<&JobInfo>> = BTreeMap::new();
+    for job in owned_by(host, id).filter(|j| j.is_codemode()) {
+        by_session.entry(job.session_id.as_str()).or_default().push(job);
+    }
+    if by_session.is_empty() {
         return Vec::new();
     }
-    let calls = script_calls_for(host, id);
-    // Every script runs as a job, so one still in the foreground only counts once its `execute`
-    // call has ended with the job's id (opencode#65303).
-    let mut out: Vec<Script> = running
-        .into_iter()
-        .filter_map(|j| {
+    let mut out = Vec::new();
+    for (session, running) in by_session {
+        let calls = script_calls_for(host, session);
+        // Every script runs as a job, so one still in the foreground only counts once its `execute`
+        // call has ended with the job's id (opencode#65303).
+        out.extend(running.into_iter().filter_map(|j| {
             let call = calls.iter().rfind(|c| c.job_id == j.id)?;
             Some(Script {
                 id: j.id.clone(),
-                session: id.to_owned(),
+                session: session.to_owned(),
                 label: call.label.as_deref().map_or_else(|| j.id.clone(), str::to_owned),
                 started: j.time.started,
             })
-        })
-        .collect();
+        }));
+    }
     out.sort_unstable_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
     out
 }

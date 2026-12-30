@@ -13,13 +13,14 @@ use crate::{App, Route};
 use super::{ADD_MENU, split};
 
 /// In-flight `/command` or `!shell` submission held until the server confirms (`PromptAccepted`)
-/// or refuses (`SendFailed`), so submitted inline attachments never leak into subsequent prompts
+/// or refuses (`SendFailed`), so submitted attachments never leak into subsequent prompts
 /// and auth/network failures restore draft text, shell mode, and attachments cleanly.
 pub(super) struct PendingExec {
     pub(super) server: opencode_kit::servers::ServerKey,
     pub(super) target: String,
     pub(super) draft: crate::prompt_history::Entry,
     pub(super) files: Vec<opencode_kit::model::Attachment>,
+    pub(super) paths: Vec<opencode_kit::prompt::PathAttachment>,
     pub(super) shell: bool,
 }
 
@@ -161,9 +162,9 @@ impl App {
     }
 
     /// Server refused or failed an in-flight `/command` or `!shell` request: restore draft text,
-    /// shell mode, and inline attachments ONLY to the owning draft when it is still empty of
-    /// conflicting content (leaving untouched path attachments, context, and quote chips that
-    /// `/command` and `!shell` never consumed); if the user has already started a new draft, leave
+    /// shell mode, and attachments ONLY to the owning draft when it is still empty of
+    /// conflicting content (leaving untouched context and quote chips that `/command` and `!shell`
+    /// never consumed, plus attachments for `!shell`); if the user has already started a new draft, leave
     /// it untouched and keep the failed entry in prompt recall history so it remains accessible.
     pub(crate) fn fail_pending_exec_in(
         &mut self,
@@ -237,11 +238,12 @@ impl App {
         };
         let mut restored = false;
         if shown_key_matches && shown_srv_matches {
-            // `send_command` leaves path attachments, context, and quotes waiting in the composer;
-            // `submit_shell` also leaves inline files untouched. Only block restore on slots that
+            // `send_command` leaves context and quotes waiting in the composer; `submit_shell`
+            // also leaves inline and path attachments untouched. Only block restore on slots that
             // this submission cleared.
             let files_ok = exec.shell
                 || (self.composer_ext.attach.files.is_empty()
+                    && self.composer_ext.attach.paths.is_empty()
                     && !self.kernel.slots.get(&crate::restore::RESTORE).has_any_draft_blobs(&exec.target));
             let composer_empty = self.composer.text.is_empty()
                 && files_ok
@@ -255,6 +257,9 @@ impl App {
                 exec.draft.put(&mut self.composer, caret);
                 for file in exec.files {
                     self.composer_ext.attach.add(file);
+                }
+                for path in exec.paths {
+                    self.composer_ext.attach.add_path(path);
                 }
                 restored = true;
             }
@@ -280,7 +285,7 @@ impl App {
                         }
                     };
                     let files_ok = exec.shell
-                        || (r.parked.get(&exec.target).is_none_or(|p| p.files.is_empty())
+                        || (r.parked.get(&exec.target).is_none_or(|p| p.files.is_empty() && p.paths.is_empty())
                             && !r.has_any_draft_blobs(&exec.target));
                     owner_ok
                         && r.drafts.get(&exec.target).is_none_or(crate::restore::DraftText::is_empty)
@@ -313,6 +318,9 @@ impl App {
                         Vec::new(),
                     )
                     .files;
+                }
+                if !exec.paths.is_empty() {
+                    parked.paths = exec.paths;
                 }
                 if !is_draft {
                     self.kernel

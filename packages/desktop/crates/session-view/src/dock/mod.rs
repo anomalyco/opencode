@@ -118,7 +118,9 @@ pub trait DockHost: ComposerHost {
     }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
-        ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
+        ["story-session", "panel", "window-main", "zoom"]
+            .into_iter()
+            .find_map(|k| rune::memo::layout_with(k, |r| r[3]))
     }
 }
 
@@ -248,12 +250,35 @@ pub enum Variant {
     Contrast,
 }
 
+pub(super) fn submit_hover(p: &Pal) -> Color {
+    if p.dark { Color::BLACK.alpha(0x14 as f32 / 255.0) } else { p.v2.contrast_hover }
+}
+
+pub(super) fn submit_chrome(b: El, p: &Pal, submit: bool) -> El {
+    let lit = if submit && p.dark { 0.6 } else { 0.2 };
+    let mut b = b.gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0));
+    if !opencode_ui::style::settled_software() {
+        let (y, blur, drop) = if p.dark { (1.0, 2.0, 0.4) } else { (1.0, 1.5, 0.2) };
+        b = b.shadow(y, blur, Color::BLACK.alpha(drop));
+    }
+    b = b.box_shadow(Pal::ring_out(p.q.submit_ring));
+    // The rest of the elevation (`theme.css`): light's inner lit top and shaded bottom
+    // (`alpha-light-14`, `alpha-dark-6`), dark's lit top edge 0.5 pt up (`alpha-light-30`).
+    let inset = |y: f32, color: Color| Shadow { y, blur: 2.0, color, inset: true, ..Shadow::default() };
+    if p.dark {
+        b.box_shadow(Shadow { y: -0.5, color: Color::WHITE.alpha(0x4d as f32 / 255.0), ..Shadow::default() })
+    } else {
+        b.box_shadow(inset(1.0, Color::WHITE.alpha(0x24 as f32 / 255.0))).box_shadow(inset(-1.0, Color::BLACK.alpha(0x0f as f32 / 255.0)))
+    }
+}
+
 /// `button-v2` at normal dock scale (`28 pt` height, matching the composer toolbar).
 pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&str>, live: bool) -> El {
     let (fill, fg) = match variant {
         Variant::Ghost => (Color::TRANSPARENT, p.text),
         // Dark's neutral fill is translucent (`alpha-light-6`), and the theme flattens it over
         // `bg-base`; the docks it sits on are `layer-01`, so it's laid over that instead.
+        Variant::Neutral if opencode_ui::glass::is_active() => (p.q.neutral, p.text),
         Variant::Neutral if p.dark && p.theme == 0 => (flat(Color::WHITE.alpha(0.06), p.layer1), p.text),
         Variant::Neutral => (p.q.neutral, p.text),
         Variant::Submit => (p.q.submit, p.q.submit_text),
@@ -276,8 +301,8 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
     // Submit and Contrast lay the contrast overlays over their dark fill (`submit.css`: dark's
     // Submit `--submit-hover` is `alpha-dark-8`; button.css's `contrast`); the rest the simple ones.
     let (hover, pressed) = match variant {
-        Variant::Submit if p.dark => (Color::BLACK.alpha(0x14 as f32 / 255.0), p.v2.contrast_pressed),
-        Variant::Submit | Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
+        Variant::Submit => (submit_hover(p), p.v2.contrast_pressed),
+        Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
         Variant::Ghost | Variant::Neutral => (p.hover, p.pressed),
     };
     b = if live { b.focus_default(p).hover(hover).press(pressed) } else { b.opacity(dim).disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) };
@@ -286,19 +311,7 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         Variant::Neutral => b = b.elevate(opencode_ui::toast::neutral_lift(p)),
         // `--v2-elevation-button-contrast` under the top-lit highlight (`--submit-highlight`,
         // brighter on dark's light Submit fill).
-        Variant::Submit | Variant::Contrast => {
-            let lit = if variant == Variant::Submit && p.dark { 0.6 } else { 0.2 };
-            let (y, blur, drop) = if p.dark { (1.0, 2.0, 0.4) } else { (1.0, 1.5, 0.2) };
-            b = b.gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0)).shadow(y, blur, Color::BLACK.alpha(drop)).box_shadow(Pal::ring_out(p.q.submit_ring));
-            // The rest of the elevation (`theme.css`): light's inner lit top and shaded bottom
-            // (`alpha-light-14`, `alpha-dark-6`), dark's lit top edge 0.5 pt up (`alpha-light-30`).
-            let inset = |y: f32, color: Color| Shadow { y, blur: 2.0, color, inset: true, ..Shadow::default() };
-            b = if p.dark {
-                b.box_shadow(Shadow { y: -0.5, color: Color::WHITE.alpha(0x4d as f32 / 255.0), ..Shadow::default() })
-            } else {
-                b.box_shadow(inset(1.0, Color::WHITE.alpha(0x24 as f32 / 255.0))).box_shadow(inset(-1.0, Color::BLACK.alpha(0x0f as f32 / 255.0)))
-            };
-        }
+        Variant::Submit | Variant::Contrast => b = submit_chrome(b, p, variant == Variant::Submit),
     }
     b
 }

@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use rune::{El, KeyEvent, PointerEvent, Transition, Tx, col, el, row, text};
 use rune_knobs::Knobs;
+use rustc_hash::FxHashMap;
 use session_view::focus::FocusExt;
 use session_view::palette::{Elevate as _, Pal};
 use session_view::popover::ViewportWindow;
@@ -15,7 +16,9 @@ use session_view::virtual_key::{with_prefixed_key, with_u64_key};
 
 mod nest;
 
-use crate::{PANEL_PAD, PANEL_RADIUS, PANEL_W, ROW_RADIUS, Running, Shell, SubagentModel, SubagentsHost, activity, cache, jobs, marks, open_child, panel_clock, panel_row, shells, shells_view};
+pub(crate) use nest::{NestRow, guides as nest_guides, indent as nest_indent};
+
+use crate::{PANEL_PAD, PANEL_RADIUS, PANEL_W, ROW_RADIUS, Running, Shell, SubagentModel, SubagentsHost, activity, ancestors, cache, jobs, marks, open_child, panel_clock, panel_row, shells, shells_view};
 
 const PANEL_MIN_W: f32 = 240.0;
 /// Desktop's `max-height: min(270px, …)`.
@@ -51,13 +54,20 @@ pub fn panel<H: SubagentsHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<
     let slot_count = layout.items.len() + layout.scripts.len() + layout.media.len() + layout.shell_items.len() + usize::from(layout.has_sep);
     let mut list = WindowedList::new(window, slot_count);
     for row in layout.rows.iter() {
-        let it = &layout.items[row.index];
-        list.push(layout.row_h, || build_subagent_row(host, p, id, it, row, clock, layout.time_w));
+        match layout.entries[row.index] {
+            PanelEntry::Subagent(i) => {
+                let it = &layout.items[i];
+                list.push(layout.row_h, || build_subagent_row(host, p, id, it, row, clock, layout.time_w));
+            }
+            PanelEntry::Script(i) => {
+                let sc = &layout.scripts[i];
+                list.push(layout.row_h, || shells_view::script_row(host, p, sc, row, layout.time_w));
+            }
+        }
     }
     if layout.has_sep {
         list.push(SEP_H, || el().key("activity-sep").w_full().py(4.0).child(session_view::popover::divider(p, "rule")));
     }
-    for sc in &layout.scripts { list.push(layout.row_h, || shells_view::script_row(host, p, sc, layout.time_w)); }
     for m in &layout.media { list.push(layout.row_h, || shells_view::media_row(host, p, m, layout.time_w)); }
     for sh in &layout.shell_items { list.push(layout.row_h, || shells_view::row_of(host, p, sh, layout.time_w)); }
     // `MenuScroll` (`activity-chips.tsx:214`). What it holds comes in with the list, not on fades
@@ -114,9 +124,16 @@ impl WindowedList {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PanelEntry {
+    Subagent(usize),
+    Script(usize),
+}
+
 struct PanelLayout {
     items: Rc<[Running]>,
-    /// Rows in depth-first order so each nested subagent follows the subagent that started it.
+    entries: Vec<PanelEntry>,
+    /// Rows in depth-first order so each nested subagent or script follows the row that started it.
     rows: Vec<nest::NestRow>,
     scripts: Vec<jobs::Script>,
     media: Vec<jobs::Media>,
@@ -206,7 +223,68 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     let shell_items: Vec<Shell> = shells::running_for(host, id).into_iter().cloned().collect();
     if items.is_empty() && scripts.is_empty() && media.is_empty() && shell_items.is_empty() { return None; }
     let clock = panel_clock(host);
-    let rows = nest::rows(host, id, &items);
+    let session_row: FxHashMap<&str, usize> = items.iter().enumerate().map(|(i, it)| (it.session.as_str(), i)).collect();
+    let script_row: FxHashMap<&str, usize> = scripts.iter().enumerate().map(|(i, sc)| (sc.id.as_str(), i)).collect();
+    let mut script_nodes = Vec::with_capacity(scripts.len());
+    for sc in &scripts {
+        let parent = ancestors(host, &sc.session)
+            .take_while(|a| *a != id)
+            .find_map(|a| session_row.get(a).copied());
+        let depth = if sc.session == id {
+            0
+        } else {
+            parent.map_or_else(
+                || ancestors(host, &sc.session).position(|a| a == id).map_or(0, |steps| steps.min(u8::MAX as usize) as u8),
+                |p| items[p].depth.saturating_add(1),
+            )
+        };
+        script_nodes.push((parent, depth));
+    }
+    let mut entries = Vec::with_capacity(items.len() + scripts.len());
+    let mut nodes = Vec::with_capacity(items.len() + scripts.len());
+    for (i, it) in items.iter().enumerate() {
+        let script_parent = host
+            .session_info(&it.session)
+            .and_then(|info| info.codemode_run())
+            .and_then(|run| script_row.get(run).copied());
+        let (parent, depth) = if let Some(si) = script_parent {
+            (Some(items.len() + si), script_nodes[si].1.saturating_add(1))
+        } else {
+            let parent = ancestors(host, &it.session)
+                .skip(1)
+                .take_while(|a| *a != id)
+                .find_map(|a| session_row.get(a).copied());
+            (parent, it.depth)
+        };
+        let model = host.subagent_model(&it.session);
+        let (glyph, box_size) = marks::subagent_mark(model.as_ref().and_then(|m| m.provider_icon));
+        let mark_bottom = (panel_row() - box_size) * 0.5 + marks::ink_bottom(glyph, box_size);
+        entries.push(PanelEntry::Subagent(i));
+        nodes.push(nest::Node { parent, depth, started: it.started, mark_bottom });
+    }
+    let (script_glyph, script_box) = marks::kind_mark(activity::Kind::Script);
+    let script_mark_bottom = (panel_row() - script_box) * 0.5 + marks::ink_bottom(script_glyph, script_box);
+    for (i, sc) in scripts.iter().enumerate() {
+        let (parent, depth) = script_nodes[i];
+        entries.push(PanelEntry::Script(i));
+        nodes.push(nest::Node { parent, depth, started: sc.started, mark_bottom: script_mark_bottom });
+    }
+    // Effective depths follow the visible parent links (script-spawned agents deepen their own subtree).
+    for _ in 0..nodes.len() {
+        let mut changed = false;
+        for i in 0..nodes.len() {
+            let Some(parent) = nodes[i].parent else { continue };
+            let next = nodes[parent].depth.saturating_add(1);
+            if next != nodes[i].depth {
+                nodes[i].depth = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let rows = nest::rows(&nodes);
     let starts = items.iter().map(|it| it.started).chain(scripts.iter().map(|sc| sc.started)).chain(media.iter().map(|m| m.started)).chain(shell_items.iter().map(|sh| sh.started));
     let time_w = shells_view::max_time_w(clock, starts);
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't
@@ -222,11 +300,11 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
         panel_width()
     };
     let n = items.len() + scripts.len() + media.len() + shell_items.len();
-    let has_sep = !items.is_empty() && (!scripts.is_empty() || !media.is_empty() || !shell_items.is_empty());
+    let has_sep = !entries.is_empty() && (!media.is_empty() || !shell_items.is_empty());
     let row_h = panel_row();
     let total_h = n as f32 * row_h + if has_sep { SEP_H } else { 0.0 } + 2.0 * PANEL_PAD;
     let label = activity::summary(items.len(), scripts.len() + media.len(), jobs::media_count(&media), shell_items.len()).label;
-    Some(PanelLayout { items, rows, scripts, media, shell_items, has_sep, row_h, time_w, width, total_h, h: total_h.min(PANEL_MAX_H), overflows: total_h > PANEL_MAX_H + 0.5, label })
+    Some(PanelLayout { items, entries, rows, scripts, media, shell_items, has_sep, row_h, time_w, width, total_h, h: total_h.min(PANEL_MAX_H), overflows: total_h > PANEL_MAX_H + 0.5, label })
 }
 
 /// The agent's name in its column: none for the default `general` agent (`events::agent_name`).

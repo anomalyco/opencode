@@ -1,6 +1,8 @@
 //! Explicit state machines for MCP App document loading, embedded Chromium tab attachment, and
 //! inline vs. side-panel placement.
 
+use rune::time::Instant;
+
 use super::protocol::{MCP_APP_INITIAL_HEIGHT, McpAppDocument};
 
 /// Where an MCP App view is currently displayed.
@@ -8,6 +10,15 @@ use super::protocol::{MCP_APP_INITIAL_HEIGHT, McpAppDocument};
 pub enum Placement {
     Inline,
     SidePanel,
+}
+
+/// Progress of the page inside an attached tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PagePhase {
+    /// The view has not finished its `ui/initialize` handshake.
+    Loading,
+    /// The view has its tool result; `quiet_since` is when it last changed height.
+    Running { quiet_since: Instant },
 }
 
 /// Lifecycle of the embedded `browser-pane` tab backing a ready MCP App document.
@@ -18,6 +29,7 @@ pub enum TabPhase {
         tab_id: u64,
         last_loading: bool,
         last_load_error: Option<String>,
+        page: PagePhase,
     },
 }
 
@@ -34,6 +46,8 @@ pub enum TabEvent {
     Attach(u64),
     Detach(u64),
     SnapshotSynced { loading: bool, load_error: Option<String> },
+    Initialized(Instant),
+    Resized(Instant),
 }
 
 /// Advances [`TabPhase`], returning a replaced or detached `tab_id` when one changed.
@@ -45,6 +59,7 @@ pub fn step_tab(phase: &mut TabPhase, event: TabEvent) -> Option<u64> {
                 tab_id,
                 last_loading: true,
                 last_load_error: None,
+                page: PagePhase::Loading,
             };
             old
         }
@@ -68,6 +83,22 @@ pub fn step_tab(phase: &mut TabPhase, event: TabEvent) -> Option<u64> {
             }
             None
         }
+        TabEvent::Initialized(at) => {
+            if let TabPhase::Attached { page, .. } = phase {
+                *page = PagePhase::Running { quiet_since: at };
+            }
+            None
+        }
+        TabEvent::Resized(at) => {
+            if let TabPhase::Attached {
+                page: PagePhase::Running { quiet_since },
+                ..
+            } = phase
+            {
+                *quiet_since = at;
+            }
+            None
+        }
     }
 }
 
@@ -86,7 +117,6 @@ pub struct ReadyView {
     pub url: String,
     pub tab: TabPhase,
     pub height: f32,
-    pub initialized: bool,
     pub sent_context: SentContext,
 }
 
@@ -125,7 +155,6 @@ pub fn new_ready(
         url,
         tab: TabPhase::Spawning,
         height: MCP_APP_INITIAL_HEIGHT,
-        initialized: false,
         sent_context,
     })
 }

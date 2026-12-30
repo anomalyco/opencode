@@ -954,6 +954,7 @@ const layer = Layer.effect(
       from: TreeID
       to: TreeID
     }) {
+      if (input.from === input.to) return []
       // Undo needs both paths of a rename, not only its destination.
       return nuls(
         (yield* repositoryOperation("list_files", input.repository, [
@@ -975,7 +976,7 @@ const layer = Layer.effect(
       paths?: readonly RelativePath[]
       maxTotalPatchBytes?: number
     }) {
-      if (input.paths?.length === 0) return []
+      if (input.from === input.to || input.paths?.length === 0) return []
       const groups = input.paths ? pathGroups(input.paths) : [undefined]
       const diffs: FileDiff.Info[] = []
       let patchBudget = input.maxTotalPatchBytes ?? VcsPatch.MAX_TOTAL_PATCH_BYTES
@@ -1151,7 +1152,11 @@ const layer = Layer.effect(
                 { discard: true },
               )
             const groups = new Map<TreeID, RelativePath[]>()
-            input.files.forEach((tree, file) => groups.set(tree, [...(groups.get(tree) ?? []), file]))
+            input.files.forEach((tree, file) => {
+              const list = groups.get(tree)
+              if (list) return void list.push(file)
+              groups.set(tree, [file])
+            })
             const plan = yield* Effect.forEach(groups, ([tree, files]) =>
               pathsInTree(input.repository, tree, files).pipe(
                 Effect.map((present) => ({

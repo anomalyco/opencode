@@ -146,7 +146,7 @@ impl ProviderAdapter for MetaResponsesAdapter {
         if part.media.kind() != MediaKind::Audio {
             return None;
         }
-        let url = part.media.inline_data_url()?;
+        let url = part.media.wire_url()?;
         Some(json!({ "type": "input_audio", "audio_url": url }))
     }
 
@@ -479,5 +479,44 @@ impl LanguageProtocol for MetaResponsesProtocol {
             response,
             Arc::new(MetaResponsesAdapter),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::protocols::open_responses::lower_media;
+    use crate::schema::media::MediaAsset;
+    use crate::schema::messages::MediaPart;
+
+    #[test]
+    fn lowers_inline_and_url_audio_as_input_audio() {
+        let model = crate::providers::meta::Meta::from_env()
+            .api_key("test")
+            .model("muse-spark-1.3");
+        let req = crate::TextRequest::prompt(model, "hi");
+
+        let inline = MediaPart::new(MediaAsset::from_base64("UklGRg==", "audio/wav"));
+        assert_eq!(
+            lower_media(&inline, &req, &super::MetaResponsesAdapter).unwrap(),
+            json!({ "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" })
+        );
+
+        let url = MediaPart::new(
+            MediaAsset::from_url("https://example.test/clip.mp3").media_type("audio/mpeg"),
+        );
+        assert_eq!(
+            lower_media(&url, &req, &super::MetaResponsesAdapter).unwrap(),
+            json!({ "type": "input_audio", "audio_url": "https://example.test/clip.mp3" })
+        );
+
+        let pdf = MediaPart::new(
+            MediaAsset::from_url("https://example.test/doc.pdf").media_type("application/pdf"),
+        );
+        assert_eq!(
+            lower_media(&pdf, &req, &super::MetaResponsesAdapter).unwrap(),
+            json!({ "type": "input_file", "file_url": "https://example.test/doc.pdf" })
+        );
     }
 }

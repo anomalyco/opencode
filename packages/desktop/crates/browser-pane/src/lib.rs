@@ -41,6 +41,7 @@ mod frame;
 pub mod history;
 pub mod installer;
 mod keys;
+mod luma;
 #[cfg(all(feature = "engine", target_os = "macos"))]
 pub mod mach_pipe;
 mod machine;
@@ -83,6 +84,7 @@ pub use extensions::{
 };
 pub use find::{FindEvent, FindState, PageDiagnostic};
 pub use frame::TabSurface;
+pub use luma::BottomLuma;
 pub use installer::{Distrust, Ended, ENGINE_DOWNLOAD_MB, ENGINE_REVISION, EngineStatus, Failure, Fault, Net, PauseReason, Version};
 pub use policy::{
     Refusal, allowed_destination, check_cdp, destination_origin, file_url_within, frame_guard,

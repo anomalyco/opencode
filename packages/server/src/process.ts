@@ -55,6 +55,22 @@ const errorResponseLogger = HttpMiddleware.make((app) =>
   ),
 )
 
+// Extends Effect's default compressible set with application/x-tar so plugin GUI bundles compress over the wire.
+const COMPRESSIBLE_TYPES = new Set([
+  "application/json",
+  "application/javascript",
+  "application/xml",
+  "image/svg+xml",
+  "application/wasm",
+  "application/x-tar",
+])
+
+function isCompressible(contentType: string) {
+  const semi = contentType.indexOf(";")
+  const media = (semi === -1 ? contentType : contentType.slice(0, semi)).trim().toLowerCase()
+  return media.startsWith("text/") || COMPRESSIBLE_TYPES.has(media) || media.endsWith("+json") || media.endsWith("+xml")
+}
+
 const acceptEncodingMember = /^([a-z0-9!#$%&'*+.^_`|~-]+)(?:;q=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?$/
 
 function acceptsExplicitGzip(header: string | undefined) {
@@ -154,7 +170,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
         RequestSite.middleware(options),
         compressEventStream,
         etagMiddleware,
-        HttpMiddleware.compression(),
+        HttpMiddleware.compression({ compressible: isCompressible }),
         HttpMiddleware.cors({
           allowedOrigins: (origin) => isAllowedCorsOrigin(origin, options),
           exposedHeaders: ["etag", "vary"],
