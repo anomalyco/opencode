@@ -178,7 +178,7 @@ export const Plugin = {
           )
 
     const lastAssistantAfter = (sessionID: SessionSchema.ID, afterID?: SessionMessage.ID) =>
-      sessions.messages({ sessionID, order: "desc", type: "assistant" }).pipe(
+      sessions.messages({ sessionID, order: "desc", type: "assistant", limit: 1 }).pipe(
         Effect.map((messages) => {
           for (const message of messages) {
             if (message.type !== "assistant") continue
@@ -356,21 +356,35 @@ export const Plugin = {
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
-    const recordedOutput = (childID: SessionSchema.ID, output: CodeModeAgents.Output, afterID?: SessionMessage.ID) =>
-      sessions.messages({ sessionID: childID, order: "desc", type: "assistant" }).pipe(
-        Effect.map((messages) => {
-          for (const message of messages) {
-            if (afterID !== undefined && message.id === afterID) break
-            if (message.type !== "assistant") continue
-            for (const part of [...message.content].reverse()) {
-              if (part.type !== "tool" || part.name !== OUTPUT_TOOL || part.state.status !== "completed") continue
-              const checked = CodeModeAgents.check(output, part.state.input)
-              if (Result.isSuccess(checked)) return { value: checked.success }
-            }
+    // Page newest-first instead of loading the entire child history; the output tool normally sits on the last step.
+    const recordedOutput = Effect.fnUntraced(function* (
+      childID: SessionSchema.ID,
+      output: CodeModeAgents.Output,
+      afterID?: SessionMessage.ID,
+    ) {
+      const pageSize = 20
+      let cursor: SessionMessage.ID | undefined
+      while (true) {
+        const messages = yield* sessions.messages({
+          sessionID: childID,
+          order: "desc",
+          type: "assistant",
+          limit: pageSize,
+          ...(cursor === undefined ? {} : { cursor: { id: cursor, direction: "next" } }),
+        })
+        for (const message of messages) {
+          if (afterID !== undefined && message.id === afterID) return undefined
+          if (message.type !== "assistant") continue
+          for (const part of [...message.content].reverse()) {
+            if (part.type !== "tool" || part.name !== OUTPUT_TOOL || part.state.status !== "completed") continue
+            const checked = CodeModeAgents.check(output, part.state.input)
+            if (Result.isSuccess(checked)) return { value: checked.success }
           }
-          return undefined
-        }),
-      )
+        }
+        if (messages.length < pageSize) return undefined
+        cursor = messages[messages.length - 1]!.id
+      }
+    })
 
     type Execution = Parameters<CodeModeAgents.Implementation["llm"]>[1]
 
@@ -495,19 +509,30 @@ export const Plugin = {
       // Each attempt anchors to the latest task user prompt it sent, so a retry never reads an earlier attempt's
       // turns or structured output. The anchor lives in the child's durable history, so a resume finds it too.
       const attemptCursor = Effect.fnUntraced(function* (): Effect.fn.Return<QuiescenceCursor, unknown> {
-        const users = yield* sessions.messages({ sessionID: childID, order: "desc", type: "user" })
-        const anchor = users.find((message) => message.type === "user" && isTaskPrompt(message.text))
+        const pageSize = 20
+        let cursor: SessionMessage.ID | undefined
+        let anchor: SessionMessage.Info | undefined
+        while (anchor === undefined) {
+          const users = yield* sessions.messages({
+            sessionID: childID,
+            order: "desc",
+            type: "user",
+            limit: pageSize,
+            ...(cursor === undefined ? {} : { cursor: { id: cursor, direction: "next" } }),
+          })
+          anchor = users.find((message) => message.type === "user" && isTaskPrompt(message.text))
+          if (anchor !== undefined || users.length < pageSize) break
+          cursor = users[users.length - 1]!.id
+        }
         if (anchor === undefined) return {}
         const seq = yield* messageSeq(childID, anchor.id)
-        const messages = yield* sessions.messages({ sessionID: childID, order: "asc" })
-        const index = messages.findIndex((message) => message.id === anchor.id)
-        const prior =
-          index > 0
-            ? messages
-                .slice(0, index)
-                .reverse()
-                .find((message) => message.type === "assistant")
-            : undefined
+        const [prior] = yield* sessions.messages({
+          sessionID: childID,
+          order: "desc",
+          type: "assistant",
+          cursor: { id: anchor.id, direction: "next" },
+          limit: 1,
+        })
         return {
           ...(seq === undefined ? {} : { afterSeq: seq }),
           ...(prior === undefined ? {} : { afterID: prior.id }),
