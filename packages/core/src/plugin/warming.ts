@@ -21,7 +21,7 @@ const defaults = {
 }
 
 /** `ttl` is how long the provider keeps a cache entry after the request that last sent it, when that is known. */
-type Settings = typeof defaults & { auto: boolean; interval: Duration.Duration; ttl: Duration.Duration | undefined }
+type Settings = typeof defaults & { interval: Duration.Duration; ttl: Duration.Duration | undefined }
 
 /** Whether a session is warmed after a request, and why not. */
 type Decision = Data.TaggedEnum<{
@@ -96,7 +96,6 @@ export const Plugin = define({
         return Decision.Warm({
           settings: {
             ...settings,
-            auto,
             interval,
             ttl: ttl ?? (Duration.isLessThan(interval, fallbackTTL) ? fallbackTTL : undefined),
           },
