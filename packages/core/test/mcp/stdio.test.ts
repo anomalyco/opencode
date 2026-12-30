@@ -47,6 +47,31 @@ test("frames CRLF, blank lines, several messages per chunk and split UTF-8", asy
   }
 })
 
+test("settles the request a malformed reply answers", async () => {
+  const lost = { jsonrpc: "2.0", id: 7, error: { code: -32603, message: expect.stringContaining("malformed reply") } }
+  const result = { content: [] }
+  const rows: ReadonlyArray<readonly [string, ReadonlyArray<unknown>]> = [
+    ['{"jsonrpc": "2.0", "id": 7, "result": {"mean": NaN}}', [lost]],
+    ['{"jsonrpc":"2.0","id":7,"result":null}', [lost]],
+    ['{"jsonrpc":"2.0","id":7,"result":{"content":[', [lost]],
+    // Rust's serde_json and Go's maps sort the keys.
+    ['{"id":7,"jsonrpc":"2.0","result":null}', [lost]],
+    ['{"error":{"reason":"boom"},"id":7,"jsonrpc":"2.0"}', [lost]],
+    ['{"id":7,"jsonrpc":"2.0","result":{"content":[', [lost]],
+    ['loading... {"result":{"content":[]},"jsonrpc":"2.0","id":7}', [{ jsonrpc: "2.0", id: 7, result }]],
+    // Logs that quote a request or a cut-off reply answer nothing.
+    ['received {"jsonrpc":"2.0","id":7,"method":"tools/call"}', []],
+    ['sending {"jsonrpc":"2.0","id":7,"result":{"content":[...', []],
+    ['{"level":"info","id":7,"message":"started"}', []],
+    ['{"error":"boom","id":7,"level":"error"}', []],
+  ]
+  for (const [line, messages] of rows) {
+    const output = await read([encoder.encode(line + "\n")])
+    expect(output.messages).toEqual([...messages] as typeof output.messages)
+    expect(output.errors).toEqual([expect.stringContaining("Invalid MCP stdio message")])
+  }
+})
+
 test("accepts a frame of exactly 16 MiB", async () => {
   // Frame sizes include the newline.
   const output = await read(chunks(frame(16 * MiB + 1), 64 * 1024))
