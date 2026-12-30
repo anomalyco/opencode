@@ -87,6 +87,8 @@ struct Owner {
     // The Session went idle, so the next delivered notice starts a turn rather than joining one.
     idle: bool,
     children: HashMap<String, bool>,
+    // By assistant message ID: a background script keeps asking for the step that called it after the turn moves on.
+    steps: HashMap<String, bool>,
     jobs: HashMap<String, OwnedJob>,
     // Queued items that are not prompts, with the job each one reports on.
     notices: HashMap<String, String>,
@@ -438,7 +440,7 @@ impl Run {
             let kind = text(&event["type"]);
             let data = &event["data"];
             if kind == "permission.asked" {
-                if self.owns(text(&data["sessionID"])) {
+                if self.owns_permission(data) {
                     self.reply_permission(data).await;
                 }
                 continue;
@@ -630,6 +632,14 @@ impl Run {
             || if session == self.input.session_id { owner.turn } else { owner.children.get(session) == Some(&true) }
     }
 
+    /// A step this run never saw start belongs to someone else.
+    fn owns_permission(&self, request: &Value) -> bool {
+        match request["source"]["messageID"].as_str() {
+            Some(step) => self.input.standalone || self.owner.borrow().steps.get(step) == Some(&true),
+            None => self.owns(text(&request["sessionID"])),
+        }
+    }
+
     fn track_owner(&self, event: &Value) {
         let kind = text(&event["type"]);
         let data = &event["data"];
@@ -654,6 +664,10 @@ impl Run {
             if info["kind"] == "subagent" {
                 owner.children.insert(text(&info["childSessionID"]).to_owned(), owned);
             }
+        }
+        if kind == "session.step.started" {
+            let owned = self.owns(text(&data["sessionID"]));
+            self.owner.borrow_mut().steps.insert(text(&data["assistantMessageID"]).to_owned(), owned);
         }
         if data["sessionID"] != self.input.session_id.as_str() {
             return;
@@ -1754,6 +1768,32 @@ mod tests {
         settled();
         notice("msg_woken");
         assert!(run.owns("ses_1"));
+    }
+
+    #[test]
+    fn a_background_scripts_requests_belong_to_the_step_that_called_it() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::Memory;
+
+        let client = Client::with_transport("http://opencode.local", Arc::new(Memory::new(Vec::new()))).unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        let turn = |inbox: &str, step: &str| {
+            for (kind, data) in [
+                ("session.inbox.delivered", json!({ "sessionID": "ses_1", "inboxID": inbox })),
+                ("session.step.started", json!({ "sessionID": "ses_1", "assistantMessageID": step })),
+            ] {
+                run.track_owner(&json!({ "id": "evt_1", "type": kind, "data": data }));
+            }
+        };
+        let owns = |step: &str| run.owns_permission(&json!({ "sessionID": "ses_1", "source": { "messageID": step } }));
+
+        turn("msg_1", "msg_own_step");
+        assert!(owns("msg_own_step") && !owns("msg_step_before_run"));
+        assert!(run.owns_permission(&json!({ "sessionID": "ses_1" })));
+        turn("msg_other", "msg_other_step");
+        assert!(owns("msg_own_step") && !owns("msg_other_step"));
+        assert!(!run.owns_permission(&json!({ "sessionID": "ses_1" })));
     }
 
     fn queued_inbox_client() -> Client {

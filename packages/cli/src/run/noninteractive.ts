@@ -94,12 +94,18 @@ export async function runNonInteractivePrompt(input: Input) {
     // The Session went idle, so the next delivered notice starts a turn rather than joining one.
     idle: false,
     children: new Map<string, boolean>(),
+    // By assistant message ID: a background script keeps asking for the step that called it after the turn moves on.
+    steps: new Map<string, boolean>(),
     jobs: new Map<string, { owned: boolean; running: boolean }>(),
     // Queued items that are not prompts, with the job each one reports on.
     notices: new Map<string, unknown>(),
   }
   const ownsSession = (sessionID: string) =>
     input.standalone || (sessionID === input.sessionID ? owner.turn : owner.children.get(sessionID) === true)
+  // A step this run never saw start belongs to someone else.
+  const ownsPermission = (request: PermissionRequest) =>
+    input.standalone ||
+    (request.source ? owner.steps.get(request.source.messageID) === true : ownsSession(request.sessionID))
 
   const trackOwner = (event: Event) => {
     if (event.type === "session.created" && event.data.parentID)
@@ -113,6 +119,8 @@ export async function runNonInteractivePrompt(input: Input) {
       owner.jobs.set(info.id, { owned, running })
       if (info.kind === "subagent") owner.children.set(info.childSessionID, owned)
     }
+    if (event.type === "session.step.started")
+      owner.steps.set(event.data.assistantMessageID, ownsSession(event.data.sessionID))
     if (!("sessionID" in event.data) || event.data.sessionID !== input.sessionID) return
     if (terminalOutcome(event)) owner.idle = true
     if (event.type === "session.inbox.enqueued" && event.data.item.type !== "user") {
@@ -190,7 +198,7 @@ export async function runNonInteractivePrompt(input: Input) {
       const event = next.value
       trackOwner(event)
       if (event.type === "permission.asked") {
-        if (ownsSession(event.data.sessionID)) await replyPermission(event.data)
+        if (ownsPermission(event.data)) await replyPermission(event.data)
         continue
       }
       if (event.type === "form.created") {
