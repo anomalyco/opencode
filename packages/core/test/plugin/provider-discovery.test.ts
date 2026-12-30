@@ -1,4 +1,5 @@
 import { AI } from "@opencode/ai/effect"
+import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
@@ -7,12 +8,17 @@ import { Credential } from "@opencode/core/credential"
 import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
+import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { GatewayDiscoveryPlugin } from "@opencode/core/plugin/provider/discovery"
 import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
+import { SessionMessage } from "@opencode/core/session/message"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { describe, expect } from "bun:test"
@@ -437,6 +443,77 @@ describe("GatewayDiscoveryPlugin", () => {
       expect((yield* discovered("pinned"))?.variants).toEqual([
         { id: Model.VariantID.make("low"), settings: { reasoning: { effort: "low" } } },
       ])
+    }),
+  )
+
+  it.effect("follows a llama.cpp router's models as they load and unload", () =>
+    Effect.gen(function* () {
+      const router = yield* gateway
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
+      })
+      const list = (status: string, qwen: Record<string, unknown>) =>
+        router.state.replies.set("/v1/models", {
+          status: 200,
+          body: {
+            data: [
+              { id: "qwen", status: { value: status }, architecture: { input_modalities: ["text", "image"] }, ...qwen },
+              { id: "judge", status: { value: "unloaded" }, architecture: { output_modalities: ["decisions"] } },
+            ],
+          },
+        })
+      const answer = (provider: Provider.ID) =>
+        bus.publish(SessionEvent.Step.Started, {
+          sessionID: session.id,
+          assistantMessageID: SessionMessage.ID.create(),
+          agent: Agent.ID.make("build"),
+          model: { providerID: provider, id: Model.ID.make("qwen") },
+          started: 0,
+        })
+      const context = (tokens: number) => eventually(discovered("qwen"), (model) => model?.limit.context === tokens)
+      const efforts = ["none", "low", "high"].map((id) => ({
+        id: Model.VariantID.make(id),
+        settings: { reasoningEffort: id },
+      }))
+      list("unloaded", { context_length: 262_144 })
+      router.state.replies.set("/props", {
+        status: 200,
+        body: {
+          chat_template: "{%- if enable_thinking -%}",
+          chat_template_caps: { supports_tools: false, reasoning_effort_levels: ["low", "high"] },
+        },
+      })
+      yield* configure({ providers: { "acme-ai": acme(router.origin, { discovery: { format: "llamacpp" } }) } })
+      yield* install()
+
+      expect(yield* context(262_144)).toMatchObject({
+        capabilities: { tools: true, input: ["text", "image"] },
+        variants: [],
+      })
+      expect(yield* modelIDs).toEqual(["qwen"])
+      expect(router.state.requests.map((request) => request.url.pathname)).toEqual(["/v1/models"])
+
+      list("loaded", { context_length: 262_144, meta: { n_ctx: 32_768, n_ctx_train: 1_048_576 } })
+      yield* answer(Provider.ID.make("openai"))
+      yield* drain
+      expect(router.state.requests).toHaveLength(1)
+
+      yield* answer(providerID)
+      expect(yield* context(32_768)).toMatchObject({ capabilities: { tools: false }, variants: efforts })
+      expect(router.state.requests.at(-1)?.url.search).toBe("?model=qwen&autoload=false")
+
+      list("unloaded", { context_length: 262_144 })
+      const sent = router.state.requests.length
+      yield* answer(providerID)
+      yield* advance(() => router.state.requests.length > sent)
+      yield* drain
+      expect(yield* discovered("qwen")).toMatchObject({
+        limit: { context: 32_768 },
+        capabilities: { tools: false },
+        variants: efforts,
+      })
     }),
   )
 

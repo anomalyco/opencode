@@ -22821,8 +22821,8 @@
       },
       "Config.Provider.DiscoveryFormat": {
         "type": "string",
-        "enum": ["openai", "openrouter", "litellm"],
-        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`."
+        "enum": ["openai", "openrouter", "litellm", "llamacpp"],
+        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`, `llamacpp` reads llama.cpp's model list and each loaded model's `/props`."
       },
       "Config.Provider.Settings": {
         "type": "object",

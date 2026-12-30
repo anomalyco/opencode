@@ -1,7 +1,7 @@
 import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
-import { Effect, FiberHandle, Option, Result, Schema, Stream } from "effect"
+import { Effect, FiberHandle, Option, Result, Schema, Stream, Struct } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { isDeepStrictEqual } from "node:util"
 import { App } from "../../app.js"
@@ -67,20 +67,17 @@ const OpenRouterPage = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
   next_page_token: Schema.optional(Schema.NullOr(Schema.String)),
 })
+const Architecture = Schema.Struct({
+  input_modalities: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  output_modalities: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+})
 const OpenRouterModel = Schema.Struct({
   id: Schema.NonEmptyString,
   context_length: Count,
   max_input_tokens: Count,
   max_output_tokens: Count,
   top_provider: Schema.optional(Schema.NullOr(Schema.Struct({ max_completion_tokens: Count }))),
-  architecture: Schema.optional(
-    Schema.NullOr(
-      Schema.Struct({
-        input_modalities: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
-        output_modalities: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
-      }),
-    ),
-  ),
+  architecture: Schema.optional(Schema.NullOr(Architecture)),
   supported_parameters: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
   reasoning: Schema.optional(
     Schema.Struct({ supported_efforts: Schema.Array(Schema.NonEmptyString) }).pipe(
@@ -139,6 +136,40 @@ const decodeLiteLLMListed = Schema.decodeUnknownOption(
     max_output_tokens: Count,
   }),
 )
+const LlamaCppList = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
+const decodeLlamaCpp = Schema.decodeUnknownOption(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    context_length: Count,
+    // Null while a single-model server is still loading.
+    meta: Schema.optional(Schema.NullOr(Schema.Struct({ n_ctx: Count }))),
+    architecture: Schema.optional(Schema.NullOr(Architecture)),
+    // Only a router, which loads models on demand, reports a status.
+    status: Schema.optional(Schema.NullOr(Schema.Struct({ value: Schema.String }))),
+  }),
+)
+const LlamaCppProps = Schema.Struct({
+  chat_template: Schema.optional(Schema.NullOr(Schema.String)),
+  chat_template_caps: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        supports_tools: Supports,
+        reasoning_effort_levels: Schema.optional(Schema.NullOr(Schema.Array(Schema.NonEmptyString))),
+      }),
+    ),
+  ),
+})
+/** What llama.cpp settles only when it loads a model, by model ID. */
+const LlamaCppLoaded = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    context: Schema.optional(Schema.Number),
+    tools: Schema.optional(Schema.Boolean),
+    reasoning: Schema.optional(Schema.Boolean),
+    efforts: Schema.optional(Schema.Array(Schema.String)),
+  }),
+)
+const decodeLlamaCppLoaded = Schema.decodeUnknownOption(LlamaCppLoaded)
 
 export const GatewayDiscoveryPlugin = define({
   id: "opencode.provider.discovery",
@@ -196,7 +227,30 @@ export const GatewayDiscoveryPlugin = define({
       return found.filter((target) => target !== undefined)
     })
 
-    const refresh = Effect.fn("GatewayDiscovery.refresh")(function* () {
+    // A router unloads idle models, and with them what it settled on loading them. The last known values stay, across
+    // restarts too, so a session keeps the effort it selected and the context it really had.
+    const remember = Effect.fnUntraced(function* (target: Target, models: readonly Listed[]) {
+      if (target.source.format !== "llamacpp") return models
+      const key = `llamacpp:${target.url}`
+      const saved = Option.getOrElse(
+        decodeLlamaCppLoaded(yield* ctx.storage.get(key)),
+        (): typeof LlamaCppLoaded.Type => ({}),
+      )
+      const merged = models.map((item): Listed => {
+        const last = item.plain ? saved[item.id] : undefined
+        return { ...item, ...last, ...limit("context", least([item.context, last?.context])) }
+      })
+      const next = Object.fromEntries(
+        merged
+          .filter((item) => !item.plain || saved[item.id])
+          .map((item) => [item.id, Struct.pick(item, ["context", "tools", "reasoning", "efforts"])]),
+      )
+      if (!isDeepStrictEqual(next, saved)) yield* ctx.storage.set(key, next)
+      return merged
+    })
+
+    // `reread` names a provider whose list is loaded again however fresh it is.
+    const refresh = Effect.fn("GatewayDiscovery.refresh")(function* (reread?: string) {
       const prepared = yield* Effect.forEach(
         yield* targets(),
         Effect.fnUntraced(function* (target) {
@@ -254,7 +308,9 @@ export const GatewayDiscoveryPlugin = define({
               key: item.key,
               load: fetchModels(tls ? ai : http, item.target, auth.headers, ctx.app).pipe(
                 Effect.provideService(AI.CurrentTls, tls),
+                Effect.flatMap((models) => remember(item.target, models)),
               ),
+              force: item.target.providerID === reread,
               keep: (error) => named || !(error instanceof Rejected),
             })
             .pipe(Effect.result)
@@ -321,6 +377,19 @@ export const GatewayDiscoveryPlugin = define({
     // A sign-in or sign-out of an identity, or a switch to another saved key.
     yield* bus.subscribe(Credential.Event.Switched).pipe(
       Stream.runForEach(() => FiberHandle.run(loading, refresh())),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // llama.cpp settles a model's context, tools and reasoning efforts when a request loads it. A step starts at the
+    // model's first output, so by then the list has them.
+    yield* ctx.event.subscribe({ types: ["session.step.started"] }).pipe(
+      Stream.runForEach((event) =>
+        Effect.gen(function* () {
+          const providerID = event.data.model.providerID
+          const found = yield* targets()
+          if (!found.some((target) => target.providerID === providerID && target.source.format === "llamacpp")) return
+          yield* FiberHandle.run(loading, refresh(providerID))
+        }),
+      ),
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* FiberHandle.run(loading, refresh())
@@ -391,6 +460,29 @@ export function fetchModels(
           items: page.data.flatMap((raw) => Option.toArray(decodeOpenRouter(raw))).map(openrouter),
           next: page.next_page_token || undefined,
         })),
+      ),
+    )
+  if (target.source.format === "llamacpp")
+    return get(url, LlamaCppList).pipe(
+      Effect.flatMap((response) =>
+        Effect.forEach(
+          response.data.flatMap((raw) => Option.toArray(decodeLlamaCpp(raw))),
+          (item) => {
+            const listed = { ...llamacpp(item), plain: true }
+            if (item.status && item.status.value !== "loaded" && item.status.value !== "sleeping")
+              return Effect.succeed(listed)
+            // Without `autoload=false`, a router would load a model unloaded since the list was read.
+            return get(
+              `${target.baseURL.origin}${target.baseURL.pathname.replace(/\/+$/, "").replace(/\/v1$/, "")}/props`,
+              LlamaCppProps,
+              { model: item.id, autoload: "false" },
+            ).pipe(
+              Effect.map((props): Listed => ({ ...listed, ...template(props), plain: false })),
+              Effect.orElseSucceed(() => listed),
+            )
+          },
+          { concurrency: 4 },
+        ),
       ),
     )
   // A key limited to inference routes can't read model info, but its plain list still names what it can call.
@@ -479,6 +571,34 @@ function openrouter(item: typeof OpenRouterModel.Type): Listed {
         }
       : {}),
     ...(cost ? { cost } : {}),
+  }
+}
+
+function llamacpp(item: Option.Option.Value<ReturnType<typeof decodeLlamaCpp>>): Listed {
+  const inputs = item.architecture?.input_modalities
+  const outputs = item.architecture?.output_modalities
+  return {
+    id: item.id,
+    ...(outputs ? { chat: outputs.includes("text") } : {}),
+    // The running model's context. Before a router loads a model, `context_length` is the most it may get. The trained
+    // context, `meta.n_ctx_train`, can be far larger than either.
+    ...limit("context", item.meta?.n_ctx ?? item.context_length),
+    ...(inputs ? { modalities: modalities(inputs) } : {}),
+  }
+}
+
+// Servers too old to report effort levels leave reasoning unknown.
+function template(props: typeof LlamaCppProps.Type): Pick<Listed, "tools" | "reasoning" | "efforts"> {
+  const caps = props.chat_template_caps
+  const levels = caps?.reasoning_effort_levels
+  // Thinking is on by default and `none` turns it off in any template with the `enable_thinking` switch, but llama.cpp
+  // lists `none` only for a template that also reads it as an effort.
+  const efforts = levels && [
+    ...new Set([...(props.chat_template?.includes("enable_thinking") ? ["none"] : []), ...levels]),
+  ]
+  return {
+    ...(typeof caps?.supports_tools === "boolean" ? { tools: caps.supports_tools } : {}),
+    ...(efforts ? { reasoning: efforts.length > 0, efforts } : {}),
   }
 }
 
