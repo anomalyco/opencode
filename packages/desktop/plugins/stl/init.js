@@ -701,13 +701,28 @@ module.exports = plugin.defineWindow((ctx) => {
                 log("embed created:", entry.embedId);
                 entry.stage = "waiting for WebGL page";
                 changed.Fire();
-                // If the page never reports ready (engine/WebGL problem), fall
-                // back to the CPU path instead of showing Loading forever.
+                // Wait for the embed tab to reach a terminal state instead of
+                // guessing with a fixed timer: the CEF sidecar's first tab load
+                // can take a while. Fall back to the CPU path on error /
+                // unavailable / closed, or if the page never reports ready.
                 const id = entry.embedId;
                 task.spawn(async () => {
-                    for (let i = 0; i < 20 && !entry.embedReady; i++) await task.wait(0.5);
+                    let lastState = "";
+                    for (let i = 0; i < 120 && !entry.embedReady && entry.embedId === id; i++) {
+                        await task.wait(0.5);
+                        let state = null;
+                        try { state = Embeds.State(id); } catch (err) { /* keep waiting */ }
+                        if (state && state.status !== lastState) {
+                            lastState = state.status;
+                            log("embed state:", id, state.status, state.error || "");
+                            if (state.status === "error" || state.status === "unavailable" || state.status === "closed") {
+                                fallbackToCpu(entry, "embed state " + state.status + (state.error ? ": " + state.error : ""));
+                                return;
+                            }
+                        }
+                    }
                     if (!entry.embedReady && entry.embedId === id && entry.status === "loading") {
-                        fallbackToCpu(entry, "WebGL page did not report ready within 10s");
+                        fallbackToCpu(entry, "WebGL page did not report ready within 60s (last state: " + lastState + ")");
                     }
                 });
             }
