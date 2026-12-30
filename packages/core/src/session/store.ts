@@ -430,20 +430,24 @@ const layer = Layer.effect(
                     OR s.id IN (SELECT session_id FROM ${JobTable})
                     OR s.id IN (SELECT child_session_id FROM ${JobTable}))
               `)
+              if (rows.length === 0) return []
+              const ids = rows.map((row) => row.id)
+              // Every row matched by the UPDATE or DELETE below is already in `rows`, so reuse `ids`
+              // via one JSON parameter instead of re-evaluating the recursive CTE twice more.
+              const abandoned = JSON.stringify(ids)
               yield* db.run(sql`
-                ${tree}
                 UPDATE ${SessionTable}
                 SET time_suspended = NULL, resume_attempts = 0, doorbell = 0, time_updated = time_updated
-                WHERE id IN (SELECT id FROM dead_tree)
+                WHERE id IN (SELECT value FROM json_each(${abandoned}))
                   AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1)
               `)
               yield* db.run(sql`
-                ${tree}
                 DELETE FROM ${JobTable}
                 WHERE status = 'running'
-                  AND (session_id IN (SELECT id FROM dead_tree) OR child_session_id IN (SELECT id FROM dead_tree))
+                  AND (session_id IN (SELECT value FROM json_each(${abandoned}))
+                    OR child_session_id IN (SELECT value FROM json_each(${abandoned})))
               `)
-              return rows.map((row) => row.id)
+              return ids
             }),
           )
           .pipe(Effect.orDie),
