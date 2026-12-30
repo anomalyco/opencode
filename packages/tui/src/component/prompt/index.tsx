@@ -1495,9 +1495,13 @@ export function Prompt(props: PromptProps) {
     }
     if (!trimmed) {
       // Blank Enter in an existing session commits the composer's agent and
-      // model selection, then hands off to the route (queued prompt promotion).
+      // model selection when idle, then hands off to the route (queued prompt
+      // promotion). While a turn is running, keep the running turn's agent and
+      // model intact until the session returns to idle.
       await attempt("Failed to prepare session", async () => {
-        await commitSelection()
+        if (data.session.status(target) !== "running") {
+          await commitSelection()
+        }
         await props.onEmptySubmit?.()
       })
       return true
@@ -1523,9 +1527,12 @@ export function Prompt(props: PromptProps) {
       setStore("mode", "normal")
     } else if (slashHead && isCommand) {
       const send = async () => {
-        // Commands inherit the composer selection; command-specific overrides
-        // remain server-owned and run after this preparation.
-        await commitSelection()
+        // Commands inherit the composer selection when the session is idle;
+        // while a turn is running, avoid switching the active turn's agent
+        // or model mid-flight. Command-specific overrides remain server-owned.
+        if (data.session.status(target) !== "running") {
+          await commitSelection()
+        }
         return client.api.session.command({
           sessionID: target,
           name: slashHead.name,
