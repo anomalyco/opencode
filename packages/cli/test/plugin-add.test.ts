@@ -19,7 +19,8 @@ test("adding a new version replaces the configured package in place", async () =
   expect(await writePluginConfig(file, name + "@2.0.0")).toBe(false)
 })
 
-test("adding and removing plugins keeps a symlinked config and updates its target", async () => {
+// Windows requires Developer Mode or elevation to create symlinks.
+test.skipIf(process.platform === "win32")("adding and removing plugins keeps a symlinked config and updates its target", async () => {
   await using root = await tmpdir()
   const target = path.join(root.path, "dotfiles", "opencode.json")
   const link = path.join(root.path, "config", "opencode.json")
@@ -37,7 +38,8 @@ test("adding and removing plugins keeps a symlinked config and updates its targe
   expect(await Bun.file(target).json()).toEqual({ plugins: ["opencode-b", "opencode-c"] })
 })
 
-test("adding a plugin through a symlink whose target does not exist creates the target", async () => {
+// Windows requires Developer Mode or elevation to create symlinks.
+test.skipIf(process.platform === "win32")("adding a plugin through a symlink whose target does not exist creates the target", async () => {
   await using root = await tmpdir()
   const target = path.join(root.path, "dotfiles", "opencode.json")
   const link = path.join(root.path, "config", "opencode.json")
@@ -47,6 +49,21 @@ test("adding a plugin through a symlink whose target does not exist creates the 
   expect(await writePluginConfig(link, "opencode-a")).toBe(true)
   expect((await lstat(link)).isSymbolicLink()).toBe(true)
   expect(await Bun.file(target).json()).toEqual({ plugins: ["opencode-a"] })
+})
+
+// Windows requires Developer Mode or elevation to create symlinks.
+test.skipIf(process.platform === "win32")("adding a plugin through a relative dangling symlink resolves from the real directory", async () => {
+  await using root = await tmpdir()
+  const dotfiles = path.join(root.path, "dotfiles")
+  const config = path.join(root.path, "config")
+  await mkdir(path.join(dotfiles, "opencode"), { recursive: true })
+  await symlink(path.join(dotfiles, "opencode"), config)
+  const link = path.join(config, "opencode.json")
+  await symlink("../shared/opencode.json", link)
+
+  expect(await writePluginConfig(link, "opencode-a")).toBe(true)
+  expect((await lstat(link)).isSymbolicLink()).toBe(true)
+  expect(await Bun.file(path.join(dotfiles, "shared", "opencode.json")).json()).toEqual({ plugins: ["opencode-a"] })
 })
 
 test("changing a plugin version preserves its options and JSONC comments", async () => {
