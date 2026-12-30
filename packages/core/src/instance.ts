@@ -48,6 +48,7 @@ import { WebSearch } from "./websearch.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
+import { ExecutionPlane } from "./session/execution-plane.js"
 import { SessionRunnerModel } from "./session/runner/model.js"
 import { SessionCompaction } from "./session/compaction.js"
 import { SessionTitle } from "./session/title.js"
@@ -118,6 +119,7 @@ const nodes = [
   McpTool.node,
   SessionInstructions.node,
   SessionRunnerModel.node,
+  ExecutionPlane.node,
   SessionCompaction.node,
   SessionTitle.node,
   SessionContext.node,

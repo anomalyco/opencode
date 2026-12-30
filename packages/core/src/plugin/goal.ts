@@ -12,9 +12,11 @@ import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
 import { Session } from "../session.js"
 import { SessionContext } from "../session/context.js"
+import { ExecutionPlane } from "../session/execution-plane.js"
 import { SessionHistory } from "../session/history.js"
 import { SessionInbox } from "../session/inbox.js"
 import type { SessionMessage } from "../session/message.js"
+import { SessionStore } from "../session/store.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
@@ -25,10 +27,6 @@ export const MAX_ROUNDS = 50
 export const MAX_STALLS = 3
 /** How long an active goal may sit idle, waiting on background work that never reports, before it pauses. */
 export const WAIT_LIMIT = Duration.minutes(30)
-// Identifies this server process. A goal armed by an earlier process comes back paused instead of resuming on its own.
-// Created on first use: Workers forbid random values while a module loads.
-let processBoot: string | undefined
-const boot = () => (processBoot ??= crypto.randomUUID())
 
 // A Session keeps its goal across Locations, each with its own plugin instance, so the lock is shared per host. It is
 // not module-level: hosts that share a JavaScript isolate, such as Durable Objects, must not wait on each other's locks.
@@ -62,6 +60,9 @@ export const Plugin = define({
     const database = yield* Database.Service
     const context = yield* SessionContext.Service
     const locks = yield* Locks
+    const plane = yield* Effect.serviceOption(ExecutionPlane.Service).pipe(
+      Effect.map(Option.getOrElse(ExecutionPlane.fallback)),
+    )
 
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
@@ -73,22 +74,34 @@ export const Plugin = define({
       })
       .pipe(Effect.orDie)
 
+    const changed = (sessionID: string, goal: State | undefined) =>
+      rpc.events
+        .emit("changed", { sessionID, goal: goal ?? null })
+        .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to publish a goal change", { sessionID, cause })))
+
     // Clients read the goal through `get` and follow `changed`, so every write publishes the new value.
     const write = Effect.fn("GoalPlugin.write")(function* (sessionID: string, goal: State | undefined) {
       yield* goal ? ctx.storage.set(PREFIX + sessionID, goal) : ctx.storage.remove(PREFIX + sessionID)
-      yield* rpc.events
-        .emit("changed", { sessionID, goal: goal ?? null })
-        .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to publish a goal change", { sessionID, cause })))
+      yield* changed(sessionID, goal)
     })
+
+    const owned = (goal: State) => goal.boot === plane.id && (goal.ownerGeneration ?? 0) === plane.generation
 
     // Admission may wake the runner or commit a staged revert. Both must see the state after the command.
     const snapshot = (sessionID: Session.ID) => locks.withLock(sessionID)(read(sessionID))
 
+    // Every goal write from the loop or reconciliation is a compare-and-set serialized with local commands.
+    // Reconciliation can additionally require the owner to be non-live in the same SQLite transaction.
     const replace = Effect.fn("GoalPlugin.replace")(
-      function* (sessionID: Session.ID, expected: State, next: State | undefined) {
-        if (!sameRevision(yield* read(sessionID), expected)) return false
-        yield* write(sessionID, next)
-        return true
+      function* (
+        sessionID: Session.ID,
+        expected: State,
+        next: State | undefined,
+        options?: { readonly ownerID?: string; readonly ownerGeneration?: number },
+      ) {
+        const applied = yield* ctx.storage.compareAndSet(PREFIX + sessionID, expected, next, options)
+        if (applied) yield* changed(sessionID, next)
+        return applied
       },
       (effect, sessionID) => locks.withLock(sessionID)(effect),
     )
@@ -98,13 +111,30 @@ export const Plugin = define({
       goal: State,
       status: "paused" | "complete",
       reason: string,
+      requireOwnerNotLive = false,
+      assertOwned?: Effect.Effect<void, unknown>,
     ) {
-      yield* replace(sessionID, goal, { ...goal, status, reason, updatedAt: yield* updatedAt(goal) })
+      if (assertOwned) yield* assertOwned
+      yield* replace(
+        sessionID,
+        goal,
+        { ...goal, status, reason, updatedAt: yield* updatedAt(goal) },
+        {
+          ownerID: requireOwnerNotLive ? goal.boot : undefined,
+          ownerGeneration: requireOwnerNotLive ? goal.ownerGeneration : undefined,
+        },
+      )
     })
 
     const pauseActive = (sessionID: Session.ID, reason: string) =>
       snapshot(sessionID).pipe(
-        Effect.flatMap((goal) => (goal?.status === "active" ? settle(sessionID, goal, "paused", reason) : Effect.void)),
+        Effect.flatMap((goal) => {
+          if (goal?.status !== "active") return Effect.void
+          if (owned(goal)) return settle(sessionID, goal, "paused", reason)
+          return ctx.session
+            .ownerLive({ ownerID: goal.boot, generation: goal.ownerGeneration ?? 0 })
+            .pipe(Effect.flatMap((live) => (live ? Effect.void : settle(sessionID, goal, "paused", reason, true))))
+        }),
       )
 
     // One compaction per round when the reviewer's request is too large; a second overflow pauses instead. An entry
@@ -157,6 +187,7 @@ export const Plugin = define({
       goal: State,
       shells: ReadonlyArray<string>,
       users: string[] | undefined,
+      assertOwned?: Effect.Effect<void, unknown>,
     ) {
       const prompt = render(JUDGE, {
         objective: escape(goal.objective),
@@ -199,6 +230,7 @@ export const Plugin = define({
       )
       const first = yield* attempt
       if (first !== undefined) return first
+      if (assertOwned) yield* assertOwned
       return yield* attempt
     })
 
@@ -207,11 +239,14 @@ export const Plugin = define({
     const idle = Effect.fn("GoalPlugin.idle")(function* (
       sessionID: Session.ID,
       background: ReadonlyArray<SessionIdleBackground>,
+      assertOwned?: Effect.Effect<void, unknown>,
     ) {
       const goal = yield* snapshot(sessionID)
       if (goal?.status !== "active") return
-      if (goal.boot !== boot())
-        return yield* settle(sessionID, goal, "paused", "The server restarted while the goal was active")
+      if (!owned(goal)) {
+        if (yield* ctx.session.ownerLive({ ownerID: goal.boot, generation: goal.ownerGeneration ?? 0 })) return
+        return yield* settle(sessionID, goal, "paused", "The server restarted while the goal was active", true)
+      }
       // The Session's own running subagent, image, video or script wakes it with its notice, and the hook runs again then. A
       // grandchild reports to its own parent, so it would never wake this Session.
       if (
@@ -226,48 +261,89 @@ export const Plugin = define({
       const current = yield* round(sessionID, goal.id)
       if (!current.found) return
       if (goal.rounds >= goal.maxRounds)
-        return yield* settle(sessionID, goal, "paused", `Reached the limit of ${goal.maxRounds} rounds`)
+        return yield* settle(
+          sessionID,
+          goal,
+          "paused",
+          `Reached the limit of ${goal.maxRounds} rounds`,
+          false,
+          assertOwned,
+        )
 
       // Only the Session's own shells wake it when they finish. A subagent's leftover shell wakes the subagent, so
       // waiting on it would leave this Session idle until the wait limit pauses the goal.
       const shells = background.flatMap((work) =>
         work.kind === "shell" && work.sessionID === sessionID ? [work.command] : [],
       )
-      const verdict = yield* judge(sessionID, goal, shells, current.users)
+      const verdict = yield* judge(sessionID, goal, shells, current.users, assertOwned).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.gen(function* () {
+                if (assertOwned) yield* assertOwned
+                const latest = yield* snapshot(sessionID)
+                if (!sameRevision(latest, goal) || !latest || !owned(latest)) return "skip" as const
+                yield* pauseActive(sessionID, "The goal stopped after an error")
+                return "skip" as const
+              }),
+        ),
+      )
+      if (verdict === "skip") return
+      if (assertOwned) yield* assertOwned
       // A pause and resume can preserve the goal ID while invalidating the review.
       if (yield* SessionInbox.has(database.db, sessionID, "input")) return
-      if (!sameRevision(yield* snapshot(sessionID), goal)) return
+      const latest = yield* snapshot(sessionID)
+      if (!sameRevision(latest, goal) || !latest || !owned(latest)) return
       if (verdict !== "overflow") compacted.delete(sessionID)
       if (verdict === "overflow") {
-        const key = `${goal.id}:${goal.updatedAt}`
+        const key = `${latest.id}:${latest.updatedAt}`
         if (compacted.get(sessionID) === key) {
           compacted.delete(sessionID)
-          return yield* settle(sessionID, goal, "paused", "The goal reviewer's request is too large for the model")
+          return yield* settle(
+            sessionID,
+            latest,
+            "paused",
+            "The goal reviewer's request is too large for the model",
+            false,
+            assertOwned,
+          )
         }
         compacted.set(sessionID, key)
         // The runner compacts before going idle, then runs this hook again on the smaller history.
+        if (assertOwned) yield* assertOwned
         yield* ctx.session.compact({ sessionID })
         return
       }
       if (verdict === undefined)
-        return yield* settle(sessionID, goal, "paused", "The goal reviewer gave no usable verdict")
+        return yield* settle(
+          sessionID,
+          latest,
+          "paused",
+          "The goal reviewer gave no usable verdict",
+          false,
+          assertOwned,
+        )
       if (verdict.verdict === "wait") return
-      if (verdict.verdict === "done") return yield* settle(sessionID, goal, "complete", verdict.reason)
-      if (verdict.verdict !== "continue") return yield* settle(sessionID, goal, "paused", verdict.reason)
+      if (verdict.verdict === "done")
+        return yield* settle(sessionID, latest, "complete", verdict.reason, false, assertOwned)
+      if (verdict.verdict !== "continue")
+        return yield* settle(sessionID, latest, "paused", verdict.reason, false, assertOwned)
 
-      const stalled = sameReason(goal.reason, verdict.reason) || !current.progress
-      const stalls = stalled ? (goal.stalls ?? 0) + 1 : 0
+      const stalled = sameReason(latest.reason, verdict.reason) || !current.progress
+      const stalls = stalled ? (latest.stalls ?? 0) + 1 : 0
       if (stalls >= MAX_STALLS)
-        return yield* settle(sessionID, goal, "paused", `Not making progress: ${verdict.reason}`)
+        return yield* settle(sessionID, latest, "paused", `Not making progress: ${verdict.reason}`, false, assertOwned)
 
       const next = {
-        ...goal,
-        rounds: goal.rounds + 1,
+        ...latest,
+        rounds: latest.rounds + 1,
         stalls,
         reason: verdict.reason,
-        updatedAt: yield* updatedAt(goal),
+        updatedAt: yield* updatedAt(latest),
       }
-      if (!(yield* replace(sessionID, goal, next))) return
+      if (assertOwned) yield* assertOwned
+      if (!(yield* replace(sessionID, latest, next))) return
+      if (assertOwned) yield* assertOwned
       // No description: timelines hide the continuation, and the pinned goal shows that the loop is still running.
       yield* ctx.session.synthetic({
         sessionID,
@@ -277,14 +353,16 @@ export const Plugin = define({
     })
 
     yield* ctx.session.hook("experimental.idle", (event) =>
-      idle(event.sessionID, event.background).pipe(
+      idle(event.sessionID, event.background, event.assertOwned).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
-            : Effect.logWarning("goal continuation failed", { sessionID: event.sessionID, cause }).pipe(
-                Effect.andThen(pauseActive(event.sessionID, "The goal stopped after an error")),
-                Effect.catchCause(() => Effect.void),
-              ),
+            : Cause.squash(cause) instanceof SessionStore.OwnerUnavailable
+              ? Effect.void
+              : Effect.logWarning("goal continuation failed", { sessionID: event.sessionID, cause }).pipe(
+                  Effect.andThen(pauseActive(event.sessionID, "The goal stopped after an error")),
+                  Effect.catchCause(() => Effect.void),
+                ),
         ),
       ),
     )
@@ -295,7 +373,7 @@ export const Plugin = define({
       Effect.gen(function* () {
         const sessionID = event.sessionID
         const goal = yield* snapshot(sessionID)
-        if (goal?.status !== "active" || goal.boot !== boot()) return
+        if (goal?.status !== "active" || !owned(goal)) return
         const checkpoint = yield* SessionHistory.compactionBeforeStep(database.db, sessionID)
         if (!checkpoint || (yield* pending(sessionID, goal.id))) return
 
@@ -318,7 +396,7 @@ export const Plugin = define({
     const watch = (sessionID: Session.ID) =>
       snapshot(sessionID).pipe(
         Effect.flatMap((goal) =>
-          goal?.status !== "active"
+          goal?.status !== "active" || !owned(goal)
             ? Effect.void
             : FiberMap.run(
                 timers,
@@ -374,9 +452,23 @@ export const Plugin = define({
             return Effect.gen(function* () {
               const goal = yield* snapshot(sessionID)
               if (!goal || (yield* pending(sessionID, goal.id))) return
+              const foreignActive = goal.status === "active" && !owned(goal)
+              if (
+                foreignActive &&
+                (yield* ctx.session.ownerLive({ ownerID: goal.boot, generation: goal.ownerGeneration ?? 0 }))
+              )
+                return
               // Cancelling a continuation or reverting only later work leaves the kickoff in history.
               if ((yield* round(sessionID, goal.id)).found) return
-              if (yield* replace(sessionID, goal, undefined)) yield* FiberMap.remove(timers, sessionID)
+              if (
+                yield* replace(
+                  sessionID,
+                  goal,
+                  undefined,
+                  foreignActive ? { ownerID: goal.boot, ownerGeneration: goal.ownerGeneration } : undefined,
+                )
+              )
+                yield* FiberMap.remove(timers, sessionID)
             }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to reconcile goal", { sessionID, cause })))
           if (event.type === "session.step.started" || event.type === "session.step.ended")
             return touch(sessionID).pipe(
@@ -402,11 +494,10 @@ export const Plugin = define({
         Effect.forkScoped({ startImmediately: true }),
       )
 
-    // A goal an earlier process left active would show as running while nothing drives it, unless something wakes the
-    // Session, so pause those now; the boot check in the hook covers any that wake first. Goals of Sessions deleted
-    // while no instance listened are dropped. This assumes one server process per database: a second one would pause
-    // the first one's live goals.
+    // Only the elected managed plane reconciles goals left active by a dead owner.
+    // Auxiliary startup is read-only: a live foreign goal must not be paused or re-armed.
     yield* Effect.gen(function* () {
+      if (!plane.managed) return
       const stored = yield* KV.scanAll(ctx.storage, PREFIX, 100)
       yield* Effect.forEach(
         stored,
@@ -417,8 +508,9 @@ export const Plugin = define({
               .pipe(Effect.option)
             if (Option.isNone(session)) return yield* ctx.storage.remove(entry.key)
             const goal = Option.getOrUndefined(decodeState(entry.value))
-            if (goal?.status !== "active" || goal.boot === boot()) return
-            yield* settle(session.value.id, goal, "paused", "The server restarted while the goal was active")
+            if (goal?.status !== "active" || owned(goal)) return
+            if (yield* ctx.session.ownerLive({ ownerID: goal.boot, generation: goal.ownerGeneration ?? 0 })) return
+            yield* settle(session.value.id, goal, "paused", "The server restarted while the goal was active", true)
           }),
         { discard: true },
       )
@@ -457,7 +549,8 @@ export const Plugin = define({
                 // The resume continuation is the first round of the new budget.
                 rounds: 1,
                 maxRounds: goal.maxRounds,
-                boot: boot(),
+                boot: plane.id,
+                ownerGeneration: plane.generation,
                 updatedAt: yield* updatedAt(goal),
               }
               yield* ctx.session.synthetic({
@@ -483,7 +576,8 @@ export const Plugin = define({
               status: "active",
               rounds: 0,
               maxRounds: MAX_ROUNDS,
-              boot: boot(),
+              boot: plane.id,
+              ownerGeneration: plane.generation,
               updatedAt: yield* Clock.currentTimeMillis,
             }
             const session = yield* ctx.session.get({ sessionID: input.sessionID })

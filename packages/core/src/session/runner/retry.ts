@@ -11,6 +11,7 @@ import type { PluginHooks } from "../../plugin/hooks.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
+import type { SessionStore } from "../store.js"
 
 interface Input {
   readonly cause: AIError
@@ -52,7 +53,11 @@ export const policy = (sessionID: SessionSchema.ID) =>
       })
   })
 
-export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
+export const make = (
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>,
+) =>
   Effect.gen(function* () {
     const decide = yield* policy(sessionID)
     const wait = (input: {
@@ -62,7 +67,7 @@ export const make = (bus: Bus.Interface, sessionID: SessionSchema.ID) =>
     }) =>
       Effect.gen(function* () {
         const scheduled = yield* Clock.currentTimeMillis
-        yield* bus.publish(SessionEvent.RetryScheduled, {
+        yield* (assertOwned ? Bus.fenced(bus, assertOwned) : bus).publish(SessionEvent.RetryScheduled, {
           sessionID,
           assistantMessageID: input.assistantMessageID,
           attempt: input.decision.attempt,

@@ -86,6 +86,10 @@ export const SessionTable = sqliteTable(
     resume_attempts: integer().notNull().default(0),
     /** Work recorded for the Session that no drain has taken yet (see SessionDoorbell). */
     doorbell: integer({ mode: "boolean" }).notNull().default(false),
+    execution_owner: text(),
+    execution_owner_generation: integer(),
+    execution_generation: integer(),
+    execution_heartbeat_expires_at: integer(),
   },
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
@@ -99,6 +103,14 @@ export const SessionTable = sqliteTable(
       .where(sql`${table.doorbell} = 1`),
   ],
 )
+
+export const ExecutionProcessTable = sqliteTable("execution_process", {
+  id: text().primaryKey(),
+  generation: integer().notNull(),
+  managed: integer({ mode: "boolean" }).notNull(),
+  heartbeat_expires_at: integer().notNull(),
+  retired_at: integer(),
+})
 
 export const SessionMessageTable = sqliteTable(
   "session_message",

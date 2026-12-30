@@ -115,6 +115,14 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           database: {
             path: databasePath(global.data),
           },
+          executionOwner: {
+            id: instanceID,
+            generation: 1,
+            managed: registrationFile !== undefined,
+            heartbeatTtlMs: Number.isFinite(Number(process.env.OPENCODE_EXECUTION_HEARTBEAT_MS))
+              ? Math.max(100, Number(process.env.OPENCODE_EXECUTION_HEARTBEAT_MS))
+              : 30_000,
+          },
           models: {
             url: process.env.OPENCODE_MODELS_URL,
             file: process.env.OPENCODE_MODELS_PATH,

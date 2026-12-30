@@ -77,6 +77,10 @@ const session = (
   time_suspended: null,
   resume_attempts: 0,
   doorbell: false,
+  execution_owner: null,
+  execution_owner_generation: null,
+  execution_generation: null,
+  execution_heartbeat_expires_at: null,
   ...overrides,
 })
 

@@ -40,6 +40,13 @@ const kvStoreLayer = (store: Map<string, KV.Value>) =>
         KV.Service.of({
           get: (key) => Effect.sync(() => store.get(key)),
           set: (key, value) => Effect.sync(() => void store.set(key, value)),
+          compareAndSet: (key, expected, next) =>
+            Effect.sync(() => {
+              if (JSON.stringify(store.get(key)) !== JSON.stringify(expected)) return false
+              if (next === undefined) store.delete(key)
+              else store.set(key, next)
+              return true
+            }),
           remove: (key) => Effect.sync(() => void store.delete(key)),
           scan: () => Effect.succeed({ entries: [] }),
         }),
@@ -324,13 +331,15 @@ describe("WorkerClient.dial", () => {
       expect(yield* Stream.mkString(Stream.decodeText(proc.all))).toBe("from pull\n")
       expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
 
-      const fileProc = yield* env.spawnToFile({
-        command: "/bin/echo",
-        args: ["to file"],
-        cwd: "/project",
-        env: {},
-        outputFile: "/project/cmd.out",
-      }).pipe(Scope.provide(driverScope))
+      const fileProc = yield* env
+        .spawnToFile({
+          command: "/bin/echo",
+          args: ["to file"],
+          cwd: "/project",
+          env: {},
+          outputFile: "/project/cmd.out",
+        })
+        .pipe(Scope.provide(driverScope))
       expect(fileProc).toBeDefined()
       yield* worker.runs[1]!.print("to file\n")
       yield* worker.runs[1]!.exit(0)

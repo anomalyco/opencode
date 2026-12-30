@@ -5,6 +5,7 @@ import { KV } from "@opencode/core/kv"
 import { LeaderLease } from "@opencode/core/kv/lease"
 import { Identity } from "@opencode/core/machine/identity"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { ExecutionProcessTable } from "@opencode/core/session/sql"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(LayerNode.compile(LayerNode.group([KV.node, Database.node])))
@@ -112,6 +113,47 @@ describe("KV", () => {
         { key: "scan:all/delta", value: { key: "delta" } },
         { key: "scan:elsewhere", value: { key: "elsewhere" } },
       ])
+    }),
+  )
+
+  it.effect("rejects legacy settlement when the owner renews before its CAS read", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const database = yield* Database.Service
+      const ownerID = "legacy-renewing-owner"
+      yield* database.db
+        .insert(ExecutionProcessTable)
+        .values({ id: ownerID, generation: 3, managed: false, heartbeat_expires_at: 0 })
+        .run()
+        .pipe(Effect.orDie)
+      // Expire, then renew before compareAndSet reads the owner row.
+      yield* database.db
+        .update(ExecutionProcessTable)
+        .set({ heartbeat_expires_at: Date.now() + 30_000 })
+        .run()
+        .pipe(Effect.orDie)
+      const settle = (key: string, ownerGeneration?: number) => {
+        const expected = { status: "active", reason: "Preserve legacy", rounds: 4, stalls: 2 }
+        return kv.set(key, expected).pipe(
+          Effect.andThen(
+            kv.compareAndSet(key, expected, { ...expected, status: "paused" }, { ownerID, ownerGeneration }),
+          ),
+          Effect.andThen((applied) => kv.get(key).pipe(Effect.map((current) => ({ applied, current })))),
+        )
+      }
+
+      expect(yield* settle("goal:legacy", undefined)).toEqual({
+        applied: false,
+        current: { status: "active", reason: "Preserve legacy", rounds: 4, stalls: 2 },
+      })
+      expect(yield* settle("goal:explicit-current", 3)).toEqual({
+        applied: false,
+        current: { status: "active", reason: "Preserve legacy", rounds: 4, stalls: 2 },
+      })
+      expect(yield* settle("goal:explicit-previous", 2)).toEqual({
+        applied: true,
+        current: { status: "paused", reason: "Preserve legacy", rounds: 4, stalls: 2 },
+      })
     }),
   )
 

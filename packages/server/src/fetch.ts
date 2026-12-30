@@ -3,6 +3,7 @@ export * as ServerFetch from "./fetch"
 import { Context, Effect, flow, Layer } from "effect"
 import { HttpEffect, HttpMiddleware, HttpRouter, HttpServer } from "effect/http"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { ExecutionPlane } from "@opencode/core/session/execution-plane"
 import type { LayerNode } from "@opencode/util/effect/layer-node"
 import { type CorsOptions, isAllowedCorsOrigin } from "./cors"
 import { etagMiddleware } from "./middleware/etag"
@@ -55,18 +56,22 @@ export const build = <A, E, R>(routes: Layer.Layer<A, E, R>) =>
  * recovery never runs without them.
  */
 export const serve = Effect.fnUntraced(function* (
-  context: Context.Context<HttpRouter.HttpRouter | SessionRestart.Service>,
+  context: Context.Context<HttpRouter.HttpRouter | SessionRestart.Service | ExecutionPlane.Service>,
   middleware: (
     app: ReturnType<HttpRouter.HttpRouter["asHttpEffect"]>,
   ) => ReturnType<HttpRouter.HttpRouter["asHttpEffect"]> = (app) => app,
 ) {
   // Forked so the returned handler is never delayed; resumed drains are already logged and durably recorded by the
-  // execution layer. The sweep runs in the built context, outside the caller's trace.
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
-    Effect.provideContext(context),
-    withoutParentSpan,
-    Effect.forkScoped,
-  )
+  // execution layer. The sweep runs only for an explicitly managed plane; embedded/private
+  // fetch servers are auxiliary and must not sweep foreign work.
+  const plane = Context.get(context, ExecutionPlane.Service)
+  if (plane.managed) {
+    yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
+      Effect.provideContext(context),
+      withoutParentSpan,
+      Effect.forkScoped,
+    )
+  }
   return Context.get(context, HttpRouter.HttpRouter)
     .asHttpEffect()
     .pipe(middleware, HttpEffect.toWebHandlerWith(context))

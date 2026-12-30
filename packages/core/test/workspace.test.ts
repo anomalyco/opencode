@@ -1218,6 +1218,7 @@ bareIt.effect("drops the newly opened connection when arming its idle deadline f
       KV.Service.of({
         get: () => Effect.succeed(undefined),
         set: () => Effect.die(new Error("kv storage unavailable")),
+        compareAndSet: () => Effect.die(new Error("kv storage unavailable")),
         remove: () => Effect.void,
         scan: () => Effect.succeed({ entries: [] }),
       }),
@@ -1425,6 +1426,13 @@ bareIt.effect("maintains idle deadlines in memory after startup hydration withou
         set: (key, value) =>
           Effect.sync(() => {
             store.set(key, value)
+          }),
+        compareAndSet: (key, expected, next) =>
+          Effect.sync(() => {
+            if (JSON.stringify(store.get(key)) !== JSON.stringify(expected)) return false
+            if (next === undefined) store.delete(key)
+            else store.set(key, next)
+            return true
           }),
         remove: (key) =>
           Effect.sync(() => {

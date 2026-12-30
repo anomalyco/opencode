@@ -8,7 +8,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
-import type { JsonSchema, Types } from "effect"
+import type { Effect, JsonSchema, Types } from "effect"
 import type { Message } from "../message.js"
 import type { ModelHooks } from "./registration.js"
 
@@ -204,6 +204,8 @@ export type SessionIdleBackground =
 export interface SessionIdle {
   readonly sessionID: Session.ID
   readonly background: ReadonlyArray<SessionIdleBackground>
+  /** Current execution-claim fence, when the runner is owned by a process. */
+  readonly assertOwned?: Effect.Effect<void, unknown>
 }
 
 /**
@@ -259,5 +261,6 @@ export type SessionDomain = Pick<
   | "form"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
+    readonly ownerLive: (input: { readonly ownerID: string; readonly generation: number }) => Effect.Effect<boolean>
     readonly hook: ModelHooks<SessionHooks>
   }

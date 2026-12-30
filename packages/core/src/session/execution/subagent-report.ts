@@ -23,7 +23,9 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter" | "release">
+  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter"> & {
+    readonly release: (sessionID: SessionSchema.ID) => Effect.Effect<void, SessionStore.OwnerUnavailable>
+  }
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */

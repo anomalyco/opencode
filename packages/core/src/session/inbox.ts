@@ -1,7 +1,7 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, inArray, or } from "drizzle-orm"
-import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
+import { and, asc, desc, eq, inArray, or } from "drizzle-orm"
+import { absurd, Array, Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
   Compaction,
@@ -29,7 +29,7 @@ import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStored } from "./stored.js"
-import { SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
+import { ExecutionProcessTable, SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -114,7 +114,7 @@ const promotedFromMessage = Effect.fn("SessionInbox.promotedFromMessage")(functi
     .get()
     .pipe(Effect.orDie)
   if (row === undefined) return undefined
-  if (row.session_id !== sessionID || (row.type !== "user" && row.type !== "synthetic"))
+  if (row.session_id !== sessionID || (row.type !== "user" && row.type !== "synthetic" && row.type !== "compaction"))
     return yield* new LifecycleConflict({ id })
   const [message] = yield* SessionHistory.decodeMessageRows(db, [row]).pipe(Effect.orDie)
   if (!message) return undefined
@@ -141,6 +141,66 @@ const promotedFromMessage = Effect.fn("SessionInbox.promotedFromMessage")(functi
         metadata: message.metadata,
       }),
     })
+  if (message.type === "compaction") return Compaction.make({ ...base, type: "compaction", payload: {} })
+})
+
+const runningCompaction = Effect.fn("SessionInbox.runningCompaction")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  delivery: Delivery,
+) {
+  const session = yield* db
+    .select({
+      suspended: SessionTable.time_suspended,
+      owner: SessionTable.execution_owner,
+      ownerGeneration: SessionTable.execution_owner_generation,
+      heartbeat: SessionTable.execution_heartbeat_expires_at,
+    })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (!session || session.suspended === null) return undefined
+  if (session.owner !== null) {
+    const process = yield* db
+      .select({
+        generation: ExecutionProcessTable.generation,
+        heartbeat: ExecutionProcessTable.heartbeat_expires_at,
+        retired: ExecutionProcessTable.retired_at,
+      })
+      .from(ExecutionProcessTable)
+      .where(eq(ExecutionProcessTable.id, session.owner))
+      .get()
+      .pipe(Effect.orDie)
+    const now = yield* Clock.currentTimeMillis
+    const live = process
+      ? process.retired === null &&
+        (session.ownerGeneration === null ||
+          session.ownerGeneration === 0 ||
+          process.generation === session.ownerGeneration) &&
+        process.heartbeat > now
+      : (session.heartbeat ?? 0) > now
+    if (!live) return undefined
+  }
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "compaction")))
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return undefined
+  const message = SessionHistory.decodeMessageRowSync(row)
+  if (message.type !== "compaction" || message.status !== "running") return undefined
+  return Compaction.make({
+    id: message.id,
+    sessionID,
+    time: { created: message.time.created },
+    type: "compaction",
+    payload: {},
+    delivery,
+  })
 })
 
 export type Interface = Effect.Success<ReturnType<typeof make>>
@@ -243,8 +303,13 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
           if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
           return yield* new LifecycleConflict({ id: input.id })
         }
-        if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
+        const promoted = yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery)
+        if (promoted) {
+          if (promoted.type === "compaction" && promoted.sessionID === input.sessionID) return promoted
           return yield* new LifecycleConflict({ id: input.id })
+        }
+        const running = yield* runningCompaction(db, input.sessionID, input.delivery)
+        if (running) return running
         const pending = yield* db
           .select()
           .from(SessionInboxTable)

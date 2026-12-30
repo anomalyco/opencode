@@ -1,6 +1,9 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { AIError, type TextRequest, Message } from "@opencode/ai/effect"
+import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "../../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
@@ -17,7 +20,12 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { ExecutionPlane } from "@opencode/core/session/execution-plane"
+import { SessionStore } from "@opencode/core/session/store"
+import { ExecutionProcessTable, SessionTable } from "@opencode/core/session/sql"
+import { eq } from "drizzle-orm"
 import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -31,32 +39,43 @@ const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Working on it", "work")
 const it = testEffect(
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node, Job.node, KV.node]), [
-      Global.node.replace(tempGlobalLayer),
-      offlineModels,
-      Watcher.node.replace(Watcher.configured({ enabled: false })),
-      LayerNodePlatform.aiClient.replace(llmLayer),
-      SessionRunnerModel.node.replace(
-        Layer.succeed(SessionRunnerModel.Service, {
-          select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
-          resolve: (session) =>
-            Effect.succeed(
-              SessionRunnerModel.resolved(
-                languageModel({
-                  id: session.model?.id ?? "goal",
-                  provider: "test",
-                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
-                }),
-                {
-                  capabilities: { tools: true, input: ["text"], output: ["text"] },
-                  cost: [],
-                  limit: { context: 200_000, output: 32_000 },
-                },
+    AppNodeBuilder.build(
+      LayerNode.group([
+        Database.node,
+        Session.node,
+        SessionStore.node,
+        LocationServiceMap.node,
+        Job.node,
+        KV.node,
+        Bus.node,
+      ]),
+      [
+        Global.node.replace(tempGlobalLayer),
+        offlineModels,
+        Watcher.node.replace(Watcher.configured({ enabled: false })),
+        LayerNodePlatform.aiClient.replace(llmLayer),
+        SessionRunnerModel.node.replace(
+          Layer.succeed(SessionRunnerModel.Service, {
+            select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
+            resolve: (session) =>
+              Effect.succeed(
+                SessionRunnerModel.resolved(
+                  languageModel({
+                    id: session.model?.id ?? "goal",
+                    provider: "test",
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                  }),
+                  {
+                    capabilities: { tools: true, input: ["text"], output: ["text"] },
+                    cost: [],
+                    limit: { context: 200_000, output: 32_000 },
+                  },
+                ),
               ),
-            ),
-        }),
-      ),
-    ]),
+          }),
+        ),
+      ],
+    ),
   ),
 )
 
@@ -844,6 +863,292 @@ describe("goal plugin", () => {
         reason: "Stopped by the user",
       })
     }),
+  )
+
+  it.effect("does not pause a live foreign goal after the wait limit", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      yield* store.registerOwner({
+        id: "foreign-timer-owner",
+        generation: 9,
+        managed: false,
+        heartbeatTtlMs: 3_600_000,
+      })
+      yield* setGoal(session.id, {
+        id: "goal-foreign-timer",
+        objective: "A live foreign owner must outlast the timer",
+        status: "active",
+        rounds: 1,
+        maxRounds: 20,
+        boot: "foreign-timer-owner",
+        ownerGeneration: 9,
+        updatedAt: 0,
+      })
+      const before = yield* goal(session.id)
+      yield* bus.publish(SessionEvent.Execution.Succeeded, { sessionID: session.id })
+      yield* sessions.wait(session.id)
+      yield* TestClock.adjust("1 millis")
+      yield* TestClock.adjust("31 minutes")
+      yield* TestClock.adjust("1 millis")
+      expect(yield* goal(session.id)).toEqual(before)
+    }),
+  )
+
+  it.live("preserves a live foreign goal byte-for-byte without judging it", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const verdicts = reviewer('{"verdict":"continue","reason":"Foreign work must not run here."}')
+      yield* serve(verdicts.respond)
+      yield* store.registerOwner({
+        id: "live-foreign-owner",
+        generation: 7,
+        managed: false,
+        heartbeatTtlMs: 30_000,
+      })
+      yield* setGoal(session.id, {
+        id: "goal-live-foreign",
+        objective: "Preserve foreign ownership",
+        status: "active",
+        rounds: 4,
+        maxRounds: 20,
+        boot: "live-foreign-owner",
+        ownerGeneration: 7,
+        updatedAt: 0,
+      })
+      const before = yield* goal(session.id)
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Auxiliary server booted" })
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toEqual(before)
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("preserves a live foreign legacy goal without a recorded generation", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const verdicts = reviewer('{"verdict":"continue","reason":"Legacy foreign work must not run here."}')
+      yield* serve(verdicts.respond)
+      yield* store.registerOwner({
+        id: "live-legacy-owner",
+        generation: 3,
+        managed: false,
+        heartbeatTtlMs: 30_000,
+      })
+      yield* setGoal(session.id, {
+        id: "goal-live-legacy",
+        objective: "Preserve a live legacy owner",
+        status: "active",
+        reason: "Keep the legacy reason",
+        rounds: 4,
+        maxRounds: 20,
+        stalls: 2,
+        boot: "live-legacy-owner",
+        updatedAt: 123456789,
+      })
+      const before = yield* goal(session.id)
+
+      yield* sessions.prompt({ sessionID: session.id, text: "Auxiliary server booted" })
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toEqual(before)
+      expect(verdicts.asked()).toBe(0)
+    }),
+  )
+
+  it.live("a stale reviewer cannot mutate a successor's resumed goal", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const reviewStarted = yield* Deferred.make<void>()
+      const releaseReview = yield* Deferred.make<void>()
+      yield* serve((request) =>
+        isReview(request)
+          ? Stream.fromEffect(
+              Deferred.succeed(reviewStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseReview))),
+            ).pipe(
+              Stream.flatMap(() =>
+                Stream.fromIterable(
+                  TestLLM.text('{"verdict":"done","reason":"The stale reviewer must not complete this."}', "review"),
+                ),
+              ),
+            )
+          : TestLLM.text("Working on the goal", "work"),
+      )
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Preserve successor ownership" })
+      yield* Deferred.await(reviewStarted)
+      const reviewed = yield* goal(session.id)
+      if (!reviewed) return yield* Effect.die("goal missing while reviewer was gated")
+      const successor = {
+        ...reviewed,
+        boot: "successor-owner",
+        ownerGeneration: (reviewed.ownerGeneration ?? 0) + 1,
+        updatedAt: reviewed.updatedAt + 1_000,
+      }
+      yield* setGoal(session.id, successor)
+      yield* Deferred.succeed(releaseReview, undefined)
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toEqual(successor)
+    }),
+  )
+
+  it.live("a reviewer cannot complete after the session claim changes", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const reviewStarted = yield* Deferred.make<void>()
+      const releaseReview = yield* Deferred.make<void>()
+      yield* serve((request) =>
+        isReview(request)
+          ? Stream.fromEffect(
+              Deferred.succeed(reviewStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseReview))),
+            ).pipe(
+              Stream.flatMap(() =>
+                Stream.fromIterable(
+                  TestLLM.text('{"verdict":"done","reason":"The old claim must not complete this."}', "review"),
+                ),
+              ),
+            )
+          : TestLLM.text("Working on the goal", "work"),
+      )
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Fence reviewer to its session claim" })
+      yield* Deferred.await(reviewStarted)
+      const reviewed = yield* goal(session.id)
+      if (!reviewed) return yield* Effect.die("goal missing while reviewer was gated")
+      const current = yield* database.db
+        .select({ owner: SessionTable.execution_owner, generation: SessionTable.execution_generation })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, session.id))
+        .get()
+        .pipe(Effect.orDie)
+      if (!current?.owner) return yield* Effect.die("missing execution owner")
+      yield* database.db
+        .update(ExecutionProcessTable)
+        .set({ heartbeat_expires_at: 0 })
+        .where(eq(ExecutionProcessTable.id, current.owner))
+        .run()
+        .pipe(Effect.orDie)
+      yield* database.db
+        .update(SessionTable)
+        .set({ execution_heartbeat_expires_at: 0 })
+        .where(eq(SessionTable.id, session.id))
+        .run()
+        .pipe(Effect.orDie)
+      const successor = { id: "review-claim-successor", generation: 2, managed: true, heartbeatTtlMs: 30_000 }
+      yield* store.registerOwner(successor)
+      yield* store.claimOwned(session.id, successor)
+      yield* Deferred.succeed(releaseReview, undefined)
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toEqual(reviewed)
+    }),
+  )
+
+  it.live("a stale reviewer error cannot pause a replaced same-owner goal", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const reviewStarted = yield* Deferred.make<void>()
+      const releaseReview = yield* Deferred.make<void>()
+      yield* serve((request) =>
+        isReview(request)
+          ? Stream.fromEffect(
+              Deferred.succeed(reviewStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseReview))),
+            ).pipe(
+              Stream.flatMap(() =>
+                Stream.fail(
+                  new AIError({
+                    reason: new AIError.Provider({ message: "stale reviewer failure", problem: "unknown" }),
+                  }),
+                ),
+              ),
+            )
+          : TestLLM.text("Working on the goal", "work"),
+      )
+
+      yield* sessions.command({
+        sessionID: session.id,
+        command: "goal",
+        text: "Preserve the resumed goal on stale error",
+      })
+      yield* Deferred.await(reviewStarted)
+      const reviewed = yield* goal(session.id)
+      if (!reviewed) return yield* Effect.die("goal missing while reviewer was gated")
+      const resumed = { ...reviewed, updatedAt: reviewed.updatedAt + 1_000 }
+      yield* setGoal(session.id, resumed)
+      yield* Deferred.succeed(releaseReview, undefined)
+      yield* Effect.sleep("100 millis")
+
+      expect(yield* goal(session.id)).toEqual(resumed)
+    }),
+  )
+
+  it.live("managed succession pauses only dead owners and preserves live auxiliary goals", () =>
+    Effect.gen(function* () {
+      const retired = yield* project()
+      const auxiliary = yield* project()
+      const sessions = yield* Session.Service
+      const store = yield* SessionStore.Service
+      const verdicts = reviewer('{"verdict":"continue","reason":"Only live foreign work is preserved."}')
+      yield* serve(verdicts.respond)
+      yield* store.registerOwner({ id: "managed-old", generation: 1, managed: true, heartbeatTtlMs: 30_000 })
+      yield* store.registerOwner({ id: "auxiliary-live", generation: 7, managed: false, heartbeatTtlMs: 30_000 })
+      yield* store.registerOwner({ id: "managed-new", generation: 2, managed: true, heartbeatTtlMs: 30_000 })
+
+      yield* setGoal(retired.id, {
+        id: "goal-retired-manager",
+        objective: "Pause the dead manager",
+        status: "active",
+        rounds: 2,
+        maxRounds: 20,
+        boot: "managed-old",
+        ownerGeneration: 1,
+        updatedAt: 0,
+      })
+      yield* setGoal(auxiliary.id, {
+        id: "goal-live-auxiliary",
+        objective: "Preserve the live auxiliary owner",
+        status: "active",
+        rounds: 3,
+        maxRounds: 20,
+        boot: "auxiliary-live",
+        ownerGeneration: 7,
+        updatedAt: 0,
+      })
+      const beforeAuxiliary = yield* goal(auxiliary.id)
+
+      yield* sessions.prompt({ sessionID: retired.id, text: "Managed successor reconciles" })
+      yield* sessions.wait(retired.id)
+      yield* sessions.prompt({ sessionID: auxiliary.id, text: "Managed successor preserves" })
+      yield* sessions.wait(auxiliary.id)
+
+      expect(yield* goal(retired.id)).toMatchObject({
+        status: "paused",
+        reason: "The server restarted while the goal was active",
+      })
+      expect(yield* goal(auxiliary.id)).toEqual(beforeAuxiliary)
+      expect(verdicts.asked()).toBe(0)
+    }).pipe(
+      Effect.provideService(ExecutionPlane.Service, {
+        id: "managed-new",
+        generation: 2,
+        managed: true,
+        heartbeatTtlMs: 30_000,
+      }),
+    ),
   )
 
   it.live("pauses a goal set by an earlier server process instead of continuing it", () =>

@@ -16,6 +16,7 @@ import { drain } from "../lib/clock"
 import { App } from "@opencode/core/app"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { ExecutionPlane } from "@opencode/core/session/execution-plane"
 import { Flag } from "@opencode/core/flag"
 import { Instance } from "@opencode/core/instance"
 import { Location } from "@opencode/core/location"
@@ -89,6 +90,18 @@ const it = testEffect(
 )
 
 describe("PluginInternal flags", () => {
+  it.live("exposes execution-plane identity to built-in plugins", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const locations = yield* LocationServiceMap.Service
+      const plane = yield* ExecutionPlane.Service.pipe(
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      expect(plane.generation).toBeGreaterThan(0)
+      expect(typeof plane.managed).toBe("boolean")
+    }),
+  )
+
   it.live("turns flagged built-in tools on for a dev-channel server with no config while keeping todo off", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()

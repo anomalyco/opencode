@@ -14,6 +14,15 @@ export const AppOptions = Schema.Struct({
     }),
   ),
   database: Schema.optional(Database.Options),
+  executionOwner: Schema.optional(
+    Schema.Struct({
+      id: Schema.String,
+      generation: Schema.Number,
+      managed: Schema.Boolean,
+      heartbeatTtlMs: Schema.Number,
+      heartbeat: Schema.optional(Schema.Boolean),
+    }),
+  ),
   pty: Schema.optional(PersistentPty.Options),
   events: Schema.optional(
     Schema.Struct({
