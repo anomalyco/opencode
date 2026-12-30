@@ -256,7 +256,7 @@ fn console_key_frame(p: &Pal, console_link: El, form: El) -> El {
 pub(super) fn console_key<H: ConnectHost + 'static>(s: &H, p: &Pal, sign_in: Option<usize>) -> El {
     let c = current(s);
     let submitting = conn::submitting(c);
-    let console_link = console_link_face(p).on_press(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_URL, tx); });
+    let console_link = console_link_face(p).on_press(|s: &mut H, tx: &mut Tx| { let _ = s.open_external(super::CONSOLE_KEY_URL, tx); });
     let sign_in_btn = sign_in.map(|idx| {
         ui::button(opencode_i18n::t!("provider.connect.console.key.signIn"), ButtonVariant::Ghost)
             .disabled(submitting)

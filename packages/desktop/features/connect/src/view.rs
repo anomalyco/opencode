@@ -40,7 +40,10 @@ pub(crate) fn listed_under(id: &str) -> Option<&'static str> {
 
 /// Extra search terms for providers people look up by a related product name, without changing
 /// the displayed label.
-const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
+const SEARCH_TERMS: [(&str, &[&str]); 2] = [
+    ("opencode", &["console", "go", "zen", "plus", "account"]),
+    ("google-ai-plan", &["antigravity", "agy", "gemini"]),
+];
 
 fn search_terms(id: &str) -> &'static [&'static str] {
     SEARCH_TERMS.iter().find(|(provider, _)| *provider == id).map_or(&[], |(_, terms)| *terms)

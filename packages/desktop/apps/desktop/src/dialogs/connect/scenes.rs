@@ -187,8 +187,29 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("chatgpt-workspace-usage-limit", |s| preview_usage_limit(s, true, super::CopyStatus::Idle)),
     ("chatgpt-workspace-usage-limit-copied", |s| preview_usage_limit(s, true, super::CopyStatus::Copied)),
     ("chatgpt-workspace-usage-limit-failed", |s| preview_usage_limit(s, true, super::CopyStatus::Failed)),
+    ("connect-list", |s| {
+        use opencode_feature_connect::seed_catalogs;
+        use opencode_kit::integration::Integration;
+        let item = |id: &str, name: &str| Integration { id: id.into(), name: name.into(), methods: vec![api_key_method()], ..Default::default() };
+        seed_catalogs(s, vec![item("opencode", "OpenCode"), item("openai", "OpenAI"), item("anthropic", "Anthropic"), item("google", "Google"), item("github-copilot", "GitHub Copilot")], vec![]);
+        super::open(s, None, false, &mut rune::Tx::default());
+    }),
     ("unpaid-models", |s| {
         crate::scenes::open_scene(s);
+        s.composer_ext.pickers.catalog.set_provider_order(vec!["opencode".into()]);
+        s.composer_ext.pickers.catalog.set_models(vec![
+            scene_model("opencode", "OpenCode", "big-pickle", "Big Pickle (free)", true, true),
+            scene_model("opencode", "OpenCode", "minimax-free", "MiniMax M2.5 Free", true, false),
+        ]);
+        super::unpaid::preview(s);
+    }),
+    ("unpaid-models-connected", |s| {
+        use opencode_feature_connect::seed_catalogs;
+        use opencode_kit::integration::{Connection, Integration};
+        crate::scenes::open_scene(s);
+        let cred = Connection { credential: true, id: "cred-personal".into(), label: "Personal".into(), method: "oauth".into(), status: None, identity: None };
+        let item = |id: &str, name: &str, connections| Integration { id: id.into(), name: name.into(), connections, methods: vec![api_key_method()], ..Default::default() };
+        seed_catalogs(s, vec![item("opencode", "OpenCode", vec![cred]), item("openai", "OpenAI", vec![]), item("anthropic", "Anthropic", vec![]), item("google", "Google", vec![]), item("github-copilot", "GitHub Copilot", vec![])], vec![]);
         s.composer_ext.pickers.catalog.set_provider_order(vec!["opencode".into()]);
         s.composer_ext.pickers.catalog.set_models(vec![
             scene_model("opencode", "OpenCode", "big-pickle", "Big Pickle (free)", true, true),

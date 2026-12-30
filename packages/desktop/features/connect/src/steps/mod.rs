@@ -30,7 +30,8 @@ use crate::ConnectHost;
 const CODE_DIGIT: TextStyle = TextStyle::new(28.0, 530.0).mono().lh(32.0);
 /// `ConsoleStart` heading (`providers/connect/dialog.tsx:1000`, `opencode#66850`): `text-[15px] font-[530] leading-5 tracking-[-0.13px]`.
 const START_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-pub(super) const CONSOLE_URL: &str = "https://opencode.ai/console";
+pub(super) const CONSOLE_KEY_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=connect-api-key";
+const CONSOLE_NO_MODELS_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=connect-no-models";
 
 /// Which step the inputs belong to: a new one starts them empty.
 pub fn inputs_id(d: &Dialog) -> String {
@@ -298,18 +299,19 @@ fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<bool
     let c = current(s);
     let failed = matches!(c, Conn::Waiting(_, conn::Signin::Browser { failed: true, .. }));
     let code = auth::confirmation_code(c);
+    let has_url = conn::authorization(c).is_some_and(|a| !a.url.trim().is_empty());
     let label = if copied == Some(true) {
         opencode_i18n::t!("provider.connect.console.linkCopied")
     } else {
         opencode_i18n::t!("provider.connect.console.copyLink")
     };
     let copy_btn = ui::button(label, ButtonVariant::Ghost)
-        .disabled(code.is_none())
+        .disabled(!has_url)
         .on_press(|s: &mut H, tx: &mut Tx| copy_link(s, tx))
         .build(&kit(p))
         .key("console-copy-link");
     let open_btn = ui::button(opencode_i18n::t!("provider.connect.console.openBrowserAgain"), ButtonVariant::Ghost)
-        .disabled(code.is_none())
+        .disabled(!has_url)
         .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
         .build(&kit(p))
         .key("console-open-browser");
@@ -368,7 +370,7 @@ fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, cop
 fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
     let Some((session, auth)) = host.connect().dialog().and_then(|o| {
         let auth = o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::authorization).cloned()?;
-        Some((o.dialog.session, auth))
+        (!auth.url.trim().is_empty()).then_some((o.dialog.session, auth))
     }) else {
         return;
     };
@@ -379,7 +381,7 @@ fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
 fn no_models<H: ConnectHost + 'static>(p: &Pal, pending: bool, refreshing: bool) -> El {
     let open_again = (!pending).then(|| {
         ui::button(opencode_i18n::t!("provider.connect.console.openAgain"), ButtonVariant::Ghost)
-            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_URL, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_NO_MODELS_URL, tx))
             .build(&kit(p))
     });
     let refresh = ui::button(opencode_i18n::t!("provider.connect.console.refresh"), ButtonVariant::Submit)
