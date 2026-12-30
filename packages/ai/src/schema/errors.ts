@@ -1,9 +1,9 @@
 import { Schema } from "effect"
-import { NonNegativeInt } from "@opencode/schema"
-import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
 import { FinishDetails, PartialResponse } from "./finish.js"
 import { reportedCode } from "../utils/provider-codes.js"
+
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 export class HttpContext extends Schema.Class<HttpContext>("AI.HttpContext")({
   url: Schema.String,
@@ -408,4 +408,8 @@ export const withPartial = (error: AIError, partial: PartialResponse | undefined
  * Anything thrown or yielded by a handler that is not a `ToolFailure` is
  * treated as a defect and fails the stream.
  */
-export class ToolFailure extends Tool.Error {}
+export class ToolFailure extends Schema.TaggedError<ToolFailure>()("Tool.Error", {
+  message: Schema.String,
+  error: Schema.optional(Schema.Defect()),
+  metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+}) {}

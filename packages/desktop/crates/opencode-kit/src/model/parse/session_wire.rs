@@ -183,6 +183,36 @@ seq_visitor!('de, WirePermissions, WirePermissions(BrowserGrant::Free), |seq| {
 });
 
 #[derive(Default)]
+struct WireCodemodeAgent(Option<Box<str>>);
+
+map_visitor!('de, WireCodemodeAgent, WireCodemodeAgent(None), |map| {
+    let mut run = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "runID" {
+            run = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|id| !id.is_empty());
+        } else {
+            map.next_value::<IgnoredAny>()?;
+        }
+    }
+    Ok(WireCodemodeAgent(run))
+});
+
+#[derive(Default)]
+struct WireMetadata(Option<Box<str>>);
+
+map_visitor!('de, WireMetadata, WireMetadata(None), |map| {
+    let mut run = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "codemodeAgent" {
+            run = map.next_value::<WireCodemodeAgent>()?.0;
+        } else {
+            map.next_value::<IgnoredAny>()?;
+        }
+    }
+    Ok(WireMetadata(run))
+});
+
+#[derive(Default)]
 struct WireCursor(Option<String>);
 
 map_visitor!('de, WireCursor, WireCursor(None), |map| {
@@ -211,6 +241,7 @@ struct SessionFields {
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
     fork_source: OptParentId,
+    codemode_run: OptParentId,
     browser: BrowserGrant,
 }
 
@@ -230,6 +261,7 @@ impl Default for SessionFields {
             custom_outcome: None,
             revert: None,
             fork_source: OptParentId::NONE,
+            codemode_run: OptParentId::NONE,
             browser: BrowserGrant::Free,
         }
     }
@@ -286,7 +318,7 @@ impl SessionFields {
                 self.fork_source = map.next_value::<WireFork>()?.0;
             }
             "metadata" => {
-                map.next_value::<IgnoredAny>()?;
+                self.codemode_run = intern_parent_opt(map.next_value::<WireMetadata>()?.0.as_deref());
             }
             "permissions" => {
                 self.browser = map.next_value::<WirePermissions>()?.0;
@@ -314,7 +346,7 @@ impl SessionFields {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source, self.codemode_run),
             browser: self.browser,
         };
         info.set_workspace_id(self.location.1);
