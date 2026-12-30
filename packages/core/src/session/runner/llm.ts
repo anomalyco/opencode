@@ -360,7 +360,6 @@ const layer = Layer.effect(
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
-          tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,

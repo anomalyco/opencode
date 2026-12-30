@@ -1078,7 +1078,6 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
   SessionModelRequest.baseTranscript({
     agent: context.agent.info,
     model: context.model,
-    tools: context.tools,
     initial: context.initial,
     messages,
     attachmentPaths: context.attachmentPaths,
