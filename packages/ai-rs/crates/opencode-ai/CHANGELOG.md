@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Gemini (Google provider):** mapped `CachePolicy::None` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
 - **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `FinishReason::ContentFilter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 - **Bundled catalogs for all first-class providers:** added models.dev catalogs (behind the `catalog` feature and each provider's own feature) for the remaining 30 first-class providers present in models.dev (33 total, excluding `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` / `anthropic-compatible` adapters), and added `CloudflareAiGateway::models()`.

@@ -117,17 +117,21 @@ fn place_toast_card(
 fn finish_toast_stack(
     stack: El,
     narrow: bool,
+    width: f32,
     w: f32,
     reach: f32,
     clearance: ComposerClearance,
 ) -> El {
+    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let bottom = if narrow {
-        narrow_bottom(clearance, w, reach)
+        clearance_bottom(clearance, 16.0, 16.0, w, reach)
+    } else if width > 600.0 && crate::glass::is_active() {
+        let left = if rtl { 32.0 } else { width - 32.0 - w };
+        clearance_bottom(clearance, 32.0, left, w, reach)
     } else {
         32.0
     };
     let stack = stack.h(reach.max(1.0));
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let pinned = if narrow {
         stack.pin(Some(16.0), None, None, Some(bottom))
     } else if rtl {
@@ -302,6 +306,7 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal) -> Option<El> {
     Some(finish_toast_stack(
         stack,
         narrow,
+        width,
         w,
         reach,
         s.composer_clearance(),
@@ -334,8 +339,7 @@ fn rect_top(r: [f32; 4]) -> f32 {
 }
 
 #[inline(never)]
-fn narrow_bottom(clearance: ComposerClearance, w: f32, reach: f32) -> f32 {
-    let base = 16.0;
+fn clearance_bottom(clearance: ComposerClearance, base: f32, left_offset: f32, w: f32, reach: f32) -> f32 {
     if clearance == ComposerClearance::None {
         return base;
     }
@@ -345,7 +349,7 @@ fn narrow_bottom(clearance: ComposerClearance, w: f32, reach: f32) -> f32 {
     let Some([cx, cy, cw, ch]) = rune::memo::layout_with("composer", rect_identity) else {
         return base;
     };
-    let left = wx + 16.0;
+    let left = wx + left_offset;
     if left >= cx + cw || left + w <= cx {
         return base;
     }
@@ -597,12 +601,13 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
 fn frame_base(p: &Pal, title: &str, body: El, progress: Option<f32>) -> El {
     // A group named by its title: what it says reaches a reader once, through the announcement
     // `show` makes, not as a live region that also reads its buttons as part of the message.
-    col()
-        .role("group")
-        .label(title)
-        .radius(8.0)
-        .fill(p.layer1)
-        .elevate(p.floating)
+    let base = col().role("group").label(title).radius(8.0);
+    let shell = if crate::glass::is_active() {
+        crate::glass::apply(base, crate::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    };
+    shell
         .transition(Transition::none())
         .motion(Spring::NONE)
         .child(body)
@@ -619,7 +624,6 @@ fn frame<S: ToastHost>(p: &Pal, entry: &Entry<S::CustomAction>, body: El) -> El 
 /// (`ui.progressCircle`): the kit's active border barely shows on the dark toast.
 #[inline(never)]
 fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
-    let k = crate::palette::kit(p);
     let clamped = if fraction.is_nan() || fraction <= 0.0 {
         0.0
     } else {
@@ -632,6 +636,7 @@ fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
         .w_frac(clamped)
         .fill(p.icon)
         .a11y_hidden();
+    let track_fill = if crate::glass::is_active() { p.layer2 } else { crate::palette::kit(p).c.surface_base };
     let track = row()
         .key("toast-progress")
         .role("progressbar")
@@ -640,7 +645,7 @@ fn progress_bar(p: &Pal, title: &str, fraction: f32) -> El {
         .a11y_value(opencode_i18n::percent(f64::from(clamped)))
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .h(3.0)
-        .fill(k.c.surface_base)
+        .fill(track_fill)
         .child(fill);
     el().key("toast-progress-clip")
         .role("none")
@@ -734,7 +739,7 @@ fn extra_button<S: ToastHost>(
 /// `button-v2` neutral at size small (`button.css`). Dark's fill is `alpha-light-6` over the
 /// toast, which the theme's token flattened over `bg-base` isn't.
 fn neutral_fill(p: &Pal) -> Color {
-    if p.dark && p.theme == 0 {
+    if !crate::glass::is_active() && p.dark && p.theme == 0 {
         Color::WHITE.alpha(0.06)
     } else {
         p.q.neutral

@@ -138,6 +138,7 @@ const Options = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 export type GeminiBody = {
+  readonly cacheControl?: { readonly mode: "OFF" }
   readonly cachedContent?: string
   readonly contents: ReadonlyArray<GeminiContent>
   readonly labels?: Readonly<Record<string, string>>
@@ -442,6 +443,10 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   }
 
   return {
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cacheControl.
+    ...(request.cache === "none" && request.model.provider === "google"
+      ? { cacheControl: { mode: "OFF" as const } }
+      : {}),
     cachedContent: options.cachedContent,
     contents: yield* lowerMessages(request),
     safetySettings: options.safetySettings,

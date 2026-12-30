@@ -22556,6 +22556,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remote_gui_plugins": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "additionalProperties": false

@@ -303,17 +303,17 @@ pub fn build() -> Kernel<App> {
     );
     // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
-    b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
+    b.register_overlay(OverlayRegistration::<App>::new("overlay.chip_preview").with_render(layer::CHROME_POPUP, |s, cx| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect() }).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
     b.register_overlay(
-        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::layer(s, &p))
+        OverlayRegistration::<App>::new("overlay.popup").with_render(layer::CHROME_POPUP, |s, cx| if crate::shell::focus_mode::is_active(s) && !crate::popup::modal_open_below_popup(s) { crate::popup::layer(s, &crate::shell::focus_mode::enter_menu_palette(s, cx)) } else { crate::popup::layer(s, &crate::palette::pal(s.dark(cx))) })
             .above("overlay.tab_preview")
             .above("overlay.chip_preview")
             .with_key(crate::popup::key),
     );
-    b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()).with_is_open(|s| !s.toast.stack.entries().is_empty()));
+    b.register_overlay(OverlayRegistration::<App>::new("overlay.status_toast").with_render(layer::TOAST, |s, cx| crate::status_toast::view(s, &crate::shell::focus_mode::enter_overlay_palette(s, cx)).into_iter().collect()).with_is_open(|s| !s.toast.stack.entries().is_empty()));
     // `KeySequenceHint` (`key-sequence.tsx`): the chord in progress, at the window's foot.
     b.register_overlay(
-        pal_overlay!("overlay.key_sequence", layer::TOAST, |s, p| crate::key_sequence::view(s, &p).into_iter().collect())
+        OverlayRegistration::<App>::new("overlay.key_sequence").with_render(layer::TOAST, |s, cx| crate::key_sequence::view(s, &crate::shell::focus_mode::enter_overlay_palette(s, cx)).into_iter().collect())
             .above("overlay.status_toast"),
     );
     // Visually above `connect`/`mcp` in ELEVATED_DIALOG, kept after `mcp` in MODAL keys

@@ -672,8 +672,16 @@ function applyPatch(text: string, patch: Patch) {
         withBuffer,
       )
     : withBuffer
-  if (patch.experimental?.mcp_apps === undefined) return withAgents
-  return editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  const withMcpApps =
+    patch.experimental?.mcp_apps === undefined
+      ? withAgents
+      : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
+  if (patch.experimental?.remote_gui_plugins === undefined) return withMcpApps
+  return editConfigJson(
+    withMcpApps,
+    ["experimental", "remote_gui_plugins"],
+    patch.experimental.remote_gui_plugins ?? undefined,
+  )
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {

@@ -52,7 +52,7 @@ fn preset_row_hash(
         RowKind::Model => (0u8, 0),
     };
     let mut h = FxHasher::default();
-    (type_id, p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (type_id, p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::glass::stamp()).hash(&mut h);
     (
         opencode_i18n::locale().id(),
         opencode_i18n::direction() as u8,
@@ -248,7 +248,8 @@ fn preset_row_inner(
         if matches!(placement, Placement::Lifted(_)) {
             slot = slot.raise();
             // The normal pressed fill is translucent; keep passing labels behind the row.
-            line = line.fill(p.layer3).box_shadow(Pal::ring_in(p.border));
+            let lifted = if opencode_ui::glass::is_active() { p.layer1.alpha(0.96) } else { p.layer3 };
+            line = line.fill(lifted).box_shadow(Pal::ring_in(p.border));
         }
         line = slot
             .child(
