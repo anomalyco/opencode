@@ -43,6 +43,8 @@ const FORBIDDEN_TOOLS = new Set([
 
 export interface RunInput {
   readonly automationID: Automation.ID
+  readonly name: string
+  readonly trigger: Automation.Trigger
   readonly messageID: SessionMessage.ID
   readonly state: Schema.Json
   readonly now: number
@@ -225,12 +227,20 @@ export const run = Effect.fnUntraced(function* (
     ...Permission.Policy.scopedRules(policy, item),
   ])
 
-  // A deny added to config after creation still wins.
+  // A deny added to config after creation still wins. Keep the automation metadata so
+  // permission.evaluate hooks can tell which automation the run belongs to, as they could at creation.
+  const metadata = {
+    automation: input.name,
+    trigger: input.trigger,
+    unattended: true,
+    code: action.code,
+    tools: [...scanned.success.tools],
+  }
   const notDenied = yield* Effect.forEach(
     actions,
     (item) =>
       permission.assertNotDenied(
-        { action: item, resources: ["*"], sessionID: session.id, agent: agent.id },
+        { action: item, resources: ["*"], sessionID: session.id, agent: agent.id, metadata },
         { aliases: {} },
       ),
     { discard: true },
