@@ -148,16 +148,20 @@ pub(crate) fn panel_ready(p: &Pal) -> El {
     .on_press(|s: &mut App, tx: &mut Tx| s.open_connect(None, false, tx))
     .child(text(connect_label).font(UI_MED.features("\"tnum\"")).color(p.q.submit_text));
 
-    col()
+    let card = col()
         .key("session-free-limit")
         .role("status")
         .w_full()
         .max_w(dock_w())
-        .corners([RADIUS; 4])
-        .box_shadow(Pal::ring_out(p.bg_base))
-        .fill(composer_fill(p))
-        .elevate(p.raised)
-        .padding(8.0)
+        .corners([RADIUS; 4]);
+    let card = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(card, opencode_ui::glass::GlassTier::Composer)
+    } else {
+        card.box_shadow(Pal::ring_out(p.bg_base))
+            .fill(composer_fill(p))
+            .elevate(p.raised)
+    };
+    card.padding(8.0)
         .gap(16.0)
         .child(
             col()

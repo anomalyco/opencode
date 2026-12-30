@@ -76,7 +76,16 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let _render_tier = session_view::style::enter_render_tier(s.render_tier());
     // Evaluate `toggle_in_strip` outside the regions so panel-resize mutations to `panels::SIDE`
     // do not invalidate the session page while `toggle_in_strip` and `content_w` are unchanged.
-    let toggle_in_strip = with_header && crate::panels::view::toggle_in_strip(s);
+    let toggle_in_strip = with_header
+        && crate::panels::view::toggle_in_strip(s)
+        && !crate::panels::hold_header_side_slot(s);
+    // Capture before `side_region` runs `note_committed` and clears `pane_flight` ahead of
+    // `expand_retained`; keep false during `leaving_panel_w` so remounting headers snap.
+    let animate_side_slot = with_header
+        && s.kernel.slots.untracked(&crate::panels::SIDE).pane_flight.get()
+            == crate::panels::state::flight::PaneFlight::Owed
+        && crate::panels::leaving_panel_w(s).is_none()
+        && !super::splits::shown(s);
     let displayed = if parked.is_some() { Some(id) } else { s.displayed_session(id) };
     let loading = parked.is_none() && s.loading_session(id);
     let opening_inert = parked.is_none() && s.opening.as_ref().is_some_and(|o| !o.loading());
@@ -301,6 +310,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         .min_h(0.0)
         .w_full()
         .child(timeline);
+    let allow_bar_hover = crate::panels::leaving_panel_w(s).is_none()
+        && !s.kernel.slots.untracked(&crate::panels::SIDE).is_side_flying();
     if let Some(shown) = displayed {
         // Mount `jump-lane` (with `session-pills-{id}`) and the jump-button overlay inside a
         // pinned sibling `RetainedRegion` outside `session-content-{target}`, preserving Tab order
@@ -313,7 +324,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             regions::JumpMount { id, shown, child, location_missing, has_pills, plugin_pills, env: frame_env, parked: parked.is_some() },
         );
         content = content.child(if parked.is_some() { jump_controls.inert() } else { jump_controls });
-        content = with_prefixed_key("scroll-", shown, |scroll_key| content.scroll_bar_hover(scroll_key));
+        if allow_bar_hover {
+            content = with_prefixed_key("scroll-", shown, |scroll_key| content.scroll_bar_hover(scroll_key));
+        }
     } else {
         regions::clear_jump_state(s);
     }
@@ -334,7 +347,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .paint_order(1)
             .corners([10.0, 10.0, 0.0, 0.0])
             .fill(p.bg_base);
-        if let Some(shown) = displayed {
+        if allow_bar_hover && let Some(shown) = displayed {
             wrap = with_prefixed_key("scroll-", shown, |scroll_key| wrap.scroll_bar_hover(scroll_key));
         }
         if opening_inert || parked.is_some() {
@@ -344,7 +357,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             s,
             p,
             wrap,
-            regions::HeaderMount { target: header_target, loading, toggle_in_strip, env: frame_env, parked: parked.is_some() },
+            regions::HeaderMount {
+                target: header_target,
+                loading,
+                toggle_in_strip,
+                animate_side_slot,
+                env: frame_env,
+                parked: parked.is_some(),
+            },
         )
     });
     // Let the transcript and composer share the toggle's animated layout. Holding the old
@@ -378,7 +398,22 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let page = if parked.is_some() {
         page.child(timeline_stack).child(super::splits::parked_dock(s, p, id, child))
     } else {
-        let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
+        let hide_composer = crate::shell::focus_mode::is_active_for_shell(s, p)
+            || crate::panels::leaving_panel_w(s).is_some();
+        let dock = if hide_composer {
+            let gap_h = rune::memo::layout_with("composer-dock", |r| r[3].max(0.0))
+                .filter(|h| h.is_finite())
+                .unwrap_or(0.0);
+            el().key("composer-flight-gap")
+                .transition(rune::Transition::none())
+                .w_full()
+                .h(gap_h)
+                .inert()
+                .a11y_hidden()
+        } else {
+            let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, Some((id, session_chrome_id)));
+            composer_dock_with(s, p, composer_hash)
+        };
         page.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
             if nav.page.get() != Some(r) {
@@ -388,7 +423,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         })
         .children(narrow_find)
         .child(timeline_stack)
-        .child(composer_dock_with(s, p, composer_hash))
+        .child(dock)
     };
     if *s.diag.debug {
         col()

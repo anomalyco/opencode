@@ -298,9 +298,11 @@ export const make = (input: Input, mediaType?: string): Asset => {
 
 const BASE64 = /^[A-Za-z0-9+/\-_\s]*={0,2}\s*$/
 
-// 64 characters decode to 48 bytes, enough for every signature `detectMediaType` reads.
+// 88 characters decode to 66 bytes, covering the full 64-byte EBML scan in `detectMediaType`.
 const sniffBase64 = (value: string) => {
-  const head = Result.getOrUndefined(Base64.decode(value.slice(0, 64)))
+  const sample = /\s/.test(value.slice(0, 88)) ? value.slice(0, 256).replace(/\s+/g, "") : value
+  const prefix = sample.slice(0, 88)
+  const head = Result.getOrUndefined(Base64.decode(prefix.slice(0, prefix.length - (prefix.length % 4))))
   return head === undefined ? undefined : detectMediaType(head)
 }
 

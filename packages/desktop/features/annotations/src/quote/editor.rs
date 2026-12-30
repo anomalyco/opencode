@@ -507,18 +507,23 @@ fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El
     let alert = alert_shell(p, q.comment.failed());
     // `MenuScroll` (`quote-comment.tsx:147`).
     let body = ops.body_scroller(p, col().w_full().max_h(layout.available), col().w_full().child(shell_col).children(alert));
-    let editor = ops
+    let base = ops
         .wire_drawn_layout(
             col()
                 .key("quote-comment")
                 .absolute(0.0, 0.0).unmirrored().paint_contained_self()
                 .live_offset(place::AT.with(|at| at.smooth(place::spring(s.knobs())))),
         )
-        .w(layout.width).radius(8.0).fill(p.layer1).elevate(p.floating).clip_soft(0.0)
+        .w(layout.width).radius(8.0).clip_soft(0.0)
         // Unmeasured, it lays out unseen, so the field can take focus as it mounts.
         .opacity(if layout.measured { 1.0 } else { 0.0 })
         .opacity_motion(rune::Anim::INSTANT).transition(Transition::none()).motion(Spring::NONE)
         .preserve_focus_on_press(true).keeps_text_selection();
+    let editor = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    };
     let editor = ops.wire_editor_press(editor, size, chip).child(body);
 
     let layer = el().key("quote-comment-band").absolute(layout.band[0], layout.band[1]).unmirrored();

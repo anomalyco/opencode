@@ -178,7 +178,7 @@ fn leading_row(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool,
     );
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),
@@ -235,7 +235,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
 fn trailing_row(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         session_view::scroller::device_scale().to_bits(),

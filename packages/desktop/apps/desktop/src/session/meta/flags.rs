@@ -118,7 +118,19 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
 /// Records reply `req` to a `Request::Flags` for the active server, arming the retry wake on failure.
 pub(crate) fn answered(s: &mut App, req: u64, directory: Option<String>, outcome: FlagsOutcome, tx: &mut rune::Tx) {
     let server = crate::servers::runtime::active(s).clone();
-    apply(s, Event::Answered { server, req, raw_dir: directory, outcome }, Some(tx));
+    let read_gui = |s: &App, dir: Option<&str>| {
+        (
+            location_flag_untracked(s, &server, None, "remote_gui_plugins"),
+            location_flag_untracked(s, &server, dir, "remote_gui_plugins"),
+        )
+    };
+    let dir_key = directory.clone();
+    let prev_remote_gui = read_gui(s, dir_key.as_deref());
+    apply(s, Event::Answered { server: server.clone(), req, raw_dir: directory, outcome }, Some(tx));
+    if read_gui(s, dir_key.as_deref()) != prev_remote_gui {
+        crate::plugin_host::runtime::poll_state::mark_dirty(s);
+        tx.instant();
+    }
 }
 
 /// Handles `config.updated` and `location.shutdown` SSE events (`packages/client/src/solid/data.ts:147-173`).
@@ -195,6 +207,11 @@ pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
 /// `Some(enabled)` once loaded (`flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
     Some(s.kernel.slots.get(&FLAGS).flags_for(server, None)?.get(name).copied().unwrap_or(false))
+}
+
+/// Untracked lookup of boolean flag `name` at `server`'s `dir` (`None` = default location; returns `None` while loading or absent).
+pub(crate) fn location_flag_untracked(s: &App, server: &ServerKey, dir: Option<&str>, name: &str) -> Option<bool> {
+    Some(s.kernel.slots.try_untracked(&FLAGS)?.flags_for(server, dir)?.get(name).copied().unwrap_or(false))
 }
 
 /// Whether any listed server (or the active server) reports boolean flag `name` at its default

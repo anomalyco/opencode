@@ -24,7 +24,7 @@ export const EDIT_PATH = "/images/edits"
 export type OpenAIImageOptions = {
   /** Exact `WIDTHxHEIGHT` or `auto`; it replaces `aspect` and `resolution`, so setting both fails. */
   readonly size?: OpenString<"auto" | "1024x1024" | "1536x1024" | "1024x1536">
-  readonly outputFormat?: OpenString<"png" | "jpeg" | "webp">
+  readonly outputFormat?: OpenString<"png" | "jpeg" | "webp" | "svg">
   /** Inpainting mask for the first input image. */
   readonly mask?: Media.Asset
   readonly quality?: OpenString<"auto" | "low" | "medium" | "high" | "standard" | "hd">
@@ -56,6 +56,17 @@ const NativeUsage = Schema.StructWithRest(
   [JsonObject],
 )
 
+const NativeSvgUsage = Schema.StructWithRest(
+  Schema.Struct({
+    model: Schema.optional(Schema.String),
+    input_tokens: Schema.optional(Schema.Number),
+    output_tokens: Schema.optional(Schema.Number),
+    reasoning_tokens: Schema.optional(Schema.Number),
+    total_tokens: Schema.optional(Schema.Number),
+  }),
+  [JsonObject],
+)
+
 /** What the provider actually rendered; it can differ from the request when `auto` or a default applied. */
 const Settings = {
   output_format: Schema.optional(Schema.String),
@@ -69,6 +80,7 @@ const OpenAIImageResponse = Schema.Struct({
   data: Schema.Array(Schema.Struct({ b64_json: optionalNull(Schema.String), url: optionalNull(Schema.String) })),
   ...Settings,
   usage: Schema.optional(NativeUsage),
+  svg_usage: optionalNull(NativeSvgUsage),
 })
 
 // ---------------------------------------------------------------------------
@@ -130,6 +142,7 @@ interface State {
   readonly quality?: string
   readonly background?: string
   readonly usage?: Schema.Schema.Type<typeof NativeUsage>
+  readonly svgUsage?: Schema.Schema.Type<typeof NativeSvgUsage>
 }
 
 // ---------------------------------------------------------------------------
@@ -307,21 +320,32 @@ const fromRequest = Effect.fn("OpenAIImages.fromRequest")(function* (
 // 6. Stream parsing
 // ---------------------------------------------------------------------------
 
-// A usage object without any count is no usage.
-const usage = (value: Schema.Schema.Type<typeof NativeUsage> | undefined, provider: ProviderID) =>
-  value === undefined ||
-  (value.input_tokens === undefined && value.output_tokens === undefined && value.total_tokens === undefined)
-    ? undefined
-    : new Usage({
-        inputTokens: value.input_tokens,
-        outputTokens: value.output_tokens,
-        totalTokens: value.total_tokens,
-        image: ProviderShared.tokenFlow(
-          value.input_tokens_details?.image_tokens,
-          value.output_tokens_details?.image_tokens,
-        ),
-        native: { [provider]: value },
-      })
+// A usage object without any count is no usage. `svg_usage` tracks a separate SVG-authoring model, so keep it in `native`.
+const usage = (
+  value: Schema.Schema.Type<typeof NativeUsage> | undefined,
+  svgUsage: Schema.Schema.Type<typeof NativeSvgUsage> | undefined,
+  provider: ProviderID,
+) => {
+  const counts =
+    value !== undefined &&
+    (value.input_tokens !== undefined || value.output_tokens !== undefined || value.total_tokens !== undefined)
+      ? value
+      : undefined
+  if (counts === undefined && svgUsage === undefined) return undefined
+  const native = svgUsage === undefined ? counts : { ...counts, svg_usage: svgUsage }
+  return new Usage({
+    inputTokens: counts?.input_tokens,
+    outputTokens: counts?.output_tokens,
+    totalTokens: counts?.total_tokens,
+    image: ProviderShared.tokenFlow(
+      counts?.input_tokens_details?.image_tokens,
+      counts?.output_tokens_details?.image_tokens,
+    ),
+    native: native === undefined ? undefined : { [provider]: native },
+  })
+}
+
+const formatMediaType = (format: string) => (format === "svg" ? "image/svg+xml" : `image/${format}`)
 
 /** `size` echoes the rendered `WIDTHxHEIGHT`; `auto` or any other value leaves the dimensions unknown. */
 const info = (format: string | undefined, size: string | undefined): Media.Info => {
@@ -330,9 +354,13 @@ const info = (format: string | undefined, size: string | undefined): Media.Info 
 }
 
 const eventImage = (frame: string, label: string, data: string, format: string, size: string | undefined) =>
-  MediaInput.decodedAsset((message, cause) => route.frameError(message, frame, cause), label, data, `image/${format}`, {
-    info: info(format, size),
-  })
+  MediaInput.decodedAsset(
+    (message, cause) => route.frameError(message, frame, cause),
+    label,
+    data,
+    formatMediaType(format),
+    { info: info(format, size) },
+  )
 
 const onEvent = Effect.fnUntraced(function* (state: State, frame: string) {
   const event = yield* decodeEvent(frame)
@@ -370,7 +398,7 @@ const onDocument = Effect.fnUntraced(function* (frame: Exclude<Frame, string>) {
   )
   // Compatible hosts may omit `output_format` and ignore the requested one, so the bytes decide unreported types.
   const format = decoded.output_format
-  const mediaType = format === undefined ? undefined : `image/${format}`
+  const mediaType = format === undefined ? undefined : formatMediaType(format)
   const images = yield* Effect.forEach(decoded.data, (item, index) =>
     MediaInput.imageOutput(invalid, `${route.name} result ${index}`, item, mediaType, {
       info: info(format, decoded.size),
@@ -384,6 +412,7 @@ const onDocument = Effect.fnUntraced(function* (frame: Exclude<Frame, string>) {
     quality: decoded.quality,
     background: decoded.background,
     usage: decoded.usage,
+    svgUsage: decoded.svg_usage ?? undefined,
   }
   return [state, images.map((image, index) => ImageOutputEvent.make({ index, image }))] as const
 })
@@ -395,7 +424,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   const provider = context.request.model.provider
   return Effect.succeed([
     ImageFinishEvent.make({
-      usage: usage(state.usage, provider),
+      usage: usage(state.usage, state.svgUsage, provider),
       native: {
         [provider]: {
           outputFormat: state.format,

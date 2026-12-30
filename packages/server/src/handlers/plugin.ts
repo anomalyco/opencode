@@ -1,10 +1,27 @@
+import { Flag } from "@opencode/core/flag"
 import { Plugin } from "@opencode/core/plugin"
+import { packGuiBundle } from "@opencode/core/plugin/gui"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { Cause, Effect, Exit } from "effect"
+import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
+import { ContentHeaders } from "../content-headers"
 import { response } from "../location"
+import { matchesIfNoneMatch } from "../middleware/etag"
+
+const requireGui = (id: Plugin.ID) =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const bundle = yield* plugins.gui(id)
+    if (!bundle)
+      return yield* new PluginNotFoundError({
+        pluginID: id,
+        message: `No active plugin with a ./gui-experimental manifest: ${id}`,
+      })
+    return bundle
+  })
 
 export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handlers) =>
   handlers
@@ -13,19 +30,31 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
         return yield* response(Plugin.Service.use((plugin) => plugin.list()))
       }),
     )
-    .handle("plugin.gui", (ctx) =>
+    .handle("plugin.gui", (ctx) => response(requireGui(ctx.query.id)))
+    .handleRaw("plugin.gui.bundle", (ctx) =>
       Effect.gen(function* () {
-        const plugins = yield* Plugin.Service
-        const bundle = yield* plugins.gui(ctx.query.id, {
-          includeFiles: ctx.query.include === "files",
-          revision: ctx.query.revision,
-        })
-        if (!bundle)
+        if (!(yield* Flag.enabled("remote_gui_plugins")))
           return yield* new PluginNotFoundError({
-            pluginID: ctx.query.id,
-            message: `No active plugin with a ./gui-experimental manifest: ${ctx.query.id}`,
+            pluginID: ctx.params.pluginID,
+            message: `Remote GUI plugin bundle serving is disabled: ${ctx.params.pluginID}`,
           })
-        return yield* response(Effect.succeed(bundle))
+        const bundle = yield* requireGui(ctx.params.pluginID)
+        const packed = yield* Effect.promise(() => packGuiBundle(bundle.directory))
+        if (!packed)
+          return yield* new PluginNotFoundError({
+            pluginID: ctx.params.pluginID,
+            message: `No active plugin with a ./gui-experimental manifest: ${ctx.params.pluginID}`,
+          })
+        if ("error" in packed) return yield* new InvalidRequestError({ message: packed.error })
+        const headers = {
+          ...ContentHeaders.download({ path: "gui-bundle.tar", mime: "application/x-tar" }),
+          "cache-control": "private, no-cache",
+          etag: packed.etag,
+          vary: "Accept-Encoding, Authorization, X-OpenCode-Directory",
+        }
+        if (matchesIfNoneMatch(ctx.request.headers["if-none-match"], packed.etag))
+          return HttpServerResponse.empty({ status: 304, headers })
+        return HttpServerResponse.uint8Array(packed.tar, { status: 200, headers })
       }),
     )
     .handle("plugin.check", (ctx) =>

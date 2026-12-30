@@ -479,3 +479,33 @@ pub fn attachment_inputs_with_mentions(
     }
     out
 }
+
+/// Path-referenced [`PathAttachment`]s as `file://` `PromptInput.FileAttachment` values for
+/// `POST …/command`, which accepts `files` rather than `metadata.attachments`.
+pub fn path_attachment_inputs(
+    directory: &str,
+    paths: &[PathAttachment],
+    mentions: &std::collections::HashMap<String, Vec<Mention>>,
+) -> Vec<FileInput> {
+    let mut out = Vec::with_capacity(paths.len());
+    for r in paths {
+        let base = FileInput {
+            uri: format!("file://{}", crate::path::encode_path(&crate::path::absolute(directory, &r.path))),
+            name: r.name.clone(),
+            mime: (!r.mime.is_empty()).then(|| r.mime.clone()),
+            ..Default::default()
+        };
+        let key = path_attachment_key(&r.path);
+        match mentions.get(&key).filter(|list| !list.is_empty()) {
+            Some(list) => {
+                for m in list {
+                    let mut entry = base.clone();
+                    entry.mention = Some(m.clone());
+                    out.push(entry);
+                }
+            }
+            None => out.push(base),
+        }
+    }
+    out
+}
