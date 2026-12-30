@@ -353,6 +353,11 @@ export const Plugin = {
         }
         yield* stopTree(childID).pipe(Effect.ignore)
         repl.forget(childID)
+        if (database !== undefined) {
+          yield* database.db
+            .transaction((tx) => repl.releaseSession(tx as unknown as Database.Interface["db"], childID))
+            .pipe(Effect.orDie)
+        }
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
@@ -578,6 +583,7 @@ export const Plugin = {
         childID: id,
         structured: output !== undefined,
         kind: "worker",
+        ...(closed === true || execution.runID === undefined ? {} : { runID: execution.runID }),
         ...(output === undefined ? {} : { schema: output.json as Schema.Json, wrapped: output.wrapped }),
         ...(closed === true ? { closed: true } : {}),
       })

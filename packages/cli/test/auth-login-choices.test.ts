@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { EOL } from "node:os"
 import type { IntegrationInfo } from "@opencode/client"
+import { formatConnections } from "../src/commands/handlers/auth/list"
 import { loginChoices } from "../src/commands/handlers/auth/login"
+import { resolveIntegration } from "../src/commands/handlers/auth/shared"
+import { matchesIntegration } from "../src/ui/integration-picker"
 
 const integration = (value: Partial<IntegrationInfo> & Pick<IntegrationInfo, "id" | "name">): IntegrationInfo => ({
   methods: [{ type: "key" }],
@@ -8,7 +13,7 @@ const integration = (value: Partial<IntegrationInfo> & Pick<IntegrationInfo, "id
   ...value,
 })
 
-test("groups the CLI choices like /connect while keeping stable login IDs", () => {
+test("ranks OpenCode first ahead of MCP servers while keeping stable login IDs", () => {
   expect(
     loginChoices([
       integration({ id: "mistral", name: "Mistral" }),
@@ -19,7 +24,7 @@ test("groups the CLI choices like /connect while keeping stable login IDs", () =
       integration({ id: "google-ai-plan", name: "Google AI Ultra plan" }),
       integration({ id: "linear", name: "Linear", metadata: { source: "mcp" } }),
       integration({ id: "github", name: "GitHub", metadata: { source: "mcp" } }),
-      integration({ id: "opencode", name: "OpenCode Console" }),
+      integration({ id: "opencode", name: "OpenCode" }),
       integration({
         id: "opencode-go",
         name: "OpenCode Go",
@@ -28,15 +33,21 @@ test("groups the CLI choices like /connect while keeping stable login IDs", () =
       integration({ id: "unused", name: "Unused", methods: [{ type: "env", names: ["UNUSED_KEY"] }] }),
     ]),
   ).toEqual([
-    { value: "github", label: "GitHub", category: "MCP", connected: false },
-    { value: "linear", label: "Linear", category: "MCP", connected: false },
+    {
+      value: "opencode",
+      label: "OpenCode",
+      category: "Popular",
+      connected: false,
+      keywords: ["console", "go", "zen", "plus", "account"],
+    },
     { value: "opencode-go", label: "OpenCode Go", category: "Popular", connected: true },
-    { value: "opencode", label: "OpenCode Console", category: "Popular", connected: false },
     { value: "google-ai-plan", label: "Google AI Ultra plan", category: "Popular", connected: false },
     { value: "openai", label: "OpenAI", category: "Popular", connected: false },
     { value: "anthropic", label: "Anthropic", category: "Popular", connected: false },
     { value: "claude-agent", label: "Claude Agent", category: "Popular", connected: false },
     { value: "github-copilot", label: "GitHub Copilot", category: "Popular", connected: false },
+    { value: "github", label: "GitHub", category: "MCP", connected: false },
+    { value: "linear", label: "Linear", category: "MCP", connected: false },
     { value: "mistral", label: "Mistral", category: "Services", connected: false },
   ])
 })
@@ -44,8 +55,58 @@ test("groups the CLI choices like /connect while keeping stable login IDs", () =
 test("hides OpenCode Go until a Go key is saved", () => {
   expect(
     loginChoices([
-      integration({ id: "opencode", name: "OpenCode Console" }),
+      integration({ id: "opencode", name: "OpenCode" }),
       integration({ id: "opencode-go", name: "OpenCode Go", connections: [{ type: "env", name: "OPENCODE_API_KEY" }] }),
     ]).map((choice) => choice.value),
   ).toEqual(["opencode"])
+})
+
+test("matches OpenCode on related search terms in the picker", () => {
+  const [choice] = loginChoices([integration({ id: "opencode", name: "OpenCode" })])
+  for (const term of ["console", "go", "zen", "plus", "account", "CONSOLE"]) {
+    expect(matchesIntegration(term, choice)).toBe(true)
+  }
+  expect(matchesIntegration("unrelated", choice)).toBe(false)
+})
+
+test("resolves OpenCode target aliases without overriding exact IDs or names", async () => {
+  const list = [
+    integration({ id: "opencode", name: "OpenCode" }),
+    integration({ id: "opencode-go", name: "OpenCode Go" }),
+  ]
+  for (const target of ["console", "zen", "go", "Console"]) {
+    expect((await Effect.runPromise(resolveIntegration(list, target))).id).toBe("opencode")
+  }
+  expect((await Effect.runPromise(resolveIntegration(list, "opencode-go"))).id).toBe("opencode-go")
+
+  const withCollision = [...list, integration({ id: "mcp_console", name: "console", metadata: { source: "mcp" } })]
+  expect((await Effect.runPromise(resolveIntegration(withCollision, "console"))).id).toBe("mcp_console")
+})
+
+test("formats active markers and needs_auth status in auth list output", () => {
+  const lines = formatConnections([
+    integration({
+      id: "opencode",
+      name: "OpenCode",
+      connections: [
+        { type: "credential", id: "cred_1", label: "Acme", method: "oauth" },
+        {
+          type: "credential",
+          id: "cred_2",
+          label: "Personal",
+          method: "oauth",
+          status: { status: "needs_auth", message: "Session expired" },
+        },
+      ],
+    }),
+    integration({
+      id: "anthropic",
+      name: "Anthropic",
+      connections: [{ type: "credential", id: "cred_3", label: "Anthropic", method: "key" }],
+    }),
+  ]).split(EOL)
+
+  expect(lines[0]).toMatch(/^OpenCode\s+Acme\s+stored \(active\)$/)
+  expect(lines[1]).toMatch(/^OpenCode\s+Personal\s+stored \(re-auth required: Session expired\)$/)
+  expect(lines[2]).toMatch(/^Anthropic\s+Anthropic\s+stored$/)
 })

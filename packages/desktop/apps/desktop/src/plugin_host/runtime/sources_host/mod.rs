@@ -1,5 +1,5 @@
 //! Non-generic, object-safe host boundary and process-wide environment hooks for plugin source
-//! discovery, local-sidecar GUI package sync/reconciliation, and the one-time plugin trust prompt.
+//! discovery and local-sidecar GUI package sync/reconciliation.
 //!
 //! All window-level state reads/mutations, lifecycle/boot/sync forwarding, and kernel-slot lookups
 //! pass through `&dyn PluginSourcesHost` / `&mut dyn PluginSourcesHost`, while process-wide CLI,
@@ -16,9 +16,8 @@ use std::sync::Arc;
 
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
-use opencode_plugin_runtime::machines::Trust;
 use opencode_plugin_runtime::sources::{Found, Tier};
-use rune::{Tx, Waker};
+use rune::Waker;
 use rune_psychoscript::LogLevel;
 use serde_json::Value;
 
@@ -52,27 +51,23 @@ impl Drop for WindowSidecarSync {
     }
 }
 
-/// Window-thread completion callback invoked after a durable trust-grant record commit finishes.
-pub(in crate::plugin_host::runtime) type TrustSaveCallback =
-    Box<dyn FnOnce(&mut dyn PluginSourcesHost, &mut Tx, Result<(), String>) + Send>;
-
 /// Classification of an existing `Tier::Package` entry when deciding whether a coordinator
 /// snapshot replacement can skip cross-window teardown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::plugin_host::runtime) enum PackageReplaceState {
-    /// `Life::AwaitingTrust | Life::Disabled` and `Trust::Unknown | Trust::Deferred`.
-    IdleUnapproved,
-    /// Currently running and allowed by its `Trust` state (eligible for in-place hot reload).
-    RunningTrusted,
+    /// Explicitly disabled (`Life::Disabled`).
+    Disabled,
+    /// Currently running (eligible for in-place hot reload when local and without an app half).
+    Running,
 }
 
 /// Per-window reconciliation action for an existing `Tier::Package` whose coordinator version
 /// moved and whose new snapshot has no read or resolution error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::plugin_host::runtime) enum PackageUpdateKind {
-    /// Same valid files while awaiting trust, deferred, or disabled: update metadata in place.
+    /// Same valid files while disabled: update metadata in place.
     IdleOptionsOnly,
-    /// Same valid files while running and trusted: update metadata and reload in place.
+    /// Same directory while running locally without an app half: update metadata and reload in place.
     HotReloadSameDigest,
     /// Remove any local copy and adopt the new snapshot cleanly.
     Swap,
@@ -131,40 +126,8 @@ pub(in crate::plugin_host::runtime) struct ResolvedServer {
     pub(in crate::plugin_host::runtime) stamp: u64,
 }
 
-/// Non-generic, object-safe per-window host boundary for plugin source sync and trust prompts.
+/// Non-generic, object-safe per-window host boundary for plugin source sync.
 pub(in crate::plugin_host::runtime) trait PluginSourcesHost {
-    // ── Shared trust prompt & state transitions ───────────────────────────
-
-    /// Returns the tracked index of the plugin with manifest `id`, if loaded in this window.
-    fn find_plugin(&self, id: &str) -> Option<usize>;
-
-    /// Returns the tracked manifest `id` of plugin `index`.
-    fn plugin_id(&self, index: usize) -> &str;
-
-    /// Removes and returns plugin `index`'s `Trust` state, leaving `Trust::NotNeeded` in place.
-    fn take_trust(&mut self, index: usize) -> Trust;
-
-    /// Stores `trust` back onto plugin `index`.
-    fn set_trust(&mut self, index: usize, trust: Trust);
-
-    /// Broadcasts a user deferral (`"Not now"`) of plugin `index` (`id`, `hash`) to sibling
-    /// live windows.
-    fn broadcast_trust_deferred(&self, index: usize, id: &str, hash: String);
-
-    /// Clears `id` from `disabled`, inserts `hash` into `trusted`, durably writes its plugin
-    /// record, and invokes `on_saved` on this window's thread with the commit result.
-    fn save_trust_grant(&mut self, id: &str, hash: String, on_saved: TrustSaveCallback);
-
-    /// Removes `id` from the window's in-memory `trusted` map (caller persists the record).
-    fn forget_trust(&mut self, id: &str);
-
-    /// Broadcasts a `Granted` or `GrantedThisRun` state for plugin `index` (`id`) to sibling
-    /// live windows; returns `true` when this window should proceed to load immediately.
-    fn broadcast_trust_granted(&self, index: usize, id: &str) -> bool;
-
-    /// Drives plugin `index`'s lifecycle machine with `LifeEvent::Load`.
-    fn drive_load(&mut self, index: usize);
-
     // ── Native local-sidecar GUI package discovery & reconciliation ───────
 
     /// Whether this window is connected to a live server (not a fixture or demo).
@@ -246,6 +209,7 @@ pub(in crate::plugin_host::runtime) trait PluginSourcesHost {
         index: usize,
         origin_dir: Option<&Path>,
         expected_hash: &str,
+        next_has_app: bool,
     ) -> PackageUpdateKind;
 
     /// Updates plugin `index`'s shared `Half` provenance and options in place.

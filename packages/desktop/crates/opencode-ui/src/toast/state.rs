@@ -518,7 +518,12 @@ pub fn waiting<S: ToastHost>(s: &mut S, title: &str) -> u64 {
 
 /// Shows a failure toast that waits until dismissed, and records the message on the host status.
 pub fn fail<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl Into<String>) {
-    inner::fail(s, title.into(), description.into());
+    let _ = inner::fail(s, title.into(), description.into());
+}
+
+/// Like [`fail`], returning the toast's stack id so a caller can dismiss it if the request lands late.
+pub fn fail_id<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl Into<String>) -> u64 {
+    inner::fail(s, title.into(), description.into())
 }
 
 /// Records a toast's words on the host status; returns its title and its description, trimmed and

@@ -536,11 +536,11 @@ impl Feature<App> for ConnectFeature {
                 "provider.connect",
                 opencode_i18n::key!("command.provider.connect"),
                 crate::commands::order::PROVIDER_CONNECT,
-                |s, tx| s.open_connect(None, false, tx),
+                |s, tx| { let from_settings = s.settings_open(); s.open_connect(None, from_settings, tx); },
             )
             .describe(opencode_i18n::key!("command.provider.connect.description"))
             .slash("connect")
-            .when(App::has_composer),
+            .when(|s| s.has_composer() || s.live()),
         );
         builder.register_overlay(
             dialog_overlay!(OVERLAY_ID, crate::message_nav::JUMP_OVERLAY_ID, SplitOverlay::Connect)

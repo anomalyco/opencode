@@ -881,7 +881,7 @@ export const create = (options: {
                   }),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
+                const executed = yield* CodeModeDiffs.around(diffs, name, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
                   Effect.onExit(() => {
                     if (callContext.suspending?.() !== true) beforeCalls.delete(key)
@@ -940,7 +940,7 @@ export const create = (options: {
                 if (result.status !== "interrupted") durableCalls.delete(call.key)
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* CodeModeDiffs.around(diffs, settled.name, Effect.succeed(settled.result))
                 yield* collect(settled.index, settled.result)
               }),
             ),

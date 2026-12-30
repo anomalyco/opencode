@@ -50,6 +50,45 @@ pub(super) fn pin_to_main(
     }
 }
 
+/// Frames a plugin's server cover (`PluginServerCover`) inside the main card's gutter, corner
+/// radius, and raised elevation so it matches normal session and draft pages while spanning any
+/// mounted side or bottom panels underneath.
+pub(super) fn server_cover_frame(
+    p: &Pal,
+    cover: El,
+    sb: safe_area::ShellBleed,
+    area: safe_area::Insets,
+) -> El {
+    let bot_r = if sb.narrow_bleed_x { 0.0 } else { 10.0 };
+    let body = col()
+        .key("plugin-server-cover-clip")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pl(area.inset_l)
+        .pr(area.inset_r)
+        .pb(sb.panel_pb)
+        .clip_corners([10.0, 10.0, bot_r, bot_r])
+        .child(cover.w_full().grow(1.0).min_h(0.0));
+    let card = col()
+        .key("plugin-server-cover-card")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(p.bg_base)
+        .elevate(p.raised);
+    let card = if sb.narrow_bleed_x {
+        card.corners([10.0, 10.0, 0.0, 0.0])
+    } else {
+        card.radius(10.0)
+    };
+    col()
+        .key("plugin-server-cover-wrap")
+        .pl(sb.panel_inset_x)
+        .pr(sb.panel_inset_x)
+        .child(card.child(body))
+}
+
 /// Untracked inputs shared across top-level shell panel cached regions.
 pub(super) fn shell_region_stamp(p: &Pal) -> impl std::hash::Hash {
     (
@@ -137,11 +176,14 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         active_page,
         crate::settings::pages::Page::General | crate::settings::pages::Page::About
     )
-        // Settings › Updates also says how far a check someone waits on is.
+        // Settings › System › Updates also says how far a check someone waits on is.
         .then(|| (crate::updater::revision_untracked(s), crate::updater::progress_revision_untracked(s)));
     let about_others = matches!(active_page, crate::settings::pages::Page::About)
         .then(crate::settings::about_others);
-    let shortcuts_ver = matches!(active_page, crate::settings::pages::Page::Shortcuts)
+    let shortcuts_ver = matches!(
+        active_page,
+        crate::settings::pages::Page::Shortcuts | crate::settings::pages::Page::Terminal
+    )
         .then(crate::plugin_host::contrib::epoch);
     let active_renderer = matches!(active_page, crate::settings::pages::Page::Appearance)
         .then(|| (s.active_renderer(), s.render_tier(), s.hardware_gpu()));

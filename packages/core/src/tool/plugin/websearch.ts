@@ -18,7 +18,7 @@ const httpErrors = new Map([
   [401, "Web search authentication failed (HTTP 401)"],
 ])
 const hostedPaymentRequired =
-  "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider."
+  "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in OpenCode Console → Billing (https://opencode.ai/console) or choose another websearch.provider."
 
 export const description = `Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.
 
@@ -177,7 +177,8 @@ export const Plugin = {
               Effect.mapError((error) => {
                 if (Schema.is(WebSearch.ProviderRequiredError)(error))
                   return new ToolFailure({
-                    message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+                    message:
+                      "No web search provider is configured. Sign in to OpenCode Console, connect a provider, or set a search API key (https://opencode.ai/docs/websearch).",
                     error,
                   })
                 if (Schema.is(WebSearch.DisabledError)(error))

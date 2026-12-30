@@ -45,6 +45,7 @@ pub struct ModelsCoreOps {
     group_models: GroupModelsFn,
     title_model_section: TitleModelSectionFn,
     switcher: SwitcherFn,
+    subtabs: SwitcherFn,
     search_filter: SearchFilterFn,
     popup_open_at: PopupOpenAtFn,
     dots_menu_button: DotsMenuButtonFn,
@@ -143,10 +144,12 @@ pub(super) fn title_model_section(host: &dyn Any, p: &Pal) -> El {
 
 #[inline]
 pub(super) fn switcher(host: &dyn Any, p: &Pal) -> Option<El> {
-    match CORE_OPS.get() {
-        Some(core) => (core.switcher)(host, p),
-        None => None,
-    }
+    (CORE_OPS.get()?.switcher)(host, p)
+}
+
+#[inline]
+pub(super) fn subtabs(host: &dyn Any, p: &Pal) -> Option<El> {
+    (CORE_OPS.get()?.subtabs)(host, p)
 }
 
 #[inline]
@@ -237,7 +240,7 @@ mod core_ops {
     use super::{DotsMenuOpenFn, MenuPickFn, ModelsCoreOps};
     use crate::host::SettingsHost;
     use crate::pages::models::{console_ids, group_models, search_filter_impl};
-    use crate::pages::{roles, servers};
+    use crate::pages::{self, Page, roles, servers};
 
     fn as_settings_host<H: SettingsHost + 'static>(host: &dyn Any) -> Option<&dyn SettingsHost> {
         match host.downcast_ref::<H>() {
@@ -263,10 +266,11 @@ mod core_ops {
     }
 
     fn switcher<H: SettingsHost + PopupHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> {
-        match host.downcast_ref::<H>() {
-            Some(s) => servers::switcher(s, p),
-            None => None,
-        }
+        host.downcast_ref::<H>().and_then(|s| servers::switcher(s, p))
+    }
+
+    fn subtabs<H: SettingsHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> {
+        host.downcast_ref::<H>().and_then(|s| pages::subtabs::models::<H>(s, p, &Page::Models))
     }
 
     fn popup_open_at<H: PopupHost + 'static>(host: &dyn Any, anchor: &str) -> bool {
@@ -311,6 +315,7 @@ mod core_ops {
             group_models,
             title_model_section: title_model_section::<H>,
             switcher: switcher::<H>,
+            subtabs: subtabs::<H>,
             search_filter: search_filter_impl::<H>,
             popup_open_at: popup_open_at::<H>,
             dots_menu_button: dots_menu_button::<H>,
