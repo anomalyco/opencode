@@ -114,6 +114,31 @@ export const SessionTable = sqliteTable(
   ],
 )
 
+/**
+ * Physical prefix inherited by a reference-backed fork, separate from logical `session_v2.fork_session_id`
+ * (which is also set on copied forks and flat imports whose parent may not exist).
+ * `SessionLineage.ensureGuard` installs `session_history_base_message_guard` on `session_message` when the first
+ * row is written; any migration rebuilding `session_message` must drop that trigger first.
+ */
+export const SessionHistoryBaseTable = sqliteTable(
+  "session_history_base",
+  {
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .primaryKey()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    base_session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "restrict" }),
+    /** Inclusive highest sequence inherited from `base_session_id` (and its own ancestors). */
+    base_seq: integer().notNull(),
+    /** Message IDs at or below `base_seq` that were still unsettled when the fork was taken. */
+    excluded_ids: text({ mode: "json" }).notNull().$type<ReadonlyArray<SessionMessage.ID>>(),
+  },
+  (table) => [index("session_history_base_base_session_idx").on(table.base_session_id, table.base_seq)],
+)
+
 export const SessionMessageTable = sqliteTable(
   "session_message",
   {

@@ -7,6 +7,7 @@ import type { Bus } from "../bus.js"
 import { Instructions } from "../instructions/index.js"
 import { SessionEvent } from "./event.js"
 import { SessionSchema } from "./schema.js"
+import { SessionLineage } from "./lineage.js"
 import { InstructionBlobTable, InstructionStateTable, SessionMessageTable } from "./sql.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -182,12 +183,13 @@ export const at = Effect.fn("InstructionState.at")(function* (
   if (!state || seq < state.epoch_start) return undefined
   const epoch = { epochStart: state.epoch_start, initial: state.initial_values }
   if (seq >= state.through_seq) return { ...epoch, throughSeq: state.through_seq, current: state.current_values }
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
   const notices = yield* db
     .select({ seq: SessionMessageTable.seq, data: SessionMessageTable.data })
     .from(SessionMessageTable)
     .where(
       and(
-        eq(SessionMessageTable.session_id, sessionID),
+        bySession,
         eq(SessionMessageTable.type, "system"),
         gte(SessionMessageTable.seq, state.epoch_start),
         lte(SessionMessageTable.seq, seq),

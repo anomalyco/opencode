@@ -1,4 +1,4 @@
-import { and, asc, between, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm"
+import { and, asc, between, desc, eq, gt, gte, inArray, lt, notInArray, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { Context, Effect, Exit, Option, Schema, SchemaGetter } from "effect"
 import type { Credential } from "@opencode/schema/credential"
@@ -14,6 +14,7 @@ import type { SessionSchema } from "./schema.js"
 import { Instructions } from "../instructions/index.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionRecentText } from "./recent-text.js"
 import { SessionMessageTable, SessionPartTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
@@ -93,45 +94,48 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
 
 const latestCompaction = Effect.fnUntraced(function* (
   db: DatabaseService,
-  sessionID: SessionSchema.ID,
+  lineage: SessionLineage.Info,
   boundary: Boundary,
   before?: number,
 ) {
-  return yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        eq(SessionMessageTable.type, "compaction"),
-        sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
-        before === undefined ? undefined : lt(SessionMessageTable.seq, before),
-        boundary === "latest"
-          ? undefined
-          : or(
-              // Rows written before v2.1 hold the window in `providerContext`.
-              sql`coalesce(json_extract(${SessionMessageTable.data}, '$.native.messages'), json_extract(${SessionMessageTable.data}, '$.providerContext')) is null`,
-              boundary === "local"
-                ? undefined
-                : and(
-                    sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.ref.providerID}`,
-                    sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.ref.id}`,
-                    // Matches `sameCredential`, so a window another credential recorded is skipped here instead of
-                    // being read and rejected by `replayable`, which rereads the history once per such window.
-                    boundary.credentialID === undefined
-                      ? undefined
-                      : or(
-                          sql`json_extract(${SessionMessageTable.data}, '$.credentialID') is null`,
-                          sql`json_extract(${SessionMessageTable.data}, '$.credentialID') = ${boundary.credentialID}`,
-                        ),
-                  ),
-            ),
-      ),
-    )
-    .orderBy(desc(SessionMessageTable.seq))
-    .limit(1)
-    .get()
-    .pipe(Effect.orDie)
+  const [found] = yield* SessionLineage.scan(lineage, "desc", 1, (segment) =>
+    db
+      .select({ seq: SessionMessageTable.seq })
+      .from(SessionMessageTable)
+      .where(
+        and(
+          SessionLineage.segmentWhere(lineage, segment),
+          eq(SessionMessageTable.type, "compaction"),
+          sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+          before === undefined ? undefined : lt(SessionMessageTable.seq, before),
+          boundary === "latest"
+            ? undefined
+            : or(
+                // Rows written before v2.1 hold the window in `providerContext`.
+                sql`coalesce(json_extract(${SessionMessageTable.data}, '$.native.messages'), json_extract(${SessionMessageTable.data}, '$.providerContext')) is null`,
+                boundary === "local"
+                  ? undefined
+                  : and(
+                      sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.ref.providerID}`,
+                      sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.ref.id}`,
+                      // Matches `sameCredential`, so a window another credential recorded is skipped here instead of
+                      // being read and rejected by `replayable`, which rereads the history once per such window.
+                      boundary.credentialID === undefined
+                        ? undefined
+                        : or(
+                            sql`json_extract(${SessionMessageTable.data}, '$.credentialID') is null`,
+                            sql`json_extract(${SessionMessageTable.data}, '$.credentialID') = ${boundary.credentialID}`,
+                          ),
+                    ),
+              ),
+        ),
+      )
+      .orderBy(desc(SessionMessageTable.seq))
+      .limit(1)
+      .all()
+      .pipe(Effect.orDie),
+  )
+  return found
 })
 
 /**
@@ -144,12 +148,14 @@ export const readStart = Effect.fnUntraced(function* (
   sessionID: SessionSchema.ID,
   through: number,
 ) {
-  const compaction = yield* latestCompaction(db, sessionID, "local", through + 1)
+  const lineage = yield* SessionLineage.resolve(db, sessionID)
+  const compaction = yield* latestCompaction(db, lineage, "local", through + 1)
   if (!compaction) return undefined
+  const bySession = SessionLineage.where(lineage)
   const row = yield* db
     .select({ keepID: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.metadata.keepID')` })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.seq, compaction.seq)))
+    .where(and(bySession, eq(SessionMessageTable.seq, compaction.seq)))
     .get()
     .pipe(Effect.orDie)
   const keepID = row?.keepID
@@ -157,7 +163,7 @@ export const readStart = Effect.fnUntraced(function* (
   const kept = yield* db
     .select({ seq: SessionMessageTable.seq })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .where(and(bySession, eq(SessionMessageTable.id, keepID)))
     .get()
     .pipe(Effect.orDie)
   return Math.min(compaction.seq, kept?.seq ?? compaction.seq)
@@ -313,29 +319,34 @@ const messageEntries = Effect.fnUntraced(function* (
   populate = true,
 ): Effect.fn.Return<ReadonlyArray<Entry>, MessageDecodeError> {
   // Query `main` before `PRAGMA data_version` so a deferred transaction locks in its read snapshot first.
-  const compaction = yield* latestCompaction(db, sessionID, boundary, before)
+  const lineage = yield* SessionLineage.resolve(db, sessionID)
+  const lineageKey = SessionLineage.key(lineage)
+  const compaction = yield* latestCompaction(db, lineage, boundary, before)
   const fromSeq = compaction?.seq
   const active = cache && (populate || (cache.installed && cache.sessions.has(sessionID))) ? cache : undefined
   if (active) yield* syncCache(db, active)
   const cached = active?.sessions.get(sessionID)
   const watchSeq = cached ? yield* readWatch(db, sessionID) : undefined
-  const kept = cached && watchSeq !== undefined && covers(cached, fromSeq) ? sliceKept(cached, fromSeq, watchSeq) : []
+  // A lineage change (reparent, copy-on-delete/revert, or revert into inherited history) invalidates cached rows.
+  const valid = cached && cached.lineageKey === lineageKey ? cached : undefined
+  const kept = valid && watchSeq !== undefined && covers(valid, fromSeq) ? sliceKept(valid, fromSeq, watchSeq) : []
   const afterSeq = kept.at(-1)?.seq
-  const loaded = yield* loadWindow(db, sessionID, fromSeq, afterSeq, kept, active !== undefined && populate)
+  const loaded = yield* loadWindow(db, lineage, fromSeq, afterSeq, kept, active !== undefined && populate)
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = loaded.decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
     return yield* messageEntries(db, sessionID, boundary, compaction.seq, cache, populate)
-  const cachedRecent = cached && kept.length > 0 && cached.fromSeq === fromSeq ? cached.recent : undefined
+  const cachedRecent = valid && kept.length > 0 && valid.fromSeq === fromSeq ? valid.recent : undefined
   const withRecent = compaction
     ? yield* withRecentText(db, sessionID, loaded.decoded, cachedRecent)
     : { entries: loaded.decoded, recent: undefined }
   if (cache && populate) {
     const nextRows = loaded.added.length === 0 ? kept : [...kept, ...loaded.added]
-    const keptBytes = cached && kept === cached.rows ? cached.rowBytes : kept.reduce((sum, row) => sum + row.bytes, 0)
+    const keptBytes = valid && kept === valid.rows ? valid.rowBytes : kept.reduce((sum, row) => sum + row.bytes, 0)
     const rowBytes = keptBytes + loaded.addedBytes
     const limit = yield* CacheLimit
     yield* remember(db, cache, sessionID, watchSeq, limit, {
+      lineageKey,
       fromSeq,
       rows: nextRows,
       rowBytes,
@@ -374,23 +385,18 @@ export const recentText = Effect.fnUntraced(function* (
     rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
   ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
 ) {
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
   const start = yield* db
     .select({ seq: SessionMessageTable.seq })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .where(and(bySession, eq(SessionMessageTable.id, keepID)))
     .get()
     .pipe(Effect.orDie)
   if (!start) return undefined
   const rows = yield* db
     .select()
     .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        gte(SessionMessageTable.seq, start.seq),
-        lt(SessionMessageTable.seq, beforeSeq),
-      ),
-    )
+    .where(and(bySession, gte(SessionMessageTable.seq, start.seq), lt(SessionMessageTable.seq, beforeSeq)))
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
@@ -457,35 +463,45 @@ export const taskInputs = Effect.fn("SessionHistory.taskInputs")(function* (
   limit: number,
   cursor?: TaskInputsCursor,
 ) {
-  const after = cursor === undefined ? (yield* latestCompaction(db, sessionID, "local"))?.seq : cursor.after
+  const lineage = yield* SessionLineage.resolve(db, sessionID)
+  const after = cursor === undefined ? (yield* latestCompaction(db, lineage, "local"))?.seq : cursor.after
   const before = cursor?.before
-  const users = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user"), seqRange(after, before)),
-    )
-    .orderBy(desc(SessionMessageTable.seq))
-    .limit(limit)
-    .all()
-    .pipe(Effect.orDie)
+  const scanTyped = (type: "user" | "synthetic", lower: number | undefined, extra?: ReturnType<typeof sql>) =>
+    SessionLineage.scan(lineage, "desc", limit, (segment, remaining) => {
+      const upper =
+        segment.maxSeq === undefined
+          ? before
+          : before === undefined
+            ? segment.maxSeq + 1
+            : Math.min(before, segment.maxSeq + 1)
+      if (lower !== undefined && upper !== undefined && lower >= upper) return Effect.succeed([])
+      return db
+        .select()
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, segment.sessionID),
+            eq(SessionMessageTable.type, type),
+            extra,
+            seqRange(lower, upper),
+            segment.maxSeq !== undefined && lineage.excluded.length > 0
+              ? notInArray(SessionMessageTable.id, [...lineage.excluded])
+              : undefined,
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(remaining ?? limit)
+        .all()
+        .pipe(Effect.orDie)
+    })
+  const users = yield* scanTyped("user", after)
   // On a full user page, bound synthetics to the oldest user row so non-automation synthetics are not re-scanned later.
   const oldestUser = users.length === limit ? users.at(-1)?.seq : undefined
-  const synthetics = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        eq(SessionMessageTable.type, "synthetic"),
-        sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'automation'`,
-        seqRange(oldestUser ?? after, before),
-      ),
-    )
-    .orderBy(desc(SessionMessageTable.seq))
-    .limit(limit)
-    .all()
-    .pipe(Effect.orDie)
+  const synthetics = yield* scanTyped(
+    "synthetic",
+    oldestUser ?? after,
+    sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'automation'`,
+  )
   // A full synthetic page may leave older automation rows above `oldestUser`; stop at `oldestSynth` to leave no gap.
   const oldestSynth = synthetics.length === limit ? synthetics.at(-1)?.seq : undefined
   const keptUsers = oldestSynth === undefined ? users : users.filter((row) => row.seq >= oldestSynth)
@@ -557,13 +573,14 @@ export const synthetics = Effect.fn("SessionHistory.synthetics")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
 ) {
-  const compaction = yield* latestCompaction(db, sessionID, "latest")
+  const lineage = yield* SessionLineage.resolve(db, sessionID)
+  const compaction = yield* latestCompaction(db, lineage, "latest")
   const rows = yield* db
     .select()
     .from(SessionMessageTable)
     .where(
       and(
-        eq(SessionMessageTable.session_id, sessionID),
+        SessionLineage.where(lineage),
         eq(SessionMessageTable.type, "synthetic"),
         compaction ? gte(SessionMessageTable.seq, compaction.seq) : undefined,
       ),
@@ -582,7 +599,7 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
   db: DatabaseService,
   sessionID: SessionSchema.ID,
 ) {
-  const compaction = yield* latestCompaction(db, sessionID, "latest")
+  const compaction = yield* latestCompaction(db, yield* SessionLineage.resolve(db, sessionID), "latest")
   const rows = yield* db
     .select()
     .from(SessionMessageTable)
@@ -605,12 +622,13 @@ export const compactionBeforeStep = Effect.fn("SessionHistory.compactionBeforeSt
   db: DatabaseService,
   sessionID: SessionSchema.ID,
 ) {
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
   const row = yield* db
     .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
     .from(SessionMessageTable)
     .where(
       and(
-        eq(SessionMessageTable.session_id, sessionID),
+        bySession,
         or(
           eq(SessionMessageTable.type, "assistant"),
           and(
@@ -632,13 +650,14 @@ export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(fun
   db: DatabaseService,
   sessionID: SessionSchema.ID,
 ) {
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
   const row = yield* db
     .select({
       id: SessionMessageTable.id,
       text: sql<unknown>`json_extract(${SessionMessageTable.data}, '$.text')`,
     })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
+    .where(and(bySession, eq(SessionMessageTable.type, "user")))
     .orderBy(asc(SessionMessageTable.seq))
     .limit(1)
     .get()
@@ -686,6 +705,7 @@ interface CachedRecent {
 }
 
 interface CachedSession {
+  readonly lineageKey: string
   readonly fromSeq: number | undefined
   readonly lastSeq: number
   readonly rows: ReadonlyArray<CachedRow>
@@ -883,7 +903,7 @@ const sliceKept = (cached: CachedSession, fromSeq: number | undefined, watchSeq:
 
 const loadWindow = Effect.fnUntraced(function* (
   db: DatabaseService,
-  sessionID: SessionSchema.ID,
+  lineage: SessionLineage.Info,
   fromSeq: number | undefined,
   afterSeq: number | undefined,
   kept: ReadonlyArray<CachedRow>,
@@ -897,7 +917,7 @@ const loadWindow = Effect.fnUntraced(function* (
   MessageDecodeError
 > {
   const where = and(
-    eq(SessionMessageTable.session_id, sessionID),
+    SessionLineage.where(lineage),
     afterSeq !== undefined
       ? gt(SessionMessageTable.seq, afterSeq)
       : fromSeq !== undefined
@@ -958,8 +978,10 @@ const loadWindow = Effect.fnUntraced(function* (
     (row, index) =>
       decodeMessageRow(row).pipe(
         Effect.map((message) => {
-          SessionBlob.noteStored(pending[index]!.data, message)
-          return message
+          const source = pending[index]!
+          const cleaned = SessionLineage.stripInherited(message, source.session_id, lineage.sessionID)
+          SessionBlob.noteStored(source.data, cleaned)
+          return cleaned
         }),
       ),
     { concurrency: 1 },
@@ -998,6 +1020,7 @@ const remember = Effect.fnUntraced(function* (
   watchSeq: number | undefined,
   limit: number,
   next: {
+    readonly lineageKey: string
     readonly fromSeq: number | undefined
     readonly rows: ReadonlyArray<CachedRow>
     readonly rowBytes: number
@@ -1014,6 +1037,7 @@ const remember = Effect.fnUntraced(function* (
     return
   }
   cache.sessions.set(sessionID, {
+    lineageKey: next.lineageKey,
     fromSeq: next.fromSeq,
     lastSeq: last.seq,
     rows: next.rows,

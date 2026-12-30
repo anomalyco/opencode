@@ -35,6 +35,7 @@ import {
 import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
 import { SessionHistory } from "./history.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionMessage } from "./message.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
@@ -806,7 +807,7 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     .pipe(Effect.orDie)
   if (!header) return yield* new SessionErrors.NotFoundError({ sessionID })
 
-  const byS = eq(SessionMessageTable.session_id, sessionID)
+  const byS = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
   const modelCol = sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')`
   const nativeCol = sql<number>`coalesce(json_extract(${SessionMessageTable.data}, '$.native.messages'), json_extract(${SessionMessageTable.data}, '$.providerContext')) is not null`
   const completedComp = and(

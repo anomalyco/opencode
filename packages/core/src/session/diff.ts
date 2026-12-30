@@ -10,6 +10,7 @@ import { PATCH_CONTEXT_LINES } from "../vcs/patch.js"
 import { MessageNotFoundError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
+import { SessionLineage } from "./lineage.js"
 import { SessionMessageTable } from "./sql.js"
 
 export class TurnRangeError extends Schema.TaggedError<TurnRangeError>()("Session.TurnRangeError", {
@@ -48,13 +49,14 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
   },
 ) {
   const sessionID = input.session.id
+  const bySession = SessionLineage.where(yield* SessionLineage.resolve(db, sessionID))
   // Selecting only seq lets the (session_id, type, seq) index answer these without reading message rows,
   // which can be megabytes each. Matching the requested IDs here with OR would scan the whole Session.
   const boundaries = (type: "user" | "idle") =>
     db
       .select({ seq: SessionMessageTable.seq })
       .from(SessionMessageTable)
-      .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, type)))
+      .where(and(bySession, eq(SessionMessageTable.type, type)))
       .orderBy(asc(SessionMessageTable.seq))
       .all()
       .pipe(
@@ -67,7 +69,7 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     const row = yield* db
       .select({ id: SessionMessageTable.id, type: SessionMessageTable.type, seq: SessionMessageTable.seq })
       .from(SessionMessageTable)
-      .where(and(eq(SessionMessageTable.id, id), eq(SessionMessageTable.session_id, sessionID)))
+      .where(and(eq(SessionMessageTable.id, id), bySession))
       .get()
       .pipe(Effect.orDie)
     if (!row) return yield* new MessageNotFoundError({ sessionID, messageID: id })
@@ -80,7 +82,7 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     : yield* db
         .select({ id: SessionMessageTable.id, seq: SessionMessageTable.seq })
         .from(SessionMessageTable)
-        .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
+        .where(and(bySession, eq(SessionMessageTable.type, "user")))
         .orderBy(desc(SessionMessageTable.seq))
         .limit(1)
         .get()
@@ -105,7 +107,7 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
     .from(SessionMessageTable)
     .where(
       and(
-        eq(SessionMessageTable.session_id, sessionID),
+        bySession,
         eq(SessionMessageTable.type, "assistant"),
         gt(SessionMessageTable.seq, start),
         end === undefined ? undefined : lt(SessionMessageTable.seq, end),
@@ -125,7 +127,7 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
       previous: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.previous.location')`,
     })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "location-switched")))
+    .where(and(bySession, eq(SessionMessageTable.type, "location-switched")))
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)

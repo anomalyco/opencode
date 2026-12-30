@@ -328,6 +328,16 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`session_history_base\` (
+          \`session_id\` text PRIMARY KEY,
+          \`base_session_id\` text NOT NULL,
+          \`base_seq\` integer NOT NULL,
+          \`excluded_ids\` text NOT NULL,
+          CONSTRAINT \`fk_session_history_base_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE,
+          CONSTRAINT \`fk_session_history_base_base_session_id_session_v2_id_fk\` FOREIGN KEY (\`base_session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE RESTRICT
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`session_inbox\` (
           \`id\` text PRIMARY KEY,
           \`session_id\` text NOT NULL,
@@ -490,6 +500,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       )
       yield* tx.run(`CREATE INDEX \`session_asset_session_key_idx\` ON \`session_asset\` (\`session_id\`,\`key\`);`)
       yield* tx.run(`CREATE INDEX \`session_asset_blob_idx\` ON \`session_asset\` (\`blob_id\`);`)
+      yield* tx.run(
+        `CREATE INDEX \`session_history_base_base_session_idx\` ON \`session_history_base\` (\`base_session_id\`,\`base_seq\`);`,
+      )
       yield* tx.run(
         `CREATE INDEX \`session_inbox_session_delivery_seq_idx\` ON \`session_inbox\` (\`session_id\`,\`delivery\`,\`enqueued_seq\`);`,
       )
