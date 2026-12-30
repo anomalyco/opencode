@@ -32,6 +32,8 @@ export type EnsureOptions = DiscoverOptions & {
   readonly env?: Readonly<Record<string, string>>
   /** Called once before spawning a new service process. */
   readonly onStart?: (reason: EnsureReason, previousVersion?: string) => void
+  /** Whether to terminate and replace an unresponsive registered service, or fail while leaving it running. Defaults to `"replace"`. */
+  readonly onUnresponsive?: "replace" | "fail"
 }
 
 /** After SIGTERM, a service has this many milliseconds to tear down before it reports what is stuck and exits. */

@@ -15,6 +15,8 @@ export type Args = {
   /** Start the background service when none is running. When false, use a standalone server instead. */
   readonly autostart?: boolean
   readonly onStart?: EnsureOptions["onStart"]
+  /** How to handle a registered service that stops responding to health probes. */
+  readonly onUnresponsive?: EnsureOptions["onUnresponsive"]
 }
 
 export type Resolved = {
@@ -60,7 +62,10 @@ export const resolve = Effect.fn("cli.server-connection.resolve")(function* (arg
     return { endpoint, service: managedService(options) } satisfies Resolved
   }
   return {
-    endpoint: yield* resolveManaged({ ...options, onStart: args.onStart }, mismatch),
+    endpoint: yield* resolveManaged(
+      { ...options, onStart: args.onStart, onUnresponsive: args.onUnresponsive },
+      mismatch,
+    ),
     service: managedService(options),
   } satisfies Resolved
 })
