@@ -7,6 +7,7 @@ import { SessionSchema } from "../schema.js"
 import type { Promotable, Reach } from "../inbox.js"
 import type { AgentNotFoundError, MessageDecodeError, StepFailedError } from "../error.js"
 import { SessionRunnerModel } from "./model.js"
+import type { SessionStore } from "../store.js"
 import type { Instructions } from "../../instructions/index.js"
 
 export type RunError =
@@ -17,6 +18,7 @@ export type RunError =
   | StepFailedError
   | Instructions.InitializationBlocked
   | FileSystem.DirectoryNotFoundError
+  | SessionStore.OwnerUnavailable
 
 /**
  * Where a drain picks up: fresh work, which a forced drain runs a step for even with no input;
@@ -57,6 +59,10 @@ export interface Interface {
     readonly interruption?: () => "user" | "shutdown" | undefined
     /** Records that the drain is about to stop itself deliberately, e.g. because the user declined a tool call. */
     readonly stopReason?: (reason: "user") => Effect.Effect<void>
+    /** Fails when this drain's fenced execution generation has been replaced. */
+    readonly assertOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>
+    /** Background summaries may finish after normal release, but not after takeover or retirement. */
+    readonly assertBackgroundOwned?: Effect.Effect<void, SessionStore.OwnerUnavailable>
   }) => Effect.Effect<DrainResult, RunError>
 }
 

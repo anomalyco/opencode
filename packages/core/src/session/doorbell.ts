@@ -105,7 +105,15 @@ export const silence = (db: DatabaseService, sessionID: SessionSchema.ID) =>
 export const abandon = (db: DatabaseService, sessionID: SessionSchema.ID) =>
   db
     .update(SessionTable)
-    .set({ time_suspended: null, resume_attempts: 0, doorbell: false, ...pinned })
+    .set({
+      time_suspended: null,
+      resume_attempts: 0,
+      doorbell: false,
+      execution_owner: null,
+      execution_owner_generation: null,
+      execution_heartbeat_expires_at: null,
+      ...pinned,
+    })
     .where(eq(SessionTable.id, sessionID))
     .run()
     .pipe(Effect.orDie, Effect.asVoid)

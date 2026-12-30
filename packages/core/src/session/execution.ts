@@ -1,6 +1,6 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Schedule } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
@@ -11,6 +11,7 @@ import { SessionCompaction } from "./compaction.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionDoorbell } from "./doorbell.js"
 import { SessionEvent } from "./event.js"
+import { ExecutionPlane } from "./execution-plane.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionProjector } from "./projector.js"
@@ -96,24 +97,54 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const store = yield* SessionStore.Service
+    const plane = yield* Effect.serviceOption(ExecutionPlane.Service).pipe(
+      Effect.map(Option.getOrElse(ExecutionPlane.fallback)),
+    )
+    yield* store.registerOwner(plane)
+    if (plane.heartbeat !== false) {
+      yield* store
+        .heartbeatOwner(plane)
+        .pipe(Effect.repeat(Schedule.spaced(Math.max(100, plane.heartbeatTtlMs / 3))), Effect.forkScoped)
+    }
     const instances = yield* Instance.Service
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
     const inbox = yield* SessionInbox.Service
     const scope = yield* Effect.scope
     const db = (yield* Database.Service).db
-    const logLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
+    const logLifecycle = <A, E>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
+          Cause.hasInterruptsOnly(cause) || Cause.squash(cause) instanceof SessionStore.OwnerUnavailable
             ? Effect.void
             : Effect.logError("Failed to publish Session execution lifecycle", cause).pipe(
                 Effect.annotateLogs({ sessionID }),
               ),
         ),
       )
-    const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
+    const reportLifecycle = <A, E>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E>) =>
       logLifecycle(sessionID, effect).pipe(Effect.asVoid)
+    const generations = new Map<SessionSchema.ID, number>()
+    const acquisitionFailures = new Map<SessionSchema.ID, number | undefined>()
+    const ownershipConflict = (
+      sessionID: SessionSchema.ID,
+      error: SessionStore.OwnerUnavailable,
+      generation = generations.get(sessionID),
+    ) => {
+      acquisitionFailures.set(sessionID, generation)
+      return Effect.fail(error)
+    }
+    const claim = (sessionID: SessionSchema.ID) =>
+      (plane.heartbeat === false ? store.heartbeatOwner(plane) : Effect.void).pipe(
+        Effect.andThen(store.claimOwned(sessionID, plane)),
+        Effect.tap((generation) =>
+          Effect.sync(() => {
+            acquisitionFailures.delete(sessionID)
+            generations.set(sessionID, generation)
+          }),
+        ),
+        Effect.catchTag("Session.OwnerUnavailable", (error) => ownershipConflict(sessionID, error)),
+      )
     // Write-ahead claim: starting records the durable intent that a turn is in flight, in the same
     // transaction as the started event, and moves the doorbell into it. Terminals release it —
     // except shutdown interruption, which preserves the claim so the next server start resumes the
@@ -129,17 +160,20 @@ export const layer = Layer.effect(
           // Continuing an interrupted turn keeps any doorbell admitted after the crash so a failed
           // Continue does not strand queued work behind a parked prompt.
           if (continued) {
-            yield* store.claim(sessionID)
+            yield* claim(sessionID)
             return
           }
           if (!live()) {
             if (!force) return yield* Effect.fail(new Silenced())
-            yield* store.claim(sessionID)
+            yield* claim(sessionID)
             return
           }
-          const taken = yield* SessionDoorbell.claimAndTake(db, sessionID, Date.now())
-          if (!force && !taken) return yield* Effect.fail(new Silenced())
-          if (!taken) yield* store.claim(sessionID)
+          const ringing = yield* SessionDoorbell.peek(db, sessionID)
+          if (!force && !ringing) return yield* Effect.fail(new Silenced())
+          // Acquire fenced ownership before taking the doorbell so a foreign live owner rejects
+          // without losing its doorbell or mutating its claim.
+          yield* claim(sessionID)
+          if (ringing) yield* SessionDoorbell.take(db, sessionID)
         }),
     })
     // Clears a ringing doorbell when the inbox has nothing for it to drain, in one transaction so an
@@ -164,8 +198,27 @@ export const layer = Layer.effect(
     const poke = (sessionID: SessionSchema.ID) =>
       Effect.suspend(() => (holder.coordinator ? holder.coordinator.poke(sessionID) : Effect.void))
     const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, poke), scope)
+    const releaseCurrent = (sessionID: SessionSchema.ID) => {
+      const generation = generations.get(sessionID)
+      const released =
+        generation === undefined
+          ? store
+              .claimOwned(sessionID, plane)
+              .pipe(Effect.andThen((claimed) => store.releaseOwned(sessionID, plane, claimed)))
+          : store.releaseOwned(sessionID, plane, generation)
+      return released.pipe(
+        Effect.flatMap((released) =>
+          released ? Effect.void : Effect.fail(new SessionStore.OwnerUnavailable({ sessionID, ownerID: plane.id })),
+        ),
+        Effect.catchTag("Session.OwnerUnavailable", (error) => ownershipConflict(sessionID, error, generation)),
+      )
+    }
+    const ownedStore = {
+      ...store,
+      release: releaseCurrent,
+    }
     const subagentReport = SubagentReport.make({
-      store,
+      store: ownedStore,
       jobs,
       inbox,
       poke,
@@ -218,12 +271,25 @@ export const layer = Layer.effect(
           }),
         )
         .pipe(Effect.orDie)
+    const assertOwned = (sessionID: SessionSchema.ID) => {
+      const generation = generations.get(sessionID)
+      return store
+        .assertOwned(sessionID, plane, generation)
+        .pipe(Effect.catchTag("Session.OwnerUnavailable", (error) => ownershipConflict(sessionID, error, generation)))
+    }
+    const assertBackgroundOwned = (sessionID: SessionSchema.ID) => {
+      const generation = generations.get(sessionID)
+      return store
+        .assertOwnedOrIdle(sessionID, plane, generation)
+        .pipe(Effect.catchTag("Session.OwnerUnavailable", (error) => ownershipConflict(sessionID, error, generation)))
+    }
     const drain = Effect.fnUntraced(function* (
       sessionID: SessionSchema.ID,
       at: SessionRunner.Position,
     ): Effect.fn.Return<void, SessionRunner.RunError> {
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
+      yield* assertOwned(sessionID)
       const result = yield* Effect.gen(function* () {
         return yield* SessionRunner.Service.use((runner) =>
           runner.drain({
@@ -232,6 +298,8 @@ export const layer = Layer.effect(
             promotable: "input",
             interruption: () => interruption(sessionID),
             stopReason: (reason) => stop(sessionID, reason),
+            assertOwned: assertOwned(sessionID),
+            assertBackgroundOwned: assertBackgroundOwned(sessionID),
           }),
         )
       }).pipe(
@@ -286,7 +354,11 @@ export const layer = Layer.effect(
           const reach = SessionRunner.reach(at, true, "input")
           const before = yield* SessionInbox.boundary(db, sessionID, reach)
           const exit = yield* drain(sessionID, at).pipe(Effect.exit)
-          if (Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)) {
+          if (
+            Exit.isFailure(exit) &&
+            !Cause.hasInterrupts(exit.cause) &&
+            !(Cause.squash(exit.cause) instanceof SessionStore.OwnerUnavailable)
+          ) {
             // A failed drain that consumed work can leave a control item or a queued prompt behind
             // with no ring of its own, so settlement would end the busy period and strand it. Ring
             // for it; an untouched head would only repeat what just failed. Serialized with stop
@@ -305,50 +377,75 @@ export const layer = Layer.effect(
           return yield* exit
         }),
       silenceIdle,
+      shouldRecheck: (exit) =>
+        !(Exit.isFailure(exit) && Cause.squash(exit.cause) instanceof SessionStore.OwnerUnavailable),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
-        reportLifecycle(
-          sessionID,
-          Effect.gen(function* () {
-            const outcome = terminal(exit, reason)
-            if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
-              subagentReport.clear(sessionID)
-              // Shutdown keeps the claim and the running Job row for restart continuity.
-              yield* bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "shutdown" })
-              return
-            }
-            // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
-            const settlement = yield* subagentReport.prepare(sessionID, outcome)
-            if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
-            const publish: Effect.Effect<unknown> = publishTerminal(bus, sessionID, outcome, settlement.commit)
-            // A claimed Job skips its own persistence. If both publications roll back, save
-            // the idle summary, claim release and outbox together without the event.
-            const fallback = Effect.fnUntraced(function* (error: unknown) {
-              yield* Effect.logError("Failed to publish subagent terminal event", { sessionID, error })
-              const time = yield* Clock.currentTimeMillis
-              yield* db
-                .transaction(
-                  () =>
-                    SessionProjector.setIdle(db, sessionID, { outcome: outcome.type, time }).pipe(
-                      Effect.andThen(settlement.commit),
+        Effect.gen(function* () {
+          const generation = generations.get(sessionID)
+          if (acquisitionFailures.has(sessionID)) {
+            const failedGeneration = acquisitionFailures.get(sessionID)
+            acquisitionFailures.delete(sessionID)
+            if (failedGeneration === generation) return
+          }
+          const outcome = terminal(exit, reason)
+          yield* reportLifecycle(
+            sessionID,
+            Effect.gen(function* () {
+              if (outcome.type === "interrupted" && outcome.reason === "shutdown") {
+                subagentReport.clear(sessionID)
+                // Shutdown keeps the claim and the running Job row for restart continuity.
+                yield* bus.publish(
+                  SessionEvent.Execution.Interrupted,
+                  { sessionID, reason: "shutdown" },
+                  { commit: () => assertOwned(sessionID) },
+                )
+                return
+              }
+              // The claim-token release gates the terminal and its outbox. Cancel local work only after that commit.
+              const settlement = yield* subagentReport.prepare(sessionID, outcome)
+              const publish: Effect.Effect<unknown, SessionStore.OwnerUnavailable> = publishTerminal(
+                bus,
+                sessionID,
+                outcome,
+                settlement.commit,
+              )
+              // A claimed Job skips its own persistence. If both publications roll back, save
+              // the idle summary, claim release and outbox together without the event.
+              const fallback = Effect.fnUntraced(function* (error: unknown) {
+                yield* Effect.logError("Failed to publish subagent terminal event", { sessionID, error })
+                const time = yield* Clock.currentTimeMillis
+                yield* db
+                  .transaction(
+                    () =>
+                      settlement
+                        .commit()
+                        .pipe(Effect.andThen(SessionProjector.setIdle(db, sessionID, { outcome: outcome.type, time }))),
+                    { behavior: "immediate" },
+                  )
+                  .pipe(
+                    Effect.catchIf(
+                      (error): error is Exclude<typeof error, SessionStore.OwnerUnavailable> =>
+                        !(error instanceof SessionStore.OwnerUnavailable),
+                      Effect.die,
                     ),
-                  { behavior: "immediate" },
-                )
-                .pipe(Effect.orDie)
-            })
-            yield* settlement.mode === "background"
-              ? publish.pipe(
-                  Effect.catchDefect(() => publish.pipe(Effect.delay("100 millis"))),
-                  Effect.catchDefect(fallback),
-                )
-              : publish
-            // Post-commit delivery is best effort: a retained outbox marker is recovered on the
-            // next restart, and a delivery defect must not fail the settled hook.
-            yield* settlement.deliver.pipe(
-              Effect.ignoreCause({ log: "Error", message: "Subagent report delivery failed" }),
-            )
-          }),
-        ),
+                  )
+              })
+              yield* settlement.mode === "background"
+                ? publish.pipe(
+                    Effect.catchDefect(() => publish.pipe(Effect.delay("100 millis"))),
+                    Effect.catchDefect(fallback),
+                  )
+                : publish
+              if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
+              // Post-commit delivery is best effort: a retained outbox marker is recovered on the
+              // next restart, and a delivery defect must not fail the settled hook.
+              yield* settlement.deliver.pipe(
+                Effect.ignoreCause({ log: "Error", message: "Subagent report delivery failed" }),
+              )
+            }),
+          )
+        }).pipe(Effect.catchTag("Session.OwnerUnavailable", () => Effect.void)),
     })
     holder.coordinator = coordinator
 
@@ -414,7 +511,7 @@ function publishTerminal(
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   outcome: ReturnType<typeof terminal>,
-  commit: (seq: number) => Effect.Effect<void>,
+  commit: (seq: number) => Effect.Effect<void, SessionStore.OwnerUnavailable>,
 ) {
   if (outcome.type === "succeeded") return bus.publish(SessionEvent.Execution.Succeeded, { sessionID }, { commit })
   if (outcome.type === "interrupted") {

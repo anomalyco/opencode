@@ -251,6 +251,15 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`execution_process\` (
+          \`id\` text PRIMARY KEY,
+          \`generation\` integer NOT NULL,
+          \`managed\` integer NOT NULL,
+          \`heartbeat_expires_at\` integer NOT NULL,
+          \`retired_at\` integer
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`instruction_blob\` (
           \`hash\` text PRIMARY KEY,
           \`value\` text
@@ -407,6 +416,10 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`time_suspended\` integer,
           \`resume_attempts\` integer DEFAULT 0 NOT NULL,
           \`doorbell\` integer DEFAULT false NOT NULL,
+          \`execution_owner\` text,
+          \`execution_owner_generation\` integer,
+          \`execution_generation\` integer,
+          \`execution_heartbeat_expires_at\` integer,
           CONSTRAINT \`fk_session_v2_project_id_project_id_fk\` FOREIGN KEY (\`project_id\`) REFERENCES \`project\`(\`id\`) ON DELETE CASCADE
         );
       `)

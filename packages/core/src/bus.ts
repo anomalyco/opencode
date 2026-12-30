@@ -215,6 +215,48 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Bus") {}
 
+/** Adds a caller's ownership assertion to durable commits and immediately before ephemeral notifications. */
+export function fenced<E>(bus: Pick<Interface, "publish" | "publishAll">, assertOwned: Effect.Effect<void, E>) {
+  const publish = <D extends Event.Definition, E2 = never>(
+    definition: D,
+    data: Event.Data<D>,
+    options?: PublishOptions<E2>,
+  ): Effect.Effect<Event.Payload<D>, E | E2> =>
+    Effect.gen(function* () {
+      if (!definition.durable) {
+        yield* assertOwned
+        return yield* bus.publish(definition, data, options)
+      }
+      return yield* bus.publish(definition, data, {
+        ...options,
+        commit: (seq) =>
+          Effect.gen(function* () {
+            yield* assertOwned
+            if (options?.commit) yield* options.commit(seq)
+          }),
+      })
+    })
+  const publishAll = <const I extends readonly [AnyPublishInput, ...AnyPublishInput[]]>(
+    events: I,
+  ): Effect.Effect<PublishResult<I>, E | PublishError<I>> => {
+    // Preserve the input tuple while composing each event's existing commit with the fence.
+    const owned = events.map(([definition, data, options]) => [
+      definition,
+      data,
+      {
+        ...options,
+        commit: (seq: number) =>
+          Effect.gen(function* () {
+            yield* assertOwned
+            if (options?.commit) yield* options.commit(seq)
+          }),
+      },
+    ]) as unknown as I
+    return bus.publishAll(owned)
+  }
+  return { publish, publishAll }
+}
+
 interface Options {
   readonly beforeAggregateRead?: (aggregateID: string) => Effect.Effect<void>
   /** Maximum durable rows read per page while replaying or tailing an aggregate log. */
@@ -538,9 +580,7 @@ export function configured(options?: Options) {
                 }),
               )
             if (definition.durable) {
-              const committed = yield* publishDurableEvents([
-                { definition, event: event as Event.Payload, commit },
-              ])
+              const committed = yield* publishDurableEvents([{ definition, event: event as Event.Payload, commit }])
               return (committed[0] ?? event) as Event.Payload<D>
             }
             const route = yield* prepareRoutes([event as Event.Payload])

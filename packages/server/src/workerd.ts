@@ -11,6 +11,7 @@ import { EnvironmentHost } from "@opencode/core/environment/host"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
+import { ExecutionPlane } from "@opencode/core/session/execution-plane"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { Workspace } from "@opencode/core/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
@@ -172,6 +173,17 @@ export function serverOptions(options: Options): ServerOptions {
 export function replacements(options: Options): LayerNode.Replacements {
   return [
     Database.node.replace(Database.configuredClient(sqliteLayer({ storage: options.storage }))),
+    // A Durable Object owns its SQLite storage exclusively and must hibernate with zero idle timers.
+    // A fresh managed owner on the next wake immediately retires the evicted instance and recovers orphaned claims.
+    ExecutionPlane.node.replace(
+      ExecutionPlane.configured({
+        id: crypto.randomUUID(),
+        generation: 1,
+        managed: true,
+        heartbeatTtlMs: 86_400_000,
+        heartbeat: false,
+      }),
+    ),
     Identity.node.replace(Identity.kvNode),
     // Evaluate `experimental.machines` directly from inline config + overrides so waking a DO with hibernated
     // sockets never boots the config Location or arms `LocationActivity`'s idle-sweep timer.

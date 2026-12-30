@@ -22,6 +22,7 @@ import { BlobStore } from "@opencode/core/blob-store"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { Worktree } from "@opencode/core/worktree"
 import { Session } from "@opencode/core/session"
+import { ExecutionPlane } from "@opencode/core/session/execution-plane"
 import { Instance } from "@opencode/core/instance/service"
 import { SessionAsset } from "@opencode/core/session/asset"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -97,6 +98,7 @@ const applicationServiceNodes = [
   Project.node,
   Project.sweepNode,
   Worktree.node,
+  ExecutionPlane.node,
   Session.node,
   Instance.node,
   SessionTransfer.node,
@@ -200,6 +202,16 @@ function makeRoutes(
               })
             }),
         }),
+      ),
+    ),
+    ExecutionPlane.node.replace(
+      ExecutionPlane.configured(
+        options.executionOwner ?? {
+          id: crypto.randomUUID(),
+          generation: 1,
+          managed: false,
+          heartbeatTtlMs: 30_000,
+        },
       ),
     ),
     Database.node.replace(Database.configured(options.database)),

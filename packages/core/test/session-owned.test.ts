@@ -1045,6 +1045,38 @@ describe("SessionInbox command contracts", () => {
     }),
   )
 
+  it.live("returns the original compaction admission after delivery and settlement", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup()
+      const admission = yield* SessionInbox.Service
+      const id = SessionMessage.ID.create()
+      const original = yield* admission.admitCompaction({ id, sessionID, delivery: "steer" })
+      yield* fixture.store.claim(sessionID)
+      yield* fixture.bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+      yield* fixture.bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "manual", inputID: id })
+
+      const running = yield* admission.admitCompaction({ id, sessionID, delivery: "steer" })
+      expect(running).toMatchObject({ id: original.id, type: "compaction", delivery: "steer" })
+      const coalesced = yield* admission.admitCompaction({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        delivery: "queue",
+      })
+      expect(coalesced).toMatchObject({ id: original.id, type: "compaction" })
+
+      yield* fixture.bus.publish(SessionEvent.Compaction.Ended, {
+        sessionID,
+        reason: "manual",
+        model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
+        text: "Recovered summary",
+      })
+      yield* fixture.store.release(sessionID)
+      const settled = yield* admission.admitCompaction({ id, sessionID, delivery: "steer" })
+      expect(settled).toMatchObject({ id: original.id, type: "compaction", delivery: "steer" })
+      expect(yield* SessionInbox.list(fixture.db, sessionID)).toEqual([])
+    }),
+  )
+
   it.live("checks the winner of concurrent admissions before returning it", () =>
     Effect.gen(function* () {
       const fixture = yield* setup()

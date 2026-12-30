@@ -29,7 +29,7 @@ import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
-import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
+import { ExecutionProcessTable, SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
@@ -214,6 +214,272 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("does not publish a terminal after a successor takes over before settlement", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_terminal_takeover")
+      yield* seedSessions(database, [sessionID])
+      const successor = {
+        id: "terminal-successor",
+        generation: 2,
+        managed: true,
+        heartbeatTtlMs: 30_000,
+      }
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), (input) =>
+        Effect.gen(function* () {
+          yield* input.assertOwned ?? Effect.void
+          const current = yield* database.db
+            .select({ owner: SessionTable.execution_owner })
+            .from(SessionTable)
+            .where(eq(SessionTable.id, sessionID))
+            .get()
+            .pipe(Effect.orDie)
+          if (current?.owner) {
+            yield* database.db
+              .update(ExecutionProcessTable)
+              .set({ retired_at: Date.now() })
+              .where(eq(ExecutionProcessTable.id, current.owner))
+              .run()
+              .pipe(Effect.orDie)
+          }
+          yield* store.registerOwner(successor)
+          expect(yield* store.claimOwned(sessionID, successor)).toBe(2)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.ignore)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(
+        yield* database.db
+          .select({
+            outcome: SessionTable.idle_outcome,
+            owner: SessionTable.execution_owner,
+            generation: SessionTable.execution_generation,
+            suspended: SessionTable.time_suspended,
+          })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toMatchObject({
+        outcome: null,
+        owner: "terminal-successor",
+        generation: 2,
+        suspended: expect.any(Number),
+      })
+    }),
+  )
+
+  it.effect("does not publish a shutdown interruption after a successor takes over", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_shutdown_takeover")
+      yield* seedSessions(database, [sessionID])
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        takeoverDuringPublication(database, store, sessionID, "shutdown-successor").pipe(
+          Effect.andThen(Effect.interrupt),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.exit)
+      yield* execution.awaitIdle(sessionID)
+      expect(
+        yield* database.db
+          .select({
+            outcome: SessionTable.idle_outcome,
+            owner: SessionTable.execution_owner,
+            generation: SessionTable.execution_generation,
+          })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ outcome: null, owner: "shutdown-successor", generation: 2 })
+    }),
+  )
+
+  it.effect("a foreign live owner rejects wake and poke without consuming or spinning on the doorbell", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_foreign_doorbell_no_spin")
+      yield* seedSessions(database, [sessionID], { doorbell: true })
+      const foreign = { id: "foreign-live-owner", generation: 1, managed: false, heartbeatTtlMs: 30_000 }
+      yield* store.registerOwner(foreign)
+      expect(yield* store.claimOwned(sessionID, foreign)).toBe(1)
+
+      let drains = 0
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Effect.sync(() => {
+          drains += 1
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.poke(sessionID)
+      yield* execution.awaitIdle(sessionID)
+      const conflict = yield* execution.resume(sessionID).pipe(Effect.flip)
+      expect(conflict._tag).toBe("Session.OwnerUnavailable")
+      yield* execution.awaitIdle(sessionID)
+
+      expect(drains).toBe(0)
+      expect(yield* doorbell(database, sessionID)).toBe(true)
+      expect(
+        yield* database.db
+          .select({ owner: SessionTable.execution_owner, generation: SessionTable.execution_generation })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ owner: foreign.id, generation: 1 })
+    }),
+  )
+
+  it.effect("a terminal conflict does not suppress the next valid settlement", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_terminal_conflict_next_run")
+      yield* seedSessions(database, [sessionID])
+      const successor = { id: "terminal-next-successor", generation: 2, managed: true, heartbeatTtlMs: 30_000 }
+      let previousOwner: { id: string; generation: number; managed: boolean; heartbeatTtlMs: number } | undefined
+      let first = true
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
+        Effect.gen(function* () {
+          if (!first) return
+          first = false
+          const current = yield* database.db
+            .select({ owner: SessionTable.execution_owner, generation: SessionTable.execution_owner_generation })
+            .from(SessionTable)
+            .where(eq(SessionTable.id, sessionID))
+            .get()
+            .pipe(Effect.orDie)
+          if (!current?.owner || current.generation === null) return yield* Effect.die("missing current owner")
+          previousOwner = { id: current.owner, generation: current.generation, managed: false, heartbeatTtlMs: 30_000 }
+          yield* database.db
+            .update(ExecutionProcessTable)
+            .set({ heartbeat_expires_at: 0 })
+            .where(eq(ExecutionProcessTable.id, current.owner))
+            .run()
+            .pipe(Effect.orDie)
+          yield* database.db
+            .update(SessionTable)
+            .set({ execution_heartbeat_expires_at: 0 })
+            .where(eq(SessionTable.id, sessionID))
+            .run()
+            .pipe(Effect.orDie)
+          yield* store.registerOwner(successor)
+          expect(yield* store.claimOwned(sessionID, successor)).toBe(2)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.ignore)
+      yield* execution.awaitIdle(sessionID)
+      expect(yield* store.releaseOwned(sessionID, successor, 2)).toBe(true)
+      expect(previousOwner).toBeDefined()
+      yield* store.registerOwner(previousOwner!)
+
+      yield* execution.resume(sessionID).pipe(Effect.ignore)
+      yield* execution.awaitIdle(sessionID)
+      expect(
+        yield* database.db
+          .select({
+            outcome: SessionTable.idle_outcome,
+            owner: SessionTable.execution_owner,
+            suspended: SessionTable.time_suspended,
+          })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ outcome: "succeeded", owner: null, suspended: null })
+    }),
+  )
+
+  it.effect("recovers a retired owner without waiting for its claim heartbeat", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_retired_owner_recovery")
+      const ownerID = "retired-owner"
+      yield* seedSessions(database, [sessionID], {
+        time_suspended: Date.now(),
+        execution_owner: ownerID,
+        execution_owner_generation: 1,
+        execution_generation: 4,
+        execution_heartbeat_expires_at: Date.now() + 60_000,
+      })
+      yield* database.db
+        .insert(ExecutionProcessTable)
+        .values({
+          id: ownerID,
+          generation: 1,
+          managed: true,
+          heartbeat_expires_at: Date.now() + 60_000,
+          retired_at: Date.now(),
+        })
+        .run()
+        .pipe(Effect.orDie)
+
+      const drained: Session.ID[] = []
+      const resumed = yield* Deferred.make<void>()
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)).pipe(Effect.andThen(Deferred.succeed(resumed, undefined))),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(resumed)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID])
+      expect((yield* claims(database))[sessionID]).toBe(false)
+    }),
+  )
+
+  it.effect("rolls back a restart notice if ownership changes during publication", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const sessionID = Session.ID.make("ses_restart_notice_takeover")
+      yield* seedSessions(database, [sessionID], { time_suspended: 1 })
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () => Effect.void)
+      const unregister = yield* bus.project(SessionEvent.Synthetic, (event) =>
+        event.data.metadata?.notice === "restart"
+          ? takeoverDuringPublication(database, store, sessionID, "restart-notice-successor").pipe(Effect.orDie)
+          : Effect.void,
+      )
+      yield* Effect.addFinalizer(() => unregister)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect((yield* store.context(sessionID)).filter((message) => message.metadata?.notice === "restart")).toEqual([])
+    }),
+  )
+
+  it.effect("rolls back an exhausted terminal if ownership changes during publication", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const sessionID = Session.ID.make("ses_restart_terminal_takeover")
+      yield* seedSessions(database, [sessionID], { time_suspended: 1 })
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () => Effect.void, {
+        maxAttempts: 0,
+      })
+      const unregister = yield* bus.project(SessionEvent.Execution.Failed, () =>
+        takeoverDuringPublication(database, store, sessionID, "restart-terminal-successor").pipe(Effect.orDie),
+      )
+      yield* Effect.addFinalizer(() => unregister)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(
+        yield* database.db
+          .select({ outcome: SessionTable.idle_outcome })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, sessionID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ outcome: null })
+    }),
+  )
+
   it.effect("a user interrupt releases the claim so the turn never resurrects", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -307,8 +573,9 @@ describe("SessionExecution lifecycle", () => {
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const cancelled = yield* Deferred.make<Session.ID>()
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-      const compaction = { cancel: (id: Session.ID) => Deferred.succeed(cancelled, id) } as unknown as
-        SessionCompaction.Interface
+      const compaction = {
+        cancel: (id: Session.ID) => Deferred.succeed(cancelled, id),
+      } as unknown as SessionCompaction.Interface
       const context = yield* buildExecution(
         scope,
         () => Effect.void,
@@ -1199,6 +1466,305 @@ describe("SessionRestart background recovery", () => {
       }
       expect(yield* store.listSuspended()).toEqual([])
       expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  it.live("fences dead-worker cleanup against an auxiliary takeover during the sweep", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_dead_worker_takeover")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const execute = yield* seedToolCall(bus, worker, "call-takeover", "execute")
+      const daemon = yield* daemonShells()
+      yield* daemon.withShell("/project", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID: worker, callID: execute.callID },
+        }),
+      )
+
+      const auxiliary = { id: "auxiliary-after-classify", generation: 1, managed: false, heartbeatTtlMs: 30_000 }
+      let attempted = false
+      let acquired = false
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, undefined, {
+        ...shell,
+        stop: (id, reason) =>
+          Effect.gen(function* () {
+            attempted = true
+            yield* store.registerOwner(auxiliary)
+            acquired = yield* store.claimOwned(worker, auxiliary).pipe(
+              Effect.map(() => true),
+              Effect.catchTag("Session.OwnerUnavailable", () => Effect.succeed(false)),
+            )
+            return yield* shell.stop(id, reason)
+          }),
+      })
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(attempted).toBe(true)
+      expect(acquired).toBe(false)
+      expect(yield* store.listSuspended()).toEqual([])
+    }),
+  )
+
+  it.live("dead-subagent cleanup acknowledges its pending marker", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_dead_subagent_parent")
+      const child = Session.ID.make("ses_dead_subagent_child")
+      yield* seedSessions(database, [parent], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: parent, structured: false, closed: true } },
+      })
+      yield* seedSessions(database, [child], { parent_id: parent, time_suspended: Date.now() })
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "general",
+          description: "Dead child",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      yield* jobs.cancel(child)
+      const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () => Effect.void)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  it.live("general shell settlement stops no later shell after takeover", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const worker = Session.ID.make("ses_general_shell_takeover")
+      yield* seedSessions(database, [worker], { time_suspended: Date.now() })
+      const execute = yield* seedToolCall(bus, worker, "call-general-shells", "execute")
+      yield* bus.publish(SessionEvent.Tool.Success, {
+        sessionID: worker,
+        assistantMessageID: execute.assistantMessageID,
+        id: execute.callID,
+        content: [{ type: "text", text: "done" }],
+        executed: false,
+      })
+      const daemon = yield* daemonShells()
+      const [first, second] = yield* daemon.withShell("/project", (shell) =>
+        Effect.all([
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker, callID: execute.callID },
+          }),
+          shell.create({
+            shell: "/bin/sh",
+            command: "sleep 60",
+            cwd: "/tmp",
+            retain: true,
+            metadata: { sessionID: worker, callID: execute.callID },
+          }),
+        ]),
+      )
+
+      const successor = { id: "general-shell-successor", generation: 2, managed: true, heartbeatTtlMs: 30_000 }
+      let stopped = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      expect((yield* shell.list()).length).toBe(2)
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, undefined, {
+        ...shell,
+        stop: (id, reason) =>
+          Effect.gen(function* () {
+            stopped += 1
+            const result = yield* shell.stop(id, reason)
+            if (stopped === 1) {
+              const current = yield* database.db
+                .select({ owner: SessionTable.execution_owner })
+                .from(SessionTable)
+                .where(eq(SessionTable.id, worker))
+                .get()
+                .pipe(Effect.orDie)
+              if (current?.owner) {
+                yield* database.db
+                  .update(ExecutionProcessTable)
+                  .set({ retired_at: Date.now() })
+                  .where(eq(ExecutionProcessTable.id, current.owner))
+                  .run()
+                  .pipe(Effect.orDie)
+              }
+              yield* store.registerOwner(successor)
+              yield* store.claimOwned(worker, successor).pipe(Effect.orDie)
+            }
+            return result
+          }),
+      })
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(stopped).toBe(1)
+      const processOf = (id: string) => daemon.daemon.processes.find((item) => item.pipe?.metadata.id === id)
+      expect(processOf(first.id) && daemon.signals(processOf(first.id)!.id)).toEqual(["SIGTERM"])
+      expect(processOf(second.id) && daemon.signals(processOf(second.id)!.id)).toEqual([])
+      expect(
+        yield* database.db
+          .select({ owner: SessionTable.execution_owner, generation: SessionTable.execution_generation })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, worker))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ owner: successor.id, generation: 2 })
+    }),
+  )
+
+  it.live("takeover inside early Code Mode recovery preserves the successor's claim and marker", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const jobs = yield* Job.Service
+      const worker = Session.ID.make("ses_early_codemode_takeover")
+      const runID = "cm_early_takeover"
+      yield* seedSessions(database, [worker], { time_suspended: Date.now() })
+      yield* seedToolCall(bus, worker, "call-early-takeover", "execute", { runID })
+      yield* jobs.start({
+        id: runID,
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID: worker, jobID: runID },
+        run: Effect.never,
+      })
+      yield* jobs.background(runID)
+
+      const successor = { id: "early-codemode-successor", generation: 2, managed: true, heartbeatTtlMs: 30_000 }
+      let acquired = false
+      const guardedJobs = {
+        ...jobs,
+        get: (id: string) =>
+          Effect.gen(function* () {
+            if (!acquired) {
+              const current = yield* database.db
+                .select({ owner: SessionTable.execution_owner })
+                .from(SessionTable)
+                .where(eq(SessionTable.id, worker))
+                .get()
+                .pipe(Effect.orDie)
+              if (current?.owner) {
+                yield* database.db
+                  .update(ExecutionProcessTable)
+                  .set({ retired_at: Date.now() })
+                  .where(eq(ExecutionProcessTable.id, current.owner))
+                  .run()
+                  .pipe(Effect.orDie)
+                yield* store.registerOwner(successor)
+                yield* store.claimOwned(worker, successor).pipe(Effect.orDie)
+                acquired = true
+              }
+            }
+            return yield* jobs.get(id)
+          }),
+      }
+      const context = yield* buildExecution(
+        yield* Scope.fork(yield* Effect.scope),
+        () => Effect.void,
+        undefined,
+        guardedJobs,
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(acquired).toBe(true)
+      expect(yield* jobs.pendingBackground).toHaveLength(1)
+      expect(
+        yield* database.db
+          .select({ owner: SessionTable.execution_owner, generation: SessionTable.execution_generation })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, worker))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ owner: successor.id, generation: 2 })
+    }),
+  )
+
+  it.live("retirement during cleanup preserves the successor's claim and job marker", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const jobs = yield* Job.Service
+      const worker = Session.ID.make("ses_cleanup_retirement")
+      yield* seedSessions(database, [worker], {
+        time_suspended: Date.now(),
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: worker, structured: false, closed: true } },
+      })
+      const execute = yield* seedToolCall(bus, worker, "call-retire-cleanup", "execute")
+      const daemon = yield* daemonShells()
+      const command = yield* daemon.withShell("/project", (shell) =>
+        shell.create({
+          shell: "/bin/sh",
+          command: "sleep 60",
+          cwd: "/tmp",
+          retain: true,
+          metadata: { sessionID: worker, callID: execute.callID },
+        }),
+      )
+      yield* seedBackground(jobs, worker, [{ id: "call-retire-cleanup", shellID: command.id, command: "sleep 60" }])
+
+      const successor = { id: "cleanup-retirement-successor", generation: 2, managed: true, heartbeatTtlMs: 30_000 }
+      let acquired = false
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const shell = yield* daemon.openShell("/project")
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, undefined, {
+        ...shell,
+        stop: (id, reason) =>
+          Effect.gen(function* () {
+            const current = yield* database.db
+              .select({ owner: SessionTable.execution_owner })
+              .from(SessionTable)
+              .where(eq(SessionTable.id, worker))
+              .get()
+              .pipe(Effect.orDie)
+            if (current?.owner) {
+              yield* database.db
+                .update(ExecutionProcessTable)
+                .set({ retired_at: Date.now() })
+                .where(eq(ExecutionProcessTable.id, current.owner))
+                .run()
+                .pipe(Effect.orDie)
+            }
+            yield* store.registerOwner(successor)
+            yield* store.claimOwned(worker, successor).pipe(Effect.orDie)
+            acquired = true
+            return yield* shell.stop(id, reason)
+          }),
+      })
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      expect(acquired).toBe(true)
+      expect(yield* jobs.pendingBackground).toHaveLength(1)
+      expect(
+        yield* database.db
+          .select({ owner: SessionTable.execution_owner, generation: SessionTable.execution_generation })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, worker))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ owner: successor.id, generation: 2 })
     }),
   )
 
@@ -2599,7 +3165,11 @@ describe("SessionDoorbell", () => {
       yield* execution.awaitIdle(reverted)
       expect(drained).toEqual([ringing])
       expect(yield* doorbell(database, reverted)).toBe(true)
-      yield* database.db.update(SessionTable).set({ revert: null }).where(eq(SessionTable.id, reverted)).run()
+      yield* database.db
+        .update(SessionTable)
+        .set({ revert: null })
+        .where(eq(SessionTable.id, reverted))
+        .run()
         .pipe(Effect.orDie)
       yield* execution.poke(reverted)
       yield* execution.awaitIdle(reverted)
@@ -2828,13 +3398,50 @@ function seedInbox(
     .pipe(Effect.orDie)
 }
 
+function takeoverDuringPublication(
+  database: Database.Service["Service"],
+  store: SessionStore.Interface,
+  sessionID: Session.ID,
+  successorID: string,
+) {
+  return Effect.gen(function* () {
+    const current = yield* database.db
+      .select({ owner: SessionTable.execution_owner })
+      .from(SessionTable)
+      .where(eq(SessionTable.id, sessionID))
+      .get()
+      .pipe(Effect.orDie)
+    if (current?.owner) {
+      yield* database.db
+        .update(ExecutionProcessTable)
+        .set({ retired_at: Date.now() })
+        .where(eq(ExecutionProcessTable.id, current.owner))
+        .run()
+        .pipe(Effect.orDie)
+    }
+    const successor = { id: successorID, generation: 2, managed: true, heartbeatTtlMs: 30_000 }
+    yield* store.registerOwner(successor)
+    yield* store.claimOwned(sessionID, successor)
+  })
+}
+
 function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<Session.ID>,
   values: Partial<
     Pick<
       typeof SessionTable.$inferInsert,
-      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "doorbell" | "revert" | "metadata"
+      | "time_suspended"
+      | "resume_attempts"
+      | "parent_id"
+      | "permission"
+      | "doorbell"
+      | "revert"
+      | "metadata"
+      | "execution_owner"
+      | "execution_owner_generation"
+      | "execution_generation"
+      | "execution_heartbeat_expires_at"
     >
   > = {},
 ) {
