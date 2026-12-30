@@ -163,13 +163,6 @@ test("grants artifact_publish only through an allow that names it", () => {
   expect(Permission.evaluate("read", "src/index.ts", [all]).effect).toBe("allow")
 })
 
-test("evaluates requests without resources against the action's wildcard rules", () => {
-  const deny = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "deny" }])
-  expect(Permission.Policy.evaluateAll(deny, "opencode_list_mcp_resources", [])).toBe("deny")
-  const allow = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }])
-  expect(Permission.Policy.evaluateAll(allow, "opencode_list_mcp_resources", [])).toBe("allow")
-})
-
 test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
   const policy = Permission.Policy.fromRules([{ action: "*", resource: "console:*", effect: "allow" }])
   expect(Permission.Policy.scopedRules(policy, "artifact_publish")).toEqual([])
@@ -296,6 +289,16 @@ describe("Permission.isActionDenied", () => {
       ),
     ).toEqual([])
   })
+
+  test("evaluates requests without resources against wildcard rules", () => {
+    expect(Permission.Policy.evaluateAll(Permission.Policy.empty, "opencode_list_mcp_resources", [])).toBe("ask")
+    const scoped = Permission.Policy.fromRules([{ action: "read", resource: "src/**", effect: "deny" }])
+    expect(Permission.Policy.evaluateAll(scoped, "opencode_list_mcp_resources", [])).toBe("ask")
+    const deny = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "deny" }])
+    expect(Permission.Policy.evaluateAll(deny, "opencode_list_mcp_resources", [])).toBe("deny")
+    const allow = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }])
+    expect(Permission.Policy.evaluateAll(allow, "opencode_list_mcp_resources", [])).toBe("allow")
+  })
 })
 
 describe("Permission", () => {
@@ -328,6 +331,22 @@ describe("Permission", () => {
         .assert(assertion())
         .pipe(Effect.provideService(Permission.Unattended, []), Effect.flip)
       expect(error).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("allows empty-resource requests when Unattended explicitly allows wildcards", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "*", effect: "allow" }])
+      const hooks = yield* PluginHooks.Service
+      const service = yield* Permission.Service
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "ask"
+        }),
+      )
+      yield* service
+        .assert(assertion({ resources: [] }))
+        .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
     }),
   )
 

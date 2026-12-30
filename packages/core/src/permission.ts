@@ -380,10 +380,7 @@ const layer = Layer.effect(
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
         effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
-      if (
-        (effect === "ask" || input.resources.length > 0) &&
-        PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow"
-      )
+      if (PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow")
         return { effect: "allow" as const, policy: effective }
       return {
         effect: "deny" as const,
