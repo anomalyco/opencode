@@ -548,16 +548,19 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "speech", error)))
       if (!model) return yield* missing(input.model, "speech")
       const audio = ai.speech
-        .stream({
-          model,
-          text: input.text,
-          voice: input.voice,
-          format: input.format,
-          speed: input.speed,
-          language: input.language,
-          instructions: input.instructions,
-          http: { headers: { "User-Agent": App.useragent(app) } },
-        })
+        .stream(
+          {
+            model,
+            text: input.text,
+            voice: input.voice,
+            format: input.format,
+            speed: input.speed,
+            language: input.language,
+            instructions: input.instructions,
+            http: { headers: { "User-Agent": App.useragent(app) } },
+          },
+          { retry: false },
+        )
         .pipe(
           Stream.filter((event) => event.type === "audio-delta"),
           Stream.map((event) => event.chunk),
@@ -629,7 +632,8 @@ export const layer = Layer.effect(
       speech: (input) => credentials(speech(input)),
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
-        start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
+        start: (input) =>
+          credentials(video(input.model, (model) => ai.video.start({ ...input, model }, { retry: false }))),
         status: (model, id) =>
           credentials(
             video(model, (resolved) =>

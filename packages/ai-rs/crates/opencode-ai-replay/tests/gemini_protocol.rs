@@ -158,7 +158,11 @@ impl Transport for ScriptedTransport {
 }
 
 fn client_with(transport: Arc<dyn Transport>) -> Client {
-    Client::builder().transport(transport).build().unwrap()
+    Client::builder()
+        .transport(transport)
+        .no_retry()
+        .build()
+        .unwrap()
 }
 
 fn offline_client() -> Client {
