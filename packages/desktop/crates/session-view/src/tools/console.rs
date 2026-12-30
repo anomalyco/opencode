@@ -457,7 +457,14 @@ pub(crate) fn script_console<S: TimelineHost>(
 /// Resolve by identity on a user action; mounting the card never clones a whole raw output.
 #[inline]
 pub fn with_call<S: TimelineHost, R>(s: &S, session: &str, id: &str, f: impl FnOnce(Call<'_>) -> R) -> Option<R> {
-    s.with_transcript(session, |t| find_call_in_transcript(t, id).map(f)).flatten()
+    s.with_transcript(session, |t| {
+        if let Some(call) = find_call_in_transcript(t, id) {
+            return Some(f(call));
+        }
+        let synth = find_synthetic_call(t, id)?;
+        Some(f(Call::from_payload(&synth.id, &synth.name, &synth.status, &synth.payload)))
+    })
+    .flatten()
 }
 
 #[inline(never)]
@@ -472,6 +479,28 @@ fn find_call_in_transcript<'a>(t: &'a opencode_kit::model::Transcript, id: &str)
         }
     }
     None
+}
+
+#[inline(never)]
+fn find_synthetic_call(
+    t: &opencode_kit::model::Transcript,
+    id: &str,
+) -> Option<crate::turns::codemode::SyntheticTool> {
+    let (parent_id, idx) = id.rsplit_once(":call:")?;
+    idx.parse::<usize>().ok()?;
+    let parent = find_call_in_transcript(t, parent_id)?;
+    if parent.name != "execute" {
+        return None;
+    }
+    let parts = crate::turns::codemode::flatten_execute_parts(
+        parent.id,
+        parent.status,
+        parent.payload,
+        &[],
+        false,
+        false,
+    )?;
+    parts.into_iter().find(|p| p.id == id)
 }
 
 pub fn current_output<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> Cow<'a, str> {

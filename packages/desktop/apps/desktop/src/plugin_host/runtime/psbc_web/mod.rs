@@ -233,12 +233,6 @@ pub(super) fn on_async_ready(
         crate::plugin_host::contrib::bump();
         bump();
         super::poll_state::mark_dirty(app);
-    } else if !app.plugins.list[i].trust.allows() {
-        cancel_loading(app, id, "plugin requires trust");
-        app.plugins.list[i].life = Life::AwaitingTrust;
-        crate::plugin_host::contrib::bump();
-        bump();
-        super::poll_state::mark_dirty(app);
     } else if let Some(err) = pack_err {
         cancel_loading(app, id, &format!("plugin failed to load: {err}"));
         fail_pack_load(app, i, err, true);

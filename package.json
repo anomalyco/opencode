@@ -94,7 +94,7 @@
       "solid-list": "0.3.0",
       "string-width": "7.2.0",
       "tailwindcss": "4.1.11",
-      "vite": "7.3.7",
+      "vite": "7.3.8",
       "@solidjs/meta": "0.29.4",
       "@solidjs/router": "1.0.0",
       "@solidjs/start": "2.1.0",
@@ -153,7 +153,8 @@
     "bun-types": "1.4.4",
     "effect": "catalog:",
     "open": "11.0.4",
-    "solid-js": "catalog:"
+    "solid-js": "catalog:",
+    "ws": "8.23.0"
   },
   "patchedDependencies": {
     "@ai-sdk/openai-compatible@2.0.41": "patches/@ai-sdk%2Fopenai-compatible@2.0.41.patch",
@@ -166,7 +167,7 @@
     "pacote@21.5.1": "patches/pacote@21.5.1.patch",
     "@ai-sdk/google@3.0.73": "patches/@ai-sdk%2Fgoogle@3.0.73.patch",
     "@ff-labs/fff-bun@0.10.5": "patches/@ff-labs%2Ffff-bun@0.10.5.patch",
-    "vite@8.2.4": "patches/vite@8.2.4.patch",
+    "vite@8.2.6": "patches/vite@8.2.6.patch",
     "@modelcontextprotocol/client@2.4.0": "patches/@modelcontextprotocol%2Fclient@2.4.0.patch",
     "@kobalte/core@0.13.13": "patches/@kobalte%2Fcore@0.13.13.patch",
     "bun-pty@0.4.11": "patches/bun-pty@0.4.11.patch"

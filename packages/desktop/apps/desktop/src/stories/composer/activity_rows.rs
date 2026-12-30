@@ -7,8 +7,10 @@
 //! the composer. Subagent rows resolve their downstream model-maker logo, scripts and shells drill
 //! into their detail panel in place, a corner dot marks only subagents that need you or failed, and
 //! cut titles fade into the run time (or Stop, under the pointer). The Media variant runs the media
-//! jobs alone and Videos the two videos alone, so the capsule names them. O opens and closes it, C
-//! drills into or leaves the script, R replays.
+//! jobs alone and Videos the two videos alone, so the capsule names them. Nested puts a script under
+//! a nested subagent; Spawned puts a script at the root with the agents it spawned nested under it;
+//! Everything combines nested subagents, scripts, media jobs and shells in one list. O opens and
+//! closes it, C drills into or leaves the script, R replays.
 
 use opencode_kit::model::{Assistant, Message, ModelRef, Pending, Retry, SessionInfo, Transcript};
 use rune::{Play, Tx};
@@ -16,7 +18,7 @@ use rune::{Play, Tx};
 use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
-const VARIANTS: &[(&str, usize)] = &[("List", 0), ("Script", 1), ("Media", 2), ("Videos", 3), ("Nested", 4)];
+const VARIANTS: &[(&str, usize)] = &[("List", 0), ("Script", 1), ("Media", 2), ("Videos", 3), ("Nested", 4), ("Spawned", 5), ("Everything", 6)];
 
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -57,6 +59,22 @@ const NESTED: &[(&str, &str, &str, &str, &str, &str, i64)] = &[
 /// The row that waits on a permission, and the one whose latest step failed.
 const WAITING: usize = 3;
 const FAILED: usize = 4;
+
+const SPAWNER_ID: &str = "cm_story_rows_spawner";
+const SPAWNER_CODE: &str = "\
+// Fan out three review agents and collect their findings
+const findings = await Promise.all([
+  agent(\"Audit the parser's error recovery\", { agent: \"explore\" }),
+  agent(\"Trace scroll anchoring gaps\"),
+  agent(\"Profile the timeline's scroll path\"),
+]);
+return findings";
+
+const SPAWNED: &[(&str, &str, &str, &str, &str, i64)] = &[
+    ("0", "explore", "console-acme", "deepseek-v3", "Audit the parser's error recovery", 300_000),
+    ("1", "general", "openai", "gpt-5", "Trace scroll anchoring gaps across virtual rows", 240_000),
+    ("2", "general", "anthropic", "claude-opus-4-5", "Profile the timeline's scroll path", 180_000),
+];
 
 const SCRIPT_ID: &str = "cm_story_rows_script";
 const SCRIPT_CODE: &str = "\
@@ -145,6 +163,84 @@ fn open(s: &mut App, play: &mut Play<App>) {
                 s.running.insert(id);
             }
         }
+        // A Code Mode script started by a nested subagent sits under that subagent in the list.
+        let owner = "ses_story_rows_nested_child_0".to_owned();
+        s.transcripts.entry(owner.clone()).or_insert_with(|| Transcript::new(owner.clone(), Vec::new()));
+        let id = "cm_story_rows_nested_script";
+        let info = serde_json::json!({
+            "id": id,
+            "kind": "codemode",
+            "status": "running",
+            "sessionID": owner,
+            "time": { "started": now - 280_000 },
+        });
+        crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
+        super::capsule::name_script(s, &owner, id, "// Verify the frame checksum\nawait tools.shell({ command: \"bun run check\" })");
+    }
+    if variant == 5 || variant == 6 {
+        let info = serde_json::json!({
+            "id": SPAWNER_ID,
+            "kind": "codemode",
+            "status": "running",
+            "sessionID": parent,
+            "time": { "started": now - 560_000 },
+        });
+        crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
+        super::capsule::name_script(s, &parent, SPAWNER_ID, SPAWNER_CODE);
+        for (suffix, agent, provider, model, title, ago) in SPAWNED.iter().take(if variant == 6 { 2 } else { 3 }) {
+            let id = format!("ses_story_rows_spawned_{suffix}");
+            let mut info = SessionInfo {
+                id: id.as_str().into(),
+                parent: opencode_kit::model::intern_parent(&parent),
+                project: from.project.clone(),
+                directory: from.directory.share(),
+                title: (*title).into(),
+                agent: opencode_kit::model::intern_agent_opt(agent),
+                model: opencode_kit::model::intern_model_opt(ModelRef {
+                    provider: (*provider).into(),
+                    id: (*model).into(),
+                    variant: String::new(),
+                }),
+                created: now - ago,
+                updated: now,
+                ..Default::default()
+            };
+            info.set_codemode_run(Some(SPAWNER_ID));
+            s.sessions.push(info);
+            s.running.insert(id);
+        }
+    }
+    if variant == 6 {
+        let owner = "ses_story_rows_spawned_0".to_owned();
+        let nested_id = "ses_story_rows_every_nested".to_owned();
+        s.sessions.push(SessionInfo {
+            id: nested_id.as_str().into(),
+            parent: opencode_kit::model::intern_parent(&owner),
+            project: from.project.clone(),
+            directory: from.directory.share(),
+            title: "Verify the frame checksum across virtual rows".into(),
+            agent: opencode_kit::model::intern_agent_opt("general"),
+            model: opencode_kit::model::intern_model_opt(ModelRef {
+                provider: "anthropic".into(),
+                id: "claude-opus-4-5".into(),
+                variant: String::new(),
+            }),
+            created: now - 170_000,
+            updated: now,
+            ..Default::default()
+        });
+        s.running.insert(nested_id);
+        s.transcripts.entry(owner.clone()).or_insert_with(|| Transcript::new(owner.clone(), Vec::new()));
+        let script = "cm_story_rows_every_script";
+        let info = serde_json::json!({
+            "id": script,
+            "kind": "codemode",
+            "status": "running",
+            "sessionID": owner,
+            "time": { "started": now - 120_000 },
+        });
+        crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
+        super::capsule::name_script(s, &owner, script, "// Verify the frame checksum\nawait tools.shell({ command: \"bun run check\" })");
     }
     // The Media and Videos variants run media jobs alone.
     if !nested && variant < 2 {
@@ -207,8 +303,24 @@ fn open(s: &mut App, play: &mut Play<App>) {
             });
         }
     }
+    if variant == 6 {
+        for (k, (command, ago)) in SHELLS.iter().enumerate() {
+            s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
+                id: format!("sh_story_rows_{k}"),
+                session: parent.clone(),
+                call: String::new(),
+                command: (*command).into(),
+                started: now - ago,
+                directory: from.directory.clone(),
+            });
+        }
+    }
     // The Videos variant runs video generations alone, so the capsule names them.
-    for (k, m) in MEDIA.iter().enumerate().filter(|(_, m)| !nested && (variant != 3 || m.kind == "video")) {
+    for (k, m) in MEDIA
+        .iter()
+        .enumerate()
+        .filter(|(k, m)| !nested && variant != 5 && (variant != 3 || m.kind == "video") && (variant != 6 || matches!(*k, 0 | 2)))
+    {
         let mut info = serde_json::json!({
             "id": format!("{}_story_rows_{k}", m.kind),
             "kind": m.kind,

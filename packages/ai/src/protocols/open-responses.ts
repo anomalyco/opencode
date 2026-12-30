@@ -1,5 +1,4 @@
 import { Effect, Option, Schema } from "effect"
-import type { Content } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
@@ -15,6 +14,7 @@ import {
   type TextPart,
   type ToolCallPart,
   type ToolChanges,
+  type ToolContent,
   type ToolDefinition,
   type ToolResultPart,
   type UserMessage,
@@ -598,7 +598,7 @@ const lowerUserContent = Effect.fnUntraced(function* (
 // Tool results may carry structured text, images, and files. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
 const lowerToolResultContentItem = Effect.fnUntraced(function* (
-  item: Content,
+  item: ToolContent,
   request: TextRequest,
   adapter: ProviderAdapter,
 ) {
@@ -615,7 +615,7 @@ const lowerToolResultOutput = Effect.fnUntraced(function* (
   // compatibility with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
   // Preserve the narrowed array element type when compiled through a consumer package.
-  const content: ReadonlyArray<Content> = part.result.value
+  const content: ReadonlyArray<ToolContent> = part.result.value
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request, adapter))
 })
 
@@ -808,7 +808,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: TextRequest, 
             }
             continue
           }
-          const content: ReadonlyArray<Content> =
+          const content: ReadonlyArray<ToolContent> =
             part.result.type === "content"
               ? part.result.value
               : [{ type: "text", text: ProviderShared.toolResultText(part) }]
