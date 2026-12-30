@@ -254,8 +254,22 @@ describe("Code Mode file(path)", () => {
         input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
       assertNotDenied: () => Effect.void,
     }
-    expect(await checkDenied(tmp.path, planOnly, [`file("plan/escape.txt").write(file("src.txt"))`])).toEqual([true])
-    expect(await checkDenied(tmp.path, deny(["external_directory"]), [`file("ext-link.txt").write(file("src.txt"))`])).toEqual([true])
+    expect(
+      await checkDenied(tmp.path, planOnly, [
+        `file("plan/escape.txt").write(file("src.txt"))`,
+        `file("plan/escape.txt").write("x")`,
+        `file("plan/escape.txt").append("x")`,
+        `file("plan/escape.txt").append(file("src.txt"))`,
+      ]),
+    ).toEqual([true, true, true, true])
+    expect(
+      await checkDenied(tmp.path, deny(["external_directory"]), [
+        `file("ext-link.txt").write(file("src.txt"))`,
+        `file("ext-link.txt").write("x")`,
+        `file("ext-link.txt").append("x")`,
+        `file("ext-link.txt").append(file("src.txt"))`,
+      ]),
+    ).toEqual([true, true, true, true])
     expect([await Bun.file(path.join(tmp.path, "locked.txt")).text(), await Bun.file(path.join(outside.path, "ext.txt")).text()]).toEqual(["keep", "ext"])
   })
 

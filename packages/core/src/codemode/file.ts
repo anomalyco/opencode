@@ -270,6 +270,29 @@ const copy = (to: WholeHandle, from: Handle, mode: WriteMode) =>
     }),
   )
 
+const resolveDestination = (host: FileHost, target: FileAccess.Target) =>
+  Effect.gen(function* () {
+    const files = target.environment.files
+    const own = yield* statOption(files, target.absolute)
+    if (own?.type !== "symlink") {
+      return { destination: target, targets: [target] as const, existing: own }
+    }
+    const realpath = files.realpath
+    // Follow an existing destination symlink so permission checks and atomic renames act on its target.
+    const resolved = realpath
+      ? yield* realpath(target.absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)))
+      : target.absolute
+    const destination =
+      resolved === target.absolute ? target : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
+    if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
+    const existing = yield* followedOption(files, target.absolute)
+    return {
+      destination,
+      targets: destination === target ? [target] : [target, destination],
+      existing,
+    }
+  })
+
 const putStream = <E1, E2>(
   host: FileHost,
   to: WholeHandle,
@@ -278,23 +301,9 @@ const putStream = <E1, E2>(
 ) =>
   Effect.gen(function* () {
     const target = yield* host.fileWrite.target(to.name, host.context)
-    const realpath = mode === "write" ? target.environment.files.realpath : undefined
-    // Follow an existing destination symlink so writeStream's atomic rename updates its target instead of replacing the link.
-    const resolved = realpath
-      ? yield* target.environment.files.stat(target.absolute).pipe(
-          Effect.flatMap((info) =>
-            info.type === "symlink" ? realpath(target.absolute) : Effect.succeed(target.absolute),
-          ),
-          Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)),
-        )
-      : target.absolute
-    const destination =
-      resolved === target.absolute ? target : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
-    if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
-    const targets = destination === target ? [target] : [target, destination]
+    const { destination, targets, existing } = yield* resolveDestination(host, target)
     return yield* Effect.gen(function* () {
       const content = yield* prepare(destination)
-      const existing = yield* followedOption(destination.environment.files, destination.absolute)
       if (existing?.type === "directory")
         return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
       const status = existing === undefined ? "added" : "modified"
@@ -315,8 +324,8 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
   call("open", to.name, (host) =>
     Effect.gen(function* () {
       const target = yield* host.fileWrite.target(to.name, host.context)
+      const { destination, targets, existing } = yield* resolveDestination(host, target)
       return yield* Effect.gen(function* () {
-        const existing = yield* followedOption(target.environment.files, target.absolute)
         if (existing?.type === "directory")
           return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
         const status = existing === undefined ? "added" : "modified"
@@ -327,21 +336,23 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
         const before =
           after === undefined || mode === "append" || existing === undefined
             ? ""
-            : text((yield* target.environment.files.read(target.absolute)).bytes)
+            : text((yield* destination.environment.files.read(destination.absolute)).bytes)
         const preview =
           after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
-        yield* host.fileWrite.authorize(target, host.context, preview)
+        yield* host.fileWrite.authorize(targets, host.context, preview)
         if (mode === "append") {
           if (existing === undefined)
-            yield* target.environment.files.mkdir(target.environment.path.dirname(target.absolute))
-          yield* host.fileMutation.append({ target, content: bytes })
+            yield* destination.environment.files.mkdir(
+              destination.environment.path.dirname(destination.absolute),
+            )
+          yield* host.fileMutation.append({ target: destination, content: bytes })
           yield* CodeModeDiffs.appended(target, status, after)
           return bytes.byteLength
         }
-        yield* host.fileMutation.write({ target, content: bytes })
+        yield* host.fileMutation.write({ target: destination, content: bytes })
         yield* CodeModeDiffs.written(target, status, preview)
         return bytes.byteLength
-      }).pipe(host.fileMutation.withLock([target]))
+      }).pipe(host.fileMutation.withLock(targets))
     }),
   )
 
