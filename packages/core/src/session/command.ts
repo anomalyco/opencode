@@ -34,8 +34,10 @@ export const execute = Effect.fn("SessionCommand.execute")(function* (input: {
           skills: input.skills,
         },
         delivery: input.delivery ?? "steer",
-        context: input.context,
-        metadata: input.metadata,
+        experimental:
+          input.context !== undefined || input.metadata !== undefined
+            ? { context: input.context, metadata: input.metadata }
+            : undefined,
       },
     })
   }).pipe(instances.provide(input.session))

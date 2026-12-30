@@ -41,9 +41,9 @@ export const Plugin = define({
                 sessionID: input.sessionID,
                 text: Command.appendContext(
                   append(template.replace("${path}", location.project.directory), input.prompt.text),
-                  input.context,
+                  input.experimental?.context,
                 ),
-                metadata: input.metadata,
+                metadata: input.experimental?.metadata,
                 delivery: input.delivery,
               })
               .pipe(Effect.asVoid),
@@ -93,9 +93,9 @@ export const Plugin = define({
                     .map((message) => promptMessageText(message.content))
                     .join("\n")
                     .trim(),
-                  input.context,
+                  input.experimental?.context,
                 ),
-                metadata: input.metadata,
+                metadata: input.experimental?.metadata,
                 delivery: input.delivery,
               })
             }).pipe(Effect.asVoid),

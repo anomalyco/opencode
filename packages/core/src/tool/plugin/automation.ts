@@ -200,9 +200,9 @@ export const Plugin = {
               sessionID: input.sessionID,
               text: Command.appendContext(
                 PROMPT_AUTOMATION.replaceAll("$ARGUMENTS", () => input.prompt.text.trim()),
-                input.context,
+                input.experimental?.context,
               ),
-              metadata: input.metadata,
+              metadata: input.experimental?.metadata,
               delivery: input.delivery,
             })
             .pipe(Effect.asVoid),

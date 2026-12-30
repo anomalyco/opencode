@@ -497,18 +497,19 @@ export const Plugin = define({
             )
               yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
             const kickoff = render(KICKOFF, { objective: escape(text) })
-            const metadata = { ...input.metadata, source: "goal", goalID: created.id }
+            const experimental = input.experimental
+            const metadata = { ...experimental?.metadata, source: "goal", goalID: created.id }
             const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
               (items) => items !== undefined && items.length > 0,
             )
-            const hasContext = Boolean(input.context?.trim())
-            const hasMetadata = input.metadata !== undefined && Object.keys(input.metadata).length > 0
+            const hasContext = Boolean(experimental?.context?.trim())
+            const hasMetadata = experimental?.metadata !== undefined && Object.keys(experimental.metadata).length > 0
             // Timelines show a described synthetic message as one notice row instead of the whole kickoff. Only a
             // prompt can carry attachments and show extra context and metadata, so those still go through as the
             // user's message.
             const message = {
               sessionID: input.sessionID,
-              text: Command.appendContext(kickoff, input.context),
+              text: Command.appendContext(kickoff, experimental?.context),
               metadata,
               delivery: input.delivery,
             }
