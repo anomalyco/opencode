@@ -30,8 +30,12 @@ const RETRY_MAX: Duration = Duration::from_secs(900);
 pub enum InstallState {
     #[default]
     Idle,
-    Discovering,
-    Installing,
+    Discovering {
+        attempt: u32,
+    },
+    Installing {
+        attempt: u32,
+    },
     Ready {
         bin: PathBuf,
         freshly_installed: bool,
@@ -78,22 +82,22 @@ pub fn step_install(state: &mut InstallState, event: InstallEvent) -> InstallEff
             if !matches!(*state, InstallState::Idle) {
                 return InstallEffect::None;
             }
-            *state = InstallState::Discovering;
+            *state = InstallState::Discovering { attempt: 0 };
             InstallEffect::SpawnDiscover { allow_install }
         }
         InstallEvent::Found(bin) => {
-            if !matches!(*state, InstallState::Discovering) {
+            if !matches!(*state, InstallState::Discovering { .. }) {
                 return InstallEffect::None;
             }
             *state = InstallState::Ready { bin: bin.clone(), freshly_installed: false };
             InstallEffect::Ready { bin, register_live: false }
         }
         InstallEvent::Missing { allow_install } => {
-            if !matches!(*state, InstallState::Discovering) {
+            let InstallState::Discovering { attempt } = *state else {
                 return InstallEffect::None;
-            }
+            };
             if allow_install {
-                *state = InstallState::Installing;
+                *state = InstallState::Installing { attempt };
                 InstallEffect::SpawnInstall
             } else {
                 *state = InstallState::Disabled;
@@ -101,7 +105,7 @@ pub fn step_install(state: &mut InstallState, event: InstallEvent) -> InstallEff
             }
         }
         InstallEvent::Installed(bin) => {
-            if !matches!(*state, InstallState::Installing) {
+            if !matches!(*state, InstallState::Installing { .. }) {
                 return InstallEffect::None;
             }
             *state = InstallState::Ready { bin: bin.clone(), freshly_installed: true };
@@ -109,8 +113,9 @@ pub fn step_install(state: &mut InstallState, event: InstallEvent) -> InstallEff
         }
         InstallEvent::InstallFailed { reason, now } => {
             let attempt = match *state {
-                InstallState::Installing => 1,
-                InstallState::Failed { attempt, .. } => attempt.saturating_add(1),
+                InstallState::Installing { attempt } | InstallState::Failed { attempt, .. } => {
+                    attempt.saturating_add(1)
+                }
                 _ => return InstallEffect::None,
             };
             *state = InstallState::Failed {
@@ -121,13 +126,13 @@ pub fn step_install(state: &mut InstallState, event: InstallEvent) -> InstallEff
             InstallEffect::None
         }
         InstallEvent::RetryTick { now, allow_install } => {
-            let InstallState::Failed { retry_at, .. } = *state else {
+            let InstallState::Failed { retry_at, attempt, .. } = *state else {
                 return InstallEffect::None;
             };
             if !allow_install || now < retry_at {
                 return InstallEffect::None;
             }
-            *state = InstallState::Discovering;
+            *state = InstallState::Discovering { attempt };
             InstallEffect::SpawnDiscover { allow_install }
         }
         InstallEvent::Registered => {

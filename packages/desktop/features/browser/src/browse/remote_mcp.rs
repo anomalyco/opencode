@@ -38,6 +38,8 @@ const WS_QUEUE_CAP: usize = 512;
 const MAX_TRACKED_TABS: usize = 512;
 const LOOPBACK_REFUSAL: &str =
     "Remote server loopback URLs only work in the in-app browser. Pass browser: \"in-app\".";
+const FILE_URL_REFUSAL: &str =
+    "Remote server file:// URLs only work in the in-app browser. Pass browser: \"in-app\".";
 const UPLOAD_PATH_REFUSAL: &str =
     "Uploading files by local path is not supported on remote servers because paths refer to the remote host. Pass inline files as { name, data } with base64 data instead.";
 
@@ -321,18 +323,15 @@ fn pump_session(shared: &Arc<Shared>, bin: &PathBuf, conn: opencode_kit::client_
 
     let mut initialized = false;
     conn.run(|ev| match ev {
-        RawWsEvent::Text(text) => {
-            if let Some(rejection) = inspect_inbound(&text, &mut initialized, &tracked_calls, &tab_browsers) {
-                return sender.try_send_text(rejection);
+        RawWsEvent::Text(text) => match inspect_inbound(&text, &mut initialized, &tracked_calls, &tab_browsers) {
+            InboundAction::Reject(reply) => sender.try_send_text(reply),
+            InboundAction::Drop => true,
+            InboundAction::Forward(canonical) => {
+                stdin.write_all(canonical.as_bytes()).is_ok()
+                    && stdin.write_all(b"\n").is_ok()
+                    && stdin.flush().is_ok()
             }
-            if stdin.write_all(text.as_bytes()).is_err()
-                || stdin.write_all(b"\n").is_err()
-                || stdin.flush().is_err()
-            {
-                return false;
-            }
-            true
-        }
+        },
         RawWsEvent::Closed { .. } => false,
     });
 
@@ -360,13 +359,44 @@ fn tab_arg_key(val: &Value) -> Option<String> {
     }
 }
 
+enum InboundAction {
+    /// Forward the re-serialized single-line JSON object to `browse mcp`'s stdin.
+    Forward(String),
+    /// Reply directly to the remote server without touching `browse mcp`.
+    Reject(String),
+    /// Drop the frame without forwarding.
+    Drop,
+}
+
 fn inspect_inbound(
     text: &str,
     initialized: &mut bool,
     tracked_calls: &Mutex<HashMap<String, ()>>,
     tab_browsers: &Mutex<HashMap<String, String>>,
+) -> InboundAction {
+    // Fail closed: require strictly one JSON object per WS frame so newline-separated messages or
+    // JSON-RPC batch arrays cannot slip past the guards into line-delimited stdio.
+    let Ok(msg) = serde_json::from_str::<Value>(text) else {
+        return InboundAction::Reject(jsonrpc_error(-32700, "Expected a single JSON-RPC object."));
+    };
+    if !msg.is_object() {
+        return InboundAction::Reject(jsonrpc_error(-32600, "Expected a single JSON-RPC object; batches are not supported."));
+    }
+    if let Some(rejection) = check_inbound_object(&msg, initialized, tracked_calls, tab_browsers) {
+        return InboundAction::Reject(rejection);
+    }
+    match serde_json::to_string(&msg) {
+        Ok(canonical) => InboundAction::Forward(canonical),
+        Err(_) => InboundAction::Drop,
+    }
+}
+
+fn check_inbound_object(
+    msg: &Value,
+    initialized: &mut bool,
+    tracked_calls: &Mutex<HashMap<String, ()>>,
+    tab_browsers: &Mutex<HashMap<String, String>>,
 ) -> Option<String> {
-    let msg: Value = serde_json::from_str(text).ok()?;
     let method = msg.get("method").and_then(Value::as_str)?;
     if method == "notifications/initialized" {
         *initialized = true;
@@ -379,7 +409,7 @@ fn inspect_inbound(
     let name = params.get("name").and_then(Value::as_str)?;
     if name == "upload" {
         let args = params.get("arguments")?;
-        if upload_has_path(args) {
+        if !upload_is_inline_only(args) {
             return Some(tool_error_reply(msg.get("id").cloned().unwrap_or(Value::Null), UPLOAD_PATH_REFUSAL));
         }
         return None;
@@ -406,9 +436,7 @@ fn inspect_inbound(
         }
     }
     let url = args.get("url").and_then(Value::as_str)?;
-    if !is_loopback_url(url) {
-        return None;
-    }
+    let refusal = external_nav_refusal(url)?;
 
     let caller_sid = params
         .get("_meta")
@@ -431,7 +459,16 @@ fn inspect_inbound(
     if let Some(key) = id_key(&reply_id) {
         lock(tracked_calls).remove(&key);
     }
-    Some(tool_error_reply(reply_id, LOOPBACK_REFUSAL))
+    Some(tool_error_reply(reply_id, refusal))
+}
+
+fn jsonrpc_error(code: i32, message: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": Value::Null,
+        "error": { "code": code, "message": message },
+    })
+    .to_string()
 }
 
 fn tool_error_reply(id: Value, text: &str) -> String {
@@ -446,19 +483,26 @@ fn tool_error_reply(id: Value, text: &str) -> String {
     .to_string()
 }
 
-/// True when a remote `upload` call passes any filesystem path instead of inline `{ name, data }`
-/// base64 objects (prevents `browse`'s `via: "copy"` fallback from reading the local laptop disk).
-fn upload_has_path(args: &Value) -> bool {
-    if args.get("path").is_some_and(|v| !v.is_null())
-        || args.get("paths").is_some_and(|v| !v.is_null())
-    {
-        return true;
+fn is_inline_upload_file(item: &Value) -> bool {
+    let Some(obj) = item.as_object() else { return false };
+    !obj.contains_key("path")
+        && !obj.contains_key("paths")
+        && obj.get("name").is_some_and(Value::is_string)
+        && obj.get("data").is_some_and(Value::is_string)
+}
+
+/// True only when a remote `upload` call contains strictly inline `{ name, data }` objects with no
+/// `path`/`paths` fields (prevents `browse`'s `via: "copy"` fallback from reading local disk).
+fn upload_is_inline_only(args: &Value) -> bool {
+    let Some(obj) = args.as_object() else { return false };
+    if obj.contains_key("path") || obj.contains_key("paths") {
+        return false;
     }
-    match args.get("files") {
-        Some(Value::String(_)) => true,
-        Some(Value::Array(items)) => items.iter().any(|item| !item.is_object()),
-        Some(Value::Object(_)) | None | Some(Value::Null) => false,
-        Some(_) => true,
+    match obj.get("files") {
+        Some(Value::Object(_)) => obj.get("files").is_some_and(is_inline_upload_file),
+        Some(Value::Array(items)) => items.iter().all(is_inline_upload_file),
+        None | Some(Value::Null) => true,
+        Some(_) => false,
     }
 }
 
@@ -554,17 +598,47 @@ fn record_tab_entry(entry: &Value, map: &mut HashMap<String, String>) {
 /// True when `raw` names a loopback or unspecified host (`localhost`, `*.localhost`,
 /// `127.0.0.0/8`, `::1`, `0.0.0.0`, `::`, or IPv4-mapped IPv6 `::ffff:127.x.x.x` /
 /// `::ffff:0.0.0.0`), case-insensitive, including bracketed IPv6 and trailing dots.
-pub fn is_loopback_url(raw: &str) -> bool {
+/// Parses a navigation URL via WHATWG `Url::parse` first (so `http:/localhost:3000`,
+/// `http:localhost:3000`, and `file:///...` normalize directly), falling back to `http://` for
+/// bare `host:port` strings like `localhost:3000`.
+fn parse_nav_url(raw: &str) -> Option<Url> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return false;
+        return None;
     }
-    let parsed = if trimmed.contains("://") {
-        Url::parse(trimmed)
-    } else {
-        Url::parse(&format!("http://{trimmed}"))
+    if let Ok(url) = Url::parse(trimmed)
+        && (matches!(url.scheme(), "http" | "https" | "file" | "ws" | "wss" | "about")
+            || url.host().is_some())
+    {
+        return Some(url);
+    }
+    Url::parse(&format!("http://{trimmed}")).ok()
+}
+
+/// Returns the refusal message when a remote server's navigation URL may only open in `in-app`
+/// (loopback/unspecified hosts, `file:` URLs, or non-`http(s)` / unparseable URLs).
+fn external_nav_refusal(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return None;
+    }
+    let Some(url) = parse_nav_url(trimmed) else {
+        return Some(LOOPBACK_REFUSAL);
     };
-    let Ok(url) = parsed else { return false };
+    if url.scheme() == "file" {
+        return Some(FILE_URL_REFUSAL);
+    }
+    if !matches!(url.scheme(), "http" | "https") || is_loopback_host(&url) {
+        return Some(LOOPBACK_REFUSAL);
+    }
+    None
+}
+
+pub fn is_loopback_url(raw: &str) -> bool {
+    parse_nav_url(raw).is_some_and(|u| is_loopback_host(&u))
+}
+
+fn is_loopback_host(url: &Url) -> bool {
     let Some(host) = url.host() else { return false };
     match host {
         Host::Ipv4(ip) => is_loopback_v4(ip),

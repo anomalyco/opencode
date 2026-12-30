@@ -56,7 +56,7 @@ enum LifecycleEvent {
     SseUp,
     GraceExpired,
     StreamReady,
-    StreamEnded { replaced: bool, now: Instant },
+    StreamEnded { replaced: bool, prev_attempt: u32, now: Instant },
     RetryDue,
 }
 
@@ -96,13 +96,14 @@ fn step_lifecycle(state: &mut TunnelLifecycle, event: LifecycleEvent) -> Lifecyc
             *state = TunnelLifecycle::Replaced;
             LifecycleEffect::Suspend
         }
-        (TunnelLifecycle::Backoff { attempt, .. }, LifecycleEvent::StreamEnded { replaced: false, now }) => {
+        (TunnelLifecycle::Backoff { attempt, .. }, LifecycleEvent::StreamEnded { replaced: false, now, .. }) => {
             let next = attempt.saturating_add(1);
-            *state = TunnelLifecycle::Backoff { retry_at: now + backoff_delay(next), attempt: next };
+            *state = TunnelLifecycle::Backoff { retry_at: now + backoff_delay(attempt), attempt: next };
             LifecycleEffect::Suspend
         }
-        (_, LifecycleEvent::StreamEnded { replaced: false, now }) => {
-            *state = TunnelLifecycle::Backoff { retry_at: now + backoff_delay(0), attempt: 1 };
+        (_, LifecycleEvent::StreamEnded { replaced: false, prev_attempt, now }) => {
+            let next = prev_attempt.saturating_add(1);
+            *state = TunnelLifecycle::Backoff { retry_at: now + backoff_delay(prev_attempt), attempt: next };
             LifecycleEffect::Suspend
         }
         (TunnelLifecycle::Backoff { attempt, .. }, LifecycleEvent::RetryDue) => {
@@ -163,13 +164,22 @@ impl RemoteTunnelManager {
     }
 
     /// Earliest SSE-disconnect grace or reconnect-backoff deadline across remote tunnels, if any.
-    pub(super) fn next_wake(&self) -> Option<Instant> {
+    /// Skips `Backoff` entries while the server's SSE stream is down because `sync_remote_tunnels`
+    /// waits for SSE to return before rotating.
+    pub(super) fn next_wake(&self, sse_connected: &BTreeMap<ServerKey, bool>) -> Option<Instant> {
         self.tunnels
-            .values()
-            .filter_map(|t| match t.state {
+            .iter()
+            .filter_map(|(key, t)| match t.state {
                 TunnelLifecycle::Grace { suspend_at } => Some(suspend_at),
-                TunnelLifecycle::Backoff { retry_at, .. } => Some(retry_at),
-                TunnelLifecycle::Active | TunnelLifecycle::Suspended | TunnelLifecycle::Replaced => None,
+                TunnelLifecycle::Backoff { retry_at, .. }
+                    if sse_connected.get(key).copied().unwrap_or(true) =>
+                {
+                    Some(retry_at)
+                }
+                TunnelLifecycle::Active
+                | TunnelLifecycle::Suspended
+                | TunnelLifecycle::Backoff { .. }
+                | TunnelLifecycle::Replaced => None,
             })
             .min()
     }
@@ -436,7 +446,13 @@ pub(super) fn sync_remote_tunnels(app: &mut dyn BrowserRpcHost) {
                 if let Some(cur) = mgr.tunnels.get_mut(&server_key)
                     && cur.connection_id == connection_id
                 {
-                    let eff = step_lifecycle(&mut cur.state, LifecycleEvent::StreamEnded { replaced, now });
+                    let eff = step_lifecycle(
+                        &mut cur.state,
+                        LifecycleEvent::StreamEnded { replaced, prev_attempt: cur.attempt, now },
+                    );
+                    if let TunnelLifecycle::Backoff { attempt, .. } = cur.state {
+                        cur.attempt = attempt;
+                    }
                     if eff == LifecycleEffect::Suspend {
                         cur.proxy.set_suspended(true);
                     }

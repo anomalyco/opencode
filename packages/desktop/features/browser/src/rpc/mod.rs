@@ -428,7 +428,7 @@ fn min_wake(cur: &mut Option<Instant>, next: Instant) {
 }
 
 fn finish_poll_wake(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant, earliest: Option<Instant>, needs_rearm_wake: bool, tx: &mut Tx) {
-    let combined = [earliest, idle_prune::next_wake(st), st.tunnels.next_wake()].into_iter().flatten().min();
+    let combined = [earliest, idle_prune::next_wake(st), st.tunnels.next_wake(&st.sse_connected)].into_iter().flatten().min();
     let mut wake = st.wake.get();
     let effect = wake.step(now, combined);
     st.wake.set(wake);
@@ -498,7 +498,7 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
     // 2. Reconcile open sessions across all live servers (active and parked), and enforce any
     //    expired SSE-disconnect grace deadlines on remote tunnels.
     rpc_mutated |= reconcile_sessions(app, now);
-    if app.rpc_untracked().tunnels.next_wake().is_some_and(|due| now >= due) {
+    if app.rpc_untracked().tunnels.next_wake(&app.rpc_untracked().sse_connected).is_some_and(|due| now >= due) {
         tunnel::sync_remote_tunnels(app);
     }
 
