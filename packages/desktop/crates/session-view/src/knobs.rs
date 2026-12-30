@@ -194,7 +194,7 @@ pub const TABLE_COLUMNS: Knob =
 pub const TABLE_WIDTH: Knob = Knob::choice(
     "Width",
     &["In column", "Bleed right", "Bleed symmetric", "Auto"],
-    3,
+    2,
 )
 .about("How wide reply tables expand horizontally")
 .hints(&[

@@ -608,7 +608,7 @@ describe("MachineTools", () => {
           registry,
           `return await tools.machine.copy({ from: ${JSON.stringify(source)}, to: "gpu:/out.bin" })`,
         ),
-      ).toContain("Unable to copy")
+      ).toMatch(/Unable to copy.*connection dropped/)
       expect(text((yield* gpu.files.read("/out.bin")).bytes)).toBe("old")
       expect((yield* gpu.files.list("/")).map((entry) => entry.name)).toEqual(["out.bin"])
     }).pipe(Effect.provide(makeGraph({ environment, directory: work })))

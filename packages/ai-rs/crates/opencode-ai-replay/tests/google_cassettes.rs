@@ -5,12 +5,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{google, google_vertex, opencode};
+use opencode_ai::schema::options::ToolUpdateKind;
+use opencode_ai::transport::HttpRequest;
 use opencode_ai::{
-    Capabilities, Client, FinishReason, HttpRequest, MediaAsset, MediaPart, Message,
-    ModelDefinition, Request, StreamEvent, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, ToolUpdateKind, Transport,
-    UserContentPart,
+    Capabilities, Client, FinishReason, MediaAsset, MediaPart, Message, StreamEvent, TextRequest,
+    ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -95,7 +97,7 @@ async fn replays_gemini_2_5_flash_image() {
         .api_key("fixture")
         .model("gemini-2.5-flash");
 
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         model,
         [
             UserContentPart::from(
@@ -126,7 +128,7 @@ async fn replays_gemini_cache_reports_cached_content_token_count() {
         .api_key("fixture")
         .model("gemini-2.5-flash");
 
-    let req = Request::prompt(model, "Say hi.")
+    let req = TextRequest::prompt(model, "Say hi.")
         .system(large_system)
         .max_tokens(16)
         .temperature(0.0);
@@ -151,7 +153,7 @@ async fn replays_google_interactions_streams_text_and_reports_usage() {
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
 
-    let req = Request::prompt(model, "Reply with exactly one word: hello")
+    let req = TextRequest::prompt(model, "Reply with exactly one word: hello")
         .max_tokens(2048)
         .reasoning(opencode_ai::ReasoningEffort::Low);
 
@@ -208,13 +210,13 @@ async fn replays_google_interactions_streams_reasoning_and_retains_thought_signa
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
 
-    let req = Request::prompt(
+    let req = TextRequest::prompt(
         model,
         "Find the smallest positive integer that leaves remainder 1 modulo 7, 2 modulo 9, and 3 modulo 11. Explain briefly.",
     )
     .max_tokens(4096)
     .reasoning(opencode_ai::ReasoningEffort::High)
-    .provider_options(
+    .native(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .thinking_summaries("auto"),
     );
@@ -264,13 +266,13 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     let system =
         "Use get_weather for weather questions. Answer concisely after receiving the result.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
         .reasoning(opencode_ai::ReasoningEffort::Low)
-        .provider_options(
+        .native(
             opencode_ai::providers::google::GoogleInteractionsOptions::default()
                 .thinking_summaries("auto"),
         );
@@ -291,7 +293,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
             .is_some()
     );
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [
             Message::user("What is the weather in Paris?"),
@@ -308,7 +310,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
     .reasoning(opencode_ai::ReasoningEffort::Low)
-    .provider_options(
+    .native(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .thinking_summaries("auto"),
     );
@@ -333,15 +335,13 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     let system =
         "Use get_weather for weather questions. Answer concisely after receiving the result.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .tool_choice(ToolChoice::required())
         .max_tokens(2048)
         .reasoning(opencode_ai::ReasoningEffort::Low)
-        .provider_options(
-            opencode_ai::providers::google::GoogleInteractionsOptions::default().store(true),
-        );
+        .native(opencode_ai::providers::google::GoogleInteractionsOptions::default().store(true));
 
     let stream = client.stream(first_req).await.unwrap();
     let (first, first_events) = opencode_ai_replay::collect_stream_events(stream)
@@ -361,7 +361,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     let calls = first.message.tool_calls();
     assert_eq!(calls.len(), 1);
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [Message::tool(ToolResultPart::new(
             &calls[0].id,
@@ -374,7 +374,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
     .reasoning(opencode_ai::ReasoningEffort::Low)
-    .provider_options(
+    .native(
         opencode_ai::providers::google::GoogleInteractionsOptions::default()
             .previous_interaction_id(interaction_id.clone())
             .store(false),
@@ -420,7 +420,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
     let system =
         "Use the weather tools for weather questions. Answer concisely after receiving a result.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
@@ -444,7 +444,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
             remove: vec!["get_weather".into()],
         }),
     ];
-    let loop_req = Request::messages(model.clone(), loop_messages.clone())
+    let loop_req = TextRequest::messages(model.clone(), loop_messages.clone())
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
@@ -474,7 +474,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
     third_messages.push(Message::system("End every reply with ZEBRA-42."));
     third_messages.push(Message::user("And the forecast for the next 3 days?"));
 
-    let third_req = Request::messages(model, third_messages)
+    let third_req = TextRequest::messages(model, third_messages)
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
@@ -501,7 +501,10 @@ async fn replays_google_vertex_streams_text() {
         .unwrap();
 
     let res = client
-        .generate(Request::prompt(model, "Reply with exactly one word: hello"))
+        .generate(TextRequest::prompt(
+            model,
+            "Reply with exactly one word: hello",
+        ))
         .await
         .unwrap();
     assert!(
@@ -523,7 +526,7 @@ async fn replays_google_vertex_calls_a_tool() {
 
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is the weather in Paris? Use the lookup_weather tool.",
             )
@@ -549,7 +552,7 @@ async fn replays_google_vertex_continues_after_a_tool_result() {
 
     let res = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::user("What is the weather in Paris?"),
@@ -582,7 +585,7 @@ async fn replays_pdf_gemini_user_input() {
         .api_key("fixture")
         .gemini("gemini-3.5-flash");
 
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         model,
         [
             UserContentPart::Media(
@@ -630,7 +633,7 @@ async fn replays_pdf_gemini_tool_result() {
 
     let first = client
         .generate(
-            Request::prompt(model.clone(), prompt)
+            TextRequest::prompt(model.clone(), prompt)
                 .system(system)
                 .tools([read_pdf.clone()])
                 .max_tokens(256)
@@ -643,7 +646,7 @@ async fn replays_pdf_gemini_tool_result() {
 
     let second = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::user(prompt),
@@ -699,7 +702,7 @@ async fn replays_opencode_answers_over_generate_content() {
         .unwrap();
 
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");
@@ -718,7 +721,7 @@ async fn replays_opencode_answers_over_interactions() {
         .unwrap();
 
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");

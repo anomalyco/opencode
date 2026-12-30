@@ -28,7 +28,7 @@ describe("Cartesia Speech recorded", () => {
 
       expect(response.audio.mediaType).toBe("audio/mpeg")
       expect(response.audio.info).toMatchObject({ format: "mp3", sampleRate: 44100 })
-      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
+      expect((yield* ai.media.bytes(response.audio)).length).toBeGreaterThan(0)
     }),
   )
 

@@ -46,6 +46,7 @@ const QUEUE_TIMERS_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7175_6575_6574
 pub struct EditWire {
     pub text: String,
     pub display: String,
+    pub catalog_mentions: Vec<opencode_kit::mention::CatalogMention>,
     pub agents: Vec<AgentInput>,
     pub skills: Vec<SkillInput>,
     pub files: Vec<FileInput>,

@@ -5,10 +5,10 @@ import {
   CompactionCheckpointResponse,
   HttpContext,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   SystemPart,
-  type LanguageModel,
+  type Model as AIModel,
   ToolFailure,
   type UserMessage,
   TextPart,
@@ -16,7 +16,7 @@ import {
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { anthropic } from "@opencode/ai/providers/anthropic"
-import { TestLLM, compileRequest } from "@opencode/ai/testing"
+import { TestLLM, compileRequest } from "../../ai/test/lib/testing"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -69,6 +69,7 @@ import {
   SessionMessageTable,
   SessionPartTable,
   SessionTable,
+  ToolStateTable,
 } from "@opencode/core/session/sql"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { SessionStore } from "@opencode/core/session/store"
@@ -122,10 +123,10 @@ type ToolBarrier = {
   active: number
   maxActive: number
 }
-class LLMRequests extends Context.Service<LLMRequests, LLMRequest[]>()("test/LLMRequests") {}
+class LLMRequests extends Context.Service<LLMRequests, TextRequest[]>()("test/LLMRequests") {}
 const testLLM = Layer.unwrap(
   Effect.sync(() => {
-    const requests: LLMRequest[] = []
+    const requests: TextRequest[] = []
     return TestLLM.layer({
       fallback: [],
       transformRequest: (request) => {
@@ -146,7 +147,7 @@ const testLLM = Layer.unwrap(
 type ModelLimit = { readonly context: number; readonly input?: number; readonly output: number }
 const defaultModelLimit = { context: 200_000, output: 32_000 }
 const modelLimits = new Map<string, ModelLimit>()
-const testModel = (id: string, limit: ModelLimit = defaultModelLimit): LanguageModel => {
+const testModel = (id: string, limit: ModelLimit = defaultModelLimit): AIModel => {
   modelLimits.set(id, limit)
   return languageModel({
     id,
@@ -799,13 +800,13 @@ const setupOverflowRecovery = Effect.fnUntraced(function* (s: Scenario) {
   s.requests.length = 0
 })
 
-const messageTexts = (request: LLMRequest, role: "user" | "system") =>
+const messageTexts = (request: TextRequest, role: "user" | "system") =>
   request.messages.flatMap((message) =>
     message.role === role ? message.content.flatMap((content) => (content.type === "text" ? [content.text] : [])) : [],
   )
-const userTexts = (request: LLMRequest) => messageTexts(request, "user")
-const systemTexts = (request: LLMRequest) => messageTexts(request, "system")
-const messageRoles = (request: LLMRequest | undefined) => request?.messages.map((message) => message.role)
+const userTexts = (request: TextRequest) => messageTexts(request, "user")
+const systemTexts = (request: TextRequest) => messageTexts(request, "system")
+const messageRoles = (request: TextRequest | undefined) => request?.messages.map((message) => message.role)
 
 const recordedEventTypes = (id: Session.ID) =>
   Effect.gen(function* () {
@@ -1928,7 +1929,6 @@ describe("SessionRunnerLLM", () => {
     "a side thread repeats the main session's request and offers handoff after the copied history",
     function* (s) {
       // Anthropic takes a tool added partway through the conversation without changing the leading tool list.
-      s.experimental = new ConfigExperimental.Info({ tool_updates: true })
       s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
       yield* s.llm.push(TestLLM.text("First answer", "text-first"))
       yield* s.runPrompt("First question")
@@ -1982,6 +1982,39 @@ describe("SessionRunnerLLM", () => {
       expect(JSON.stringify(sent.messages)).toContain("<side-thread>")
     },
   )
+
+  scenario("compaction repeats the session's recorded tools without recording new changes", function* (s) {
+    // Anthropic takes tool changes partway through the conversation without changing the leading tool list.
+    s.currentModel = anthropic({ apiKey: "test" }).model("claude-opus-5")
+    const recorded = s.db.select().from(ToolStateTable).where(eq(ToolStateTable.session_id, sessionID)).get()
+    yield* s.llm.push(TestLLM.text("First answer", "text-first"))
+    yield* s.runPrompt("First question")
+    const turn = s.requests.at(-1)
+    const before = yield* recorded
+    // Removed after the last step, so only the compaction request has seen the change.
+    yield* s.session.setPermissions({
+      sessionID,
+      permissions: [{ action: "echo", resource: "*", effect: "deny" }],
+    })
+    yield* s.llm.push(TestLLM.text("## Objective\n- Summary", "text-summary"))
+    yield* s.session.compact({ sessionID })
+    const stream = yield* s.llm.gate()
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* stream.started
+    const summary = s.requests.at(-1)
+    const during = yield* recorded
+    yield* stream.release
+    yield* Fiber.join(run)
+    if (!turn || !summary) throw new Error("Expected both requests")
+
+    expect(summary).not.toBe(turn)
+    expect(JSON.stringify(summary.tools)).toBe(JSON.stringify(turn.tools))
+    expect(
+      summary.messages.flatMap((message) => (message.role === "system" && message.tools ? [message.tools] : [])),
+    ).toEqual([{ add: [], remove: ["echo"] }])
+    expect(before).toBeDefined()
+    expect(during).toEqual(before)
+  })
 
   scenario(
     "a side thread copies the history from the latest summary on and is listed only with its session",
@@ -2411,11 +2444,11 @@ describe("SessionRunnerLLM", () => {
       })
     })
     const select = (s: Scenario, agent: Agent.ID) => s.session.switchAgent({ sessionID, agent })
-    const texts = (request: LLMRequest) =>
+    const texts = (request: TextRequest) =>
       request.messages.flatMap((message) =>
         message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])),
       )
-    const prompt = (request: LLMRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
+    const prompt = (request: TextRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
 
     scenario("puts a starting agent's instructions in the system prompt", function* (s) {
       yield* defineAgents()
@@ -3028,9 +3061,9 @@ describe("SessionRunnerLLM", () => {
         yield* transformTools(registry, tools, { namespace: name }).pipe(Scope.provide(scope))
         return scope
       })
-    const catalogOf = (request: LLMRequest | undefined) =>
+    const catalogOf = (request: TextRequest | undefined) =>
       request?.system.map((part) => part.text).find((text) => text.includes("# Code Mode")) ?? ""
-    const updates = (request: LLMRequest | undefined) =>
+    const updates = (request: TextRequest | undefined) =>
       request ? systemTexts(request).filter((text) => text.startsWith("Code Mode catalog updated")) : []
     yield* register("alpha", 12)
     yield* s.runPrompt("First")
@@ -4489,7 +4522,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {
     const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    const countImages = (request: LLMRequest) =>
+    const countImages = (request: TextRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("cf-capped-images", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
@@ -4554,7 +4587,7 @@ describe("SessionRunnerLLM", () => {
 
   scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
     const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    const countImages = (request: LLMRequest) =>
+    const countImages = (request: TextRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
     yield* s.llm.push(

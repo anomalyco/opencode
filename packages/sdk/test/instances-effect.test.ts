@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import path from "path"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestAI, TestLLM } from "@opencode/ai/testing"
+import { TestAI, TestLLM } from "../../ai/test/lib/testing"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"

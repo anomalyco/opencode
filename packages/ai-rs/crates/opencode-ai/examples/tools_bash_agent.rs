@@ -4,7 +4,8 @@
 use std::process::Command;
 
 use opencode_ai::providers::anthropic::Anthropic;
-use opencode_ai::{AiError, Client, JsonSchema, Request, Result, Tool, ToolFailure};
+use opencode_ai::{AiError, Client, Result, TextRequest, Tool, ToolFailure};
+use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[derive(Deserialize, JsonSchema)]
@@ -151,7 +152,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
 
     let result = client
         .agent_loop(
-            Request::prompt(model, "How many TypeScript files are in this repo?").tools([bash]),
+            TextRequest::prompt(model, "How many TypeScript files are in this repo?").tools([bash]),
         )
         .collect()
         .await;
@@ -175,7 +176,7 @@ async fn hero_example() -> Result<String> {
 
     let result = client
         .agent_loop(
-            Request::prompt(
+            TextRequest::prompt(
                 Anthropic::from_env().model("claude-sonnet-5"),
                 "How many TypeScript files are in this repo?",
             )

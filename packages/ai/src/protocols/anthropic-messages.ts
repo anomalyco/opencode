@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
-import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
@@ -10,7 +9,7 @@ import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   CacheTTL,
-  type LLMRequest,
+  type TextRequest,
   StreamEvent,
   mergeJsonRecords,
   Usage,
@@ -20,8 +19,9 @@ import {
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
-  type ToolCall,
+  type ToolCallEvent,
   type ToolCallPart,
+  type ToolContent,
   type ToolDefinition,
   type ToolChanges,
   type ToolResultPart,
@@ -450,7 +450,7 @@ const AnthropicEvent = withUntypedFrames(TypedAnthropicEvent)
 type AnthropicEvent = Schema.Schema.Type<typeof AnthropicEvent>
 
 interface ParserState {
-  readonly provider: LLMRequest["model"]["provider"]
+  readonly provider: TextRequest["model"]["provider"]
   readonly compactions: Readonly<Record<number, string | null>>
   readonly metadataKey: string
   readonly tools: ToolStream.State<number>
@@ -461,7 +461,7 @@ interface ParserState {
   // Hold the last completed tool-call until the next non-fallback block starts
   // or a safe terminal stop_reason arrives, so refused/truncated replies never
   // dispatch a cut-off tool call that happened to close as valid JSON.
-  readonly pendingToolCall?: ToolCall
+  readonly pendingToolCall?: ToolCallEvent
   readonly lifecycle: Lifecycle.State
 }
 
@@ -503,7 +503,7 @@ const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition): Anthro
   cache_control: cacheControl(breakpoints, tool.cache),
 })
 
-const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolChoice = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({
       type: "auto" as const,
@@ -580,7 +580,11 @@ const decodeMediaOptions = ProviderShared.validateWith(Schema.decodeUnknownEffec
 
 const isHttpUrl = (value: string) => /^https?:\/\//i.test(value.trim())
 
-const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMRequest, breakpoints?: Cache.Breakpoints) {
+const lowerMedia = Effect.fnUntraced(function* (
+  part: MediaPart,
+  request: TextRequest,
+  breakpoints?: Cache.Breakpoints,
+) {
   const mime = part.media.mediaType.toLowerCase()
   const cacheControlValue = breakpoints ? cacheControl(breakpoints, part.cache) : undefined
   if (mime.startsWith("video/")) {
@@ -653,21 +657,21 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
-const lowerToolResultContentItem = Effect.fnUntraced(function* (item: Tool.Content, request: LLMRequest) {
+const lowerToolResultContentItem = Effect.fnUntraced(function* (item: ToolContent, request: TextRequest) {
   if (item.type === "text") return { type: "text" as const, text: item.text } satisfies AnthropicTextBlock
   return yield* lowerMedia(ProviderShared.toolFileMedia(item), request)
 })
 
-const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, request: LLMRequest) {
+const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, request: TextRequest) {
   // Text / json / error results stay as a string for backward compatibility
   // with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
   // Preserve the narrowed array element type when compiled through a consumer package.
-  const content: ReadonlyArray<Tool.Content> = part.result.value
+  const content: ReadonlyArray<ToolContent> = part.result.value
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request))
 })
 
-const requireThinkingSignature = (request: LLMRequest, signature: string | undefined) => {
+const requireThinkingSignature = (request: TextRequest, signature: string | undefined) => {
   if (request.model.compatibility?.requireSignature !== undefined) return request.model.compatibility.requireSignature
   // This route streamed the block with an empty signature, so it takes one back. Anthropic only leaves the
   // signature empty on a block cut off mid-stream, which callers must not replay.
@@ -691,7 +695,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
 }
 
 // Opus 4.8 and every Claude 5 model accept mid-conversation system messages; later versions inherit support.
-const supportsNativeSystemUpdates = (request: LLMRequest) => {
+const supportsNativeSystemUpdates = (request: TextRequest) => {
   const override = request.model.capabilities?.systemUpdates
   if (override !== undefined) return override
   const version = claudeVersion(request.model.id)
@@ -704,7 +708,7 @@ const supportsNativeSystemUpdates = (request: LLMRequest) => {
 const acceptsNativeSystemAfter = (message: AnthropicMessage | undefined) =>
   message?.role === "user" || (message?.role === "assistant" && message.content.at(-1)?.type === "server_tool_use")
 
-const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number) => {
+const splitsLocalToolResults = (messages: TextRequest["messages"], index: number) => {
   const pending = new Set<string>()
   for (const message of messages.slice(0, index)) {
     for (const part of message.content) {
@@ -717,7 +721,7 @@ const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number)
 }
 
 const lowerNativeSystemUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   breakpoints: Cache.Breakpoints,
 ) {
   const content = yield* ProviderShared.systemUpdateText("Anthropic Messages", message)
@@ -732,7 +736,7 @@ const lowerNativeSystemUpdate = Effect.fnUntraced(function* (
 })
 
 const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   breakpoints: Cache.Breakpoints,
 ) {
   const part = yield* ProviderShared.wrappedSystemUpdate("Anthropic Messages", message)
@@ -740,7 +744,7 @@ const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
 })
 
 const lowerToolsUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   update: ToolChanges,
   breakpoints: Cache.Breakpoints,
 ) {
@@ -767,13 +771,13 @@ const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBloc
   else messages.push({ role: "user", content: [block] })
 }
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest, breakpoints: Cache.Breakpoints) {
   const messages: AnthropicMessage[] = []
   const metadataKey = request.model.api.metadataKey ?? request.model.provider
   // Text updates stay where they are unless a user turn follows them; then they move after the latest
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
-  const held: Array<LLMRequest["messages"][number]> = []
+  const held: Array<TextRequest["messages"][number]> = []
   const releaseHeld = Effect.fnUntraced(function* () {
     const native = acceptsNativeSystemAfter(messages.findLast((message) => message.role !== "system"))
     for (const update of held.splice(0)) {
@@ -906,7 +910,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
-const supportsEffortUpdates = (request: LLMRequest) => {
+const supportsEffortUpdates = (request: TextRequest) => {
   if (isThinkingOff(request.native?.thinking)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
@@ -916,7 +920,7 @@ const supportsEffortUpdates = (request: LLMRequest) => {
   return version.major > 5 || (version.major === 5 && version.minor >= 1)
 }
 
-const emitsMessage = (request: LLMRequest, message: LLMRequest["messages"][number]) => {
+const emitsMessage = (request: TextRequest, message: TextRequest["messages"][number]) => {
   if (message.role === "system") return false
   if (message.role === "user")
     return message.content.some(
@@ -951,7 +955,7 @@ const toolUpdates = {
   },
 } satisfies ToolUpdateEncoding
 
-const applyThinkingBindingDefault = (model: LLMRequest["model"], thinking: AnthropicThinking | undefined) => {
+const applyThinkingBindingDefault = (model: TextRequest["model"], thinking: AnthropicThinking | undefined) => {
   if (isThinkingOff(thinking)) return thinking
   if (!supportsThinkingBlockBinding(model)) return thinking
   return {
@@ -973,7 +977,7 @@ const fitThinking = (thinking: AnthropicThinking | undefined, maxTokens: number)
     : thinking
 
 const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<AnthropicMessagesBody, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const management = options.contextManagement
@@ -1377,7 +1381,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
-  const heldCall = resultEvents.find((item): item is ToolCall => item.type === "tool-call")
+  const heldCall = resultEvents.find((item): item is ToolCallEvent => item.type === "tool-call")
   const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
   const releasedPrior = heldCall && state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
   const pendingToolCall = heldCall ?? state.pendingToolCall

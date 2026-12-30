@@ -2,7 +2,7 @@ export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
-import { APICallError } from "@ai-sdk/provider"
+import { APICallError, UnsupportedFunctionalityError } from "@ai-sdk/provider"
 import type {
   JSONSchema7,
   JSONValue,
@@ -22,12 +22,12 @@ import {
   StreamEvent,
   AIError,
   HttpContext,
-  type LanguageModel,
+  type Model,
   Media,
   NativeMetadata,
   ToolResultValue,
   type ContentPart,
-  type LLMRequest,
+  type TextRequest,
   type ToolDefinition,
   type ToolMessage,
   type UsageInput,
@@ -153,7 +153,7 @@ export interface Interface {
   readonly runSDK: (event: SDKEvent) => Effect.Effect<SDKEvent>
   readonly runLanguage: (event: LanguageEvent) => Effect.Effect<LanguageEvent>
   readonly language: (model: RuntimeInfo) => Effect.Effect<LanguageModelV3, InitError>
-  readonly model: (model: RuntimeInfo) => Effect.Effect<LanguageModel, InitError>
+  readonly model: (model: RuntimeInfo) => Effect.Effect<Model, InitError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/AISDK") {}
@@ -308,9 +308,15 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
       const options = await Promise.try(() => callOptions(request, entry.packageName, modelID, optionKey)).catch(
         invalid,
       )
-      const result = await Promise.try(() =>
-        callFetch.run(context.fetch, () => entry.language.doStream(options)),
-      ).catch(failure)
+      const send = (options: LanguageModelV3CallOptions) =>
+        Promise.try(() => callFetch.run(context.fetch, () => entry.language.doStream(options)))
+      const sendReadable = (options: LanguageModelV3CallOptions): ReturnType<typeof send> =>
+        send(options).catch((error) => {
+          const readable = withoutRefusedAudio(options, error)
+          if (!readable) throw error
+          return sendReadable(readable)
+        })
+      const result = await sendReadable(options).catch(failure)
       const state: StreamState = { toolNames: {}, open: {} }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
@@ -332,6 +338,45 @@ function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
     capabilities:
       info.capabilities.temperature === undefined ? undefined : { temperature: info.capabilities.temperature },
   })
+}
+
+// Each AI SDK package encodes audio itself, and some throw on types others send. The stored audio would fail every later
+// turn, so the types the package refused become a notice. Undefined when no audio is left to replace.
+function withoutRefusedAudio(
+  options: LanguageModelV3CallOptions,
+  error: unknown,
+): LanguageModelV3CallOptions | undefined {
+  if (!UnsupportedFunctionalityError.isInstance(error)) return
+  const types = new Set(
+    options.prompt.flatMap((message) =>
+      message.role === "user"
+        ? message.content.flatMap((part) =>
+            part.type === "file" && part.mediaType.startsWith("audio/") ? [part.mediaType] : [],
+          )
+        : [],
+    ),
+  )
+  if (types.size === 0) return
+  const named = [...types].filter((type) => error.functionality.includes(type))
+  const refused = named.length ? new Set(named) : types
+  return {
+    ...options,
+    prompt: options.prompt.map((message) =>
+      message.role === "user"
+        ? {
+            ...message,
+            content: message.content.map((part) =>
+              part.type === "file" && refused.has(part.mediaType)
+                ? {
+                    type: "text" as const,
+                    text: `ERROR: Cannot read ${part.filename ? `"${part.filename}"` : "audio"} (the ai-sdk API does not support ${part.mediaType} input). Inform the user.`,
+                  }
+                : part,
+            ),
+          }
+        : message,
+    ),
+  }
 }
 
 function invalid(cause: unknown): never {
@@ -440,7 +485,7 @@ function mapBodyToProviderOptions(model: RuntimeInfo, packageName: string) {
 }
 
 function callOptions(
-  request: LLMRequest,
+  request: TextRequest,
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,
@@ -462,7 +507,7 @@ function callOptions(
   }
 }
 
-function prompt(request: LLMRequest): LanguageModelV3Prompt {
+function prompt(request: TextRequest): LanguageModelV3Prompt {
   const system = request.system
     .map((part) => part.text)
     .filter(Boolean)
@@ -487,7 +532,7 @@ function prompt(request: LLMRequest): LanguageModelV3Prompt {
   return [{ role: "system", content: system }, ...messages]
 }
 
-function message(input: Exclude<LLMRequest["messages"][number], ToolMessage>): LanguageModelV3Message[] {
+function message(input: Exclude<TextRequest["messages"][number], ToolMessage>): LanguageModelV3Message[] {
   switch (input.role) {
     case "system":
       // The adapter hands chronological system updates over as `<system-update>` user text.
@@ -633,14 +678,14 @@ function tool(input: ToolDefinition): LanguageModelV3FunctionTool {
   }
 }
 
-function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
+function toolChoice(input: TextRequest["toolChoice"]): LanguageModelV3ToolChoice | undefined {
   if (!input) return undefined
   if (input.type === "tool") return { type: "tool", toolName: input.name }
   return { type: input.type }
 }
 
 function requestProviderOptions(
-  request: LLMRequest,
+  request: TextRequest,
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,

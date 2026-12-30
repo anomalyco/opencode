@@ -450,6 +450,8 @@ fn compute_bar_hash(
             (
                 host.panel_end_slots_version(),
                 pane == SessionPane::Side && host.panel_header_window_drag(),
+                if pane == SessionPane::Side { host.panel_chrome().lead_inset.to_bits() } else { 0 },
+                host.timeline_hidden(),
             ),
         ),
     )

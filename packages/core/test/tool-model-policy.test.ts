@@ -309,9 +309,11 @@ describe("SessionContext.select model tool policy", () => {
       }),
   )
 
-  defaultIt.effect("keeps the explore agent's tools direct without execute when full_codemode is off", () =>
+  defaultIt.effect("keeps the explore agent's tools direct with execute when full_codemode is off", () =>
     Effect.gen(function* () {
-      expect(names(yield* selectExplore).join(",")).toBe("glob,grep,read,shell,websearch")
+      const selected = yield* selectExplore
+      expect(names(selected).join(",")).toBe("glob,grep,read,shell,websearch,execute")
+      expect(paths(selected)).toEqual([])
     }),
   )
 

@@ -13,8 +13,10 @@ use crate::wire_error::{WireError, WireKind};
 
 /// `REVERT_TIMEOUT_MS = 30_000` (`packages/app/src/session/revert.ts`).
 const REVERT_TIMEOUT: Duration = Duration::from_secs(30);
-/// `FORK_TIMEOUT_MS = 30_000` (`packages/app/src/session/fork.ts`).
-const FORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The server commits a fork even when its client stops waiting, and copying a long history can take
+/// minutes, so this only bounds a server that never answers. Matches `TIMEOUT_SECS` in
+/// `opencode-runtime`'s fork machine.
+const FORK_TIMEOUT: Duration = Duration::from_secs(600);
 /// Default HTTP GET timeout matching `Server::get` (`client.rs`).
 const SESSION_GET_TIMEOUT: Duration = Duration::from_secs(15);
 

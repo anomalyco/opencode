@@ -16,7 +16,7 @@ use crate::media::protocol::{
 };
 use crate::protocols::image_sizing;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/images/generations";
@@ -32,7 +32,7 @@ pub struct XaiImageOptions {
     pub response_format: Option<String>,
 }
 
-impl From<XaiImageOptions> for NativeOptions {
+impl From<XaiImageOptions> for NativeMap {
     fn from(options: XaiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -123,7 +123,7 @@ impl ImageRouteProtocol for XaiImagesProtocol {
 
         let mut native_out = Map::new();
         let default_rf = request
-            .native
+            .native_raw
             .get("responseFormat")
             .and_then(Value::as_str)
             .unwrap_or("b64_json");
@@ -131,7 +131,7 @@ impl ImageRouteProtocol for XaiImagesProtocol {
             "response_format".into(),
             Value::String(default_rf.to_owned()),
         );
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "responseFormat" {
                 continue;
             }

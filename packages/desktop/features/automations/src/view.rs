@@ -6,7 +6,7 @@ use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 
 use super::detail;
@@ -185,7 +185,7 @@ fn empty_state(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: b
         t!("automations.empty.title")
     };
     let glyph = if loading {
-        Loader::new().size(16.0).build(&kit(p))
+        opencode_ui::widgets::loader().size(16.0).build(&kit(p))
     } else {
         icon(&super::CLOCK, 16.0).color(p.icon_muted)
     };

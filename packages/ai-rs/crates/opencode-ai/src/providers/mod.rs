@@ -504,7 +504,7 @@ pub use openrouter::OpenRouter;
 #[cfg(feature = "togetherai")]
 pub use togetherai::TogetherAi;
 #[cfg(feature = "typesafe-ai")]
-pub use typesafe_ai::TypeSafeAi;
+pub use typesafe_ai::TypesafeAi;
 #[cfg(feature = "venice")]
 pub use venice::Venice;
 #[cfg(feature = "vercel-ai-gateway")]

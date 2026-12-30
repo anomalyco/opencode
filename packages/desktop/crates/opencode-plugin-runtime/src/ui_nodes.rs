@@ -10,7 +10,7 @@ use opencode_plugin_spec::NodeKind;
 use opencode_ui::palette::{Pal, kit, pal, token};
 use opencode_ui::{keymap, odometer, widgets};
 use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, TextStyle, col, el, icon as rune_icon, row, text};
-use rune_kit::{ButtonSkin, ButtonVariant, Loader};
+use rune_kit::{ButtonSkin, ButtonVariant};
 use rune_psychoscript::{Data, HostNode, NodeArgs};
 
 mod controls;
@@ -119,7 +119,7 @@ fn base_nodes_inner(command_strokes: fn(&str) -> Vec<Chord>, state: StateNodes) 
         node_fn("radio", radio),
         node_fn("checkbox", checkbox),
         node_fn("badge", data_display::badge),
-        node_fn("loader", |a| Ok(Loader::new().size(a.number("size").unwrap_or(16.0) as f32).build(&kit(&p(a))))),
+        node_fn("loader", |a| Ok(widgets::loader().size(a.number("size").unwrap_or(16.0) as f32).build(&kit(&p(a))))),
         node_fn("serverIndicator", server_indicator),
         node_fn("progressCircle", progress_circle),
         node_fn("progressBar", data_display::progress_bar),
@@ -430,7 +430,7 @@ fn button(a: &mut NodeArgs) -> Result<El, String> {
         let k_spin = k.clone();
         let label = words.to_owned();
         b = b.label_with(move |style, ink| {
-            let spinner = Loader::new().size(14.0).color(ink).build(&k_spin);
+            let spinner = widgets::loader().size(14.0).color(ink).build(&k_spin);
             row().gap(6.0).center_y().child(spinner).child(text(label).font(style).color(ink))
         });
     }
@@ -626,7 +626,7 @@ fn server_indicator(a: &mut NodeArgs) -> Result<El, String> {
         return Ok(slot()
             .role("status")
             .label_static(opencode_i18n::t!("plugin.details.connecting"))
-            .child(Loader::new().size(12.0).build(&kit(&pal))));
+            .child(widgets::loader().size(12.0).build(&kit(&pal))));
     }
     if *field("incompatible") == Data::Bool(true) {
         return Ok(rune_icon(named_icon("warning"), 16.0)

@@ -1028,9 +1028,16 @@ describe("OpencodePlugin", () => {
                 inProcess(server),
               )
           const denied = { status: 403, body: { error: { message: "Workspace access denied" } } }
+          const ssoStartUrl = `${server.url.origin}/auth/sso/ssoconn_1/start?redirectTo=%2F`
           const explained = {
             status: 403,
-            body: { error: { type: "authentication_error", message: "Sign in with SSO again to use Acme." } },
+            body: {
+              error: {
+                type: "authentication_error",
+                message: `Sign in with SSO again to use Acme: ${ssoStartUrl}`,
+                url: ssoStartUrl,
+              },
+            },
           }
           expect(state.requests).toBe(1)
 
@@ -1521,12 +1528,14 @@ describe("OpencodePlugin", () => {
 
   /** A fake Console and inference origin whose Go usage and config the test decides, counting config fetches. */
   const goConsole = (input: { go: boolean; config: boolean }) => {
-    const state = { ...input, configs: 0 }
+    const state = { ...input, configs: 0, fresh: [] as Array<string | null> }
     const server = {
       fetch: (request: Request) => {
-        const path = new URL(request.url).pathname
+        const url = new URL(request.url)
+        const path = url.pathname
         if (path === "/api/v2/config") {
           state.configs++
+          state.fresh.push(url.searchParams.get("fresh"))
           return Response.json({ providers: state.config ? { "opencode-go": { name: "OpenCode Go" } } : {} })
         }
         if (path === "/zen/go/v1/usage") return state.go ? Response.json(goUsage) : new Response(null, { status: 403 })
@@ -1576,10 +1585,11 @@ describe("OpencodePlugin", () => {
         (count) => count === 3,
       )
       expect(state.configs).toBe(3)
+      expect(state.fresh).toEqual([null, "true", "true"])
     }).pipe(inProcess(server))
   })
 
-  it.effect("leaves the Console config alone when it already lists Go", () => {
+  it.effect("reloads the Console config with fresh=true once a minute even when it already lists Go", () => {
     const { server, state } = goConsole({ go: true, config: true })
     return Effect.gen(function* () {
       yield* signIn()
@@ -1588,14 +1598,25 @@ describe("OpencodePlugin", () => {
 
       const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
       yield* limits.get()
-      yield* drain
-      expect(state.configs).toBe(1)
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 2,
+      )
+      expect(state.configs).toBe(2)
 
-      // Past the window the read may ask again, and the config still already lists Go.
-      yield* TestClock.adjust("1 minute")
+      // Still throttled to once a minute per workspace.
       yield* limits.get()
       yield* drain
-      expect(state.configs).toBe(1)
+      expect(state.configs).toBe(2)
+
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 3,
+      )
+      expect(state.configs).toBe(3)
+      expect(state.fresh).toEqual([null, "true", "true"])
     }).pipe(inProcess(server))
   })
 
@@ -2567,6 +2588,40 @@ describe("OpencodePlugin", () => {
         expect(required(yield* catalog.get(Provider.ID.opencode)).activation).toBe("enabled")
         expect((yield* catalog.available()).map((provider) => provider.id)).toContain(Provider.ID.opencode)
         expect(required(yield* models.get(Provider.ID.opencode, Model.ID.make("free"))).enabled).toBe(true)
+      }),
+    ),
+  )
+
+  it.effect("disables unpriced models without credentials while keeping free chat and decision models", () =>
+    withEnv({ OPENCODE_API_KEY: undefined }, () =>
+      Effect.gen(function* () {
+        const catalog = yield* Provider.Service
+        const models = yield* Model.Service
+        yield* catalog.transform((catalog) => {
+          catalog.update(Provider.ID.opencode, () => {})
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("free-chat"), (draft) => {
+            draft.cost = cost(0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("jev-1.13-free"), (draft) => {
+            draft.type = "decision"
+            draft.cost = cost(0)
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("unpriced-chat"), () => {})
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("seedream-5.5"), (draft) => {
+            draft.type = "image"
+          })
+          catalog.models.update(Provider.ID.opencode, Model.ID.make("veo-3.1"), (draft) => {
+            draft.type = "video"
+          })
+        })
+        yield* addPlugin()
+        expect(required(yield* models.get(Provider.ID.opencode, Model.ID.make("free-chat"))).enabled).toBe(true)
+        expect(required(yield* models.get(Provider.ID.opencode, Model.ID.make("unpriced-chat"))).enabled).toBe(false)
+        expect((yield* models.available(["decision"])).map((model) => model.id)).toEqual([
+          Model.ID.make("jev-1.13-free"),
+        ])
+        expect(yield* models.available(["image"])).toEqual([])
+        expect(yield* models.available(["video"])).toEqual([])
       }),
     ),
   )

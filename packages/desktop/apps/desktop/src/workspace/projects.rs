@@ -18,7 +18,8 @@ pub use opencode_feature_projects::{
 };
 use opencode_feature_projects::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsJob,
-    REMOTE_PICKER_OVERLAY_ID, TabSummary, init_used_projects, is_project_closed, last_used_project,
+    REMOTE_PICKER_OVERLAY_ID, TabSummary, adopt_closed_project_ids, has_unresolved_closed_projects,
+    init_used_projects, is_project_closed, last_used_project, migrate_closed_projects_by_dir,
     other_projects, project_at, project_for_session, touch_project, used_projects,
 };
 
@@ -364,6 +365,45 @@ impl ProjectsHost for App {
 impl App {
     pub(crate) fn init_used_projects(&mut self, seed: ProjectSeed) {
         init_used_projects(self, seed);
+    }
+
+    pub(crate) fn adopt_closed_project_ids(&mut self, new_id: &str, old_ids: &[&str]) -> bool {
+        adopt_closed_project_ids(self, new_id, old_ids)
+    }
+
+    pub(crate) fn migrate_closed_from_prior(&mut self, prior: &[Project]) -> bool {
+        if prior.is_empty() || !has_unresolved_closed_projects(self) {
+            return false;
+        }
+        let pairs: Vec<(String, String)> = prior.iter().map(|p| (p.id.clone(), p.directory.clone())).collect();
+        migrate_closed_projects_by_dir(self, &pairs)
+    }
+
+    /// Fetches archived projects once on connect when `closedProjectIDs` holds IDs missing from the
+    /// live project list, remapping legacy IDs archived after server normalization
+    /// (`opencode#77253`) onto their replacement project at the same directory.
+    pub(crate) fn reconcile_archived_closed_projects(&self) {
+        if !self.persists() || !has_unresolved_closed_projects(self) {
+            return;
+        }
+        self.job_async(|srv| async move {
+            let archived = srv
+                .get_json_with("/api/project?archived=true", opencode_kit::project::parse_projects_wire_bytes)
+                .await
+                .ok()
+                .map(|rows| {
+                    rows.into_iter()
+                        .filter_map(opencode_kit::project::WireProject::into_archived_id_and_directory)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Box::new(move |s: &mut App, tx: &mut Tx| {
+                if migrate_closed_projects_by_dir(s, &archived) {
+                    Tracked::touch(&s.projects);
+                    tx.instant();
+                }
+            }) as crate::jobs::Apply
+        });
     }
 
     pub(crate) fn touch_project(&mut self, id: &str) {

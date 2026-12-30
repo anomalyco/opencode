@@ -1,5 +1,4 @@
 import { Effect, Option, Schema } from "effect"
-import type { Content } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
@@ -8,13 +7,14 @@ import {
   StreamEvent,
   Usage,
   type FinishReason,
-  type LLMRequest,
+  type TextRequest,
   type MediaPart,
   type NativeMetadata,
   type ReasoningPart,
   type TextPart,
   type ToolCallPart,
   type ToolChanges,
+  type ToolContent,
   type ToolDefinition,
   type ToolResultPart,
   type UserMessage,
@@ -398,7 +398,7 @@ export interface ProviderAdapter {
   readonly lowerMedia?: (input: {
     readonly part: MediaPart
     readonly media: Media.Inline | undefined
-    readonly request: LLMRequest
+    readonly request: TextRequest
   }) => MediaInput | undefined
   readonly restoreHostedToolItem?: (item: unknown) => HostedToolReplayItem | undefined
   /** Lowers a `Message.tools(...)` marker sent in place; routes without it must fold tool updates. */
@@ -408,7 +408,7 @@ export interface ProviderAdapter {
 const BASE_ADAPTER: ProviderAdapter = { id: ADAPTER, name: NAME }
 
 export interface ParserState {
-  readonly provider: LLMRequest["model"]["provider"]
+  readonly provider: TextRequest["model"]["provider"]
   readonly completedCompactions: ReadonlySet<string>
   readonly id: string
   readonly name: string
@@ -485,7 +485,7 @@ export const namedTool = (name: string, custom: ReadonlyMap<string, OpenAIFreefo
 })
 
 export const lowerToolChoice = (
-  toolChoice: NonNullable<LLMRequest["toolChoice"]>,
+  toolChoice: NonNullable<TextRequest["toolChoice"]>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
   ProviderShared.matchToolChoice(toolChoice, {
@@ -560,7 +560,7 @@ const lowerReasoning = (part: ReasoningPart, metadataKey: string): OpenResponses
 const decodeImageDetail = ProviderShared.validateWith(Schema.decodeUnknownEffect(OpenResponsesInputImage.fields.detail))
 const decodeMessageMetadata = ProviderShared.validateWith(Schema.decodeUnknownEffect(MessageMetadata))
 
-const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMRequest, adapter: ProviderAdapter) {
+const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: TextRequest, adapter: ProviderAdapter) {
   const media = part.media.inline()
   const providerMedia = adapter.lowerMedia?.({ part, media, request })
   if (providerMedia) return providerMedia
@@ -588,7 +588,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
 
 const lowerUserContent = Effect.fnUntraced(function* (
   part: UserMessage["content"][number],
-  request: LLMRequest,
+  request: TextRequest,
   adapter: ProviderAdapter,
 ) {
   if (part.type === "text") return { type: "input_text" as const, text: part.text }
@@ -598,8 +598,8 @@ const lowerUserContent = Effect.fnUntraced(function* (
 // Tool results may carry structured text, images, and files. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
 const lowerToolResultContentItem = Effect.fnUntraced(function* (
-  item: Content,
-  request: LLMRequest,
+  item: ToolContent,
+  request: TextRequest,
   adapter: ProviderAdapter,
 ) {
   if (item.type === "text") return { type: "input_text" as const, text: item.text }
@@ -608,14 +608,14 @@ const lowerToolResultContentItem = Effect.fnUntraced(function* (
 
 const lowerToolResultOutput = Effect.fnUntraced(function* (
   part: ToolResultPart,
-  request: LLMRequest,
+  request: TextRequest,
   adapter: ProviderAdapter,
 ) {
   // Text/json/error results are encoded as a plain string for backward
   // compatibility with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
   // Preserve the narrowed array element type when compiled through a consumer package.
-  const content: ReadonlyArray<Content> = part.result.value
+  const content: ReadonlyArray<ToolContent> = part.result.value
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request, adapter))
 })
 
@@ -623,7 +623,7 @@ const DEFAULT_EFFORT = "medium"
 
 // Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
 // model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
-const servedByMeta = (request: LLMRequest) =>
+const servedByMeta = (request: TextRequest) =>
   request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
 
 // Workaround: Meta's Responses API takes media only in user messages and can't see video or audio in a tool output
@@ -672,7 +672,7 @@ const isToolOutput = (
 ): item is Extract<InputItem, { type: "function_call_output" | "custom_tool_call_output" }> =>
   item.type === "function_call_output" || item.type === "custom_tool_call_output"
 
-export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
+export const lowerMessages = Effect.fnUntraced(function* (request: TextRequest, adapter: ProviderAdapter) {
   const input: InputItem[] = []
   const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
@@ -808,7 +808,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
             }
             continue
           }
-          const content: ReadonlyArray<Content> =
+          const content: ReadonlyArray<ToolContent> =
             part.result.type === "content"
               ? part.result.value
               : [{ type: "text", text: ProviderShared.toolResultText(part) }]
@@ -856,7 +856,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
 })
 
 // The system prompt leads `input` as a developer message: GPT-6.2 models never cache top-level `instructions`.
-export const lowerConversation = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
+export const lowerConversation = Effect.fnUntraced(function* (request: TextRequest, adapter: ProviderAdapter) {
   const system = ProviderShared.joinText(request.system)
   const messages = yield* lowerMessages(request, adapter)
   return {
@@ -868,7 +868,7 @@ export const lowerConversation = Effect.fnUntraced(function* (request: LLMReques
   }
 })
 
-export const lowerGeneration = (request: LLMRequest, options = OpenResponsesOptions.resolve(request)) => {
+export const lowerGeneration = (request: TextRequest, options = OpenResponsesOptions.resolve(request)) => {
   const cacheKey = ProviderShared.promptCacheKey(request)
   const parallelToolCalls = resolveParallelToolCalls(request, options)
   return {
@@ -898,7 +898,7 @@ export const lowerGeneration = (request: LLMRequest, options = OpenResponsesOpti
   }
 }
 
-export const resolveParallelToolCalls = (request: LLMRequest, options = OpenResponsesOptions.resolve(request)) => {
+export const resolveParallelToolCalls = (request: TextRequest, options = OpenResponsesOptions.resolve(request)) => {
   const configured = options.parallelToolCalls
   if (configured !== undefined) return configured
   const disabled = request.toolChoice?.disableParallelToolUse
@@ -919,10 +919,10 @@ export const allowedToolChoice = (
 }
 
 export const lowerChoice = <Choice = ToolChoice>(
-  request: LLMRequest,
+  request: TextRequest,
   options: OpenResponsesOptions.Resolved,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
-  lower: (choice: NonNullable<LLMRequest["toolChoice"]>) => Choice = (choice) =>
+  lower: (choice: NonNullable<TextRequest["toolChoice"]>) => Choice = (choice) =>
     lowerToolChoice(choice, custom) as Choice,
 ): ToolChoice | Choice | undefined =>
   ProviderShared.flattenTools(request.tools).length === 0 && !addsTools(request)
@@ -931,7 +931,7 @@ export const lowerChoice = <Choice = ToolChoice>(
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAdapter")(function* (
-  request: LLMRequest,
+  request: TextRequest,
   adapter: ProviderAdapter,
 ): Effect.fn.Return<OpenResponsesBody, AIError> {
   const definitions = ProviderShared.flattenTools(request.tools)
@@ -947,7 +947,7 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
 })
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
-export const fromRequest = (request: LLMRequest) => fromRequestWithAdapter(request, BASE_ADAPTER)
+export const fromRequest = (request: TextRequest) => fromRequestWithAdapter(request, BASE_ADAPTER)
 
 export const nativeKeys = Object.keys(OpenResponsesOptions.Options.fields)
 
@@ -1024,7 +1024,7 @@ const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason =
   return hasFunctionCall ? "tool-calls" : "unknown"
 }
 
-export const metadataKey = (model: LLMRequest["model"]) => model.api.metadataKey ?? "openresponses"
+export const metadataKey = (model: TextRequest["model"]) => model.api.metadataKey ?? "openresponses"
 
 export const nativeMetadata = (state: ParserState, metadata: Record<string, unknown>): NativeMetadata => ({
   [state.metadataKey]: metadata,
@@ -1687,7 +1687,7 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
  * The provider-neutral Open Responses protocol. Provider-specific Responses
  * implementations compose this baseline with their own tools and event variants.
  */
-export const initial = (request: LLMRequest, adapter: ProviderAdapter = BASE_ADAPTER): ParserState => ({
+export const initial = (request: TextRequest, adapter: ProviderAdapter = BASE_ADAPTER): ParserState => ({
   provider: request.model.provider,
   completedCompactions: new Set<string>(),
   id: adapter.id,

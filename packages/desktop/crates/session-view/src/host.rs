@@ -13,6 +13,7 @@ use crate::{
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
+    fn mention_project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
     /// Current display refresh rate in Hz when the host knows it (e.g. from Rune's
@@ -641,6 +642,15 @@ pub trait TimelineHost: Sized + 'static {
     /// timeline viewport runs under both, and Jump to latest shows past its height from the end.
     /// Rune measures it as the timeline scrolls, so no view reads it. None: the timeline's own.
     fn timeline_frame(&self) -> Option<&'static str> {
+        None
+    }
+    /// Target outer width of the timeline container while a host-driven width transition (not an
+    /// interactive drag) is in flight, in the same logical points as `"timeline-area"`.
+    ///
+    /// Callers invoke this inside `rune::memo` (where `Tracked` reads are paused), so hosts should
+    /// read through `rune::memo::layout_with` (or otherwise invalidate affected rows) when the
+    /// target changes.
+    fn timeline_target_width(&self) -> Option<f32> {
         None
     }
     /// Settings › Preferences › Background activity: where the pills over the composer sit.

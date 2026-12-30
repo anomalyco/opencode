@@ -3,13 +3,15 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use opencode_ai::Provider;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba, amazon_bedrock, anthropic, azure, baseten, byteplus, cerebras, cloudflare_ai_gateway,
     cloudflare_workers_ai, cohere, deepinfra, deepseek, digitalocean, elevenlabs, fireworks,
     google, google_vertex, groq, meta, minimax, mistral, moonshot, openai, opencode, openrouter,
     togetherai, typesafe_ai, venice, vercel_ai_gateway, volcengine, xai, zai, zai_coding_plan,
 };
-use opencode_ai::{ModelDefinition, ModelLimits, Provider, ToolUpdateKind};
+use opencode_ai::schema::options::{ModelLimits, ToolUpdateKind};
 use regex::Regex;
 use serde_json::Value;
 
@@ -262,7 +264,7 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
         ),
         (
             "typesafe-ai",
-            typesafe_ai::TypeSafeAi::from_env()
+            typesafe_ai::TypesafeAi::from_env()
                 .api_key("test")
                 .into_provider(),
         ),
@@ -411,7 +413,7 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
         bundled
             .capabilities()
             .effective_freeform_tools()
-            .contains(&opencode_ai::FreeformFormat::Regex)
+            .contains(&opencode_ai::schema::options::FreeformFormat::Regex)
     );
 
     // Explicit ModelDefinition replaces bundled catalog entry whole (matching TS opencode.test.ts).

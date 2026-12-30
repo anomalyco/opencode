@@ -83,6 +83,7 @@ function toItem(input: {
       time,
       ...progress,
       path: recovery.path,
+      ...(recovery.callID !== undefined ? { callID: recovery.callID } : {}),
     }
   return {
     kind: "image",
@@ -94,6 +95,7 @@ function toItem(input: {
     ...progress,
     path: recovery.path,
     model: recovery.model,
+    ...(recovery.callID !== undefined ? { callID: recovery.callID } : {}),
   }
 }
 

@@ -3,19 +3,18 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
-  type LanguageModel,
   StreamEvent,
   Message,
   tool,
   ToolCallPart,
   ToolDefinition,
   ToolNamespace,
-  type LLMRequest,
+  type TextRequest,
 } from "../src/effect.js"
 import { toDefinitions } from "../src/tool.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { Gemini } from "../src/protocols/gemini.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest, prepareTransport } from "../src/route/client.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
@@ -101,8 +100,8 @@ const swap = Message.tools({ add: [write], remove: ["edit"] })
 const conversation = [Message.user("Fix it."), Message.assistant("Done."), swap, Message.user("Next.")]
 const folded = [Message.user("Fix it."), Message.assistant("Done."), Message.user("Next.")]
 
-const names = (request: LLMRequest) => request.tools.map((entry) => entry.name)
-const markers = (request: LLMRequest) =>
+const names = (request: TextRequest) => request.tools.map((entry) => entry.name)
+const markers = (request: TextRequest) =>
   request.messages.flatMap((message) =>
     message.role === "system" && message.tools ? [{ add: message.tools.add, remove: message.tools.remove }] : [],
   )

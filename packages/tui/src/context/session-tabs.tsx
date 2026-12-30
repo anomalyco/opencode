@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, mapArray, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useKeyboard, useRenderer } from "@opentui/solid"
 import { isDeepEqual } from "remeda"
@@ -170,7 +170,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       if (index !== -1) return { sessionID, index }
       if (previous?.sessionID === sessionID) return previous
     })
-    const status = (sessionID: string) => {
+    const computeStatus = (sessionID: string) => {
       const session = root(sessionID)
       const members = family(session)
       return {
@@ -200,6 +200,13 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         renaming: data.session.title.pending(session),
       }
     }
+    // One memo per open tab, shared by the tab strip and program status, so each family is scanned once per change.
+    const tabStatuses = mapArray(
+      () => (enabled() ? state().tabs.map((tab) => tab.sessionID) : []),
+      (sessionID) => [sessionID, createMemo(() => computeStatus(sessionID))] as const,
+    )
+    const tabStatus = createMemo(() => new Map(tabStatuses()))
+    const status = (sessionID: string) => tabStatus().get(sessionID)?.() ?? computeStatus(sessionID)
 
     // The tab strip is shared between terminals. Only keep visits while the tab stays open here.
     const programSessions = createMemo<Set<string>>((previous) => {
@@ -210,6 +217,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         if (tab.sessionID === viewed || previous?.has(tab.sessionID)) ids.add(tab.sessionID)
       })
       if (viewed) ids.add(viewed)
+      if (previous?.size === ids.size && Array.from(ids).every((id) => previous.has(id))) return previous
       return ids
     })
     createProgramStatus({

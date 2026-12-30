@@ -1,11 +1,10 @@
-import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
 import { Media } from "../media.js"
 import {
   AIError,
   AssistantMessage,
-  type LLMRequest,
+  type TextRequest,
   SystemMessage,
   ToolMessage,
   type ContentPart,
@@ -17,6 +16,7 @@ import {
   type TextPart,
   type ToolCallPart,
   type ToolEntry,
+  type ToolFileContent,
   type ToolResultPart,
   Usage,
 } from "../schema/index.js"
@@ -115,19 +115,19 @@ export const knownString = <Known extends string>() =>
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64
 
 // Whether the model accepts request affinity in the body; undefined leaves it to the protocol's default.
-export const acceptsAffinity = (model: LLMRequest["model"]) => {
+export const acceptsAffinity = (model: TextRequest["model"]) => {
   const cache = model.capabilities?.cache
   return cache === false ? undefined : cache?.affinity
 }
 
 // Body-level `prompt_cache_key` is off when caching is disabled or the model
 // explicitly rejects the field. Header-based affinity is unaffected.
-export const sendsPromptCacheKey = (request: LLMRequest) =>
+export const sendsPromptCacheKey = (request: TextRequest) =>
   request.cache !== "none" && acceptsAffinity(request.model) !== false
 
 // OpenAI limits `prompt_cache_key` to 64 chars; DeepSeek and Zai inherit the same
 // limit via their OpenAI-compatible APIs. Clamp with unicode-aware slicing.
-export const promptCacheKey = (request: LLMRequest): string | undefined => {
+export const promptCacheKey = (request: TextRequest): string | undefined => {
   if (!sendsPromptCacheKey(request) || request.affinity === undefined) return undefined
   const chars = Array.from(request.affinity)
   if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return request.affinity
@@ -278,7 +278,7 @@ export const wrapSystemUpdate = (parts: ReadonlyArray<{ readonly text: string }>
  * raw retrieved, tool, or web content into privileged updates: keep untrusted
  * data in ordinary user/tool messages instead.
  */
-export const systemUpdateText = Effect.fnUntraced(function* (route: string, message: LLMRequest["messages"][number]) {
+export const systemUpdateText = Effect.fnUntraced(function* (route: string, message: TextRequest["messages"][number]) {
   const content: TextPart[] = []
   for (const part of message.content) {
     if (!supportsContent(part, ["text"])) return yield* unsupportedContent(route, "system", ["text"])
@@ -290,7 +290,7 @@ export const systemUpdateText = Effect.fnUntraced(function* (route: string, mess
 /** Lower an unsupported privileged update into visible, in-order user text. */
 export const wrappedSystemUpdate = Effect.fnUntraced(function* (
   route: string,
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
 ) {
   const content = yield* systemUpdateText(route, message)
   return { type: "text" as const, text: wrapSystemUpdate(content), cache: content.at(-1)?.cache }
@@ -346,7 +346,7 @@ export const mediaReference = (
  * Lift a tool-result file into a `MediaPart`. Tool files carry either a data URL, a URI, or raw base64 in
  * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
  */
-export const toolFileMedia = (item: Tool.FileContent): MediaPart =>
+export const toolFileMedia = (item: ToolFileContent): MediaPart =>
   MediaPart.make(Media.fromToolFile(item), { filename: item.name })
 
 export const toolResultText = (part: ToolResultPart) => {
@@ -406,7 +406,7 @@ export const unsupportedOperation = (input: {
  * use flattened names. `Protocol.make` applies it before `body.from` for such protocols, so adapters only see flat
  * requests.
  */
-export const flattenRequest = (request: LLMRequest): LLMRequest => {
+export const flattenRequest = (request: TextRequest): TextRequest => {
   const all = [...request.tools, ...request.messages.flatMap((message) => toolsUpdate(message)?.add ?? [])]
   const declared = new Set(flattenTools(all).map((tool) => tool.name))
   const flatten = <Part extends ToolCallPart | ToolResultPart>(part: Part) => flattenToolName(part, declared)
@@ -440,7 +440,7 @@ export const flattenRequest = (request: LLMRequest): LLMRequest => {
 
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened definition.
 const flattenToolChoice = (
-  choice: LLMRequest["toolChoice"],
+  choice: TextRequest["toolChoice"],
   tools: ReadonlyArray<ToolEntry>,
   declared: ReadonlySet<string>,
 ) => {
@@ -475,7 +475,7 @@ const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<Con
   next.every((part, index) => part === previous[index])
 
 export const matchToolChoice = <Auto, None, Required, Tool>(
-  toolChoice: NonNullable<LLMRequest["toolChoice"]>,
+  toolChoice: NonNullable<TextRequest["toolChoice"]>,
   cases: {
     readonly auto: () => Auto
     readonly none: () => None
@@ -504,7 +504,7 @@ export const supportsContent = <const Type extends ContentType>(
 
 export const unsupportedContent = (
   route: string,
-  role: LLMRequest["messages"][number]["role"],
+  role: TextRequest["messages"][number]["role"],
   types: ReadonlyArray<ContentType>,
 ) => invalidRequest(`${route} ${role} messages only support ${formatContentTypes(types)} content for now`)
 

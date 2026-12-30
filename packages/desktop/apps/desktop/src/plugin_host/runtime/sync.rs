@@ -1,20 +1,18 @@
-//! Cross-window synchronization of plugin enable/disable, trust transitions, and package teardown.
+//! Cross-window synchronization of plugin enable/disable and package teardown.
 //!
 //! Uses a per-plugin authoritative generation table (`plugin_id -> PluginAuth`) rather than a
 //! bounded event ring so:
 //! - Unrelated plugins can never be skipped by a shared sequence watermark or evicted by churn.
-//! - Every disable or trust invalidation bumps `stop_rev`, forcing every sibling window with
+//! - Every disable bumps `stop_rev`, forcing every sibling window with
 //!   `applied_stop_rev < current.stop_rev` to stop & forget its old `window_half` VM first even
 //!   across rapid `Enable -> Disable -> Enable` sequences.
 //! - Shared `app_half::stop` / `server_sources::forget` is coordinated behind a generation-scoped
 //!   teardown barrier until all live sibling windows acknowledge stopping (or close), and any
 //!   intervening enable waits until teardown finishes cleanly.
-//! - Third-party trust invalidation and grant refresh `Origin::Dir.files` and drop stale cached
-//!   compilations before allowing a sibling window to load.
 //! - `Tier::Package` removals and same-ID replacements run through a completely separate
 //!   `package_teardowns` table keyed by monotonic `pkg_rev` so package teardowns never overwrite
-//!   the owner's `PluginAuth` (`disabled` switch or trust state) and never touch higher-priority
-//!   `Dev`, `Override`, `Bundled`, or `User` plugins.
+//!   the owner's `PluginAuth` (`disabled` switch) and never touch higher-priority `Dev`,
+//!   `Override`, `Bundled`, or `User` plugins.
 //!
 //! All window handles, liveness checks, and shared-service effects route through
 //! [`super::host::PluginLifecycleHost`]; only `apply_stop_in_app` and `apply_settled_in_app`
@@ -24,19 +22,9 @@
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
-    use std::cell::RefCell;
-    use std::path::{Path, PathBuf};
-
-    use opencode_plugin_runtime::sources::Tier;
     use rune::Tx;
 
-    use super::super::host::{DirFiles, PluginLifecycleHost, RoAction as R};
-
-    type DeferKey = (String, Tier, Option<PathBuf>);
-    thread_local! {
-        static DEFERRED: RefCell<Vec<(DeferKey, Option<String>)>> = const { RefCell::new(Vec::new()) };
-    }
-    fn clear_deferred(id: &str) { DEFERRED.with_borrow_mut(|m| m.retain(|((k, ..), _)| k != id)); }
+    use super::super::host::{PluginLifecycleHost, RoAction as R};
 
     #[inline] pub(in crate::plugin_host::runtime) fn poll_window(_host: &mut dyn PluginLifecycleHost, _tx: &mut Tx) -> bool { false }
     #[inline] pub(in crate::plugin_host::runtime) fn has_pending_teardown(_id: &str) -> bool { false }
@@ -45,31 +33,11 @@ mod imp {
         sender.run_ro(R::StopAppHalf(id));
         if forget_server_sources { sender.run_ro(R::ForgetServerSources(id)); }
     }
-    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_disable(sender: &dyn PluginLifecycleHost, id: &str, _revoke_trust: bool) {
-        clear_deferred(id);
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_disable(sender: &dyn PluginLifecycleHost, id: &str) {
         sender.run_ro(R::StopAppHalf(id));
         sender.run_ro(R::ForgetServerSources(id));
     }
-    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_enable(_sender: &dyn PluginLifecycleHost, id: &str) -> bool { clear_deferred(id); true }
-    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_granted(_sender: &dyn PluginLifecycleHost, id: &str, _hash: String, _durable: bool, _files: Option<DirFiles>) -> bool { clear_deferred(id); true }
-    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_deferred(_sender: &dyn PluginLifecycleHost, id: &str, hash: Option<String>, tier: Tier, dir: Option<PathBuf>) {
-        DEFERRED.with_borrow_mut(|m| {
-            if let Some((_, slot)) = m.iter_mut().find(|((k, t, d), _)| k == id && *t == tier && d.as_deref() == dir.as_deref()) {
-                *slot = hash;
-            } else {
-                m.push(((id.to_owned(), tier, dir), hash));
-            }
-        });
-    }
-    #[inline] pub(in crate::plugin_host::runtime) fn is_trust_deferred(id: &str, tier: Tier, dir: Option<&Path>, hash: &str) -> bool {
-        DEFERRED.with_borrow(|m| {
-            m.iter().any(|((k, t, d), h)| k == id && *t == tier && d.as_deref() == dir && h.as_deref().is_none_or(|x| x == hash))
-        })
-    }
-    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_invalidated(sender: &dyn PluginLifecycleHost, id: &str, _hash: String, _files: Option<DirFiles>) {
-        clear_deferred(id);
-        sender.run_ro(R::StopAppHalf(id));
-    }
+    #[inline] pub(in crate::plugin_host::runtime) fn broadcast_enable(_sender: &dyn PluginLifecycleHost, _id: &str) -> bool { true }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,33 +45,14 @@ mod imp {
 mod imp {
     use std::cell::RefCell;
     use std::collections::{BTreeMap, BTreeSet};
-    use std::path::{Path, PathBuf};
 
-    use opencode_plugin_runtime::sources::Tier;
     use rune::Tx;
 
     mod apply;
-    pub(super) use super::super::host::DirFiles;
     use super::super::host::{
         HostQuery as Q, HostText, PluginLifecycleHost, RoAction as R, WindowPeer,
     };
     use super::super::reap;
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(in crate::plugin_host::runtime) struct DeferredOwner {
-        pub(super) tier: Tier,
-        pub(super) dir: Option<PathBuf>,
-    }
-
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    pub(in crate::plugin_host::runtime) enum TrustSync {
-        #[default]
-        Unchanged,
-        Revoked,
-        Granted { hash: String, durable: bool, files: Option<DirFiles> },
-        Deferred { hash: Option<String>, owner: DeferredOwner },
-        Invalidated { hash: String, files: Option<DirFiles> },
-    }
 
     #[derive(Clone, Debug)]
     struct TeardownBarrier {
@@ -119,12 +68,11 @@ mod imp {
         stop_rev: u64,
         pub(super) server: Option<String>,
         pub(super) disabled: bool,
-        pub(super) trust: TrustSync,
         teardown: Option<TeardownBarrier>,
     }
 
     /// Package-only teardown barrier kept completely separate from `PluginAuth` so package
-    /// removals and same-ID replacements never alter a plugin's `disabled` switch or trust state,
+    /// removals and same-ID replacements never alter a plugin's `disabled` switch,
     /// and never stop higher-priority `Dev`/`Override`/`Bundled`/`User` owners.
     #[derive(Clone, Debug)]
     struct PackageTeardown {
@@ -382,11 +330,13 @@ mod imp {
         }
     }
 
-    fn begin_enable_or_grant(
-        sender: &dyn PluginLifecycleHost,
-        id: &str,
-        mutate: impl FnOnce(&mut PluginAuth),
-    ) -> bool {
+    pub(in crate::plugin_host::runtime) fn broadcast_disable(sender: &dyn PluginLifecycleHost, id: &str) {
+        begin_stop_barrier(sender, id, true, |auth| { auth.disabled = true; });
+    }
+
+    /// Broadcasts plugin enable across sibling windows. Returns `true` when the sender should
+    /// start immediately, or `false` if deferred behind an active teardown barrier.
+    pub(in crate::plugin_host::runtime) fn broadcast_enable(sender: &dyn PluginLifecycleHost, id: &str) -> bool {
         let sender_id = window_id(sender);
         let (start_now, completed_now) = SYNC.with_borrow_mut(|state| {
             let completed = prune_closed_windows(state, sender);
@@ -396,7 +346,6 @@ mod imp {
             auth.rev = auth.rev.wrapping_add(1);
             auth.disabled = false;
             auth.server = sender.plugin_server(id);
-            mutate(auth);
             let (rev, stop_rev) = (auth.rev, auth.stop_rev);
             let deferred = if let Some(barrier) = auth.teardown.as_mut() {
                 barrier.pending_enable = true;
@@ -418,97 +367,8 @@ mod imp {
         start_now
     }
 
-    pub(in crate::plugin_host::runtime) fn broadcast_disable(sender: &dyn PluginLifecycleHost, id: &str, revoke_trust: bool) {
-        begin_stop_barrier(sender, id, true, |auth| { auth.disabled = true; if revoke_trust { auth.trust = TrustSync::Revoked; } });
-    }
-
-    /// Broadcasts plugin enable across sibling windows. Returns `true` when the sender should
-    /// start immediately, or `false` if deferred behind an active teardown barrier.
-    pub(in crate::plugin_host::runtime) fn broadcast_enable(sender: &dyn PluginLifecycleHost, id: &str) -> bool {
-        begin_enable_or_grant(sender, id, |auth| if matches!(auth.trust, TrustSync::Revoked) { auth.trust = TrustSync::Unchanged; })
-    }
-
-    /// Broadcasts third-party trust grant (`files` snapshot included so siblings refresh
-    /// `Origin::Dir.files` and drop stale cached compilations before loading). Returns `true`
-    /// when the sender should start immediately, or `false` if deferred behind a teardown barrier.
-    pub(in crate::plugin_host::runtime) fn broadcast_trust_granted(
-        sender: &dyn PluginLifecycleHost,
-        id: &str,
-        hash: String,
-        durable: bool,
-        files: Option<DirFiles>,
-    ) -> bool {
-        begin_enable_or_grant(sender, id, |auth| {
-            auth.trust = TrustSync::Granted { hash, durable, files };
-        })
-    }
-
-    /// True when the cross-window auth table holds a non-disabled "Not now" deferral matching
-    /// `(id, tier, dir, hash)` so newly opened windows adopting an unchanged deferred plugin do
-    /// not re-prompt while changed hashes or different owners still prompt.
-    pub(in crate::plugin_host::runtime) fn is_trust_deferred(
-        id: &str,
-        tier: Tier,
-        dir: Option<&Path>,
-        hash: &str,
-    ) -> bool {
-        SYNC.with_borrow(|state| {
-            state.plugins.get(id).is_some_and(|auth| {
-                !auth.disabled
-                    && matches!(
-                        &auth.trust,
-                        TrustSync::Deferred { hash: deferred_hash, owner }
-                            if owner.tier == tier
-                                && owner.dir.as_deref() == dir
-                                && deferred_hash.as_deref().is_none_or(|h| h == hash)
-                    )
-            })
-        })
-    }
-
-    pub(in crate::plugin_host::runtime) fn broadcast_trust_deferred(
-        sender: &dyn PluginLifecycleHost,
-        id: &str,
-        hash: Option<String>,
-        tier: Tier,
-        dir: Option<PathBuf>,
-    ) {
-        let sender_id = window_id(sender);
-        let completed_now = SYNC.with_borrow_mut(|state| {
-            let completed = prune_closed_windows(state, sender);
-            let sender_idx = ensure_sender_registered(state, sender);
-            state.global_rev = state.global_rev.wrapping_add(1);
-            let auth = state.plugins.entry(id.to_owned()).or_default();
-            auth.rev = auth.rev.wrapping_add(1);
-            auth.server = sender.plugin_server(id);
-            auth.trust = TrustSync::Deferred { hash, owner: DeferredOwner { tier, dir } };
-            let (rev, stop_rev) = (auth.rev, auth.stop_rev);
-            if let Some(idx) = sender_idx {
-                state.windows[idx]
-                    .applied
-                    .insert(id.to_owned(), AppliedPlugin { rev, stop_rev });
-            }
-            completed
-        });
-        if !completed_now.is_empty() {
-            finish_completed_teardowns(sender, completed_now, Some(sender_id));
-        }
-        notify_live_windows(sender, Some(sender_id));
-    }
-
-    pub(in crate::plugin_host::runtime) fn broadcast_trust_invalidated(
-        sender: &dyn PluginLifecycleHost,
-        id: &str,
-        hash: String,
-        files: Option<DirFiles>,
-    ) {
-        begin_stop_barrier(sender, id, false, |auth| {
-            auth.trust = TrustSync::Invalidated { hash, files };
-        });
-    }
-
     /// Coordinates `Tier::Package`-only teardown across all live sibling windows without touching
-    /// `PluginAuth` (`disabled` or `trust`) or any higher-priority `Dev`/`Override`/`Bundled`/`User`
+    /// `PluginAuth` (`disabled`) or any higher-priority `Dev`/`Override`/`Bundled`/`User`
     /// owner sharing `id`.
     pub(in crate::plugin_host::runtime) fn broadcast_package_teardown(
         sender: &dyn PluginLifecycleHost,
@@ -742,6 +602,5 @@ pub(in crate::plugin_host::runtime) use imp::{
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use imp::{apply_settled_in_app, apply_stop_in_app};
 pub(in crate::plugin_host::runtime) use imp::{
-    broadcast_disable, broadcast_enable, broadcast_trust_deferred, broadcast_trust_granted,
-    broadcast_trust_invalidated, has_pending_teardown, is_trust_deferred, poll_window,
+    broadcast_disable, broadcast_enable, has_pending_teardown, poll_window,
 };

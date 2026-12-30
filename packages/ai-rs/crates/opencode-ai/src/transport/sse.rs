@@ -825,7 +825,7 @@ mod tests {
             .model("m");
         for _ in 0..5 {
             let res = client
-                .generate(crate::Request::prompt(model.clone(), "hi"))
+                .generate(crate::TextRequest::prompt(model.clone(), "hi"))
                 .await
                 .unwrap();
             assert_eq!(res.finish.reason, crate::FinishReason::Stop);
@@ -857,7 +857,7 @@ mod tests {
             .interactions("gemini-3.8-flash");
         for _ in 0..5 {
             let res = client
-                .generate(crate::Request::prompt(model.clone(), "hi"))
+                .generate(crate::TextRequest::prompt(model.clone(), "hi"))
                 .await
                 .unwrap();
             assert_eq!(res.finish.reason, crate::FinishReason::Stop);
@@ -880,7 +880,7 @@ mod tests {
             .api_key("test")
             .model("m");
         let res = client
-            .generate(crate::Request::prompt(model, "hi"))
+            .generate(crate::TextRequest::prompt(model, "hi"))
             .await
             .unwrap();
         assert_eq!(res.finish.reason, crate::FinishReason::Stop);

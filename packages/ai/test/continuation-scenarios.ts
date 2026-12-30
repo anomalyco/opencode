@@ -1,7 +1,7 @@
 import {
   ai,
   type AssistantMessage,
-  type LanguageModel,
+  type Model,
   Media,
   Message,
   ToolCallPart,
@@ -49,7 +49,7 @@ export const continuationTool = ToolDefinition.make({
 })
 
 export function continuationRequest(input: {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly features: ReadonlyArray<ContinuationFeature>
   readonly image?: string
 }) {

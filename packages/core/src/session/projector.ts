@@ -1059,30 +1059,47 @@ function projectSession(
           workspace_id: event.data.location.workspaceID ?? null,
           time_updated: event.created,
         })
-        if (!event.data.projectID) return
-        // Automations that run through the session follow it to the new project, or every run pauses. A prompt sent to
-        // another session depends only on that session's project, so it stays.
+        const directory = event.data.location.workspaceID === undefined ? event.data.location.directory : undefined
+        if (!event.data.projectID && !directory) return
+        // Automations that run through the session follow it to the new project and local directory, or every run
+        // pauses. A prompt sent to another session depends only on that session's project, so it stays. Shell actions
+        // (approved once against their saved directory) and event watches (which close in `checkWatch` when their
+        // authorizing session moves) keep their saved directory.
         const automations = yield* db
-          .select({ id: AutomationTable.id, action: AutomationTable.action })
+          .select({ id: AutomationTable.id, action: AutomationTable.action, trigger: AutomationTable.trigger })
           .from(AutomationTable)
           .where(eq(AutomationTable.session_id, event.data.sessionID))
           .all()
           .pipe(Effect.orDie)
-        const moved = automations
-          .filter(
-            (row) =>
-              row.action.type !== "prompt" ||
-              row.action.to.session === undefined ||
-              row.action.to.session === event.data.sessionID,
-          )
-          .map((row) => row.id)
+        const moved = automations.filter(
+          (row) =>
+            row.action.type !== "prompt" ||
+            row.action.to.session === undefined ||
+            row.action.to.session === event.data.sessionID,
+        )
         if (moved.length === 0) return
-        yield* db
-          .update(AutomationTable)
-          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
-          .where(inArray(AutomationTable.id, moved))
-          .run()
-          .pipe(Effect.orDie)
+        if (event.data.projectID)
+          yield* db
+            .update(AutomationTable)
+            .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
+            .where(
+              inArray(
+                AutomationTable.id,
+                moved.map((row) => row.id),
+              ),
+            )
+            .run()
+            .pipe(Effect.orDie)
+        const relocated = directory
+          ? moved.filter((row) => row.action.type !== "shell" && row.trigger.type !== "event").map((row) => row.id)
+          : []
+        if (directory && relocated.length > 0)
+          yield* db
+            .update(AutomationTable)
+            .set({ directory, time_updated: sql`${AutomationTable.time_updated}` })
+            .where(inArray(AutomationTable.id, relocated))
+            .run()
+            .pipe(Effect.orDie)
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {

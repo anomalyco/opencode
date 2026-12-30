@@ -1,7 +1,8 @@
 //! Built-in providers, API selectors & `Secret` credentials — mirrors `packages/ai/examples/providers/built-in.ts`.
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{anthropic, google, openai};
-use opencode_ai::{Client, ModelDefinition, Request, Result, Secret};
+use opencode_ai::{Client, Result, Secret, TextRequest};
 
 async fn run(client: &Client, key: Option<&str>) -> Result<(Vec<String>, usize)> {
     // #region providers
@@ -44,11 +45,11 @@ async fn run(client: &Client, key: Option<&str>) -> Result<(Vec<String>, usize)>
     let mut answers = Vec::new();
     answers.push(
         client
-            .text(Request::prompt(gpt, prompt).max_tokens(20))
+            .text(TextRequest::prompt(gpt, prompt).max_tokens(20))
             .await?,
     );
     for model in [chat, claude, gemini, keyed, with_header] {
-        answers.push(client.text(Request::prompt(model, prompt)).await?);
+        answers.push(client.text(TextRequest::prompt(model, prompt)).await?);
     }
     Ok((answers, provider.models().len()))
 }

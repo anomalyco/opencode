@@ -21,7 +21,7 @@ use crate::error::{
     TransportOperation, TransportType,
 };
 use crate::schema::options::Timeout;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 pub use crate::transport::continuation::ChannelCheckpoint;
 use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
@@ -123,7 +123,7 @@ pub struct WebSocketHookContext {
     /// Session.
     pub session: String,
     /// Request.
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
 }
 
 pub type HandshakeHook = Arc<
@@ -302,7 +302,7 @@ pub struct WebSocketChannelExchange {
     pub rotate_after: Option<Duration>,
     pub fallback: FallbackFactory,
     pub driver: Box<dyn WebSocketChannelDriver>,
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
 }
 
 /// Active WebSocket exchange returned by a pool or direct executor.
@@ -2187,7 +2187,7 @@ fn handshake_affinity(hs: &WebSocketHandshake) -> String {
 
 fn resolve_idle_timeout(
     options: &WebSocketOptions,
-    request: Option<&Request>,
+    request: Option<&TextRequest>,
 ) -> Result<Option<Duration>> {
     let request_timeout = request.and_then(|req| req.model.http().merge(&req.http).timeout);
     if let Some(cfg) = request_timeout {
@@ -2222,7 +2222,7 @@ struct PooledExchangeState {
     driver: Box<dyn WebSocketChannelDriver>,
     create: ChannelCreate,
     url: String,
-    request: Option<Request>,
+    request: Option<TextRequest>,
     fallback: Option<FallbackFactory>,
     fallback_stream: Option<FrameStream>,
     idle_timeout: Option<Duration>,

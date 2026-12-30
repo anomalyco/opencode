@@ -47,6 +47,7 @@ pub struct Spec {
     /// Optional leading section header and divider after the first `count` rows (used for the
     /// `Attached` section in the `@` mentions popover, `opencode#68157`).
     pub section: Option<(String, usize)>,
+    pub headers: Vec<(usize, &'static str)>,
 }
 
 /// The popover over the composer via [`composer_popup_with`]: evaluates `row` only for active rows
@@ -69,6 +70,7 @@ pub(crate) fn popup_with<'a, H: MentionsHost + 'static>(
         boundary: spec.boundary,
         search: spec.search,
         section: spec.section,
+        headers: spec.headers,
         style: ComposerPopupStyle::ComposerRaised,
     };
     composer_popup_with(

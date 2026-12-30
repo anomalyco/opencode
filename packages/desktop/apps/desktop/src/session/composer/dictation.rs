@@ -304,8 +304,8 @@ impl Feature<App> for DictationFeature {
                     d.recording() || d.error().is_some()
                 })
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::dictation::overlay(s, p)
+                    let p = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+                    crate::dictation::overlay(s, &p)
                 })
                 .above("overlay.add_menu"),
         );

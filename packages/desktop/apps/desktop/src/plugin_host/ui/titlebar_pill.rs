@@ -197,7 +197,7 @@ fn build_button(app: &App, p: &Pal, vertical: bool, pill: Pill) -> (El, PillWrap
     let identity = identity_for(app, key, &pill.label, pill.title.as_deref());
     let cue = attention::Cue::for_pill(app, key, identity, open, busy || pill.working);
     let glyph = if busy || pill.working {
-        rune_kit::Loader::new().size(12.0).color(p.v2.icon_accent).build(&crate::palette::kit(p))
+        opencode_ui::widgets::loader().size(12.0).color(p.v2.icon_accent).build(&crate::palette::kit(p))
     } else {
         rune::icon(pill.icon, 14.0).color(icon_color)
     };

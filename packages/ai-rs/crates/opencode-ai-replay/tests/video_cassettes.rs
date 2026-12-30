@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use opencode_ai::providers::{google, meta, minimax, openrouter, xai};
-use opencode_ai::{Client, MediaSource, UsageCostSource, VideoRequest, detect_media_type};
+use opencode_ai::schema::events::UsageCostSource;
+use opencode_ai::schema::media::detect_media_type;
+use opencode_ai::{Client, MediaSource, VideoRequest};
 use opencode_ai_replay::{CassetteTransport, InstantClock, ReplayOptions};
 
 fn client_for(cassette: &str) -> (Client, CassetteTransport) {

@@ -1,5 +1,6 @@
 pub(super) mod plugins;
 
+use crate::panels::PanelsHost as _;
 use crate::popup::MenuButton as _;
 use std::cell::Cell;
 
@@ -227,7 +228,7 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn header(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, toggle_in_strip: bool) -> El {
-    header_with_context(s, p, info, t, toggle_in_strip, None)
+    header_with_context(s, p, info, t, toggle_in_strip, false, None)
 }
 
 pub(super) fn header_with_context(
@@ -236,6 +237,7 @@ pub(super) fn header_with_context(
     info: Option<&SessionInfo>,
     t: Option<&Transcript>,
     toggle_in_strip: bool,
+    animate_side_slot: bool,
     precomputed_ctx: Option<plugins::ContextSnapshot>,
 ) -> El {
     let c = super::chrome::chrome();
@@ -246,6 +248,7 @@ pub(super) fn header_with_context(
     let ctx_snap = precomputed_ctx.or_else(|| info.map(|i| plugins::context_snapshot(s, &i.id, t)));
     let launch = info.is_some_and(|i| launching(s, i));
     let info_hash = info.map(|i| header_info_hash(s, i));
+    let resizing = header_resizing(s);
     // Keep `ctx_snap.stamp` on the outer region so usage-only ticks still wake the inner
     // `session-header-ctx-{target}` region while unchanged frames reuse the whole header in O(1);
     // `session-header-crumbs-{target}` and `details-trigger` cache independently inside.
@@ -254,7 +257,7 @@ pub(super) fn header_with_context(
         opencode_i18n::locale().id(),
         rune::text::font_epoch(),
         (c.sidebar_header(), c.lights_end.to_bits(), s.narrow()),
-        (session_view::style::touch_controls(), session_view::style::settled_software(), launch),
+        (session_view::style::touch_controls(), session_view::style::settled_software(), launch, resizing),
         opencode_kit::model::project_sandboxes_version(),
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
         crate::servers::runtime::active_server_semantic_stamp(s),
@@ -270,7 +273,14 @@ pub(super) fn header_with_context(
     let target = info.map_or("none", |i| i.id.as_str());
     with_prefixed_key("session-header-", target, |region_key| {
         rune::region_with(region_key, inputs, || {
-            let context = HeaderContext { toggle_in_strip, launch, plugins: ctx_snap, info_hash };
+            let context = HeaderContext {
+                toggle_in_strip,
+                animate_side_slot,
+                launch,
+                plugins: ctx_snap,
+                info_hash,
+                resizing,
+            };
             col().w_full().child(header_in_with_toggle(s, p, info, t, "", context))
         })
     })
@@ -286,18 +296,31 @@ pub(super) fn header_with_context(
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext {
         toggle_in_strip: crate::panels::view::toggle_in_strip(s),
+        animate_side_slot: false,
         launch: false,
         plugins: None,
         info_hash: None,
+        resizing: header_resizing(s),
     };
     header_in_with_toggle(s, p, info, t, scope, context)
 }
 
 struct HeaderContext {
     toggle_in_strip: bool,
+    animate_side_slot: bool,
     launch: bool,
     plugins: Option<plugins::ContextSnapshot>,
     info_hash: Option<u64>,
+    resizing: bool,
+}
+
+/// Whether a pane divider or the sidebar is being dragged live: the header's trailing items
+/// must stay glued to the pane edge instead of springing behind the pointer on `SIDE_SPRING`.
+fn header_resizing(s: &App) -> bool {
+    // Subscribe while idle so the retained header rebuilds when a sidebar drag begins;
+    // `sidebar_resizing` alone only subscribes once already dragging.
+    rune::Tracked::token(&s.gestures.sidebar_drag).record();
+    s.sidebar_resizing() || s.kernel.slots.get(&crate::panels::SIDE).is_resizing()
 }
 
 fn header_in_with_toggle(
@@ -308,7 +331,14 @@ fn header_in_with_toggle(
     scope: &str,
     context: HeaderContext,
 ) -> El {
-    let HeaderContext { toggle_in_strip, launch, plugins: precomputed_ctx, info_hash } = context;
+    let HeaderContext {
+        toggle_in_strip,
+        animate_side_slot,
+        launch,
+        plugins: precomputed_ctx,
+        info_hash,
+        resizing,
+    } = context;
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
     let status_el = crate::session_state::status(s, p);
@@ -352,7 +382,10 @@ fn header_in_with_toggle(
                             .label(t!("rune.session.header.openParent", title = title_of(ancestor)))
                             .help(title_of(ancestor))
                             .h(28.0)
-                            .px(6.0)
+                            // Without a project there is no slash before the lineage, so the first crumb
+                            // takes the title's 4 pt start padding to keep the parent's title in place.
+                            .pl(if proj.is_none() && idx == 0 { 4.0 } else { 6.0 })
+                            .pr(6.0)
                             .max_w(200.0)
                             .radius(6.0)
                             .shrink()
@@ -442,23 +475,29 @@ fn header_in_with_toggle(
         .children(s.fixture_run.stage.is_none().then(|| {
             let slot = el().key("header-side-slot").ml(-8.0).h(28.0);
             if scope.is_empty() {
-                crate::panels::view::header_slot_width(s, reserve_side, slot)
+                crate::panels::view::header_slot_width(s, reserve_side, animate_side_slot, slot)
             } else {
                 slot.w(if reserve_side { 36.0 } else { 0.0 })
             }
         }));
-    let bar = row()
+    let mut bar = row()
         .key(header_key(scope))
         .w_full()
         .h(48.0)
         .pl(10.0)
         .pr(inset_end)
-        .center_y()
-        .motion(if session_view::style::settled_software() {
-            Spring::NONE
-        } else {
-            crate::panels::view::SIDE_SPRING
-        })
+        .center_y();
+    // While a pane divider or the sidebar is dragged, the width changes live every frame; spring
+    // motion on the header leaves its trailing items sliding behind the pointer. Land them with
+    // the drag and keep the spring only for open/close and layout-switch flights.
+    bar = if resizing {
+        bar.motion(Spring::NONE).instant_changes()
+    } else if session_view::style::settled_software() {
+        bar.motion(Spring::NONE)
+    } else {
+        bar.motion(crate::panels::view::SIDE_SPRING)
+    };
+    let bar = bar
         .child(collapsed_slot(s))
         .child(crumbs)
         .child(actions)

@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::error::{JobIncompleteState, TimeoutScope};
 use crate::generation::{
-    Clock, GenerationRoute, GenerationStatus, JobProgress, PollConfig, ProgressEvent,
+    Clock, GenerationRoute, GenerationStatus, JobProgress, PollOptions, ProgressEvent,
     StartedGeneration, result_events, wait,
 };
 use crate::media::image::collect_image_response;
@@ -18,13 +19,13 @@ use crate::media::protocol::{
 use crate::media::video::collect_video_response;
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::providers::google;
+use crate::schema::media::{MediaInfo, detect_media_type, file_media_type};
 use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use crate::{
-    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
-    Provider, ProviderProblem, TimeoutScope, detect_media_type,
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse, MediaAsset,
+    MediaKind, MediaPart, MediaSource, Message, Provider, ProviderProblem,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -374,7 +375,7 @@ async fn generation_polls_running_to_completed_and_returns_result() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -401,7 +402,7 @@ async fn generation_reads_result_without_polling_when_submission_already_finishe
             status: GenerationStatus::Completed,
             route,
         },
-        PollConfig::default(),
+        PollOptions::default(),
         &clock,
     )
     .await
@@ -423,7 +424,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             &clock_arc,
@@ -458,7 +459,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
                 status: GenerationStatus::running(),
                 route: route2,
             },
-            PollConfig::new()
+            PollOptions::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_micros(500)),
             &clock2_arc,
@@ -498,7 +499,7 @@ async fn generation_stream_fails_at_deadline_when_status_poll_hangs() {
         },
         |p| format!("progress:{:?}", p.progress),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(1))
             .timeout(Duration::from_secs(5)),
         clock_arc,
@@ -537,7 +538,7 @@ async fn generation_stream_fails_at_deadline_when_interval_exceeds_timeout() {
         },
         |p| format!("progress:{}", p.id),
         |r| vec![r],
-        PollConfig::new()
+        PollOptions::new()
             .interval(Duration::from_secs(30))
             .timeout(Duration::from_secs(10)),
         clock_arc,
@@ -573,7 +574,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )
         .await
@@ -598,7 +599,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
         },
         |p: ProgressEvent| json!({ "type": "generation-progress", "id": p.id, "progress": p.progress }),
         |r| vec![json!(r)],
-        PollConfig::new().interval(Duration::from_secs(1)),
+        PollOptions::new().interval(Duration::from_secs(1)),
         clock2_arc,
     );
     let handle2 = tokio::spawn(async move {
@@ -663,7 +664,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_arc,
         )),
         &polled,
@@ -713,7 +714,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
                 status: GenerationStatus::running(),
                 route: hang_route,
             },
-            PollConfig::new().interval(Duration::from_secs(10)),
+            PollOptions::new().interval(Duration::from_secs(10)),
             &clock_hang_arc,
         )),
         &polled_h,
@@ -761,7 +762,7 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
         },
         |p: ProgressEvent| p.id,
         |r| vec![r],
-        PollConfig::new().interval(Duration::from_secs(10)),
+        PollOptions::new().interval(Duration::from_secs(10)),
         clock,
     );
     assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
@@ -802,7 +803,7 @@ async fn generation_drop_after_terminal_status_does_not_cancel() {
                 status: GenerationStatus::running(),
                 route,
             },
-            PollConfig::new().interval(Duration::from_secs(1)),
+            PollOptions::new().interval(Duration::from_secs(1)),
             &clock_arc,
         )),
         &result_started,
@@ -851,7 +852,7 @@ async fn image_generate_drop_cancels_upstream_interactions_job() {
         client
             .image()
             .generate(ImageRequest::new(model, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(10)))
+            .poll(PollOptions::new().interval(Duration::from_secs(10)))
             .into_future(),
         &polled,
     )
@@ -1359,7 +1360,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let handle = tokio::spawn(async move {
         c5.image()
             .generate(ImageRequest::new(m5, "A lighthouse"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
@@ -1422,8 +1423,11 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     assert_eq!(detect_media_type(PNG), Some("image/png"));
     assert_eq!(detect_media_type(JPEG), Some("image/jpeg"));
     assert_eq!(detect_media_type(GIF), Some("image/gif"));
+    assert_eq!(detect_media_type(b"GIF87a"), Some("image/gif"));
+    assert_eq!(detect_media_type(b"GIF8 is text"), None);
     assert_eq!(detect_media_type(WEBP), Some("image/webp"));
     assert_eq!(detect_media_type(PDF), Some("application/pdf"));
+    assert_eq!(detect_media_type(b"%PDF is text"), None);
     assert_eq!(detect_media_type(&[1, 2, 3]), None);
     assert_eq!(detect_media_type(b"ID3\x04"), Some("audio/mpeg"));
     assert_eq!(
@@ -1444,6 +1448,10 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
     );
     assert_eq!(detect_media_type(b"OggS\0\x02"), Some("audio/ogg"));
     assert_eq!(detect_media_type(b"fLaC\0\0\0\x22"), Some("audio/flac"));
+    assert_eq!(detect_media_type(b"fLaC\x80\0\0\x22"), Some("audio/flac"));
+    assert_eq!(detect_media_type(b"fLaC"), None);
+    assert_eq!(detect_media_type(b"fLaC\x01\0\0\x22"), None);
+    assert_eq!(detect_media_type(b"fLaC\0\0\0\x20"), None);
     assert_eq!(
         detect_media_type(b"FORM\0\0\0\0AIFFCOMM"),
         Some("audio/aiff")
@@ -1520,6 +1528,42 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
         )),
         Some("audio/mp4")
     );
+    assert_eq!(
+        detect_media_type(&from_hex("00000014667479706d703432000000006d703432")),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("00000014667479704d534e56000000006d703431")),
+        Some("video/mp4")
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("0000001466747970787878780000000079797979")),
+        None
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("000000136674797069736f6d0000000069736f6d")),
+        None
+    );
+    assert_eq!(
+        detect_media_type(&from_hex("000000086674797069736f6d00000000")),
+        None
+    );
+    assert_eq!(detect_media_type(b"let ftype = \"text/plain\"\n"), None);
+    assert_eq!(detect_media_type(b"let ftypisom = 1\n"), None);
+    for path in [
+        "png",
+        "dir/png",
+        "dir.png/file",
+        "dir.png\\file",
+        ".png",
+        "dir/.png",
+        "a.",
+    ] {
+        assert_eq!(file_media_type(b"", path), None, "path: {path}");
+    }
+    assert_eq!(file_media_type(b"", "a.png"), Some("image/png"));
+    assert_eq!(file_media_type(b"", "dir.v1/a.PNG"), Some("image/png"));
+    assert_eq!(file_media_type(b"", "dir.v1\\a.PNG"), Some("image/png"));
     assert_eq!(
         MediaAsset::bytes_opt(
             from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
@@ -1938,7 +1982,10 @@ async fn uncredentialed_download_with_empty_creds_follows_redirects() {
         .with_download_middlewares(Vec::new());
     let data = client.media().bytes(&asset).await.unwrap();
     assert_eq!(data, Bytes::from_static(b"ok"));
-    assert_eq!(*seen.lock().unwrap(), vec![crate::RedirectMode::Follow]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![crate::transport::RedirectMode::Follow]
+    );
 }
 
 #[test]
@@ -1991,6 +2038,96 @@ fn video_protocols_lowercase_k4_and_preserve_custom_resolution() {
             "{name} should preserve Resolution::Other verbatim"
         );
     }
+}
+
+#[tokio::test]
+async fn openai_images_maps_svg_media_type_and_preserves_svg_usage() {
+    let b64 = STANDARD.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    let svg_usage = serde_json::json!({
+        "model": "gpt-5",
+        "input_tokens": 100,
+        "output_tokens": 200,
+        "reasoning_tokens": 50,
+        "total_tokens": 300,
+    });
+    let model = crate::providers::openai::OpenAi::from_env()
+        .api_key("test")
+        .image("gpt-image-2");
+
+    let both_body = serde_json::json!({
+        "data": [{ "b64_json": b64 }],
+        "output_format": "svg",
+        "usage": { "input_tokens": 10, "output_tokens": 20, "total_tokens": 30 },
+        "svg_usage": svg_usage,
+    })
+    .to_string();
+    let both_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(both_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let both = both_client
+        .image()
+        .generate(ImageRequest::new(model.clone(), "An icon"))
+        .await
+        .unwrap();
+    assert_eq!(both.images[0].media_type, "image/svg+xml");
+    assert_eq!(
+        both.images[0]
+            .info
+            .as_ref()
+            .and_then(|i| i.format.as_deref()),
+        Some("svg")
+    );
+    let usage = both.usage.expect("usage present");
+    assert_eq!(usage.input_tokens, Some(10));
+    assert_eq!(usage.output_tokens, Some(20));
+    assert_eq!(usage.total_tokens, Some(30));
+    assert_eq!(
+        usage
+            .native
+            .as_ref()
+            .and_then(|n| n.get("openai"))
+            .and_then(|m| m.get("svg_usage")),
+        Some(&svg_usage)
+    );
+
+    let svg_only_body = serde_json::json!({
+        "data": [{ "b64_json": b64 }],
+        "output_format": "svg",
+        "svg_usage": svg_usage,
+    })
+    .to_string();
+    let svg_only_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(move |_| {
+            static_http_response(
+                200,
+                &[("content-type", "application/json")],
+                Bytes::from(svg_only_body.clone()),
+            )
+        })))
+        .build()
+        .unwrap();
+    let svg_only = svg_only_client
+        .image()
+        .generate(ImageRequest::new(model, "An icon"))
+        .await
+        .unwrap();
+    let svg_only_usage = svg_only.usage.expect("svg-only usage present");
+    assert_eq!(svg_only_usage.input_tokens, None);
+    assert_eq!(
+        svg_only_usage
+            .native
+            .as_ref()
+            .and_then(|n| n.get("openai"))
+            .and_then(|m| m.get("svg_usage")),
+        Some(&svg_usage)
+    );
 }
 
 #[tokio::test]

@@ -429,7 +429,7 @@ fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, load
     let play = opencode_i18n::t!("rune.video.playInline");
     let shown_path = middle_truncate(display_path, 48);
     let badge = if loading {
-        rune_kit::Loader::new().size(16.0).color(p.text).build(&crate::palette::kit(p))
+        opencode_ui::widgets::loader().size(16.0).color(p.text).build(&crate::palette::kit(p))
     } else {
         icon(&PLAY_ICON, 16.0).color(p.text)
     };
