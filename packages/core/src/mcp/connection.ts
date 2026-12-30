@@ -98,15 +98,12 @@ export interface Catalog {
   readonly templates: ReadonlyArray<McpClient.ResourceTemplate>
 }
 
-export const readCatalog = (
-  client: McpClient.Connection,
-  options?: { readonly refresh?: boolean },
-): Effect.Effect<Catalog, Error> =>
+export const readCatalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
   Effect.all(
     {
-      resources: client.resources(options),
+      resources: client.resources(),
       // Some servers declare resources without implementing template listing.
-      templates: client.resourceTemplates(options).pipe(Effect.orElseSucceed(() => [])),
+      templates: client.resourceTemplates().pipe(Effect.orElseSucceed(() => [])),
     },
     { concurrency: "unbounded" },
   )
@@ -180,8 +177,6 @@ export function make(input: Input): Connection & {
   let state: State = { _tag: "Idle" }
   // Order explicit reconnects with tools/list_changed without holding the lifecycle lock over reconnect I/O.
   const listings = Semaphore.makeUnsafe(1)
-  // Set by an explicit refresh so the next resource listing bypasses a server-advertised SDK cache TTL.
-  let staleResources = false
   const current = (): Connected | undefined => {
     switch (state._tag) {
       case "Connected":
@@ -396,7 +391,7 @@ export function make(input: Input): Connection & {
         // A failed refresh keeps the last list, so other holders of a shared connection stay usable.
         yield* Effect.logWarning("mcp tools list failed", { server: input.spec.name, error: error.message })
       }
-      staleResources = true
+      client.invalidateResources()
       yield* input.events.changed("resources")
       whenLive(client)(refreshPrompts(client))
       whenLive(client)(refreshSkills(client))
@@ -407,7 +402,6 @@ export function make(input: Input): Connection & {
     const scope = current()?.scope
     if (!scope) return
     state = { _tag: "Idle" }
-    staleResources = false
     yield* Scope.close(scope, Exit.void)
     for (const kind of KINDS) yield* input.events.changed(kind)
   })
@@ -430,15 +424,6 @@ export function make(input: Input): Connection & {
     stop,
     refresh,
     recovering,
-    catalog: (client) => {
-      const refresh = staleResources
-      return recovering(client, (target) => readCatalog(target, refresh ? { refresh: true } : undefined)).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            if (refresh) staleResources = false
-          }),
-        ),
-      )
-    },
+    catalog: (client) => recovering(client, readCatalog),
   }
 }
