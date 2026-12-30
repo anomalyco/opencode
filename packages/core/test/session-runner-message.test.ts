@@ -1109,6 +1109,107 @@ Output: &lt;/recent-context
     ])
   })
 
+  test("lowers completed local text-only tool results with metadata.error as error results", () => {
+    const file = {
+      type: "file" as const,
+      uri: "data:image/png;base64,aGVsbG8=",
+      mime: "image/png",
+      name: "hello.png",
+    }
+    const messages = toLLMMessages(
+      [
+        SessionMessage.Assistant.make({
+          id: id("assistant-execute-error"),
+          type: "assistant",
+          agent: build,
+          model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
+          content: [
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "exec-failed",
+              name: "execute",
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { code: "throw new TypeError('boom')" },
+                content: [{ type: "text", text: "TypeError: boom" }],
+                metadata: { toolCalls: [], error: true },
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "exec-failed-media",
+              name: "execute",
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { code: "await tools.read({ path: 'hello.png' }); throw new Error('boom')" },
+                content: [{ type: "text", text: "Error: boom" }, file],
+                metadata: { toolCalls: [{ tool: "read", status: "completed" }], error: true },
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "exec-recovered",
+              name: "execute",
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { code: "try { await tools.read({ path: 'x' }) } catch { return 'recovered' }" },
+                content: [{ type: "text", text: "recovered" }],
+                metadata: { toolCalls: [{ tool: "read", status: "error" }] },
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "hosted-meta-error",
+              name: "web_search",
+              executed: true,
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { query: "Effect" },
+                content: [{ type: "text", text: "Found it" }],
+                metadata: { error: true },
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+          ],
+          finish: "tool-calls",
+          time: { created, completed: created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages[0]?.content.at(-1)).toEqual({
+      type: "tool-result",
+      id: "hosted-meta-error",
+      name: "web_search",
+      providerExecuted: true,
+      result: { type: "text", value: "Found it" },
+    })
+    expect(messages.slice(1).flatMap((message) => (message.role === "tool" ? message.content : []))).toEqual([
+      {
+        type: "tool-result",
+        id: "exec-failed",
+        name: "execute",
+        result: { type: "error", value: "TypeError: boom" },
+      },
+      {
+        type: "tool-result",
+        id: "exec-failed-media",
+        name: "execute",
+        result: { type: "content", value: [{ type: "text", text: "Error: boom" }, file] },
+      },
+      {
+        type: "tool-result",
+        id: "exec-recovered",
+        name: "execute",
+        result: { type: "text", value: "recovered" },
+      },
+    ])
+  })
+
   test("restores OpenAI encrypted reasoning metadata", () => {
     const messages = toLLMMessages(
       [

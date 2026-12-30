@@ -216,9 +216,15 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
-const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
+const completedResult = (
+  content: SessionMessage.ToolStateCompleted["content"],
+  jsonResult: boolean,
+  isError: boolean,
+) => {
   const single = content.length === 1 ? content[0] : undefined
+  // Error results only carry text in ToolResultValue, so keep multimodal results as content to preserve attachments.
   if (single?.type !== "text") return { type: "content" as const, value: content }
+  if (isError) return { type: "error" as const, value: single.text }
   if (jsonResult) {
     const parsed = decodeToolInput(single.text)
     if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
@@ -232,7 +238,11 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
-      result: completedResult(tool.state.content, jsonResult),
+      result: completedResult(
+        tool.state.content,
+        jsonResult,
+        tool.executed !== true && tool.state.metadata?.error === true,
+      ),
       providerExecuted: tool.executed,
       native,
     })
