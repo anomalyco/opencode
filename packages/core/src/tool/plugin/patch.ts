@@ -17,6 +17,7 @@ import { Permission } from "../../permission.js"
 import DESCRIPTION from "../patch.txt"
 import GRAMMAR from "../patch-grammar.txt"
 import { fileDiff } from "./file-diff.js"
+import { deletionPreviews } from "./patch-delete.js"
 
 export const name = "patch"
 
@@ -39,8 +40,7 @@ type Prepared =
     })
   | (Extract<Patch.Hunk, { readonly type: "delete" }> & {
       readonly target: FileAccess.Target
-      readonly before: string
-      readonly after: string
+      readonly preview: FileDiff.Info
     })
   | (Extract<Patch.Hunk, { readonly type: "update" }> & {
       readonly target: FileAccess.Target
@@ -102,6 +102,7 @@ export const Plugin = {
                 return yield* new ToolFailure({ message: "patch rejected: empty patch" })
               }
               const prepared: Prepared[] = []
+              const previewDelete = deletionPreviews()
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
               const resolveTarget = Effect.fnUntraced(function* (value: string) {
                 const target = yield* access.resolve({ path: value, kind: "file" })
@@ -149,18 +150,15 @@ export const Plugin = {
                         message: `patch verification failed: Failed to delete ${target.resource}: file does not exist`,
                       })
                     }
-                    const before =
-                      previous !== undefined
-                        ? Bom.split(previous).text
-                        : (yield* FileMutation.readText(target.environment.files, target.absolute).pipe(
-                            Effect.mapError(
-                              (error) =>
-                                new ToolFailure({
-                                  message: `patch verification failed: Failed to delete ${target.resource}: ${errorMessage(error)}`,
-                                }),
-                            ),
-                          )).text
-                    prepared.push({ ...hunk, target, before, after: "" })
+                    const preview = yield* previewDelete(target, previous).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new ToolFailure({
+                            message: `patch verification failed: Failed to delete ${target.resource}: ${errorMessage(error)}`,
+                          }),
+                      ),
+                    )
+                    prepared.push({ ...hunk, target, preview })
                     updates.set(file, { target, content: null })
                     return
                   }
@@ -319,14 +317,17 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info.Type {
+function patchFile(change: Prepared, after?: string): typeof FileDiff.Info.Type {
   const target = (change.type === "update" ? change.moveTarget : undefined)?.resource ?? change.target.resource
-  const diff = fileDiff(
-    change.target.absolute,
-    change.before,
-    after,
-    change.type === "add" && !change.existed ? "added" : change.type === "delete" ? "deleted" : "modified",
-  )
+  const diff =
+    change.type === "delete"
+      ? change.preview
+      : fileDiff(
+          change.target.absolute,
+          change.before,
+          after ?? change.after,
+          change.type === "add" && !change.existed ? "added" : "modified",
+        )
   return {
     ...diff,
     file: target,
