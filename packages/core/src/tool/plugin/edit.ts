@@ -155,62 +155,143 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
 const maxAlignCells = 1_000_000
 
 /**
+ * Longest increasing subsequence of lines that appear exactly once in `before[bStart..bEnd)` and once in
+ * `after[aStart..aEnd)`, used to split over-cap ranges without shifting unchanged context.
+ */
+const uniqueAnchors = (
+  before: string[],
+  bStart: number,
+  bEnd: number,
+  after: string[],
+  aStart: number,
+  aEnd: number,
+) => {
+  const beforeIndex = new Map<string, number>()
+  for (let i = bStart; i < bEnd; i++) {
+    const line = before[i]!
+    beforeIndex.set(line, beforeIndex.has(line) ? -1 : i)
+  }
+  const afterIndex = new Map<string, number>()
+  for (let j = aStart; j < aEnd; j++) {
+    const line = after[j]!
+    afterIndex.set(line, afterIndex.has(line) ? -1 : j)
+  }
+  const pairBefore: number[] = []
+  const pairAfter: number[] = []
+  for (let j = aStart; j < aEnd; j++) {
+    const line = after[j]!
+    if (afterIndex.get(line) !== j) continue
+    const i = beforeIndex.get(line)
+    if (i === undefined || i === -1) continue
+    pairBefore.push(i)
+    pairAfter.push(j)
+  }
+  if (pairBefore.length === 0) return []
+  const tails: number[] = []
+  const prev = new Int32Array(pairBefore.length).fill(-1)
+  for (let k = 0; k < pairBefore.length; k++) {
+    const value = pairBefore[k]!
+    let lo = 0
+    let hi = tails.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (pairBefore[tails[mid]!]! < value) {
+        lo = mid + 1
+        continue
+      }
+      hi = mid
+    }
+    if (lo > 0) prev[k] = tails[lo - 1]!
+    tails[lo] = k
+  }
+  const anchors: { before: number; after: number }[] = []
+  for (let k = tails[tails.length - 1]!; k !== -1; k = prev[k]!) {
+    anchors.push({ before: pairBefore[k]!, after: pairAfter[k]! })
+  }
+  anchors.reverse()
+  return anchors
+}
+
+/**
  * For each line of `after`, the index of the `before` line it keeps (longest common subsequence) or, between kept
  * lines, the line it takes the place of; undefined for lines with no counterpart. Trims shared prefix and suffix lines
- * first, and falls back to positional pairing when the remaining middle exceeds `maxAlignCells`.
+ * first; ranges exceeding `maxAlignCells` are split on lines unique to both sides, falling back to positional pairing
+ * only inside remaining over-cap gaps with no unique anchors.
  */
 const alignLines = (before: string[], after: string[]) => {
   const result = Array<number | undefined>(after.length).fill(undefined)
-  const minLength = Math.min(before.length, after.length)
-  let prefix = 0
-  while (prefix < minLength && before[prefix] === after[prefix]) {
-    result[prefix] = prefix
-    prefix++
-  }
-  let suffix = 0
-  while (suffix < minLength - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) {
-    result[after.length - 1 - suffix] = before.length - 1 - suffix
-    suffix++
-  }
-  const m = before.length - prefix - suffix
-  const n = after.length - prefix - suffix
-  if (m === 0 || n === 0) return result
-  const width = n + 1
-  if ((m + 1) * width > maxAlignCells) {
-    const shared = Math.min(m, n)
-    for (let k = 0; k < shared; k++) result[prefix + k] = prefix + k
-    return result
-  }
-  const table = new Uint32Array((m + 1) * width)
-  for (let i = m - 1; i >= 0; i--)
-    for (let j = n - 1; j >= 0; j--)
-      table[i * width + j] =
-        before[prefix + i] === after[prefix + j]
-          ? table[(i + 1) * width + j + 1] + 1
-          : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
-  const gap = { before: [] as number[], after: [] as number[] }
-  const flush = () => {
-    gap.after.forEach((j, k) => (result[j] = gap.before[k]))
-    gap.before = []
-    gap.after = []
-  }
-  let i = 0
-  let j = 0
-  while (i < m && j < n) {
-    if (before[prefix + i] === after[prefix + j]) {
-      flush()
-      result[prefix + j++] = prefix + i++
+  const stack: { bStart: number; bEnd: number; aStart: number; aEnd: number }[] = [
+    { bStart: 0, bEnd: before.length, aStart: 0, aEnd: after.length },
+  ]
+  while (stack.length > 0) {
+    const range = stack.pop()!
+    let bStart = range.bStart
+    let bEnd = range.bEnd
+    let aStart = range.aStart
+    let aEnd = range.aEnd
+    while (bStart < bEnd && aStart < aEnd && before[bStart] === after[aStart]) {
+      result[aStart++] = bStart++
+    }
+    while (bStart < bEnd && aStart < aEnd && before[bEnd - 1] === after[aEnd - 1]) {
+      result[--aEnd] = --bEnd
+    }
+    const m = bEnd - bStart
+    const n = aEnd - aStart
+    if (m === 0 || n === 0) continue
+    const width = n + 1
+    if ((m + 1) * width > maxAlignCells) {
+      const anchors = uniqueAnchors(before, bStart, bEnd, after, aStart, aEnd)
+      if (anchors.length === 0) {
+        const shared = Math.min(m, n)
+        for (let k = 0; k < shared; k++) result[aStart + k] = bStart + k
+        continue
+      }
+      let prevB = bStart
+      let prevA = aStart
+      for (const anchor of anchors) {
+        result[anchor.after] = anchor.before
+        if (prevB < anchor.before && prevA < anchor.after) {
+          stack.push({ bStart: prevB, bEnd: anchor.before, aStart: prevA, aEnd: anchor.after })
+        }
+        prevB = anchor.before + 1
+        prevA = anchor.after + 1
+      }
+      if (prevB < bEnd && prevA < aEnd) {
+        stack.push({ bStart: prevB, bEnd, aStart: prevA, aEnd })
+      }
       continue
     }
-    if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
-      gap.before.push(prefix + i++)
-      continue
+    const table = new Uint32Array((m + 1) * width)
+    for (let i = m - 1; i >= 0; i--)
+      for (let j = n - 1; j >= 0; j--)
+        table[i * width + j] =
+          before[bStart + i] === after[aStart + j]
+            ? table[(i + 1) * width + j + 1] + 1
+            : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
+    const gap = { before: [] as number[], after: [] as number[] }
+    const flush = () => {
+      gap.after.forEach((j, k) => (result[j] = gap.before[k]))
+      gap.before = []
+      gap.after = []
     }
-    gap.after.push(prefix + j++)
+    let i = 0
+    let j = 0
+    while (i < m && j < n) {
+      if (before[bStart + i] === after[aStart + j]) {
+        flush()
+        result[aStart + j++] = bStart + i++
+        continue
+      }
+      if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
+        gap.before.push(bStart + i++)
+        continue
+      }
+      gap.after.push(aStart + j++)
+    }
+    while (i < m) gap.before.push(bStart + i++)
+    while (j < n) gap.after.push(aStart + j++)
+    flush()
   }
-  while (i < m) gap.before.push(prefix + i++)
-  while (j < n) gap.after.push(prefix + j++)
-  flush()
   return result
 }
 
