@@ -1,0 +1,10 @@
+#:schema ../plugin.schema.json
+id = "simple-archive"
+name = "Simple Archive"
+version = "1.0.0"
+contract = "1.22"
+description = "Archive sessions on the server and restore hidden sessions."
+entry = "init.js"
+
+[[stores]]
+name = "hidden"

@@ -54,6 +54,29 @@ pub fn update(s: &mut App, f: impl FnOnce(&mut PinsDoc) -> bool) {
     }
 }
 
+/// Removes every pin of session `id` across loose pins and groups, pruning empty groups.
+pub fn unpin_session(s: &mut App, id: &str) {
+    update(s, |doc| {
+        let mut changed = false;
+        doc.items.retain_mut(|item| match item {
+            PinItem::Session(r) if r.session_id == id => {
+                changed = true;
+                false
+            }
+            PinItem::Group(g) => {
+                let before = g.sessions.len();
+                g.sessions.retain(|r| r.session_id != id);
+                if g.sessions.len() != before {
+                    changed = true;
+                }
+                !g.sessions.is_empty()
+            }
+            _ => true,
+        });
+        changed
+    })
+}
+
 pub fn is_current(s: &App, r: &PinRef) -> bool {
     if s.settings_open() {
         return false;

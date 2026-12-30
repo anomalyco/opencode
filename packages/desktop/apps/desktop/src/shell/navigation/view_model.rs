@@ -26,7 +26,7 @@ pub(crate) const NO_PROJECT: &str = "project:none";
 pub(crate) const HIDDEN: &str = "hidden";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Zone { Pinned, Hidden, Active }
+enum Zone { Pinned, Hidden, Closed, Active }
 
 #[derive(Clone)]
 struct SessionEntry {
@@ -52,11 +52,12 @@ struct Spec {
     kind: SectionKind,
     heading: Option<SectionHeading>,
     entries: SpecEntries,
+    closed_start: Option<usize>,
 }
 
 impl Spec {
     fn sessions(id: impl Into<String>, kind: SectionKind, heading: Option<SectionHeading>, entries: Vec<SessionEntry>) -> Self {
-        Self { id: id.into(), kind, heading, entries: SpecEntries::Sessions(entries) }
+        Self { id: id.into(), kind, heading, entries: SpecEntries::Sessions(entries), closed_start: None }
     }
 }
 
@@ -179,7 +180,23 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
 
     let pin_set: FxHashSet<&str> = input.pins.iter().map(String::as_str).collect();
     let selected_key = input.selected.as_deref();
-
+    let group_by_project = settings.group_by.effective(input.servers.len()) == GroupBy::Project;
+    let show_closed = |s: &NavSession| -> bool {
+        if !group_by_project || input.show_closed.is_empty() {
+            return false;
+        }
+        match s.project_id.as_deref() {
+            Some(pid) => {
+                let mut id = String::with_capacity(12 + s.server.as_str().len() + pid.len());
+                id.push_str("project:");
+                id.push_str(s.server.as_str());
+                id.push('\0');
+                id.push_str(pid);
+                input.show_closed.contains(&id)
+            }
+            None => input.show_closed.contains(NO_PROJECT),
+        }
+    };
     let mut zones: Vec<Option<Zone>> = Vec::with_capacity(n);
     let mut base_count = 0usize;
     for (idx, s) in input.sessions.iter().enumerate() {
@@ -187,21 +204,25 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         let is_active = active(idx, s);
         let is_sel = selected_key == Some(s.key.as_ref());
         let orphan_subagent = settings.subagents && s.parent_id.is_some() && ancestors[idx].missing;
-        // Hidden for any while (an hour to forever, or until reply): listed only in Hidden, at the
-        // bottom. Server-archived sessions aren't read into the list, so they stay out.
-        let in_hidden = !is_active && !orphan_subagent && eff_hidden(idx, s) && !eff_archived(idx, s);
-        if is_listed && !orphan_subagent && (is_active || in_hidden) {
+        // Hidden for any while (an hour to forever, or until reply), or archived on the server:
+        // listed in their project group when its toggle is on, else hidden rows sit in Hidden.
+        let closed = !is_active && !orphan_subagent && (eff_hidden(idx, s) || eff_archived(idx, s));
+        let in_closed_project = closed && show_closed(s);
+        let in_hidden = closed && !in_closed_project;
+        if is_listed && !orphan_subagent && (is_active || in_hidden || in_closed_project) {
             base_count += 1;
         }
         if !is_listed || (orphan_subagent && !is_sel && !needs_you(idx)) {
             zones.push(None);
             continue;
         }
-        if !is_sel && !is_active && !in_hidden {
+        if !is_sel && !is_active && !in_hidden && !in_closed_project {
             zones.push(None);
             continue;
         }
-        let z = if in_hidden {
+        let z = if in_closed_project {
+            Zone::Closed
+        } else if in_hidden {
             Zone::Hidden
         } else if pin_set.contains(&*s.key) && (is_active || is_sel) {
             Zone::Pinned
@@ -223,7 +244,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             let Some(pid) = s.parent_id.as_deref() else { continue };
             let Some(&pidx) = by_key.get(nav_key_in(&mut pkey, &s.server, pid)) else { continue };
             let Some(pz) = zones[pidx] else { continue };
-            if (pz == Zone::Hidden) == (oz == Zone::Hidden) {
+            if pz == oz {
                 parent_idx[idx] = Some(pidx);
                 children.entry(pidx).or_default().push(idx);
             }
@@ -250,9 +271,9 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         list.sort_unstable_by(sort);
         flatten.flatten_roots(list)
     };
-
     let mut placed: Vec<usize> = Vec::new();
     let mut hidden_list: Vec<usize> = Vec::new();
+    let mut closed_list: Vec<usize> = Vec::new();
     for idx in 0..n {
         if parent_idx[idx].is_some() {
             continue;
@@ -272,10 +293,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
         match zones[idx] {
             Some(Zone::Active) => placed.push(idx),
             Some(Zone::Hidden) => hidden_list.push(idx),
+            Some(Zone::Closed) => closed_list.push(idx),
             _ => {}
         }
     }
-
     let mut pinned_roots: Vec<usize> = Vec::new();
     let mut hidden_pins = Vec::new();
     for k in &input.pins {
@@ -307,7 +328,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let shelf_entries = build_entries(shelf_list, &cmp_started);
 
     let mut specs = vec![
-        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
+        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows), closed_start: None },
         Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
     ];
 
@@ -376,6 +397,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                 project_id: Option<String>,
                 name: String,
                 list: Vec<usize>,
+                closed: Vec<usize>,
                 shelf: Option<RunningLink>,
             }
             // Buckets borrow `(server, project)`: the section id, server key, owned project id and
@@ -394,15 +416,30 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
                                 .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
+                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), closed: Vec::new(), shelf: None }
                         }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), closed: Vec::new(), shelf: None },
                     });
                 if on_shelf {
                     bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
                 } else {
                     bucket.list.push(idx);
                 }
+            }
+            for &idx in &closed_list {
+                let s = &input.sessions[idx];
+                let pid = s.project_id.as_deref();
+                let bucket = buckets
+                    .entry(pid.map(|pid| (s.server.as_str(), pid)))
+                    .or_insert_with(|| match pid {
+                        Some(pid) => {
+                            let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
+                                .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
+                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), closed: Vec::new(), shelf: None }
+                        }
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), closed: Vec::new(), shelf: None },
+                    });
+                bucket.closed.push(idx);
             }
             let mut ordered: Vec<(String, ProjectBucket)> = buckets
                 .into_iter()
@@ -431,7 +468,12 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             });
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+                let mut entries = build_entries(b.list, &cmp_recent);
+                let closed_start = input.closed_projects.contains(&id).then_some(entries.len());
+                if input.show_closed.contains(&id) { entries.extend(build_entries(b.closed, &cmp_recent)); }
+                let mut spec = Spec::sessions(id, SectionKind::Group, Some(heading), entries);
+                spec.closed_start = closed_start;
+                specs.push(spec);
             }
         }
         GroupBy::Server => {
@@ -481,7 +523,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             depth: entry.depth,
             subagents: entry.subagents,
             pinned: pin_set.contains(&*s.key),
-            archived: zones[idx] == Some(Zone::Hidden),
+            archived: matches!(zones[idx], Some(Zone::Hidden | Zone::Closed)),
             hidden_until_reply: !eff_archived(idx, s) && super::hide::is_hidden_until_reply(s, s.hidden_at),
             more: entry.more,
             epoch: 0,
@@ -701,6 +743,7 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         collapsible: false,
         collapsed: false,
         rows: next_rows.into_iter().map(Row::Draft).collect(),
+        closed_start: None,
         hidden_mark: None,
         hidden_sessions: Rc::clone(&prev_sec.hidden_sessions),
         unread: Rc::clone(&prev_sec.unread),

@@ -115,6 +115,7 @@ impl<'a> PinDetails<'a> {
                 unread: a.unread,
                 hideable: self.hideable,
                 unhide: false,
+                closed: false,
             };
             let count = visible_action_count(&target, a.actions);
             if count == 0 {

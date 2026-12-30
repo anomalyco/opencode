@@ -1,5 +1,5 @@
 //! One session row design per combination of the sidebar's Show on row options (Time, Project,
-//! Server), as picked from the sidebar row permutations review.
+//! Icon, Server), as picked from the sidebar row permutations review.
 
 use opencode_feature_settings::new_navigation::NavigationSettings;
 use opencode_ui::metrics_cache::StampCache;
@@ -21,80 +21,73 @@ const HOST_MAX: f32 = 112.0;
 pub(crate) struct Shown {
     pub(crate) time: bool,
     pub(crate) project: bool,
+    pub(crate) icon: bool,
     pub(crate) server: bool,
 }
 
 impl Shown {
     pub(crate) fn of(nav: &NavigationSettings, servers: usize) -> Self {
-        Self { time: nav.show_time, project: nav.show_project, server: nav.show_server && servers > 1 }
+        Self {
+            time: nav.show_time,
+            project: nav.show_project,
+            icon: nav.show_icon,
+            server: nav.show_server && servers > 1,
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Design {
-    /// Project tile, title, status.
-    Plain,
-    /// Project tile, title, and at its end the status, or the age when there's none.
-    Time,
-    /// Title, status; the project below.
-    Project,
-    /// Project tile, title, status; the server below.
-    Server,
-    /// Title, status; the project below, the age at its end.
-    TimeProject,
-    /// Project tile, title, status; the server below, the age at its end.
-    TimeServer,
-    /// Title, status; "server / project" below.
-    ProjectServer,
-    /// Title, status; "server / project" below, the age at its end.
-    All,
+pub(crate) struct Design {
+    time: bool,
+    project: bool,
+    server: bool,
+    icon: bool,
 }
 
 impl Design {
+    /// A draft's row: one line, no leading project tile.
+    pub(crate) const PLAIN: Self = Self { time: false, project: false, server: false, icon: false };
+
     /// A section headed by a project or a server leaves that item off its rows.
     pub(crate) fn of(shown: Shown, under_project: bool, under_server: bool) -> Self {
-        match (shown.time, shown.project && !under_project, shown.server && !under_server) {
-            (false, false, false) => Self::Plain,
-            (true, false, false) => Self::Time,
-            (false, true, false) => Self::Project,
-            (false, false, true) => Self::Server,
-            (true, true, false) => Self::TimeProject,
-            (true, false, true) => Self::TimeServer,
-            (false, true, true) => Self::ProjectServer,
-            (true, true, true) => Self::All,
+        Self {
+            time: shown.time,
+            project: shown.project && !under_project,
+            server: shown.server && !under_server,
+            icon: shown.icon,
         }
     }
 
     /// Whatever Show on row adds goes on a second line, so the title's line keeps only the status;
     /// the age alone stays on the title's line, in the status's slot.
     pub(crate) fn two_line(self) -> bool {
-        !matches!(self, Self::Plain | Self::Time)
+        self.project || self.server
     }
 
     /// The age to show in the end slot, which it takes only when there's no status in it.
     pub(crate) fn slot_age(self, age: Option<&str>, has_status: bool) -> Option<&str> {
-        age.filter(|_| self == Self::Time && !has_status)
+        age.filter(|_| self.time && !self.project && !self.server && !has_status)
     }
 
     pub(crate) fn height(self) -> f32 {
         if self.two_line() { TWO_LINE_H } else { 28.0 }
     }
 
-    /// Whether the project's 16 pt tile leads the row: whenever its name isn't shown.
+    /// Whether the project's 16 pt tile leads the row, independently of whether its name is shown.
     pub(crate) fn tile(self) -> bool {
-        !self.shows_project()
+        self.icon
     }
 
     pub(crate) fn shows_time(self) -> bool {
-        matches!(self, Self::Time | Self::TimeProject | Self::TimeServer | Self::All)
+        self.time
     }
 
     pub(crate) fn shows_project(self) -> bool {
-        matches!(self, Self::Project | Self::TimeProject | Self::ProjectServer | Self::All)
+        self.project
     }
 
     pub(crate) fn shows_server(self) -> bool {
-        matches!(self, Self::Server | Self::TimeServer | Self::ProjectServer | Self::All)
+        self.server
     }
 
     pub(super) fn line_gap(self) -> f32 {

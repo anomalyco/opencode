@@ -330,7 +330,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         None => std::borrow::Cow::Borrowed(""),
     };
     let details = PinDetails::of(s, &r.server, &r.session_id, Some(project_label.as_ref()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
-    // The project's tile leads the row unless its name is shown, as on every other row; a
+    // The project's tile leads the row when Show → Icon is on, as on every other row; a
     // shortcut hint still takes the tile's place.
     let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
     let build_row = |editing: Option<El>| {
@@ -647,7 +647,8 @@ fn horizontal_group(s: &App, p: &Pal, g: &PinGroup, nav_order: &[&str], show_hin
 }
 
 fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPress, tx: &mut Tx) {
-    // `pinned-area.tsx:546-562` (opencode#66576, opencode#67499): Rename, PinMenuItems, Mark read/unread, ---, Copy >, Export…, ---, Close tab.
+    // Shared order with `open_session_menu`: Rename, Copy >, Export…, ---, Pin, Move up/down,
+    // plugins, Mark read/unread, Mute, Archive, Hide, ---, Close tab.
     crate::session_menu::hydrate(s);
     let target = Target::on(&r.server, &r.session_id, Spot::Row);
     let (server, id) = (r.server.clone(), r.session_id.clone());
@@ -660,11 +661,19 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
         )
     })
     .unwrap_or_default();
+    let facts = crate::view::sidebar::sections::session_facts(s, &server, &id);
+    let activity = facts.map_or(0, |(activity, _)| activity);
+    let archived = facts.is_some_and(|(_, archived)| archived);
     let known = copy_sub.is_some();
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
+    if let Some(sub) = copy_sub {
+        lines.push(sub);
+    }
+    lines.push(crate::session_menu::export::submenu(known && !s.exporting(&server, &id)));
+    lines.push(crate::session_menu::Line::Sep);
     let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
     lines.push(crate::session_menu::Line::Extra(Item::new(
         if pinned { "pin:unpin" } else { "pin:pin" },
@@ -674,6 +683,7 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0)));
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count)));
     }
+    lines.extend(plugins);
     if let Some(read_line) = read {
         lines.push(read_line);
     }
@@ -683,13 +693,19 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             "mute",
             if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") },
         )));
+        lines.push(crate::session_menu::Line::Extra(Item::new(
+            if archived { "unarchive" } else { "archive" },
+            if archived { t!("sidebar.inbox.unarchive") } else { t!("navigation.rowAction.archive") },
+        )));
+        if !archived {
+            lines.push(crate::session_menu::Line::Sub {
+                id: "hide".into(),
+                title: t!("rune.navigation.rowAction.hide").into(),
+                enabled: true,
+                menu: crate::shell::navigation::hide_menu(t!("rune.navigation.rowAction.hide"), false),
+            });
+        }
     }
-    lines.push(crate::session_menu::Line::Sep);
-    if let Some(sub) = copy_sub {
-        lines.push(sub);
-    }
-    lines.push(crate::session_menu::export::submenu(known && !s.exporting(&server, &id)));
-    lines.extend(plugins);
     lines.push(crate::session_menu::Line::Sep);
     lines.push(crate::session_menu::Line::Extra(Item::new("close", t!("common.closeTab"))));
     let menu = crate::session_menu::menu(&lines);
@@ -704,6 +720,15 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             Some("pin-up") => pin_drag::move_in_area(s, &server, &id, -1),
             Some("pin-down") => pin_drag::move_in_area(s, &server, &id, 1),
             Some("mute") => preferences::update(s, preferences::Kind::Muted, &server, &id, !muted),
+            Some("archive") => {
+                crate::servers::runtime::with_server(s, &server, |s| s.archive_session(&id, tx));
+            }
+            Some("unarchive") => {
+                crate::servers::runtime::with_server(s, &server, |s| s.unarchive_session(&id));
+            }
+            Some(action) if action.starts_with("hide:") => {
+                crate::shell::navigation::apply_hide(s, &server, &id, activity, action, tx);
+            }
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") || action.starts_with("export:") => crate::session_menu::run(s, &target, action, tx),

@@ -311,12 +311,19 @@ pub fn session_row_menu_items(app: &App, session_id: &str) -> Vec<(String, Strin
         if entries.is_empty() {
             continue;
         }
+        let pid = app.plugins.list[i].manifest.id.as_str();
         if !p.running() {
+            for (key, spec, when, enabled_fn) in &entries {
+                if when.is_some() || enabled_fn.is_some() {
+                    continue;
+                }
+                let icon = spec.icon.as_deref().map(|n| crate::plugin_host::icons::resolve(pid, n));
+                out.push((spec.order.unwrap_or(0), ((*key).to_owned(), spec.title.clone(), true, icon)));
+            }
             dormant::want_now(app, &p.manifest.id);
             continue;
         }
         let Some(script) = app.plugins.list[i].adopted_script() else { continue };
-        let pid = app.plugins.list[i].manifest.id.as_str();
         for (key, spec, when, enabled_fn) in entries {
             if let Some(f) = when
                 && !cx::enter(app, || eval_bool(script, &f, &args, false))

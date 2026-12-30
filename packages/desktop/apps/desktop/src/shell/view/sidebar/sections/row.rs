@@ -22,7 +22,7 @@ use rune_kit::shell::TabItemStatus;
 /// mark, a folded section's, and the button that takes the mark's place under the pointer, all
 /// on one column down the list.
 pub(crate) const SLOT: f32 = 20.0;
-const SLOT_GAP: f32 = 2.0;
+pub(super) const SLOT_GAP: f32 = 2.0;
 pub(super) const SLOT_END: f32 = 4.0;
 const END_CLEAR: f32 = SLOT + SLOT_END;
 const TOUCH_ACTS_END: f32 = SLOT_END + SLOT + SLOT + SLOT_GAP + ACTION_GAP;
@@ -262,7 +262,7 @@ fn tab_meta<'a>(
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
-    let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
+    let design = if draft { Design::PLAIN } else { Design::of(shown, grouped, false) };
     let wants_act = !draft && look != Look::Still && !actions.is_empty();
     let activity = if design.shows_time() || wants_act {
         session_facts(s, &t.server, &t.id).map_or(0, |(activity, _)| activity)
@@ -286,6 +286,7 @@ fn tab_meta<'a>(
             // Manual lists open tabs: hiding one would leave its tab open, so it has no Hide.
             hideable: false,
             unhide: false,
+            closed: false,
         };
         (row, actions)
     });

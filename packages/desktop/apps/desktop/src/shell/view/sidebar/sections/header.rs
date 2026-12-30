@@ -113,9 +113,86 @@ fn removable_end_slot(p: &Pal, id: &str, status: Option<TabItemStatus>) -> El {
     action_end_slot(p, status, remove_button(p, id))
 }
 
-/// End slot for a project's group in either sort: `status`, swapped for the + on hover.
-pub(crate) fn project_end_slot(p: &Pal, status: Option<TabItemStatus>, server: ServerKey, project: model::Project) -> El {
-    action_end_slot(p, status, project_head::new_button(p, super::row::SLOT, server, project))
+/// End slot for a project's group in either sort: `status`, swapped for the hidden toggle and
+/// the + on hover (or laid side by side when `hover_none()` keeps actions visible).
+pub(crate) fn project_end_slot(
+    p: &Pal,
+    status: Option<TabItemStatus>,
+    server: ServerKey,
+    project: model::Project,
+    toggle: Option<(String, bool)>,
+) -> El {
+    let new = project_head::new_button(p, super::row::SLOT, server, project);
+    let Some((toggle_id, showing_closed)) = toggle else {
+        return action_end_slot(p, status, new);
+    };
+    let label = t!("rune.navigation.section.hidden");
+    let toggle = row()
+        .key("project-closed-toggle")
+        .role("button")
+        .label_static(label)
+        .help(label)
+        .size(super::row::SLOT, super::row::SLOT)
+        .center()
+        .radius(4.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .fill(if showing_closed { p.pressed } else { rune::Color::TRANSPARENT })
+        .on_press(move |s: &mut App, _: &mut Tx| {
+            let set = &mut crate::shell::navigation::state_mut(s).show_closed;
+            if !set.remove(&toggle_id) {
+                set.insert(toggle_id.clone());
+            }
+        })
+        .child(
+            icon(
+                if showing_closed {
+                    &crate::shell::navigation::row_actions::EYE
+                } else {
+                    &crate::shell::navigation::row_actions::EYE_OFF
+                },
+                14.0,
+            )
+            .color(if showing_closed { p.text } else { p.icon_muted }),
+        );
+    let slot = super::row::SLOT;
+    let gap = super::row::SLOT_GAP;
+    let actions_w = slot * 2.0 + gap;
+    if session_view::style::hover_none() {
+        let width = if status.is_some() { actions_w + slot + gap } else { actions_w };
+        let mut slot_row = row().key("end").size(width, slot).gap(gap).center_y();
+        if let Some(m) = status {
+            slot_row = slot_row.child(
+                row().key("mark").size(slot, slot).center().a11y_hidden().child(super::row::status_mark(p, m)),
+            );
+        }
+        return slot_row.child(toggle).child(new);
+    }
+    let mut slot_el = el().key("end").size(actions_w, slot);
+    if let Some(m) = status {
+        slot_el = slot_el.child(
+            row()
+                .key("mark")
+                .absolute(slot + gap, 0.0)
+                .size(slot, slot)
+                .center()
+                .a11y_hidden()
+                .group_opacity(1.0, 0.0)
+                .child(super::row::status_mark(p, m)),
+        );
+    }
+    slot_el.child(
+        row()
+            .key("actions")
+            .absolute(0.0, 0.0)
+            .size(actions_w, slot)
+            .gap(gap)
+            .center_y()
+            .group_opacity(0.0, 1.0)
+            .child(toggle)
+            .child(new),
+    )
 }
 
 /// End slot that swaps `status` for `action` on hover, or lays them side-by-side when

@@ -53,6 +53,8 @@ pub(crate) struct ActionRow<'a> {
     pub hideable: bool,
     /// In the Hidden section: Hide's button shows it again instead.
     pub unhide: bool,
+    /// In the Hidden section or archived on the server.
+    pub closed: bool,
 }
 
 impl<'a> ActionRow<'a> {
@@ -66,19 +68,28 @@ impl<'a> ActionRow<'a> {
             unread: sr.status == Status::Unread,
             hideable: !sr.archived && !sr.session.archived,
             unhide: ArchiveAction::for_row(sr) == ArchiveAction::ShowAgain,
+            closed: sr.archived || sr.session.archived,
         }
     }
 }
 
 fn action_visible(row: &ActionRow<'_>, act: RowAction) -> bool {
     match act {
-        RowAction::HideUntilReply => row.hideable || row.unhide,
+        RowAction::HideUntilReply => row.hideable,
+        RowAction::Archive => !row.closed,
         RowAction::Pin | RowAction::MarkRead => true,
     }
 }
 
 pub(crate) fn visible_action_count(row: &ActionRow<'_>, actions: &[RowAction]) -> usize {
-    actions.iter().filter(|&&a| action_visible(row, a)).count()
+    actions.iter().filter(|&&a| action_visible(row, a)).count() + usize::from(row.closed)
+}
+
+/// Restores a locally hidden row: clears the host hide preference and asks Simple Archive to
+/// drop any of its own hidden record (and ownership) for the session.
+pub(super) fn restore_local(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, tx: &mut Tx) {
+    super::hide::unhide(s, server, id);
+    let _ = crate::plugin_host::run_slash(s, "simple-archive.restore-session", id, tx);
 }
 
 pub(crate) fn actions_clear(count: usize) -> f32 {
@@ -97,6 +108,13 @@ pub(crate) static EYE_OFF: rune::Icon = rune::Icon {
     name: "eye-off",
     view: 16.0,
     body: r#"<path d="M2.5 2.5L13.5 13.5M6.3 6.3A2 2 0 0 0 9.7 9.7M4.2 5.4C2.9 6.2 2 7.1 1.5 8C2.5 9.5 4.5 12 8 12C9.2 12 10.3 11.7 11.2 11.1M7 4.1C7.3 4 7.7 4 8 4C11.5 4 13.5 6.5 14.5 8C14.1 8.6 13.5 9.3 12.8 10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+};
+
+/// Archive box glyph, matching the Archive action's mark.
+pub(crate) static ARCHIVE: rune::Icon = rune::Icon {
+    name: "archive",
+    view: 16.0,
+    body: r#"<path d="M2.5 5.5H13.5V13H2.5ZM1.5 3H14.5V5.5H1.5ZM6 8.25H10" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/> "#,
 };
 
 /// Shows a hidden session again (`packages/ui/src/icons/catalog.ts` eye).
@@ -173,6 +191,7 @@ pub(crate) fn quick_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
 /// Applies a `hide:<choice>` pick to `(server, id)`; `false` when `picked` isn't one.
 pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, picked: &str, tx: &mut Tx) -> bool {
     let Some(choice) = picked.strip_prefix("hide:") else { return false };
+    pins::unpin_session(s, id);
     super::archive::select_next_if_current(s, &crate::tabs::session_uid(server, id), tx);
     match choice {
         "reply" => {
@@ -217,6 +236,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             RowAction::MarkRead => (&ic::CHECK, if unread { t!("navigation.rowAction.markRead") } else { t!("navigation.rowAction.undo.markRead") }),
             RowAction::HideUntilReply if unhide => (&EYE, t!("sidebar.recent.unhide")),
             RowAction::HideUntilReply => (&EYE_OFF, t!("rune.navigation.rowAction.hide")),
+            RowAction::Archive => (&ARCHIVE, t!("navigation.rowAction.archive")),
         };
         let btn_key = format!("nav-act-{}-{}", act.name(), target.uid);
         let anchor = btn_key.clone();
@@ -243,6 +263,9 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                         let target = Target::on(&srv, &id, Spot::Row);
                         crate::session_menu::run(s, &target, if unread { "read" } else { "unread" }, tx);
                     }
+                    RowAction::Archive => {
+                        crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
+                    }
                     RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
                     RowAction::HideUntilReply if s.settings.new_navigation.hide_action != HideAction::Ask => {
                         let picked = format!("hide:{}", s.settings.new_navigation.hide_action.name());
@@ -266,7 +289,123 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
             .child(icon(glyph, 13.0).color(p.icon_muted));
         bar = bar.child(btn);
     }
+    if target.closed {
+        count += 1;
+        let (srv, id, unhide) = (target.server.clone(), target.id.to_owned(), target.unhide);
+        let label = if unhide { t!("sidebar.recent.unhide") } else { t!("command.session.unarchive") };
+        bar = bar.child(
+            el()
+                .key(format!("nav-act-restore-{}", target.uid))
+                .role("button")
+                .label_static(label)
+                .help(label)
+                .focusable(true)
+                .size(ACTION_BTN, ACTION_BTN)
+                .radius(4.0)
+                .center()
+                .focus_inset(p)
+                .hover(p.layer2)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    let before = (*s.route).clone();
+                    if unhide {
+                        restore_local(s, &srv, &id, tx);
+                    } else {
+                        crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&id));
+                    }
+                    super::archive::animate_unless_switched(s, &before, tx);
+                })
+                .child(icon(&ic::OUTLINE_RESET, 13.0).color(p.icon_muted)),
+        );
+    }
     (count > 0).then_some(bar)
+}
+
+/// Compact menu for a hidden or archived session: rename, copy, export, plugin items
+/// (Change Project), pin, unhide/unarchive, and delete.
+fn open_hidden_session_menu(
+    s: &mut App,
+    server: &opencode_kit::servers::ServerKey,
+    id: &str,
+    server_archived: bool,
+    press: rune::PointerPress,
+    tx: &mut Tx,
+) {
+    crate::session_menu::hydrate(s);
+    let target = Target::on(server, id, Spot::Row);
+    let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
+    let (copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
+        (
+            crate::session_menu::copy::submenu(s, server, id),
+            crate::session_menu::plugin_items(s, id),
+        )
+    })
+    .unwrap_or_default();
+    let pinned = pins::state(s).doc.is_pinned_on(server, id);
+    let mut menu = Menu::new(t!("command.category.session"))
+        .min_width(160.0)
+        .item(Item::new("rename", t!("common.rename")).enabled(!regenerating));
+    if let Some(crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub }) = copy_sub {
+        menu = menu.submenu_enabled(sid, title, enabled, sub);
+    }
+    if let crate::session_menu::Line::Sub { id: sid, title, enabled, menu: sub } =
+        crate::session_menu::export::submenu(!s.exporting(server, id))
+    {
+        menu = menu.submenu_enabled(sid, title, enabled, sub);
+    }
+    if !plugins.is_empty() {
+        menu = menu.items(plugins);
+    }
+    menu = menu
+        .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }))
+        .item(Item::new(
+            "restore",
+            if server_archived {
+                t!("sidebar.inbox.unarchive")
+            } else {
+                t!("sidebar.recent.unhide")
+            },
+        ))
+        .item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
+    let (srv, sid) = (server.clone(), id.to_owned());
+    s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
+    tx.instant();
+    popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
+        s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
+        tx.instant();
+        let Some(picked) = picked else { return };
+        let before = (*s.route).clone();
+        match picked {
+            "rename" => s.open_rename_dialog(&target),
+            "pin" => {
+                let r = PinRef::new(srv.clone(), sid.clone());
+                pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
+            }
+            "restore" => {
+                if server_archived {
+                    crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&sid));
+                } else {
+                    restore_local(s, &srv, &sid, tx);
+                }
+            }
+            "delete" => s.ask_delete_on(&srv, &sid),
+            other => crate::session_menu::run(s, &target, other, tx),
+        }
+        super::archive::animate_unless_switched(s, &before, tx);
+    });
+}
+
+/// Opens the native hidden-session menu from the Simple Archive hidden pane's context click.
+pub(crate) fn open_hidden_session_menu_from_plugin(s: &mut App, input: &str, tx: &mut Tx) {
+    let mut parts = input.split('\t');
+    let (Some(server), Some(id), Some(kind), Some(x), Some(y)) =
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return;
+    };
+    let (Ok(x), Ok(y)) = (x.parse::<f32>(), y.parse::<f32>()) else { return };
+    let server = opencode_kit::servers::ServerKey::new(server);
+    open_hidden_session_menu(s, &server, id, kind == "archived", rune::PointerPress { x, y }, tx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -282,6 +421,9 @@ pub(super) fn open_session_menu(
     press: rune::PointerPress,
     tx: &mut Tx,
 ) {
+    if archived {
+        return open_hidden_session_menu(s, server, id, archive_action == ArchiveAction::Unarchive, press, tx);
+    }
     crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
@@ -307,9 +449,6 @@ pub(super) fn open_session_menu(
     {
         menu = menu.submenu_enabled(sid, title, enabled, sub);
     }
-    if !plugins.is_empty() {
-        menu = menu.separator().items(plugins);
-    }
     menu = menu
         .separator()
         .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
@@ -322,11 +461,19 @@ pub(super) fn open_session_menu(
     if !pinned && !archived && !id.is_empty() {
         menu = menu.submenu("sec:add", t!("rune.sections.addTo"), crate::view::sidebar::sections::session_add_to(s, uid));
     }
+    if !plugins.is_empty() {
+        menu = menu.items(plugins);
+    }
     menu = menu
         .items(read)
         .items((!id.is_empty()).then(|| Item::new("mute", if muted { t!("sidebar.recent.unmute") } else { t!("sidebar.recent.mute") })));
     if archive_action == ArchiveAction::ShowAgain {
         menu = menu.item(Item::new("unhide", t!("sidebar.recent.unhide")));
+    }
+    match archive_action {
+        ArchiveAction::Archive => menu = menu.item(Item::new("archive", t!("navigation.rowAction.archive"))),
+        ArchiveAction::Unarchive => menu = menu.item(Item::new("unarchive", t!("sidebar.inbox.unarchive"))),
+        _ => {}
     }
     if !archived {
         menu = menu.submenu("hide", t!("rune.navigation.rowAction.hide"), hide_menu(t!("rune.navigation.rowAction.hide"), false));
@@ -356,7 +503,13 @@ pub(super) fn open_session_menu(
                 &sid,
                 !muted,
             ),
-            "unhide" => super::hide::unhide(s, &srv, &sid),
+            "unhide" => restore_local(s, &srv, &sid, tx),
+            "archive" => {
+                crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&sid, tx));
+            }
+            "unarchive" => {
+                crate::servers::runtime::with_server(s, &srv, |s| s.unarchive_session(&sid));
+            }
             hide if apply_hide(s, &srv, &sid, activity, hide, tx) => {}
             section if section.starts_with("sec:") && crate::view::sidebar::sections::run_session_menu(s, &suid, section, tx) => {}
             "delete" => s.ask_delete_on(&srv, &sid),

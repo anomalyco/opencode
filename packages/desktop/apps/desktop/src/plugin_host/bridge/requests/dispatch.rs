@@ -352,6 +352,13 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                 let server = crate::servers::runtime::active(app).clone();
                 app.export_session_on(&server, &input);
             }
+            (None, Some(input))
+                if id == "simple-archive.open-session-menu"
+                    && plugin.as_ref() == "simple-archive"
+                    && app.plugins.is_builtin_plugin(plugin) =>
+            {
+                crate::shell::navigation::row_actions::open_hidden_session_menu_from_plugin(app, &input, tx);
+            }
             (None, Some(input)) => { crate::plugin_host::run_slash(app, &id, &input, tx); }
             (None, None) => app.run_command(&id, tx),
         },
