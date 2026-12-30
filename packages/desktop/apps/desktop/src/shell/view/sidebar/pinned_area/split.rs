@@ -330,7 +330,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         None => std::borrow::Cow::Borrowed(""),
     };
     let details = PinDetails::of(s, &r.server, &r.session_id, Some(project_label.as_ref()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
-    // The project's tile leads the row unless its name is shown, as on every other row; a
+    // The project's tile leads the row when Show → Icon is on, as on every other row; a
     // shortcut hint still takes the tile's place.
     let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
     let build_row = |editing: Option<El>| {

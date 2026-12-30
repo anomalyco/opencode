@@ -262,7 +262,7 @@ fn tab_meta<'a>(
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
-    let design = if draft { Design::Plain } else { Design::of(shown, grouped, false) };
+    let design = if draft { Design::PLAIN } else { Design::of(shown, grouped, false) };
     let wants_act = !draft && look != Look::Still && !actions.is_empty();
     let activity = if design.shows_time() || wants_act {
         session_facts(s, &t.server, &t.id).map_or(0, |(activity, _)| activity)
