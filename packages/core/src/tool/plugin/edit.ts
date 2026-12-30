@@ -41,12 +41,16 @@ interface Match {
   readonly end: number
 }
 
-const normalizeForMatch = (value: string) =>
-  value
+const nonAscii = /[\u0080-\uFFFF]/
+
+const normalizeForMatch = (value: string) => {
+  if (!nonAscii.test(value)) return value
+  return value
     .replace(/[‘’‚‛]/g, "'")
     .replace(/[“”„‟]/g, '"')
     .replace(/[‐‑‒–—―−]/g, "-")
     .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ")
+}
 
 const findOccurrences = (content: string, search: string) => {
   const result: Match[] = []
@@ -62,39 +66,49 @@ const findLineOccurrences = (content: string, search: string) => {
   const trailingNewline = search.endsWith("\n")
   const expected = search.split("\n")
   if (trailingNewline) expected.pop()
-  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)].flatMap((match) => {
-    if (match[0] === "") return []
-    const newline = match[0].endsWith("\n")
-    const text = newline ? match[0].slice(0, -1) : match[0]
-    return [
-      {
-        start: match.index,
-        end: match.index + match[0].length,
-        text,
-        contentEnd: match.index + text.length - (text.endsWith("\r") ? 1 : 0),
-        newline,
-      },
-    ]
-  })
-  const candidates = lines.flatMap((line, index) => {
-    const actual = lines.slice(index, index + expected.length)
-    if (actual.length !== expected.length) return []
-    if (
-      !actual.every(
-        (item, lineIndex) =>
-          normalizeForMatch(item.text.trimEnd()) === normalizeForMatch(expected[lineIndex].trimEnd()),
-      )
-    )
-      return []
-    const last = actual.at(-1)!
-    if (trailingNewline && !last.newline) return []
-    return [{ start: line.start, end: trailingNewline ? last.end : last.contentEnd }]
-  })
-  return candidates.reduce<Match[]>((result, candidate) => {
-    if (result.some((match) => match.end > candidate.start && match.start < candidate.end)) return result
-    result.push(candidate)
-    return result
-  }, [])
+  const target = expected.map((line) => normalizeForMatch(line.trimEnd()))
+  if (target.length === 0) return []
+  const lines: { start: number; end: number; contentEnd: number; newline: boolean; key: string }[] = []
+  let start = 0
+  while (start < content.length) {
+    const nl = content.indexOf("\n", start)
+    const newline = nl !== -1
+    const textEnd = newline ? nl : content.length
+    const end = newline ? nl + 1 : content.length
+    const contentEnd = textEnd > start && content.charCodeAt(textEnd - 1) === 13 ? textEnd - 1 : textEnd
+    lines.push({
+      start,
+      end,
+      contentEnd,
+      newline,
+      key: normalizeForMatch(content.slice(start, textEnd).trimEnd()),
+    })
+    start = end
+  }
+  const result: Match[] = []
+  const lastOffset = target.length - 1
+  const limit = lines.length - target.length
+  let prevEnd = -1
+  for (let index = 0; index <= limit; index++) {
+    const first = lines[index]!
+    if (prevEnd > first.start) continue
+    if (first.key !== target[0]) continue
+    const last = lines[index + lastOffset]!
+    if (trailingNewline && !last.newline) continue
+    if (lastOffset > 0 && last.key !== target[lastOffset]) continue
+    let matched = true
+    for (let offset = 1; offset < lastOffset; offset++) {
+      if (lines[index + offset]!.key !== target[offset]) {
+        matched = false
+        break
+      }
+    }
+    if (!matched) continue
+    const end = trailingNewline ? last.end : last.contentEnd
+    result.push({ start: first.start, end })
+    prevEnd = end
+  }
+  return result
 }
 
 const hasBareLf = (text: string) => {
@@ -138,20 +152,42 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
     .join("")
 }
 
+const maxAlignCells = 1_000_000
+
 /**
  * For each line of `after`, the index of the `before` line it keeps (longest common subsequence) or, between kept
- * lines, the line it takes the place of; undefined for lines with no counterpart.
+ * lines, the line it takes the place of; undefined for lines with no counterpart. Trims shared prefix and suffix lines
+ * first, and falls back to positional pairing when the remaining middle exceeds `maxAlignCells`.
  */
 const alignLines = (before: string[], after: string[]) => {
-  const width = after.length + 1
-  const table = new Uint32Array((before.length + 1) * width)
-  for (let i = before.length - 1; i >= 0; i--)
-    for (let j = after.length - 1; j >= 0; j--)
+  const result = Array<number | undefined>(after.length).fill(undefined)
+  const minLength = Math.min(before.length, after.length)
+  let prefix = 0
+  while (prefix < minLength && before[prefix] === after[prefix]) {
+    result[prefix] = prefix
+    prefix++
+  }
+  let suffix = 0
+  while (suffix < minLength - prefix && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]) {
+    result[after.length - 1 - suffix] = before.length - 1 - suffix
+    suffix++
+  }
+  const m = before.length - prefix - suffix
+  const n = after.length - prefix - suffix
+  if (m === 0 || n === 0) return result
+  const width = n + 1
+  if ((m + 1) * width > maxAlignCells) {
+    const shared = Math.min(m, n)
+    for (let k = 0; k < shared; k++) result[prefix + k] = prefix + k
+    return result
+  }
+  const table = new Uint32Array((m + 1) * width)
+  for (let i = m - 1; i >= 0; i--)
+    for (let j = n - 1; j >= 0; j--)
       table[i * width + j] =
-        before[i] === after[j]
+        before[prefix + i] === after[prefix + j]
           ? table[(i + 1) * width + j + 1] + 1
           : Math.max(table[(i + 1) * width + j], table[i * width + j + 1])
-  const result: (number | undefined)[] = []
   const gap = { before: [] as number[], after: [] as number[] }
   const flush = () => {
     gap.after.forEach((j, k) => (result[j] = gap.before[k]))
@@ -160,17 +196,20 @@ const alignLines = (before: string[], after: string[]) => {
   }
   let i = 0
   let j = 0
-  while (i < before.length && j < after.length) {
-    if (before[i] === after[j]) {
+  while (i < m && j < n) {
+    if (before[prefix + i] === after[prefix + j]) {
       flush()
-      result[j++] = i++
+      result[prefix + j++] = prefix + i++
       continue
     }
-    if (table[(i + 1) * width + j] >= table[i * width + j + 1]) gap.before.push(i++)
-    else gap.after.push(j++)
+    if (table[(i + 1) * width + j] >= table[i * width + j + 1]) {
+      gap.before.push(prefix + i++)
+      continue
+    }
+    gap.after.push(prefix + j++)
   }
-  while (i < before.length) gap.before.push(i++)
-  while (j < after.length) gap.after.push(j++)
+  while (i < m) gap.before.push(prefix + i++)
+  while (j < n) gap.after.push(prefix + j++)
   flush()
   return result
 }
