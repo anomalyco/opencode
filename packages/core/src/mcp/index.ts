@@ -794,7 +794,9 @@ export const layer = (options?: Options) =>
           if (now - previous.updated >= SAVED_REFRESH_MS) return true
           return !isDeepStrictEqual(previous.retained, retained)
         })
-        if (pending.length === 0) return
+        // `readSaved` stops at the first matching key (`key(cwd)` for local servers), so the fallback key
+        // is absent from `lastSaved` after a restart; skip writing when the primary key is already fresh.
+        if (pending.length === 0 || !pending.includes(keys[0]!)) return
         const value = McpResilience.encodeSaved({ updated: now, ...retained })
         // Connection callbacks are ordered. Awaiting both writes keeps a later skills/tools change from overtaking them.
         yield* Effect.forEach(
