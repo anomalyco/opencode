@@ -12,6 +12,7 @@ import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
 import { NetAddress } from "effect/net"
 import { Env } from "./env"
+import { attachHiddenConsole } from "./services/hidden-console"
 import { PortOwner } from "./services/port-owner"
 import { ServiceConfig } from "./services/service-config"
 import { RetainedImage } from "./services/retained-image"
@@ -64,6 +65,13 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
     yield* Effect.try(() => process.chdir(global.home)).pipe(
       Effect.catch((cause) => Effect.logWarning("failed to change service directory to home", { cause })),
     )
+  if (options.mode === "service") {
+    // Windows: own a console so console children spawned in this process (git probes, plugin
+    // spawnSync, MCP cmd shims) inherit a hidden one instead of painting fresh windows (#52266).
+    const attached = attachHiddenConsole()
+    if (attached === "failed")
+      yield* Effect.logWarning("could not attach a windowless console to the service; Windows child spawns may flash")
+  }
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const foreground = options.mode === "default"
