@@ -351,7 +351,7 @@ impl Sessions {
             }
             lock(&self.mcp).entry(attached.id.clone()).or_default().clone()
         };
-        let (dropped, additions): (Vec<String>, Vec<(String, Value)>) = {
+        let dropped: Vec<String> = {
             let mut state = lock(&state);
             let mut dropped = Vec::new();
             if replace {
@@ -371,6 +371,16 @@ impl Sessions {
                     state.servers.insert(name.to_owned(), mcp_config(server));
                 }
             }
+            dropped
+        };
+        self.remove_unused_mcp(&attached.cwd, dropped).await;
+        let attached_current =
+            lock(&self.entries).get(&attached.id).is_some_and(|entry| Arc::ptr_eq(&entry.attached, attached));
+        if !attached_current {
+            return Ok(());
+        }
+        let additions: Vec<(String, Value)> = {
+            let mut state = lock(&state);
             let pending: Vec<(String, Value)> = state
                 .servers
                 .iter()
@@ -380,9 +390,8 @@ impl Sessions {
             for (name, config) in &pending {
                 state.registered.insert(name.clone(), config.clone());
             }
-            (dropped, pending)
+            pending
         };
-        self.remove_unused_mcp(&attached.cwd, dropped).await;
         let results = futures_util::future::join_all(additions.into_iter().map(|(name, config)| {
             let client = self.client.clone();
             let cwd = attached.cwd.clone();

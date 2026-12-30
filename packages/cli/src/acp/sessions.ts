@@ -185,6 +185,7 @@ export const make = Effect.fnUntraced(function* (input: {
   // Callers hold the directory's MCP lock.
   const removeMcpServers = (cwd: string, names: readonly string[]) =>
     Effect.suspend(() => {
+      if (names.length === 0) return Effect.void
       const target = FSUtil.resolve(cwd)
       return Effect.forEach(
         names.filter(
@@ -219,22 +220,25 @@ export const make = Effect.fnUntraced(function* (input: {
           servers.forEach((server) => mcp.servers.set(server.name, mcpConfig(server)))
           return removeMcpServers(attached.cwd, unregistered).pipe(
             Effect.andThen(
-              Effect.forEach(
-                [...mcp.servers],
-                ([name, config]) =>
-                  Effect.suspend(() => {
-                    if (isDeepStrictEqual(mcp.registered.get(name), config)) return Effect.void
-                    mcp.registered.set(name, config)
-                    return input.client.experimental.mcp
-                      .add({ server: name, location: { directory: attached.cwd }, config })
-                      .pipe(
-                        Effect.catch(ACPClient.classify),
-                        Effect.onError(() => Effect.sync(() => mcp.registered.delete(name))),
-                        Effect.uninterruptible,
-                      )
-                  }),
-                { concurrency: "unbounded", discard: true },
-              ),
+              Effect.suspend(() => {
+                if (sessions.get(attached.id)?.attached !== attached) return Effect.void
+                return Effect.forEach(
+                  [...mcp.servers],
+                  ([name, config]) =>
+                    Effect.suspend(() => {
+                      if (isDeepStrictEqual(mcp.registered.get(name), config)) return Effect.void
+                      mcp.registered.set(name, config)
+                      return input.client.experimental.mcp
+                        .add({ server: name, location: { directory: attached.cwd }, config })
+                        .pipe(
+                          Effect.catch(ACPClient.classify),
+                          Effect.onError(() => Effect.sync(() => mcp.registered.delete(name))),
+                          Effect.uninterruptible,
+                        )
+                    }),
+                  { concurrency: "unbounded", discard: true },
+                )
+              }),
             ),
           )
         }),
@@ -242,10 +246,9 @@ export const make = Effect.fnUntraced(function* (input: {
     })
 
   const unregisterMcp = (cwd: string, mcp: McpState) =>
-    Effect.suspend(() => {
-      if (mcp.servers.size === 0) return Effect.void
-      return mcpLock(FSUtil.resolve(cwd)).withPermit(removeMcpServers(cwd, [...mcp.registered.keys()]))
-    })
+    Effect.suspend(() =>
+      mcpLock(FSUtil.resolve(cwd)).withPermit(Effect.suspend(() => removeMcpServers(cwd, [...mcp.registered.keys()]))),
+    )
 
   const remove = (sessionID: string, entry: Entry) =>
     Effect.suspend(() => {

@@ -278,7 +278,7 @@ async fn removes_mcp_servers_a_session_resume_no_longer_supplies() {
     acp.initialize(json!({})).await;
 
     let first = acp.new_session("/workspace", json!([tools, docs])).await.unwrap();
-    acp.new_session("/workspace", json!([docs])).await.unwrap();
+    let second = acp.new_session("/workspace", json!([docs])).await.unwrap();
     let resume = |servers: Value| {
         acp.request(
             "session/resume",
@@ -294,6 +294,61 @@ async fn removes_mcp_servers_a_session_resume_no_longer_supplies() {
 
     resume(json!([])).await.unwrap();
     assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "tools", "directory": "/workspace" })]);
+
+    let closed = acp.request("session/close", json!({ "sessionId": second["sessionId"] })).await.unwrap();
+    assert_eq!(closed, json!({}));
+    assert_eq!(
+        acp.server.state().mcp_removed,
+        vec![
+            json!({ "name": "tools", "directory": "/workspace" }),
+            json!({ "name": "docs", "directory": "/workspace" }),
+        ]
+    );
+
+    acp.server.state().sessions.insert("ses_saved".to_owned(), make_session("ses_saved", "/workspace"));
+    acp.request("session/load", json!({ "cwd": "/workspace", "sessionId": "ses_saved", "mcpServers": [tools] }))
+        .await
+        .unwrap();
+    acp.request("session/resume", json!({ "cwd": "/workspace", "sessionId": "ses_saved" })).await.unwrap();
+    acp.request("session/load", json!({ "cwd": "/workspace", "sessionId": "ses_saved", "mcpServers": [tools] }))
+        .await
+        .unwrap();
+    acp.request("session/load", json!({ "cwd": "/workspace", "sessionId": "ses_saved", "mcpServers": [] }))
+        .await
+        .unwrap();
+    assert_eq!(
+        acp.server.state().mcp_removed,
+        vec![
+            json!({ "name": "tools", "directory": "/workspace" }),
+            json!({ "name": "docs", "directory": "/workspace" }),
+            json!({ "name": "tools", "directory": "/workspace" }),
+            json!({ "name": "tools", "directory": "/workspace" }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn does_not_restore_a_dropped_mcp_server_after_a_location_shuts_down() {
+    let tools = json!({ "name": "tools", "command": "bun", "args": ["server.ts"], "env": [] });
+    let docs = json!({ "name": "docs", "command": "bun", "args": ["docs.ts"], "env": [] });
+    let acp = start_wire(WireOptions::default()).await;
+    acp.initialize(json!({})).await;
+
+    let session = acp.new_session("/workspace", json!([tools, docs])).await.unwrap();
+    let id = session["sessionId"].as_str().unwrap().to_owned();
+    acp.request("session/resume", json!({ "cwd": "/workspace", "sessionId": id, "mcpServers": [docs] })).await.unwrap();
+    assert_eq!(acp.server.state().mcp_removed, vec![json!({ "name": "tools", "directory": "/workspace" })]);
+
+    acp.server.send(&[
+        json!({ "id": "", "created": 0, "type": "location.shutdown", "location": { "directory": "/workspace" }, "data": {} }),
+        durable_event("session.renamed", json!({ "sessionID": id, "title": "after" })),
+    ]);
+    acp.wait_for_update("renamed", |item| item["update"]["sessionUpdate"] == "session_info_update").await;
+    acp.prompt(&id, "after").await.unwrap();
+
+    let puts = |name: &str| -> usize { acp.server.state().mcp.iter().filter(|item| item["name"] == name).count() };
+    assert_eq!(puts("tools"), 1);
+    assert_eq!(puts("docs"), 2);
 }
 
 #[tokio::test]
