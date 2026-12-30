@@ -839,7 +839,14 @@ export const layer = Layer.effect(
         .map((renders, index) => renders[levels[index]])
         .filter(Boolean)
         .join("\n\n")
-      return { ...request, tools: [], messages: [...lead, Message.user(note(omitted) + text)] }
+      return {
+        ...request,
+        tools: [],
+        // Clearing `tools` invalidates the primary prefix, and this flattened transcript is one-shot.
+        // Skip explicit cache-write markers without passing "none" so free implicit caching still helps a nudge retry.
+        cache: { tools: false, system: false, messages: false } as const,
+        messages: [...lead, Message.user(note(omitted) + text)],
+      }
     }
 
     const stream = (
