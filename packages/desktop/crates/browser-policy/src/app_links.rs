@@ -4,7 +4,7 @@
 //! Rune-desktop rules (`ours.md`):
 //! 1. Strict RFC 3986 URI character confinement (`is_strict_rfc3986_uri`) refusing `"`, spaces,
 //!    `\`, `< > ` ^ { | }`, controls, bidi, non-ASCII, and malformed `%XX` before any OS handoff or
-//!    review bar (`mailto:` included — no exemption).
+//!    review bar (`mailto:` included, except `%0D%0A`/`%0A` line breaks in its `body` field).
 //! 2. Strict RFC 6068 query-key allow-list for `mailto:` (`to`, `cc`, `bcc`, `subject`, `body`
 //!    only; anything else downgrades to `Copy` instead of official's two-key `attach`/`attachment`
 //!    blocklist).
@@ -54,11 +54,11 @@ const DENIED: &[&str] = &[
 /// Explicitly refuses `"`, spaces/whitespace, `\`, `< > ` ^ { | }`, controls, bidi marks,
 /// non-ASCII bytes, and truncated/malformed `%` sequences so no URI handed to `ShellExecuteExW`
 /// (`"%1"` substitution), `/usr/bin/open`, or `xdg-open` can ever break out of quotes or inject
-/// command-line flags. Applies uniformly to EVERY scheme — including `mailto:`.
+/// command-line flags. Applies uniformly to EVERY scheme.
 ///
-/// One exemption: an encoded line break (`%0D`, `%0A`) inside the value of a `mailto:` URI's
-/// `body` field, which RFC 6068 §5 defines as the way to write a line break there. It stays three
-/// ASCII characters, so it cannot break out of quotes or start a flag.
+/// One exemption: in a `mailto:` URI's literal `body` field, `%0D%0A` (RFC 6068 §5's way to write
+/// a line break) and bare `%0A` are masked as `%20` for validation only. They stay ASCII
+/// characters, so they cannot break out of quotes or start a flag; a lone `%0D` is still refused.
 pub fn is_strict_rfc3986_uri(value: &str) -> bool {
     if value.is_empty() || value.len() > 2048 {
         return false;
@@ -250,44 +250,68 @@ fn has_unsafe_chars(value: &str) -> bool {
     })
 }
 
-/// For validation only: in a `mailto:` URI, replaces each `%0D` / `%0A` inside the value of a
-/// `body` field with `%20` (same length, so byte offsets stay valid). Every other field, the
-/// address and the fragment are left as they are, so line breaks there are still refused.
-fn mask_mailto_body_line_breaks(value: &str) -> std::borrow::Cow<'_, str> {
+/// For validation only: in a `mailto:` URI, replaces each `%0D%0A` or `%0A` in the value of a
+/// literal `body` field with `%20` (same length, so byte offsets stay valid); a lone `%0D` is
+/// left for the caller to refuse. Every other field, the address and the fragment are left as
+/// they are, so line breaks there are still refused. Allocates only when a mask is needed.
+pub(crate) fn mask_mailto_body_line_breaks(value: &str) -> std::borrow::Cow<'_, str> {
     if !value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
         return std::borrow::Cow::Borrowed(value);
     }
-    let Some(q) = value.find('?') else {
+    // The fragment is not part of the query, even when it contains a `?`.
+    let end = value.find('#').unwrap_or(value.len());
+    let Some(q) = value[..end].find('?') else {
         return std::borrow::Cow::Borrowed(value);
     };
-    let end = value[q..].find('#').map_or(value.len(), |i| q + i);
-    let mut out = value.as_bytes().to_vec();
+    let bytes = value.as_bytes();
+    let mut out: Option<Vec<u8>> = None;
     let mut start = q + 1;
-    while start <= end {
+    while start < end {
         // Fields split on `&` only (RFC 6068 §2, as mail clients read them): a `;` stays in the
         // field, so `subject=a;body=%0D%0A` is one `subject` value and its line break is refused.
         let stop = value[start..end].find('&').map_or(end, |i| start + i);
         let pair = &value[start..stop];
         if let Some((key, _)) = pair.split_once('=')
-            && percent_decode_strict(key).is_some_and(|k| k.eq_ignore_ascii_case("body"))
+            && key.eq_ignore_ascii_case("body")
         {
-            let mut i = start + key.len() + 1;
-            while i + 3 <= stop {
-                let esc = &value.as_bytes()[i..i + 3];
-                if esc[0] == b'%' && esc[1] == b'0' && matches!(esc[2], b'a' | b'A' | b'd' | b'D') {
-                    out[i + 1] = b'2';
-                    out[i + 2] = b'0';
-                    i += 3;
-                } else {
-                    i += 1;
+            let value_start = start + key.len() + 1;
+            // Stop at a literal `;` so handlers that split on `;` cannot read a masked line break
+            // in a following field.
+            let value_end = value[value_start..stop].find(';').map_or(stop, |i| value_start + i);
+            let mut i = value_start;
+            while i + 3 <= value_end {
+                let esc = &bytes[i..i + 3];
+                if esc[0] == b'%' && esc[1] == b'0' {
+                    let crlf = matches!(esc[2], b'd' | b'D')
+                        && i + 6 <= value_end
+                        && bytes[i + 3] == b'%'
+                        && bytes[i + 4] == b'0'
+                        && matches!(bytes[i + 5], b'a' | b'A');
+                    if crlf || matches!(esc[2], b'a' | b'A') {
+                        let buf = out.get_or_insert_with(|| bytes.to_vec());
+                        buf[i + 1] = b'2';
+                        buf[i + 2] = b'0';
+                        if crlf {
+                            buf[i + 4] = b'2';
+                            buf[i + 5] = b'0';
+                            i += 6;
+                            continue;
+                        }
+                        i += 3;
+                        continue;
+                    }
                 }
+                i += 1;
             }
         }
         start = stop + 1;
     }
-    match String::from_utf8(out) {
-        Ok(masked) => std::borrow::Cow::Owned(masked),
-        Err(_) => std::borrow::Cow::Borrowed(value),
+    match out {
+        Some(buf) => match String::from_utf8(buf) {
+            Ok(masked) => std::borrow::Cow::Owned(masked),
+            Err(_) => std::borrow::Cow::Borrowed(value),
+        },
+        None => std::borrow::Cow::Borrowed(value),
     }
 }
 
