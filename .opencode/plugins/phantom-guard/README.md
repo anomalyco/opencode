@@ -1,42 +1,43 @@
 # phantom-guard
 
-Prevents the model from imitating serialized tool calls as plain text after
-compaction (anomalyco/opencode#50814).
+Local mitigation for opencode issue #50814 (phantom tool calls after compaction).
 
-After compaction the recent-context block stores prior tool calls as literal
-text such as `[Assistant tool call]: name(input)`. Models copy that shape as
-plain text instead of emitting structured tool parts. The harness never
-dispatches those pseudo-calls, the turn ends with no error, and the session
-goes idle looking done while nothing ran. The imitation is persisted into the
-next checkpoint, so the loop self-reinforces.
+## The problem
 
-This plugin registers a context hook that rewrites every known pseudo-call
-form into narrative prose with no `identifier(` call pattern, so there is
-nothing to imitate. It also pushes a system instruction reinforcing
-structured tool calls.
+opencode issue #50814: after an automatic compaction, the `<recent-context>` block holds prior turns as literal text — `[Assistant tool call]: shell({...})` / `[Tool result]: ...`. Models copy that format as plain text instead of emitting structured tool parts; the harness never dispatches them, the turn ends `finish=stop` with no error, and the session goes idle looking done. The model also fabricates the `[Tool result]:` block — plausible output for a command that never ran. Reproduced 2.0.14 → 2.4.5 across models and endpoints; trigger shape is `compaction.auto: true` + a `keep.tokens` window. The imitation then gets persisted into the NEXT checkpoint, so the loop self-reinforces.
 
-## Covered forms
+## The fix (plugin)
 
-- Literal pseudo-call forms: `[Assistant tool call]:`, `[Tool result]:`,
-  `[Tool error]:`, `history> called/output/error:`, and the imitated
-  `call this tool` form.
-- Bracket pseudo-labels reported in #72699: `[Tool call: name(args)]` and
-  `[Tool call: name]`.
-- Raw XML tool markup emitted as plain text: function/parameter openers
-  (attribute and name forms, quoted or bare), value pairs, lone tags, and
-  tool-call wrapper tags with any slash count, including malformed and
-  unicode-filler variants.
+`~/.config/opencode/plugins/phantom-guard/` — a context hook that rewrites every known pseudo-call form into narrative prose with no `identifier(` call pattern, so there is nothing for the model to imitate. A system instruction reinforces structured tool calls.
 
-## Verification
+**20 rewrite rules**, in three families:
 
-The rule set is exercised by a local audit suite: 54 unit cases plus a
-deliberate-trigger pass that fires all 29 known phantom forms through the
-live hook and asserts zero residue (no keywords, no angle brackets, no
-`identifier(` sequence). Negative controls confirm unrelated tags and code
-containing `<`/`>` pass through unchanged.
+- **9 literal forms** — `[Assistant tool call]: name(...)`, `history> called name(...)`, `(name — call this tool):`, and the result/error variants (`[Tool result]:`, `(tool returned:)`, `history> output:`, `[Tool error]:`, `(tool failed:)`, `history> error:`).
+- **2 bracket pseudo-labels** — from opencode#72699: `[Tool call: name(` and `[Tool call: name]`.
+- **9 raw-XML-markup rules** — function openers (bare, quoted, name-attr, bare-name), parameter openers (same variants), value pairs (`<path>`, `<content>`, `<code>`), lone tags, and wrapper tags (bare, double-slash, unicode-filler, `function_calls`, `antml:*` wildcard with attribute tolerance).
 
-## Install
+Rewrites apply to **text and reasoning** parts (the thread confirms pseudo-calls land in reasoning; Qwen4 replays thinking into resends so leaks compound) and to checkpoint messages, which carry content as a joined string rather than an array.
 
-Place this directory (or its index.js) under a discovered plugin directory:
-project `.opencode/plugins/` or global `~/.config/opencode/plugins/`.
-No configuration required.
+Hardening since the first pass:
+
+- **Fast-bail prefilter** — if a string contains none of `< > [ (`, it skips the rule loop entirely. Zero behavior change, measurable speedup on large contexts.
+- **Named exports** (`REWRITES`, `rewriteText`) — test suites import the real code instead of regex-extracting it from source.
+- **Guards** — non-array `event.messages`, missing `event.system`, and double `setup()` calls are all tolerated without throwing or duplicating the instruction.
+
+Live watcher hot-reloads edits (verified reload==write time, zero errors).
+
+## Registration is mandatory
+
+The plugin dir is NOT auto-scanned. It must be listed in `opencode.jsonc` under `"plugins"` (plural — the schema's singular `"plugin"` key is deprecated), with an absolute path (`~` is not expanded). Config changes load on next opencode restart, not hot-reload. This plugin was on disk but unregistered until 2026-12-30, which is why a dead tool call went uncorrected. See `HANDOFF.md` for the cross-machine push procedure.
+
+## Test suites
+
+- `pg-audit.mjs` — 54 checks: all rule categories, edge cases (empty, prose, code, CRLF, unrelated tags), hook resilience (string/array/null content, missing system, image-part skip, reasoning rewrite), and system-instruction coverage.
+- `pg-trigger.mjs` — 29 deliberate triggers pushed through the real hook, plus negative controls (prose and code must pass through byte-identical).
+- `pg-probe.mjs` — read-only probe over the captured leak files (`leak-54428.txt`, `leak-66896.txt`); reports structural-keyword and call-pattern residue.
+
+Every markup token in these scripts is built from char codes, so no raw angle-bracket text appears in any literal — the harness cannot misparse the tests themselves.
+
+## Upstream & test context
+
+PR anomalyco/opencode#75527 (fork cybernetamd/opencode, branch compaction-imitation — serializer-side fix in compaction.ts + recent-text.ts; gap-analysis comment posted). Local plugin at `~/.config/opencode/plugins/phantom-guard/` (DCO signed); test scripts live in the same directory.

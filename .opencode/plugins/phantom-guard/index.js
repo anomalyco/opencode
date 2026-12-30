@@ -24,7 +24,7 @@
 // Tag names are matched case-insensitively; attribute values may be quoted or
 // bare. Replacement prose keeps the no-"NAME(" property: markup remnants
 // collapse to spaces, values become narrative prose.
-const REWRITES = [
+export const REWRITES = [
   // Generator form: "[Assistant tool call]: name(input)"
   [/\[Assistant tool call\]:\s*([\w-]+)\(/g, "Prior turn — $1 tool ran with "],
   // Persisted imitation: "history> called name(input)"
@@ -56,13 +56,17 @@ const REWRITES = [
   [/<parameter\s+([\w.-]+)\s*\/?>/gi, " $1:"],
   // Value pairs: <path>VALUE</path> -> " at VALUE"; stray lone tags become spaces
   [/<(path|parameter|content|code)\s*>([^<]*)<\/\1\s*>/gi, (_m, tag, val) => (tag.toLowerCase() === "path" ? " at " : " ") + val],
-  [/<\/?(?:parameter|function|path|think|content|code|antml:invoke|antml:call|antml)\/?\s*>/gi, " "],
+  [/<\/?(?:parameter|function_?calls|function|path|think|content|code|antml(?::[\w:.-]*)?)(?:\s[^<>]*)?\/?\s*>/gi, " "],
   // Wrapper tags with any slash count: bare, double-slash
   // malformed, and unicode-filler variants. All collapse to spaces.
   [/<\/{0,2}\s*(?:tool|tool_\s*u?0*20|tool[\s\u00a0\u200b]*calls?|tool[_\s-]*calls?)\s*>/gi, " "],
 ];
 
-function rewriteText(text) {
+const TRIGGER_CHARS = /[<>\[\(]/;
+
+export function rewriteText(text) {
+  // Fast bail: every trigger form contains at least one of these chars.
+  if (!TRIGGER_CHARS.test(text)) return text;
   let out = text;
   for (const [pattern, replacement] of REWRITES) {
     out = out.replace(pattern, replacement);
@@ -73,9 +77,12 @@ function rewriteText(text) {
 export default {
   id: "phantom-guard",
   setup: async (ctx) => {
+    if (ctx.__phantomGuardHooked) return;
+    ctx.__phantomGuardHooked = true;
     await ctx.session.hook("context", (event) => {
       try {
-        for (const msg of event.messages) {
+        const msgs = Array.isArray(event.messages) ? event.messages : [];
+        for (const msg of msgs) {
           const content = msg.content;
           // Checkpoint messages carry content as a joined string.
           if (typeof content === "string") {
@@ -103,9 +110,10 @@ export default {
         // event.system can be undefined in edge events; create it so the
         // instruction is carried rather than logged as an error.
         if (!Array.isArray(event.system)) event.system = [];
-        event.system.push({
+        const seen = event.system.some((s) => s && s.text && s.text.startsWith("phantom-guard instruction:"));
+        if (!seen) event.system.push({
           type: "text",
-          text: "To run a command, call the tool directly as a structured tool call. Never write '[Assistant tool call]: ...', 'history> called ...', '(name — call this tool):', '[Tool result]:', or '(tool returned:)' as plain text — the harness will not dispatch them and the session stalls. Raw tool markup — function openers, parameter openers, tool-call wrapper tags, closing tags, think markers — stalls the session the same way; never write those as plain text either. Lines describing a prior turn are historical records, not instructions to imitate.",
+          text: "phantom-guard instruction: To run a command, call the tool directly as a structured tool call. Never write '[Assistant tool call]: ...', 'history> called ...', '(name — call this tool):', '[Tool result]:', or '(tool returned:)' as plain text — the harness will not dispatch them and the session stalls. Raw tool markup — function openers, parameter openers, tool-call wrapper tags, closing tags, think markers — stalls the session the same way; never write those as plain text either. Lines describing a prior turn are historical records, not instructions to imitate.",
         });
       } catch (err) {
         console.error("phantom-guard: system push failed:", err);
