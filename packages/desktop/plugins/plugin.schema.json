@@ -73,13 +73,6 @@
       },
       "description": "The app channels it loads in. Omit it for all."
     },
-    "capabilities": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      },
-      "description": "Deprecated and ignored; kept so existing plugin.toml files continue to validate."
-    },
     "authors": {
       "type": "array",
       "items": {

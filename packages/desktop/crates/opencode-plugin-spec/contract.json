@@ -2838,7 +2838,7 @@
     ] },
     { "name": "PerfAction", "kind": "alias", "type": "\"capture\" | \"clear\"", "doc": "Window capture commands." },
     { "name": "PerfCapture", "kind": "alias", "type": "\"live\" | \"armed\" | \"frozen\"", "doc": "Armed freezes after retaining the first measured drawn frame at or above the work budget." },
-    { "name": "PerfControlResult", "kind": "alias", "type": "\"queued\" | \"invalidAction\" | \"invalidArgument\" | \"noWindow\" | \"denied\"", "doc": "Synchronous validation and queue admission. A no-op is still a valid command." },
+    { "name": "PerfControlResult", "kind": "alias", "type": "\"queued\" | \"invalidAction\" | \"invalidArgument\" | \"noWindow\"", "doc": "Synchronous validation and queue admission. A no-op is still a valid command." },
     { "name": "PerfBin", "kind": "record", "doc": "Half-open measured-work bin in milliseconds. No enclosing bin object means no samples.", "fields": [
       { "name": "lowerMs", "type": "number", "doc": "Inclusive lower bound." },
       { "name": "upperExclusiveMs", "type": "number?", "doc": "Exclusive upper bound. Omitted only for the open-ended overflow bin." }
@@ -3540,7 +3540,6 @@
       { "name": "app", "type": "string", "pattern": "^[A-Za-z0-9_./-]+\\.(js|jsx|ts|tsx)$", "doc": "The app half's module, such as `\"app.js\"`. Omit it for a plugin with no app half." },
       { "name": "os", "type": "enum[]", "enum": "Platform", "doc": "The platforms it runs on. Omit it for all." },
       { "name": "channels", "type": "enum[]", "enum": "Channel", "doc": "The app channels it loads in. Omit it for all." },
-      { "name": "capabilities", "type": "string[]", "doc": "Deprecated and ignored; kept so existing plugin.toml files continue to validate." },
       { "name": "authors", "type": "string[]", "doc": "Its authors." },
       { "name": "homepage", "type": "string", "format": "uri", "doc": "Its homepage." },
       { "name": "license", "type": "string", "doc": "An SPDX license expression." },

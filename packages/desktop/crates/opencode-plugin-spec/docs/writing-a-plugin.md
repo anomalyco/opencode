@@ -39,7 +39,6 @@ name = "show-spend"
 
 - `contract` names the [contract version](api.md#versioning) the plugin targets. Any 1.x host runs a 1.0 plugin.
 - `entry` defaults to `init.js`, the window half. Add `app = "app.js"` for an app half.
-- `capabilities` is deprecated and ignored; existing `plugin.toml` files that list it still validate, and all plugins share the full host API surface.
 - `ctx.options` exposes a frozen read-only object with the user's configured options for the plugin from `opencode.json` (or `{}` when unset).
 - The `#:schema` line gives TOML editors completion and checks from [`plugin.schema.json`](../../../plugins/plugin.schema.json).
 
@@ -213,8 +212,8 @@ A plugin is its folder and nothing else: `plugin.toml`, `*.js`/`*.jsx`/`*.ts`/`*
 
 `<data>` and `<config>` are `%APPDATA%\rune-opencode` on Windows and `~/Library/Application Support/rune-opencode` on macOS; Linux follows XDG.
 
-- **Trust & access.** Like server and TUI plugins, desktop plugins start enabled unless disabled in Settings, reload on edit without a trust prompt, and share the full host API surface with no capability manifest (`capabilities` in `plugin.toml` is deprecated and ignored).
-- **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Settings › Extensions › Plugins also has Reload, and a switch that turns the plugin off.
+- **Trust & access.** Like server and TUI plugins, desktop plugins start enabled unless disabled in Settings, reload on edit without a trust prompt, and share the full host API surface with no capability manifest.
+- **Reload.** Saving a file reloads the plugin in place automatically (pass `--plugin-hot` in headless runs). Settings › Extensions › Plugins also has Reload in each row's menu, and a switch that turns the plugin off.
 - **Inspect.** `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state and what it contributed.
 
 ## 9. Zero-build TypeScript, JSX, and bundling

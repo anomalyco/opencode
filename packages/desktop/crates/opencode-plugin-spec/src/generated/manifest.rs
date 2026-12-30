@@ -32,9 +32,6 @@ pub struct Manifest {
     /// The app channels it loads in. Omit it for all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<Channel>,
-    /// Deprecated and ignored; kept so existing plugin.toml files continue to validate.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<String>,
     /// Its authors.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,

@@ -11813,7 +11813,7 @@ type PerfAction = "capture" | "clear";
 type PerfCapture = "live" | "armed" | "frozen";
 
 /** Synchronous validation and queue admission. A no-op is still a valid command. */
-type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied";
+type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow";
 
 /** Half-open measured-work bin in milliseconds. No enclosing bin object means no samples. */
 interface PerfBin {

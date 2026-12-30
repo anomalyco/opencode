@@ -5768,7 +5768,7 @@ Armed freezes after retaining the first measured drawn frame at or above the wor
 
 Synchronous validation and queue admission. A no-op is still a valid command.
 
-`type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied"`
+`type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow"`
 
 ### PerfBin
 
@@ -5993,7 +5993,6 @@ plugin.toml: a plugin folder's manifest. Editors validate it with `plugins/plugi
 | `app` | `string` | no | The app half's module, such as `"app.js"`. Omit it for a plugin with no app half. |
 | `os` | array of [`Platform`](#platform) | no | The platforms it runs on. Omit it for all. |
 | `channels` | array of [`Channel`](#channel) | no | The app channels it loads in. Omit it for all. |
-| `capabilities` | `string[]` | no | Deprecated and ignored; kept so existing plugin.toml files continue to validate. |
 | `authors` | `string[]` | no | Its authors. |
 | `homepage` | `string` | no | Its homepage. |
 | `license` | `string` | no | An SPDX license expression. |
