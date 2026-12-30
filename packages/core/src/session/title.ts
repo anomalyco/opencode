@@ -35,7 +35,7 @@ const truncate = (value: string) =>
   value.length <= MAX_LENGTH ? value : `${TextBoundary.head(value, MAX_LENGTH - 3)}...`
 // Framing the input as text to name keeps models from answering or carrying out the request instead.
 const messagePrompt = (text: string, currentTitle?: string) =>
-  `Here is the first message of the conversation:\n\n<message>\n${text}\n</message>\n\n${
+  `Here is the first message of the conversation:\n\n<message>\n${TextBoundary.head(text, MAX_FIRST_MESSAGE_LENGTH)}\n</message>\n\n${
     currentTitle
       ? `Current title: ${truncate(currentTitle)}\nReply with only a different title.`
       : "Reply with only the title."

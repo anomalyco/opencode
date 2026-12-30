@@ -622,7 +622,14 @@ export const layer = Layer.effect(
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
-        cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
+        // Title prompts are one-shot, so skip explicit cache-write markers (and their surcharge)
+        // without passing "none", which also disables free implicit caching and prompt_cache_key.
+        cache:
+          kind === "title"
+            ? { tools: false, system: false, messages: false }
+            : model.cache?.ttl === undefined
+              ? undefined
+              : { ttl: model.cache.ttl },
         system,
         messages: tracked ? tracked.messages : preparedMessages,
         tools: tracked ? tracked.tools : offered,
