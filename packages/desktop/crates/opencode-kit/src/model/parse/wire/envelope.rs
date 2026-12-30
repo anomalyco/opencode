@@ -380,6 +380,11 @@ fn hydrate_user_message<'de>(
                 }
             }
         }
+        (None, Some(comments)) if !comments.is_empty() => {
+            let text = crate::prompt::strip_command_context(&text, &comments).to_owned();
+            set_user_comments(&id, comments);
+            (text, true)
+        }
         _ => (text, true),
     };
 

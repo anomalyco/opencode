@@ -191,6 +191,19 @@ impl Prompt {
         if let Some(d) = self.delivery {
             body["delivery"] = d.as_str().into();
         }
+        if !self.comments.is_empty() {
+            let context = crate::quote::model_text("", &self.comments);
+            let context = context.trim();
+            let comments: Vec<Value> = self.comments.iter().map(crate::quote::PromptComment::json).collect();
+            let mut experimental = serde_json::Map::new();
+            if !context.is_empty() {
+                experimental.insert("context".into(), context.into());
+            }
+            let mut metadata = serde_json::Map::new();
+            metadata.insert("comments".into(), comments.into());
+            experimental.insert("metadata".into(), Value::Object(metadata));
+            body["experimental"] = Value::Object(experimental);
+        }
         body
     }
 
@@ -478,6 +491,45 @@ pub fn attachment_inputs_with_mentions(
         }
     }
     out
+}
+
+/// The comments in `metadata["comments"]` (parsed on its own for command messages, which carry
+/// no `displayText`).
+pub(crate) fn metadata_comments(metadata: &Value) -> Vec<crate::quote::PromptComment> {
+    metadata["comments"]
+        .as_array()
+        .map(|list| list.iter().filter_map(crate::quote::PromptComment::parse).collect())
+        .unwrap_or_default()
+}
+
+/// `text` without the quote/comment context appended to a slash command's invocation.
+pub(crate) fn strip_command_context<'a>(text: &'a str, comments: &[crate::quote::PromptComment]) -> &'a str {
+    let raw = crate::quote::model_text("", comments);
+    let ctx = raw.trim();
+    if ctx.is_empty() {
+        return text;
+    }
+    if text == ctx {
+        return "";
+    }
+    if let Some(head) = text.strip_suffix(ctx).and_then(|head| head.strip_suffix("\n\n")) {
+        return head;
+    }
+    text
+}
+
+/// Stores command-message comments (when `displayText` is absent) and strips their appended
+/// context from `text`.
+pub(crate) fn apply_command_comments(id: &str, text: &mut String, metadata: &Value) {
+    let comments = metadata_comments(metadata);
+    if comments.is_empty() {
+        return;
+    }
+    let stripped = strip_command_context(text, &comments);
+    if stripped.len() != text.len() {
+        text.truncate(stripped.len());
+    }
+    crate::model::set_user_comments(id, comments);
 }
 
 /// Path-referenced [`PathAttachment`]s as `file://` `PromptInput.FileAttachment` values for

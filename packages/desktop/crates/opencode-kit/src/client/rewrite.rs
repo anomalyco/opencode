@@ -616,13 +616,27 @@ pub fn queued_text(payload: &Value) -> String {
     }
     match payload["metadata"]["displayText"].as_str().filter(|t| !t.is_empty()) {
         Some(t) => t.to_owned(),
-        None => payload["text"].as_str().unwrap_or_default().to_owned(),
+        None => {
+            let text = payload["text"].as_str().unwrap_or_default();
+            if payload["metadata"].get("displayText").is_some() {
+                return text.to_owned();
+            }
+            let comments = crate::prompt::metadata_comments(&payload["metadata"]);
+            if comments.is_empty() {
+                text.to_owned()
+            } else {
+                crate::prompt::strip_command_context(text, &comments).to_owned()
+            }
+        }
     }
 }
 
 /// The comments a queued prompt carries in its metadata, as quote cards for an edit.
 pub fn queued_comments(payload: &Value) -> Vec<crate::quote::PromptComment> {
-    crate::quote::parse_metadata(&payload["metadata"]).map(|(_, comments)| comments).unwrap_or_default()
+    match crate::quote::parse_metadata(&payload["metadata"]) {
+        Some((_, comments)) => comments,
+        None => crate::prompt::metadata_comments(&payload["metadata"]),
+    }
 }
 
 fn listed<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -640,7 +654,9 @@ pub fn edited_admission(payload: &Value, prompt: &Prompt, expanded: &str) -> Val
     let text = prompt.display_text.clone().unwrap_or_else(|| prompt.text.clone());
     let display = queued_text(payload);
     let original = payload["text"].as_str().unwrap_or_default();
-    let commented = crate::quote::parse_metadata(&payload["metadata"]).is_some() || !prompt.comments.is_empty();
+    let commented = crate::quote::parse_metadata(&payload["metadata"]).is_some()
+        || !crate::prompt::metadata_comments(&payload["metadata"]).is_empty()
+        || !prompt.comments.is_empty();
     let notes = if commented {
         ""
     } else if !display.is_empty() && original.starts_with(&display) {

@@ -539,9 +539,10 @@ impl Server {
     /// prompt's with the files its comments mention (reads only, no change on the server).
     pub async fn prepare(&self, session: &str, prompt: &Prompt) -> Prepared {
         rune_core::marks::mark("net.prompt");
+        let prompt = self.with_mentions(None, session, prompt).await;
         let request = match prompt.command {
             Some(_) => Prepared::Command(prompt.command_body().to_string().into_bytes()),
-            None => Prepared::Prompt(self.with_mentions(None, session, prompt).await.body_bytes()),
+            None => Prepared::Prompt(prompt.body_bytes()),
         };
         rune_core::marks::mark("net.body");
         request

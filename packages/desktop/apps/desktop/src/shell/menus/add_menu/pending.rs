@@ -6,22 +6,63 @@
 
 #![deny(unsafe_code)]
 
+use opencode_feature_annotations::line_comments::LineComment;
+use opencode_kit::model::PromptComment;
+use opencode_kit::servers::ServerKey;
+use opencode_runtime::SendResult;
 use session_view::composer::mode::{Event, Mode};
 
+use crate::line_comments::LINE_COMMENTS;
+use crate::quote::QUOTE;
+use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
 use super::{ADD_MENU, split};
 
+/// Where an in-flight `/command` or `!shell` submission came from, and so where it settles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExecOrigin {
+    /// A `/command` from the composer: a failure restores its draft.
+    Composer,
+    /// A shell-mode command: a failure restores its draft in shell mode.
+    Shell,
+    /// A `/command` from one quote's comment editor, which alone hears how it went.
+    Comment,
+}
+
 /// In-flight `/command` or `!shell` submission held until the server confirms (`PromptAccepted`)
-/// or refuses (`SendFailed`), so submitted attachments never leak into subsequent prompts
-/// and auth/network failures restore draft text, shell mode, and attachments cleanly.
+/// or refuses (`SendFailed`), so submitted attachments and quotes never leak into subsequent
+/// prompts and auth/network failures restore draft text, shell mode, attachments, and quotes cleanly.
 pub(super) struct PendingExec {
-    pub(super) server: opencode_kit::servers::ServerKey,
+    pub(super) server: ServerKey,
     pub(super) target: String,
     pub(super) draft: crate::prompt_history::Entry,
     pub(super) files: Vec<opencode_kit::model::Attachment>,
     pub(super) paths: Vec<opencode_kit::prompt::PathAttachment>,
-    pub(super) shell: bool,
+    pub(super) quotes: Vec<PromptComment>,
+    pub(super) line_comments: Vec<LineComment>,
+    pub(super) origin: ExecOrigin,
+}
+
+impl PendingExec {
+    pub(super) fn new(server: ServerKey, target: String, draft: crate::prompt_history::Entry, origin: ExecOrigin) -> Self {
+        Self { server, target, draft, files: Vec::new(), paths: Vec::new(), quotes: Vec::new(), line_comments: Vec::new(), origin }
+    }
+
+    /// Approximate heap bytes held by the quotes and line comments kept for a restore.
+    #[cfg(feature = "perf-monitor")]
+    pub(super) fn comments_bytes(&self) -> usize {
+        let mut total = self.quotes.capacity().saturating_mul(size_of::<PromptComment>())
+            .saturating_add(self.line_comments.capacity().saturating_mul(size_of::<LineComment>()));
+        for c in &self.quotes {
+            let body = c.quote().map_or(0, |q| q.text.capacity());
+            total = total.saturating_add(body).saturating_add(c.comment().map_or(0, str::len));
+        }
+        for c in &self.line_comments {
+            total = total.saturating_add(c.id.capacity() + c.file.capacity() + c.comment.capacity());
+        }
+        total
+    }
 }
 
 const MAX_PENDING_EXEC: usize = 32;
@@ -36,6 +77,40 @@ impl App {
             pending.pop_front();
         }
         pending.push_back((req_id, entry));
+    }
+
+    /// Clears the open session's line comments, whose cards went with a command, and returns them.
+    pub(super) fn take_line_comments(&mut self) -> Vec<LineComment> {
+        let Route::Session { id, .. } = (*self.route).clone() else { return Vec::new() };
+        let server = self.comment_server_for_session(&id);
+        let list = self.kernel.slots.get(&LINE_COMMENTS)
+            .session_matching(&server, &id, same_peer_key)
+            .map(|session| session.list().to_vec())
+            .unwrap_or_default();
+        self.clear_line_comments(&id);
+        list
+    }
+
+    fn restore_line_comments(&mut self, server: &ServerKey, sid: &str, list: Vec<LineComment>) {
+        let Some((id, comment)) = list.first().map(|c| (c.id.clone(), c.comment.clone())) else { return };
+        if self.kernel.slots.get(&LINE_COMMENTS)
+            .session_matching(server, sid, same_peer_key)
+            .is_some_and(|session| !session.list().is_empty())
+        {
+            return;
+        }
+        let lc = self.kernel.slots.get_mut(&LINE_COMMENTS);
+        if let Some(session) = lc.session_mut_matching(server, sid, same_peer_key) {
+            session.replace_list(list);
+        } else {
+            // A closed session's emptied entry is pruned.
+            let bucket = lc.resolve_server_key(server, same_peer_key, |k| {
+                if cfg!(target_arch = "wasm32") && same_peer_key(k, &ServerKey::sidecar()) { ServerKey::sidecar() } else { k.clone() }
+            });
+            lc.by_server.entry(bucket).or_default().entry(sid.to_owned()).or_default().replace_list(list);
+        }
+        // `replace_list` doesn't mark the session for saving; an unchanged update does.
+        crate::line_comments::update_comment_by_id(self, server, sid, &id, comment);
     }
 
     fn take_pending_exec(&mut self, id: &str) -> Option<PendingExec> {
@@ -158,14 +233,19 @@ impl App {
     }
 
     pub(super) fn confirm_pending_exec_impl(&mut self, id: &str) -> bool {
-        self.take_pending_exec(id).is_some()
+        let Some(exec) = self.take_pending_exec(id) else { return false };
+        if exec.origin == ExecOrigin::Comment {
+            crate::send::settle_comment_send(self, id, SendResult::Accepted);
+        }
+        true
     }
 
     /// Server refused or failed an in-flight `/command` or `!shell` request: restore draft text,
-    /// shell mode, and attachments ONLY to the owning draft when it is still empty of
-    /// conflicting content (leaving untouched context and quote chips that `/command` and `!shell`
-    /// never consumed, plus attachments for `!shell`); if the user has already started a new draft, leave
+    /// shell mode, attachments, and quotes ONLY to the owning draft when it is still empty of
+    /// conflicting content (leaving untouched context, quote chips the submission never consumed,
+    /// and attachments for `!shell`); if the user has already started a new draft, leave
     /// it untouched and keep the failed entry in prompt recall history so it remains accessible.
+    /// A command from a quote's comment editor fails back into that editor instead.
     pub(crate) fn fail_pending_exec_in(
         &mut self,
         session: &str,
@@ -185,9 +265,14 @@ impl App {
             return false;
         };
         crate::status_toast::from_wire(self, error.clone());
+        if exec.origin == ExecOrigin::Comment {
+            crate::send::settle_comment_send(self, id, SendResult::Failed);
+            return true;
+        }
         if exec.target.is_empty() {
             return true;
         }
+        let shell = exec.origin == ExecOrigin::Shell;
         let same_srv = |other: &opencode_kit::servers::ServerKey| {
             crate::servers::runtime::same_peer_key(other, &exec.server)
         };
@@ -238,20 +323,22 @@ impl App {
         };
         let mut restored = false;
         if shown_key_matches && shown_srv_matches {
-            // `send_command` leaves context and quotes waiting in the composer; `submit_shell`
-            // also leaves inline and path attachments untouched. Only block restore on slots that
-            // this submission cleared.
-            let files_ok = exec.shell
+            // `send_command` leaves context waiting in the composer, and quotes when the command
+            // takes none; `submit_shell` also leaves inline and path attachments untouched. Only
+            // block restore on slots that this submission cleared.
+            let files_ok = shell
                 || (self.composer_ext.attach.files.is_empty()
                     && self.composer_ext.attach.paths.is_empty()
                     && !self.kernel.slots.get(&crate::restore::RESTORE).has_any_draft_blobs(&exec.target));
+            let quotes_ok = exec.quotes.is_empty() || !self.kernel.slots.get(&QUOTE).any();
             let composer_empty = self.composer.text.is_empty()
                 && files_ok
+                && quotes_ok
                 && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
             if composer_empty {
-                let target_mode = if exec.shell { Mode::Shell } else { Mode::Normal };
-                if exec.shell || self.kernel.slots.get(&ADD_MENU).mode != target_mode {
-                    self.composer_mode(if exec.shell { Event::Shell } else { Event::Normal });
+                let target_mode = if shell { Mode::Shell } else { Mode::Normal };
+                if shell || self.kernel.slots.get(&ADD_MENU).mode != target_mode {
+                    self.composer_mode(if shell { Event::Shell } else { Event::Normal });
                 }
                 let caret = exec.draft.text.len();
                 exec.draft.put(&mut self.composer, caret);
@@ -260,6 +347,13 @@ impl App {
                 }
                 for path in exec.paths {
                     self.composer_ext.attach.add_path(path);
+                }
+                if !exec.quotes.is_empty() {
+                    let q = self.kernel.slots.get_mut(&QUOTE);
+                    for quote in exec.quotes {
+                        q.push(quote);
+                    }
+                    self.restore_line_comments(&exec.server, &exec.target, exec.line_comments);
                 }
                 restored = true;
             }
@@ -284,17 +378,20 @@ impl App {
                                 )
                         }
                     };
-                    let files_ok = exec.shell
+                    let files_ok = shell
                         || (r.parked.get(&exec.target).is_none_or(|p| p.files.is_empty() && p.paths.is_empty())
                             && !r.has_any_draft_blobs(&exec.target));
+                    let quotes_ok = exec.quotes.is_empty()
+                        || r.parked.get(&exec.target).is_none_or(|p| p.quotes.is_empty());
                     owner_ok
                         && r.drafts.get(&exec.target).is_none_or(crate::restore::DraftText::is_empty)
                         && files_ok
+                        && quotes_ok
                 }
                 && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
             if can_park {
-                let target_mode = if exec.shell { Mode::Shell } else { Mode::Normal };
-                if exec.shell || self.kernel.slots.get(&ADD_MENU).parked().any(|(k, _)| k == exec.target.as_str()) {
+                let target_mode = if shell { Mode::Shell } else { Mode::Normal };
+                if shell || self.kernel.slots.get(&ADD_MENU).parked().any(|(k, _)| k == exec.target.as_str()) {
                     self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), target_mode);
                 }
                 let caret = exec.draft.text.len();
@@ -322,6 +419,10 @@ impl App {
                 if !exec.paths.is_empty() {
                     parked.paths = exec.paths;
                 }
+                if !exec.quotes.is_empty() {
+                    parked.quotes = exec.quotes;
+                    self.restore_line_comments(&exec.server, &exec.target, exec.line_comments);
+                }
                 if !is_draft {
                     self.kernel
                         .slots
@@ -333,7 +434,7 @@ impl App {
             }
         }
         if restored {
-            self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&exec.draft, exec.shell);
+            self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&exec.draft, shell);
         }
         true
     }

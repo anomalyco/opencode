@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use opencode_kit::client::Prompt;
+use opencode_runtime::SendResult;
 use rune::tracked::Paused;
 use rune::{Tracked, Tx, WakeKey, Waker};
 
@@ -17,12 +18,13 @@ use super::pending::{
     PendingOpen, PendingSubmit, SubmitKind, UiOrigin, composer_ready, composer_replaced,
     surface_is_clear,
 };
-use super::super::{ADD_MENU, Close, MenuEvent};
-use super::{ADD_MENU_SPLIT, AddMenuModule, AddMenuSplit};
+use super::super::{ADD_MENU, Close, ExecOrigin, MenuEvent};
+use super::{ADD_MENU_SPLIT, AddMenuModule, AddMenuSplit, ready_module};
 use crate::App;
+use crate::send::settle_comment_send;
 use crate::submit::ComposerStamp;
 use crate::surfaces::split::{
-    LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, toast_load_failure,
+    ActionOrigin, LoadPhase, WakeGate, arm_deadline, build_poll_waker, slot_failed_stale, toast_load_failure,
     wake_app,
 };
 
@@ -37,6 +39,7 @@ pub(super) struct State {
     wake_gate: Arc<WakeGate>,
     pending_open: Option<PendingOpen>,
     pending_submit: Option<PendingSubmit>,
+    comment: CommentWait,
     last_failed_at: Option<f64>,
     explicit_request: bool,
     failure_toast_shown: bool,
@@ -48,8 +51,32 @@ impl State {
     }
 
     fn has_replayable_pending(&self) -> bool {
-        self.pending_open.is_some() || self.pending_submit.is_some()
+        self.pending_open.is_some() || self.pending_submit.is_some() || !matches!(self.comment, CommentWait::Idle)
     }
+}
+
+/// A quote comment's `/command` waiting for the chunk. Apart from `pending_submit`: it doesn't
+/// depend on the composer's draft, and dropping it must settle the quote editor.
+struct PendingComment {
+    id: String,
+    ui: ActionOrigin,
+    prompt: Prompt,
+    alternate: bool,
+}
+
+impl PendingComment {
+    fn is_valid(&self, s: &App) -> bool {
+        self.ui.matches_foreground(s) && s.has_composer() && !composer_replaced(s)
+    }
+}
+
+#[derive(Default)]
+enum CommentWait {
+    #[default]
+    Idle,
+    /// [`request_comment`] drives the load and still holds the request.
+    Claiming,
+    Waiting(Box<PendingComment>),
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +117,7 @@ fn can_retry(st: &AddMenuSplit, now: f64, explicit: bool) -> bool {
             || st.lazy.last_failed_at.is_none_or(|prev| now - prev >= RETRY_COOLDOWN_SECS))
 }
 
+/// Leaves `comment` for [`settle_comment`], which reports its failure.
 fn clear_pending(st: &mut AddMenuSplit) -> bool {
     let had_open = st.lazy.pending_open.take().is_some();
     let had_submit = st.lazy.pending_submit.take().is_some();
@@ -265,6 +293,7 @@ fn request_load(s: &mut App, explicit: bool, tx: &mut Tx) {
     }
     if became_stale {
         tx.cancel_wake(ADD_MENU_WAKE_KEY);
+        fail_comment(s);
         toast_load_failure(s, SURFACE_NAME, true);
         return;
     }
@@ -314,6 +343,7 @@ pub(super) fn request_open(
     s.kernel.slots.touch(&ADD_MENU_SPLIT);
     if is_stale {
         tx.cancel_wake(ADD_MENU_WAKE_KEY);
+        fail_comment(s);
         if explicit {
             toast_load_failure(s, SURFACE_NAME, true);
         }
@@ -346,6 +376,7 @@ fn request_submit(s: &mut App, alternate: bool, kind: SubmitKind, tx: &mut Tx) {
     s.kernel.slots.touch(&ADD_MENU_SPLIT);
     if is_stale {
         tx.cancel_wake(ADD_MENU_WAKE_KEY);
+        fail_comment(s);
         toast_load_failure(s, SURFACE_NAME, true);
     } else {
         request_load(s, true, tx);
@@ -354,6 +385,75 @@ fn request_submit(s: &mut App, alternate: bool, kind: SubmitKind, tx: &mut Tx) {
 
 pub(super) fn request_command(s: &mut App, prompt: Prompt, alternate: bool, tx: &mut Tx) {
     request_submit(s, alternate, SubmitKind::Command(Box::new(prompt)), tx);
+}
+
+/// Holds a quote comment's `/command` until the chunk loads. Its id, once sent or held; a held
+/// one that can't go later fails through [`settle_comment_send`].
+pub(super) fn request_comment(s: &mut App, mut prompt: Prompt, alternate: bool, tx: &mut Tx) -> Option<String> {
+    if composer_replaced(s) || !s.has_composer() {
+        return None;
+    }
+    fail_comment(s);
+    let id = prompt.id.get_or_insert_with(opencode_kit::client::message_id).clone();
+    let ui = ActionOrigin::capture(s);
+    s.kernel.slots.get_or_default_mut_untracked(&ADD_MENU_SPLIT).lazy.comment = CommentWait::Claiming;
+    request_load(s, true, tx);
+    let st = s.kernel.slots.get_or_default_mut_untracked(&ADD_MENU_SPLIT);
+    st.lazy.comment = CommentWait::Idle;
+    if !st.phase.is_requested() {
+        return match ready_module(s) {
+            Some(m) => (m.send_command)(s, prompt, ExecOrigin::Comment, alternate, tx),
+            None => {
+                sync_wake_timer(s, tx);
+                None
+            }
+        };
+    }
+    st.lazy.comment = CommentWait::Waiting(Box::new(PendingComment { id: id.clone(), ui, prompt, alternate }));
+    Some(id)
+}
+
+fn take_comment(s: &mut App) -> Option<Box<PendingComment>> {
+    let st = s.kernel.slots.try_get_mut_untracked(&ADD_MENU_SPLIT)?;
+    match std::mem::take(&mut st.lazy.comment) {
+        CommentWait::Waiting(item) => {
+            restore_phase_if_idle(st);
+            s.kernel.slots.touch(&ADD_MENU_SPLIT);
+            Some(item)
+        }
+        other => {
+            st.lazy.comment = other;
+            None
+        }
+    }
+}
+
+fn fail_comment(s: &mut App) {
+    if let Some(item) = take_comment(s) {
+        settle_comment_send(s, &item.id, SendResult::Failed);
+    }
+}
+
+/// Sends the held comment command once the chunk is ready, or fails it once it can't go.
+fn settle_comment(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(st) = s.kernel.slots.try_untracked(&ADD_MENU_SPLIT) else { return false };
+    let CommentWait::Waiting(item) = &st.lazy.comment else { return false };
+    let valid = item.is_valid(s);
+    if valid && st.phase.is_requested() {
+        return false;
+    }
+    let Some(item) = take_comment(s) else { return false };
+    let PendingComment { id, prompt, alternate, .. } = *item;
+    sync_wake_timer(s, tx);
+    let sent = ready_module(s)
+        .filter(|_| valid)
+        .and_then(|m| (m.send_command)(s, prompt, ExecOrigin::Comment, alternate, tx));
+    if sent.is_none() {
+        settle_comment_send(s, &id, SendResult::Failed);
+    } else if s.fixture_run.stage.is_some() {
+        settle_comment_send(s, &id, SendResult::Accepted);
+    }
+    true
 }
 
 pub(super) fn request_shell(s: &mut App, alternate: bool, tx: &mut Tx) {
@@ -414,7 +514,7 @@ pub(super) fn cancel_on_escape(s: &mut App, tx: &mut Tx) -> bool {
         .kernel
         .slots
         .try_untracked(&ADD_MENU_SPLIT)
-        .is_some_and(|st| st.lazy.has_replayable_pending());
+        .is_some_and(|st| st.lazy.pending_open.is_some() || st.lazy.pending_submit.is_some());
     if !has_pending || !surface_is_clear(s) {
         return false;
     }
@@ -439,9 +539,10 @@ pub(super) fn observe_trigger(s: &App) {
     if !st.lazy.has_replayable_pending() {
         return;
     }
-    let stale = st.lazy.pending_open.as_ref().is_some_and(|p| !p.is_valid(s))
-        || st.lazy.pending_submit.as_ref().is_some_and(|p| !p.is_valid(s));
     let ready = st.phase == LoadPhase::Initialized || st.slot.value().is_some();
+    let stale = st.lazy.pending_open.as_ref().is_some_and(|p| !p.is_valid(s))
+        || st.lazy.pending_submit.as_ref().is_some_and(|p| !p.is_valid(s))
+        || matches!(&st.lazy.comment, CommentWait::Waiting(p) if ready || !p.is_valid(s));
     if stale || (ready && surface_is_clear(s)) {
         schedule_poll_now(s);
     }
@@ -543,7 +644,9 @@ fn replay_submit(s: &mut App, m: AddMenuModule, item: PendingSubmit, tx: &mut Tx
     let alternate = item.alternate;
     match item.kind {
         SubmitKind::Command(prompt) => {
-            s.record_sent(|app| (m.send_command)(app, *prompt, alternate, tx));
+            s.record_sent(|app| {
+                (m.send_command)(app, *prompt, ExecOrigin::Composer, alternate, tx);
+            });
         }
         SubmitKind::Shell => {
             s.record_sent(|app| (m.submit_shell)(app, alternate, tx));
@@ -556,6 +659,11 @@ fn replay_submit(s: &mut App, m: AddMenuModule, item: PendingSubmit, tx: &mut Tx
 }
 
 fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let polled = poll_slot(s, tx);
+    settle_comment(s, tx) || polled
+}
+
+fn poll_slot(s: &mut App, tx: &mut Tx) -> bool {
     let surface_clear = surface_is_clear(s);
     let Some((needs_step, drops)) =
         s.kernel.slots.try_untracked(&ADD_MENU_SPLIT).map(|st| {

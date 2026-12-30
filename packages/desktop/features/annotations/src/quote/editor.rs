@@ -2,12 +2,14 @@
 //! `LineCommentEditor`'s compact layout, `line-comment.tsx`, `line-comment.css`): 320 wide, the
 //! quoted words over a growing field and one action button. Return saves the comment (Save, Add
 //! comment or Done), Ctrl+Return sends the prompt with it (Send, or Steer or Queue while the
-//! session works), and `@` lists files to mention. It stands where the Quote toolbar was when
+//! session works), and `@` lists files to mention. A leading `/` lists commands, and Return runs
+//! one with the quote in its default delivery. It stands where the Quote toolbar was when
 //! it replaced it, else over its card, and keeps its bottom edge as the draft grows.
 
 mod layout;
 mod search;
 mod shell;
+pub(crate) mod slash;
 
 use std::rc::Rc;
 
@@ -144,18 +146,29 @@ fn delivery(host: &dyn QuoteHost) -> &'static str {
     }
 }
 
+/// Where Return sends a runnable `/` command: the default delivery, the one `delivery` flips.
+fn primary_delivery(host: &dyn QuoteHost) -> &'static str {
+    match (host.quote_session_busy(), host.quote_follow_up()) {
+        (false, _) => opencode_i18n::t!("session.quote.send"),
+        (true, FollowUp::Queue) => opencode_i18n::t!("session.quote.queue"),
+        (true, FollowUp::Steer) => opencode_i18n::t!("session.quote.steer"),
+    }
+}
+
 /// The alternate action (`quoteComment.send`): this quote goes with this comment, on its own, as
-/// Ctrl+Return sends it (`QuoteHost::send_quote`). The editor stays, read-only, until the send's
+/// Ctrl+Return sends it (`QuoteHost::send_quote`), or plain Return runs a `/` command in the
+/// default delivery (`QuoteHost::send_comment`). The editor stays, read-only, until the send's
 /// result comes back (`send_result`), as Desktop's waits for the request: it closes once the
 /// server has the prompt or the outbox keeps it, and says so, the draft and quote kept, when
 /// it failed.
-fn send(host: &mut dyn QuoteHost, tx: &mut Tx) {
+fn send(host: &mut dyn QuoteHost, alternate: bool, tx: &mut Tx) {
     let session = host.active_session_id().or_else(|| host.quote_session()).map(str::to_owned);
     let server = host.live_server().map(|s| s.project_scope().to_owned());
     for comment::Effect::Send { attempt, key, comment } in step_comment(host, Event::SendRequested { session, server }) {
         let from = if comment.trim().is_empty() { "quote-comment" } else { "quote-comment-field" };
         set_quote_comment(host, key, comment);
-        let result = match host.send_quote(key, Some(from), tx) {
+        let sent = if alternate { host.send_quote(key, Some(from), tx) } else { host.send_comment(key, Some(from), tx) };
+        let result = match sent {
             None => Some(SendResult::Failed),
             Some(None) => Some(SendResult::Accepted),
             Some(Some(id)) => {
@@ -264,8 +277,19 @@ fn field(host: &mut dyn QuoteHost, event: FieldEvent, tx: &mut Tx) -> bool {
                     insert_mention(draft, &path, &token);
                 }
             }
-            FieldEffect::Submit { alternate: true } => send(host, tx),
-            FieldEffect::Submit { alternate: false } => save(host, tx),
+            FieldEffect::Submit { alternate } => {
+                let runnable = host.quotes().comment.draft().is_some_and(|d| host.quote_slash_runnable(&d.text));
+                if runnable {
+                    // A command that can't run now waits in the draft rather than saving as text.
+                    if host.can_send_quote() {
+                        send(host, alternate, tx);
+                    }
+                } else if alternate {
+                    send(host, true, tx);
+                } else {
+                    save(host, tx);
+                }
+            }
             FieldEffect::Cancel => close_tx(host, true, tx),
         }
     }
@@ -323,7 +347,7 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     } else {
         disarm_mention_wake(host.quotes(), tx);
     }
-    changed
+    changed | slash::poll(host, tx)
 }
 
 fn on_edit_draft(host: &mut dyn QuoteHost) -> &mut TextEdit {
@@ -339,6 +363,7 @@ fn on_input_change(host: &mut dyn QuoteHost, tx: &mut Tx) {
     step_comment(host, Event::Edited);
     let token = host.quotes().comment.draft().and_then(comment::token);
     field(host, FieldEvent::Synced { token, now: tx.clock() }, tx);
+    slash::sync(host, tx);
 }
 
 fn on_input_key(host: &mut dyn QuoteHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -347,6 +372,9 @@ fn on_input_key(host: &mut dyn QuoteHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     tx.instant();
+    if slash::key(host, key, ev.mods, tx) {
+        return true;
+    }
     let cfg = config(host);
     field(host, FieldEvent::Key { key, config: cfg }, tx)
 }
@@ -383,6 +411,7 @@ trait QuoteEditorOps {
     fn wire_field(&self, el: El) -> El;
     fn field_scroller(&self, p: &Pal, field: El) -> El;
     fn mention_rows(&self, p: &Pal, mention: &Mention) -> Option<El>;
+    fn slash_rows(&self, p: &Pal, state: &slash::SlashState) -> Option<El>;
     fn wire_action(&self, el: El) -> El;
     fn body_scroller(&self, p: &Pal, viewport: El, content: El) -> El;
     fn wire_drawn_layout(&self, el: El) -> El;
@@ -417,6 +446,7 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
     fn wire_field(&self, el: El) -> El {
         el.on_edit(|s: &mut H| on_edit_draft(s))
             .on_input_change(|s: &mut H, tx: &mut Tx| on_input_change(s, tx))
+            .on_input_selection(|s: &mut H, tx: &mut Tx| slash::caret_moved(s, tx))
             .on_input_key(|s: &mut H, ev, tx| on_input_key(s, ev, tx))
     }
 
@@ -426,6 +456,10 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
 
     fn mention_rows(&self, p: &Pal, mention: &Mention) -> Option<El> {
         mention_rows::<H>(p, mention, Rc::new(|s: &mut H, e: FieldEvent, tx: &mut Tx| { field(s, e, tx); }))
+    }
+
+    fn slash_rows(&self, p: &Pal, state: &slash::SlashState) -> Option<El> {
+        slash::slash_rows::<H>(p, state)
     }
 
     fn wire_action(&self, el: El) -> El {
@@ -498,9 +532,10 @@ fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El
         opencode_i18n::t!("session.quote.optionalCommentPlaceholder"), 20.0, s.spellcheck(), p,
     ));
     let input = ops.field_scroller(p, field_el);
-    let mentions = ops.mention_rows(p, &f.mention);
-    let field_col = col().key("quote-editor-field").grow(1.0).shrink().min_w(0.0).child(input).children(mentions);
-    let (action_el, enabled) = action_shell(s, p, draft.text.trim().is_empty(), f.alternate, sending, key);
+    let commands = q.comment.slash().and_then(|state| ops.slash_rows(p, state));
+    let list = commands.or_else(|| ops.mention_rows(p, &f.mention));
+    let field_col = col().key("quote-editor-field").grow(1.0).shrink().min_w(0.0).child(input).children(list);
+    let (action_el, enabled) = action_shell(s, p, &draft.text, f.alternate, sending, key);
     let action = if enabled { ops.wire_action(action_el) } else { action_el };
     let input_row = row().key("line-comment-input").w_full().gap(12.0).items_end().min_h(20.0).child(field_col).child(action);
     let shell_col = col().key("line-comment-shell").w_full().padding(12.0).gap(10.0).child(preview).child(input_row);

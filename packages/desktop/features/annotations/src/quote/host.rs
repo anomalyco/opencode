@@ -6,6 +6,13 @@ use rune_knobs::Knobs;
 
 use super::{FollowUp, Quotes, SendResult};
 
+/// A slash command shown in the floating quote-comment editor's inline `/` picker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuoteSlashItem {
+    pub name: String,
+    pub description: String,
+}
+
 /// Object-safe host boundary for timeline/terminal quoting, composer comment cards, and the
 /// floating quote-comment editor.
 ///
@@ -130,5 +137,26 @@ pub trait QuoteHost: opencode_kernel::AppEnv {
     /// Handles clicking a plugin note card (e.g. a browser element/page comment) to reveal its source.
     fn open_note_card(&mut self, origin: &str, href: &str, tx: &mut Tx) {
         let _ = (origin, href, tx);
+    }
+
+    /// Structural stamp of the slash-command catalog available to the quote-comment editor, so an
+    /// open inline `/` picker refreshes only when the catalog (or lazy chunk) changes.
+    fn quote_slash_stamp(&self) -> u64 {
+        0
+    }
+
+    /// Ranked slash commands matching `query` (without the leading `/`) that can run with a single
+    /// quote (server commands plus `/btw`), without touching the main composer or waking dormant
+    /// bundled plugins. May start a catalog fetch or lazy-chunk load when needed.
+    fn quote_slash_items(&mut self, query: &str, tx: &mut Tx) -> Vec<QuoteSlashItem> {
+        let _ = (query, tx);
+        Vec::new()
+    }
+
+    /// Whether `text` begins with a known slash command that should run immediately with the quote
+    /// instead of saving as a plain comment.
+    fn quote_slash_runnable(&self, text: &str) -> bool {
+        let _ = text;
+        false
     }
 }

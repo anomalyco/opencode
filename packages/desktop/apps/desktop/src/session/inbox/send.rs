@@ -1,7 +1,12 @@
+mod comment;
+
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{Delivery, Message, Transcript};
-use rune::{TextEdit, Tx};
+use rune::Tx;
 
+pub(crate) use comment::settle_comment_send;
+
+use crate::add_menu::ExecOrigin;
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source, attachments};
 
@@ -192,7 +197,7 @@ impl App {
         }
         let typed = !self.composer.text.is_empty();
         rune::marks::mark("send.submit");
-        self.record_sent(|s| s.send_prompt(mode, origin, tx));
+        self.record_sent(|s| { s.send_prompt(mode, origin, tx); });
         rune::marks::mark("send.handled");
         // A narrow window lets go of the composer once it sends (`submit.ts:436`).
         if self.narrow() && typed && self.composer.text.is_empty() {
@@ -200,17 +205,18 @@ impl App {
         }
     }
 
-    fn send_prompt(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
+    /// Sends what the composer holds. The id a `/command` (or a `/btw` still waiting on its
+    /// plugin) went out under, which settles a [`PromptOrigin::Comment`] send.
+    fn send_prompt(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) -> Option<String> {
         let clear_draft = !matches!(origin, PromptOrigin::Comment(_));
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
-        if clear_draft && self.hold_submit(mode) { return; }
+        if clear_draft && self.hold_submit(mode) { return None; }
         crate::free_limit::on_send(self);
-        if self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
-            if clear_draft {
-                self.flush_pending_draft();
-            }
-            return self.submit_shell(alternate, tx);
+        if clear_draft && self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+            self.flush_pending_draft();
+            self.submit_shell(alternate, tx);
+            return None;
         }
         let prev_key = crate::restore::draft_key(&self.route);
         if clear_draft {
@@ -226,7 +232,7 @@ impl App {
                     opencode_i18n::t!("rune.send.loadingAttachments.title"),
                     opencode_i18n::t!("rune.send.loadingAttachments.description"),
                 );
-                return;
+                return None;
             }
             if self
                 .composer_ext
@@ -238,7 +244,7 @@ impl App {
                     opencode_i18n::t!("rune.send.uploading.title"),
                     opencode_i18n::t!("rune.send.uploading.description"),
                 );
-                return;
+                return None;
             }
         }
         if matches!(mode, SubmitMode::Default | SubmitMode::InPlace) && self.retry_restored() {
@@ -253,7 +259,7 @@ impl App {
             } else {
                 tx.instant();
             }
-            return;
+            return None;
         }
         if clear_draft
             && (self.has_pending_draft_blobs()
@@ -264,24 +270,34 @@ impl App {
                 opencode_i18n::t!("rune.send.loadingAttachments.title"),
                 opencode_i18n::t!("rune.send.loadingAttachments.description"),
             );
-            return;
+            return None;
         }
         let wire = self.mention_wire();
         if wire.text.is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any() {
-            return;
+            return None;
         }
         if self.composer_ext.attach.has_pending_uploads_for(
             crate::servers::runtime::active(self),
             prev_key.as_deref(),
         ) {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
-            return;
+            return None;
         }
         self.suggest(crate::suggestions::machine::Event::Close, tx);
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
         let is_cd = matches!(trimmed.split_whitespace().next(), Some("/cd"));
-        if self.run_slash_with_mode(&wire.text, mode, tx) {
+        let handled = if clear_draft || trimmed.is_empty() {
+            self.run_slash_with_mode(&wire.text, mode, tx)
+        } else {
+            match self.run_comment_slash(trimmed, mode, tx)? {
+                comment::CommentSlash::Server => false,
+                comment::CommentSlash::Handled => true,
+                #[cfg(target_arch = "wasm32")]
+                comment::CommentSlash::Waiting(id) => return Some(id),
+            }
+        };
+        if handled {
             if has_slash_args && !is_cd && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
@@ -293,7 +309,7 @@ impl App {
                     tx.instant();
                 }
             }
-            return;
+            return None;
         }
         let sub_mode = match mode { SubmitMode::Default => "default", SubmitMode::Alternate => "alternate", SubmitMode::InPlace => "in-place", SubmitMode::QueueFirst => "queue-first" };
         let sub_sid = self.active_session_id().map(str::to_owned);
@@ -311,11 +327,11 @@ impl App {
                 ensure_active(self, &[PickerList::Models, PickerList::Agents], true, tx);
                 match self.picker_reads().draft_choices(self.draft_dir()) {
                     DraftChoices::Ready => {}
-                    DraftChoices::Loading if clear_draft => return self.hold_for_catalog(mode, tx),
-                    DraftChoices::Unavailable => return crate::submit::choices_failed(self),
+                    DraftChoices::Loading if clear_draft => { self.hold_for_catalog(mode, tx); return None; }
+                    DraftChoices::Unavailable => { crate::submit::choices_failed(self); return None; }
                     DraftChoices::Loading => {
                         crate::status_toast::say(self, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
-                        return;
+                        return None;
                     }
                 }
             }
@@ -327,7 +343,7 @@ impl App {
                     opencode_i18n::t!("prompt.toast.modelAgentRequired.title"),
                     opencode_i18n::t!("prompt.toast.modelAgentRequired.description"),
                 );
-                return;
+                return None;
             }
         }
         // Flush any debounced draft before taking path/context attachments out of the composer
@@ -336,8 +352,8 @@ impl App {
         if clear_draft {
             self.flush_pending_draft();
         }
-        // Commands take no quotes or selection context; they wait in the composer for the next prompt.
-        // Path attachments stay in `attach.paths` until `send_command` moves them into `PendingExec`.
+        // Commands take no selection context; it waits in the composer for the next prompt.
+        // Path attachments and quotes stay in the composer until `send_command` moves them into `PendingExec`.
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         for r in &mut refs {
             r.mentions = wire
@@ -346,7 +362,11 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
         }
-        let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
+        let take_quotes = match &command {
+            None => true,
+            Some((name, args)) => App::command_consumes_quotes(name, args),
+        };
+        let quotes = if take_quotes { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Comments touching removed diff lines omit the file attachment on all targets (the
         // prompt text carries the path and side, and the working-tree file lacks removed lines
@@ -371,7 +391,8 @@ impl App {
             }
         });
         let saved_context = if command.is_none() { self.composer_ext.attach.context.clone() } else { Vec::new() };
-        let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
+        let selection = if command.is_none() { crate::add_selection::take(self) } else { Vec::new() };
+        let context: Vec<_> = commented.chain(selection).collect();
         let text = match &command {
             Some((_, args)) => args.clone(),
             None => opencode_kit::quote::model_text(&attachments::path_lines(&wire.text, &refs), &quotes),
@@ -421,9 +442,11 @@ impl App {
             crate::surfaces::browser::rpc::person_came(self, &id);
         }
         if prompt.command.is_some() {
-            // `send_command` moves `attach.files` and `attach.paths` into `PendingExec` on send so
-            // they never leak into the next prompt and restore cleanly if the command fails.
-            return self.send_command(prompt, alternate, tx);
+            // `send_command` moves `attach.files`, `attach.paths` and the quotes `prompt` carries
+            // into `PendingExec` on send so they never leak into the next prompt and restore
+            // cleanly if the command fails.
+            let from = if clear_draft { ExecOrigin::Composer } else { ExecOrigin::Comment };
+            return self.send_command(prompt, from, alternate, tx);
         }
         let quotes = prompt.comments.clone();
         let stay_in_place = mode == SubmitMode::InPlace || !self.settings.scroll_to_bottom_on_submit;
@@ -503,7 +526,7 @@ impl App {
             } else {
                 session_view::composer::land(self, &id, &local, &from, tx);
             }
-            return;
+            return None;
         }
         // From the new-session page, the session shows at once under an id chosen here.
         let starting = matches!(*self.route, Route::Draft(_));
@@ -512,7 +535,7 @@ impl App {
             Route::Draft(_) => opencode_kit::client::session_id(),
             _ => {
                 crate::status_toast::say(self, opencode_i18n::t!("rune.composer.openSession"), "");
-                return;
+                return None;
             }
         };
         // The local copy shows the files it names by path as cards, as the server's will.
@@ -533,7 +556,7 @@ impl App {
                         self.composer_ext.attach.context.extend(saved_context);
                         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                         crate::queue::split::seal_replay_start(self, !matches!(origin, PromptOrigin::Comment(_)));
-                        return;
+                        return None;
                     }
                 } else {
                     let w = if starting {
@@ -546,12 +569,12 @@ impl App {
                     if journal {
                         let paths=sent.paths.clone();
                         rune::marks::mark("send.enqueue");
-                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);return None;}
                         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                         if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                         rune::marks::mark("send.enqueued");
                     } else {
-                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);return None;}
                         self.unsent.note(sent);
                         self.composer_ext.attach.echoes.push((id.clone(), local.clone(), text.clone()));
                     }
@@ -635,65 +658,7 @@ impl App {
         }
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         rune::marks::mark("send.landed");
-    }
-
-    /// Desktop's `quote.send` (`composer/machine.ts` `quote`, `submit.ts:144-166`): a prompt of
-    /// quote `key` alone, with its comment, in the delivery Return doesn't use.
-    pub(crate) fn send_quote(&mut self, key: u64, launch_from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
-        self.send_comment(key, true, launch_from, tx)
-    }
-
-    /// Desktop's `comment.send` (`submit.ts:383-409`, `UP-137` `#65264`): sends one attached
-    /// quote, browser note, or file/review line comment as its own prompt without disturbing the
-    /// composer draft, other attachments, or other file/review line comments. Uses
-    /// `SubmitMode::Alternate` when `alternate` is true (timeline/terminal quotes) and
-    /// `SubmitMode::Default` when false (browser, file, review comments — Enter's delivery).
-    pub(crate) fn send_comment(&mut self, key: u64, alternate: bool, launch_from: Option<&str>, tx: &mut Tx) -> Option<Option<String>> {
-        let quote = self.kernel.slots.get(&crate::quote::QUOTE).items.iter().find(|q| q.key == key)?.clone();
-        let before = self.newest_send(None);
-        // What the composer holds steps aside while the comment goes on its own.
-        let composer = std::mem::replace(&mut *self.composer, TextEdit::new(""));
-        let saved_lc = self.active_session_id().map(str::to_owned).and_then(|sid| {
-            let server = self.comment_server_for_session(&sid);
-            let list = self
-                .kernel
-                .slots
-                .get(&crate::line_comments::LINE_COMMENTS)
-                .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
-                .list()
-                .to_vec();
-            Some((server, sid, list))
-        });
-        let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-        let others: Vec<_> = q.items.iter().filter(|q| q.key != key).cloned().collect();
-        q.items = vec![quote.clone()];
-        let comment = std::mem::take(&mut q.comment);
-        let files = std::mem::take(&mut self.composer_ext.attach.files);
-        let paths = std::mem::take(&mut self.composer_ext.attach.paths);
-        let context = std::mem::take(&mut self.composer_ext.attach.context);
-        let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
-        self.send_prompt(mode, PromptOrigin::Comment(launch_from), tx);
-        if let Some((server, sid, list)) = saved_lc
-            && let Some(session) = self
-                .kernel
-                .slots
-                .get_mut(&crate::line_comments::LINE_COMMENTS)
-                .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
-        {
-            session.replace_list(list);
-        }
-        let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-        let went = q.items.is_empty();
-        q.comment = comment;
-        q.items = others;
-        // In its place, until its send settles.
-        let at = q.items.iter().position(|q| q.key > key).unwrap_or(q.items.len());
-        q.items.insert(at, quote);
-        *self.composer = composer;
-        self.composer_ext.attach.files = files;
-        self.composer_ext.attach.paths = paths;
-        self.composer_ext.attach.context = context;
-        went.then(|| self.newest_send(before.as_deref()))
+        None
     }
 
     fn composer_launch_from(&self, text: &str) -> String {

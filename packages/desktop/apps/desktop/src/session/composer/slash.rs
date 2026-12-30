@@ -2,9 +2,10 @@
 //! (`features/composer-input`).
 
 pub use opencode_feature_composer_input::slash::{
-    BuiltinSlashCommand, Command, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
+    BuiltinSlashCommand, CommandRead, Item, Slash, SlashHost, commands, parse_slash,
 };
 
+use opencode_feature_annotations::quote::QuoteSlashItem;
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, Transcript};
 use rune::{Cx, El, TextEdit, Tx};
@@ -128,6 +129,56 @@ fn plugin_slash_strokes(app: &App, id: &str, default_chord: Option<rune::Chord>)
         Some(kb) => kb.first().map_or_else(Vec::new, |seq| seq.chords().to_vec()),
         None => default_chord.into_iter().collect(),
     }
+}
+
+/// The one built-in `/` command that carries a quote.
+const BTW_ASK: &str = "btw.ask";
+const MAX_QUOTE_SLASH_ITEMS: usize = 50;
+
+/// Whether the open quote-comment `/` picker may still retry a failed catalog fetch. One retry
+/// per `scope` (server, directory and quote), so neither keystrokes nor the retry's own failure
+/// refetch in a loop.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum QuoteRetry {
+    #[default]
+    Armed,
+    Spent { scope: u64 },
+}
+
+enum QuoteRetryEvent {
+    Failed { scope: u64 },
+    /// The catalog loaded, or the picker closed.
+    Reset,
+}
+
+/// Steps `state`; true when the caller should retry the failed fetch.
+fn step_quote_retry(state: &mut QuoteRetry, event: QuoteRetryEvent) -> bool {
+    match event {
+        QuoteRetryEvent::Failed { scope } => {
+            let retry = *state != QuoteRetry::Spent { scope };
+            *state = QuoteRetry::Spent { scope };
+            retry
+        }
+        QuoteRetryEvent::Reset => {
+            *state = QuoteRetry::Armed;
+            false
+        }
+    }
+}
+
+static QUOTE_RETRY: opencode_kernel::Slot<QuoteRetry> = opencode_kernel::Slot::new_untracked_mut();
+
+fn reset_quote_retry(app: &mut App) {
+    if let Some(state) = app.kernel.slots.try_get_mut_untracked(&QUOTE_RETRY) {
+        step_quote_retry(state, QuoteRetryEvent::Reset);
+    }
+}
+
+/// The quote whose open comment editor holds a leading `/`.
+fn quote_slash_draft(app: &App) -> Option<u64> {
+    let comment = &app.kernel.slots.try_untracked(&crate::quote::QUOTE)?.comment;
+    comment.draft().filter(|d| d.text.trim_start().starts_with('/'))?;
+    comment.key()
 }
 
 impl SlashHost for App {
@@ -451,6 +502,144 @@ impl App {
         { (crate::attachments::split::eager_module().slash_command)(self, text) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         crate::attachments::split::ready_module(self).and_then(|m| (m.slash_command)(self, text))
+    }
+
+    /// Whether server command `/name args` carries attached quotes. `/goal` does only when it
+    /// sets an objective; parsing matches `unquote` and the controls in `core/src/plugin/goal.ts`.
+    pub(crate) fn command_consumes_quotes(name: &str, args: &str) -> bool {
+        if name != "goal" {
+            return true;
+        }
+        let text = args.trim();
+        let objective = [('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')]
+            .into_iter()
+            .find_map(|(open, close)| text.strip_prefix(open)?.strip_suffix(close))
+            .unwrap_or(text)
+            .trim();
+        !objective.is_empty()
+            && !["pause", "resume", "clear"].iter().any(|control| objective.eq_ignore_ascii_case(control))
+    }
+
+    /// Structural stamp of what [`Self::quote_slash_items`] offers, read without waking plugins.
+    pub(crate) fn quote_slash_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        let server = crate::servers::runtime::active(self);
+        let dir = crate::mentions::composer_dir(self).unwrap_or_default();
+        let live = self.slash_is_live();
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let ready = crate::attachments::split::ready_input_module(self).is_some();
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        let ready = true;
+        let contrib_epoch = crate::plugin_host::contrib::epoch();
+        (
+            ready,
+            server,
+            dir,
+            self.slash().catalog_stamp(live, server, dir),
+            self.active_session_id(),
+            opencode_i18n::locale().id(),
+            App::narrow(self),
+            contrib_epoch,
+            rune::Tracked::id(&self.plugins),
+            rune::Tracked::version(&self.plugins),
+        )
+            .hash(&mut h);
+        hash_plugin_slash_flags(self, contrib_epoch, &mut h).hash(&mut h);
+        h.finish()
+    }
+
+    /// Ranked commands matching `query` that can run with a quote: the server's and `/btw`.
+    /// Starts loading the `composer_input` chunk and the server catalog when needed.
+    pub(crate) fn quote_slash_items(&mut self, query: &str, tx: &mut Tx) -> Vec<QuoteSlashItem> {
+        use crate::attachments::split;
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let Some(module) = split::lazy::ensure_input_module(self, query.is_empty(), tx) else {
+            return Vec::new();
+        };
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        let module = split::eager_module();
+        self.ensure_quote_catalog(module, tx);
+        (module.slash_matches)(self, query)
+            .into_iter()
+            .filter(|item| item.builtin.is_none_or(|id| id == BTW_ASK))
+            .take(MAX_QUOTE_SLASH_ITEMS)
+            .map(|item| QuoteSlashItem { name: item.name, description: item.description })
+            .collect()
+    }
+
+    /// Whether sending a quote commented `text` runs a command that carries the quote. Trims as
+    /// `send_prompt`'s wire text does.
+    pub(crate) fn quote_slash_runnable(&self, text: &str) -> bool {
+        let trimmed = text.trim();
+        let Some((name, args)) = parse_slash(trimmed) else { return false };
+        if self.slash_command(trimmed).is_some() {
+            return App::command_consumes_quotes(name, args);
+        }
+        // `side` aliases `btw` in `opencode_feature_composer_input::slash`.
+        matches!(name, "btw" | "side")
+            && !args.trim().is_empty()
+            && self.active_session_id().is_some()
+            && crate::plugin_host::slash_commands(self).iter().any(|c| c.id == BTW_ASK)
+    }
+
+    /// Fetches the active server catalog for the quote `/` picker when it has none or a stale
+    /// one, and retries a failed one once ([`QuoteRetry`]). Fixtures never fetch.
+    fn ensure_quote_catalog(&mut self, module: crate::attachments::split::ComposerInputModule, tx: &mut Tx) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let reachable = self.has_composer() && matches!(*self.source, Source::Live { requests: Some(_), .. });
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        let reachable = self.slash_prefetch_ready();
+        if !reachable {
+            return;
+        }
+        let server = self.slash_server_key();
+        let dir = self.composer_directory();
+        let slash = self.slash();
+        let (loaded, failed) = match slash.command_read(&server, &dir) {
+            CommandRead::Loaded(_) => (true, false),
+            CommandRead::Pending if slash.catalog_awaits_fetch(&server, &dir) => (false, false),
+            CommandRead::Pending => return,
+            CommandRead::Failed => (false, true),
+        };
+        if loaded {
+            reset_quote_retry(self);
+            return;
+        }
+        if failed {
+            let mut h = DefaultHasher::new();
+            (&server, dir.as_str(), quote_slash_draft(self)).hash(&mut h);
+            let event = QuoteRetryEvent::Failed { scope: h.finish() };
+            if !step_quote_retry(self.kernel.slots.get_or_default_mut_untracked(&QUOTE_RETRY), event) {
+                return;
+            }
+            self.slash_mut().invalidate(&server, Some(dir.as_str()));
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let _polled = crate::attachments::split::lazy::poll_commands_for_catalog(self, module, tx);
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        {
+            let _polled = (module.poll_commands)(self, tx);
+            crate::tick::record_slash_poll_stamp(self);
+        }
+    }
+
+    /// Runs ahead of `quote.poll`, which ticks before `composer_input.commands`: takes in a landed
+    /// catalog fetch now so an open quote `/` picker sees the new stamp in the same frame.
+    pub(crate) fn land_quote_catalog(&mut self, tx: &mut Tx) -> bool {
+        if quote_slash_draft(self).is_none() {
+            reset_quote_retry(self);
+            return false;
+        }
+        let slots = &self.kernel.slots;
+        let pending = slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.slash.has_pending_fetch());
+        if !pending || slots.try_untracked(&crate::suggestions::SUGGEST).is_some_and(|s| s.state.commands().is_some()) {
+            return false;
+        }
+        let changed = self.poll_commands(tx);
+        crate::tick::record_slash_poll_stamp(self);
+        changed
     }
 }
 

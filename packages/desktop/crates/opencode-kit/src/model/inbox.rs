@@ -80,6 +80,8 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
         }
         crate::mention::set_user_path_attachments(&s(id), refs);
         set_user_comments(&s(id), comments);
+    } else {
+        crate::prompt::apply_command_comments(&s(id), &mut text, &payload["metadata"]);
     }
     let delivery = Delivery::parse(&item["delivery"])?;
     let id = s(id);

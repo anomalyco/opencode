@@ -94,19 +94,36 @@ pub struct CompactAction<'a> {
 /// over an empty draft or `neutral` over a written one; with Mod held, the send's arrow in the
 /// `submit` look; a loader while the send settles. Its tooltip names the action and its keys.
 pub fn compact_action_shell(p: &Pal, cfg: CompactAction<'_>) -> (El, bool) {
+    compact_action_shell_send(p, cfg, false)
+}
+
+impl CompactAction<'_> {
+    /// [`compact_action_shell`], where `primary_send` makes the plain action a send too: always
+    /// the arrow in the `submit` look, off whenever `available` is, and one tooltip row when
+    /// both actions read alike.
+    ///
+    /// A method, as `compact_comment` re-exports this module's free functions one by one.
+    pub fn shell_send(self, p: &Pal, primary_send: bool) -> (El, bool) {
+        compact_action_shell_send(p, self, primary_send)
+    }
+}
+
+fn compact_action_shell_send(p: &Pal, cfg: CompactAction<'_>, primary_send: bool) -> (El, bool) {
     let label = if cfg.alternate {
         cfg.alt_label
     } else {
         cfg.primary_label
     };
+    let sends = cfg.alternate || primary_send;
+    let distinct = !primary_send || cfg.alt_label != cfg.primary_label;
     let glyph = if cfg.sending {
         crate::widgets::loader().size(16.0).color(p.q.submit_text).build(&kit(p))
-    } else if cfg.alternate {
+    } else if sends {
         icon(&ic::ARROW_UP, 16.0).color(p.q.submit_text)
     } else {
         icon(&CHECK, 16.0).color(if cfg.empty { p.icon_muted } else { p.text })
     };
-    let face = if cfg.alternate || cfg.sending {
+    let face = if sends || cfg.sending {
         submit_button(p, true)
             .key(cfg.key)
             .size(20.0, 20.0)
@@ -131,9 +148,11 @@ pub fn compact_action_shell(p: &Pal, cfg: CompactAction<'_>) -> (El, bool) {
             .elevate(neutral_lift(p))
         }
     };
-    let disabled = cfg.sending || (cfg.alternate && !cfg.available);
+    let disabled = cfg.sending || (sends && !cfg.available);
     // While the tick shows, the send sits on a row of its own under it (`line-comment.tsx`).
-    let tip = if cfg.alternate {
+    let tip = if !distinct {
+        face.help(cfg.primary_label).help_keys(["⏎".to_owned()])
+    } else if cfg.alternate {
         face.help(label).help_keys(cfg.alt_keys)
     } else {
         face.help(label)

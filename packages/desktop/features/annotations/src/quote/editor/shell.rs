@@ -10,7 +10,7 @@ pub use opencode_ui::compact_comment::{
 };
 
 use super::super::QuoteHost;
-use super::{delivery, saved};
+use super::{delivery, primary_delivery, saved};
 
 /// The alert under a failed send: 12 on the 16 pt compact line.
 const ALERT: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
@@ -35,32 +35,34 @@ pub(super) fn alert_shell(p: &Pal, failed: bool) -> Option<El> {
 pub(super) fn action_shell(
     host: &dyn QuoteHost,
     p: &Pal,
-    empty: bool,
+    draft: &str,
     alternate: bool,
     sending: bool,
     key: u64,
 ) -> (El, bool) {
-    let primary_label = if !saved(host, key).trim().is_empty() {
+    let empty = draft.trim().is_empty();
+    let runnable = host.quote_slash_runnable(draft);
+    let primary_label = if runnable {
+        primary_delivery(host)
+    } else if !saved(host, key).trim().is_empty() {
         opencode_i18n::t!("common.save")
     } else if !empty {
         opencode_i18n::t!("session.quote.addComment")
     } else {
         opencode_i18n::t!("session.quote.done")
     };
-    compact_action_shell(
-        p,
-        CompactAction {
-            key: "quote-comment-submit",
-            empty,
-            alternate,
-            sending,
-            available: host.can_send_quote(),
-            primary_label,
-            alt_label: delivery(host),
-            alt_keys: [
-                opencode_i18n::t!("common.key.ctrl").to_owned(),
-                "⏎".to_owned(),
-            ],
-        },
-    )
+    CompactAction {
+        key: "quote-comment-submit",
+        empty,
+        alternate,
+        sending,
+        available: host.can_send_quote(),
+        primary_label,
+        alt_label: delivery(host),
+        alt_keys: [
+            opencode_i18n::t!("common.key.ctrl").to_owned(),
+            "⏎".to_owned(),
+        ],
+    }
+    .shell_send(p, runnable)
 }

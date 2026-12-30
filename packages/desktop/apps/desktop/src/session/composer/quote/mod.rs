@@ -52,7 +52,10 @@ pub fn markdown_selection_changed(s: &mut App, sid: &str, path: &str, scroll_key
     split::markdown_selection_changed(s, sid, path, scroll_key, up, tx);
 }
 pub fn marks(s: &App) -> Vec<TextMark> { split::marks(s) }
-pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool { split::poll(s, now, tx) }
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let landed = s.land_quote_catalog(tx);
+    split::poll(s, now, tx) || landed
+}
 pub fn quote_active_markdown(s: &mut App, tx: &mut Tx) -> bool { split::quote_active_markdown(s, tx) }
 pub fn quote_selected(s: &mut App, selected: &str, tx: &mut Tx) { split::quote_selected(s, selected, tx); }
 pub fn quote_selected_from(s: &mut App, selected: &str, src: Value, comment: bool, anchor: Option<comment::Anchor>, tx: &mut Tx) {
@@ -251,6 +254,18 @@ impl QuoteHost for App {
             self.reveal_browser_note_href(href, tx);
         }
         let _ = (origin, href, tx);
+    }
+
+    fn quote_slash_stamp(&self) -> u64 {
+        App::quote_slash_stamp(self)
+    }
+
+    fn quote_slash_items(&mut self, query: &str, tx: &mut Tx) -> Vec<opencode_feature_annotations::quote::QuoteSlashItem> {
+        App::quote_slash_items(self, query, tx)
+    }
+
+    fn quote_slash_runnable(&self, text: &str) -> bool {
+        App::quote_slash_runnable(self, text)
     }
 }
 

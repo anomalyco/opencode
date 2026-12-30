@@ -223,6 +223,12 @@ pub(super) fn assistant_of(
 
 fn quoted_text(id: &str, text: String, metadata: &Value) -> (String, bool) {
     let Some((display, comments)) = crate::quote::parse_metadata(metadata) else {
+        let comments = crate::prompt::metadata_comments(metadata);
+        if comments.is_empty() {
+            return (text, true);
+        }
+        let text = crate::prompt::strip_command_context(&text, &comments).to_owned();
+        set_user_comments(id, comments);
         return (text, true);
     };
     let refs = crate::mention::path_attachments(metadata).unwrap_or_default();
