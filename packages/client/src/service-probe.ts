@@ -49,6 +49,13 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
+/** Error returned when an unresponsive registered service is left running. */
+export function unresponsiveError(info: Info) {
+  return new Error(
+    `Background service at ${info.url} (pid ${info.pid}) is not responding. Stop it with \`opencode service stop\`, or pass --server.`,
+  )
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
   const endpoint = {

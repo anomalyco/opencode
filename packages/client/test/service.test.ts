@@ -202,6 +202,31 @@ test("evicts an unresponsive registered service before starting its replacement"
   expect(await status(endpoint.url)).toMatchObject({ version: "test", pid: replacement.pid })
 })
 
+test("leaves an unresponsive registered service running when onUnresponsive is fail", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("hanging")
+  await fixture.waitForFile()
+  const original = await Bun.file(registration).json()
+
+  await expect(
+    run(
+      ensure({
+        file: registration,
+        version: "test",
+        onUnresponsive: "fail",
+        command: fixture.command("delayed", "10"),
+      }),
+    ),
+  ).rejects.toThrow(`Background service at ${original.url} (pid ${original.pid}) is not responding`)
+
+  expect((await Bun.file(registration + ".requests").text()).trim().split("\n")).toHaveLength(3)
+  expect(existing.exitCode).toBe(null)
+  expect(await fixture.signal()).toBe(undefined)
+  expect(await fixture.starts()).toHaveLength(0)
+  expect(await Bun.file(registration).json()).toEqual(original)
+})
+
 test("signals an unresponsive registered service process", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration

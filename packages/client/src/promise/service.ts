@@ -4,7 +4,7 @@ import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
-import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
+import { decide, fallback, headers, probeResult, same, unresponsiveError } from "../service-probe.js"
 
 export * from "../service.js"
 export { fallback, headers }
@@ -58,6 +58,7 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
           count: timeouts !== undefined && same(timeouts.info, registration.info) ? timeouts.count + 1 : 1,
         }
         if (timeouts.count >= 3) {
+          if (options.onUnresponsive === "fail") throw unresponsiveError(registration.info)
           announce("missing")
           console.warn("Background service is unresponsive; recovery cannot preserve persistent terminals")
           await PtyHandoff.clear(options.file ?? fallback())

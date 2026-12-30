@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test"
 import { Service, type EnsureReason } from "../src/promise/service"
-import {
-  expectNotListening,
-  serviceFixture,
-  stopSignal,
-} from "./fixture/service-fixture"
+import { expectNotListening, serviceFixture, stopSignal } from "./fixture/service-fixture"
 import { accelerate } from "./fixture/service-timing"
 
 const ensure = accelerate(Service.ensure)
@@ -144,6 +140,30 @@ test("recovers when an unresponsive contender is evicted after a prior failure",
   expect((await Bun.file(fixture.registration).json()).pid).toBe(third)
 })
 
+test("leaves an unresponsive registered service running when onUnresponsive is fail", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("hanging")
+  await fixture.waitForFile()
+  const original = await Bun.file(registration).json()
+
+  const error = await ensure({
+    file: registration,
+    version: "test",
+    onUnresponsive: "fail",
+    command: fixture.command("delayed", "10"),
+  }).catch((error: unknown) => error)
+
+  expect(error).toBeInstanceOf(Error)
+  if (!(error instanceof Error)) throw error
+  expect(error.message).toContain(`Background service at ${original.url} (pid ${original.pid}) is not responding`)
+  expect((await Bun.file(registration + ".requests").text()).trim().split("\n")).toHaveLength(3)
+  expect(existing.exitCode).toBe(null)
+  expect(await fixture.signal()).toBe(undefined)
+  expect(await fixture.starts()).toHaveLength(0)
+  expect(await Bun.file(registration).json()).toEqual(original)
+})
+
 test("reports a bounded contender stderr tail with native promises", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration
@@ -187,4 +207,3 @@ test("stop escalates when the registration disappears before the process exits",
   expect(await Bun.file(registration).exists()).toBe(false)
   await existing.exited
 })
-

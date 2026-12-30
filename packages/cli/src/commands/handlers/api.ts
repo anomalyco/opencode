@@ -20,6 +20,7 @@ export default Runtime.handler(
   Effect.fn("cli.api")(function* (input) {
     const server = yield* ServerConnection.resolve({
       mismatch: "ignore",
+      onUnresponsive: "fail",
     })
     const endpoint = server.endpoint
     const params = Option.getOrElse(input.param, () => ({}))
