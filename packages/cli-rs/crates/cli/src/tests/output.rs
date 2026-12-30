@@ -88,9 +88,8 @@ fn login_is_listed_and_helps_like_auth_login() {
     assert!(login.contains("opencode login [flags] [<target>]"), "{login}");
     let sections = |help: &str| help[help.find("ARGUMENTS").unwrap()..].to_string();
     assert_eq!(sections(&login), sections(&help(&["auth", "login"])));
-    for shell in [Shell::Bash, Shell::Zsh, Shell::Fish, Shell::Powershell] {
-        let script = completions::generate(shell, PROGRAM);
-        assert!(script.contains("acp") && script.contains("login"), "{shell:?}");
+    for shell in [Shell::Zsh, Shell::Fish, Shell::Powershell] {
+        assert!(completions::generate(shell, PROGRAM).contains("alias for auth login"), "{shell:?}");
     }
     assert!(completions::generate(Shell::Bash, PROGRAM).contains("_opencode_login"));
 }
