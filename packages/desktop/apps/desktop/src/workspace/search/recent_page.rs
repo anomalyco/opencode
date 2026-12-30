@@ -192,7 +192,8 @@ impl App {
         let arch_sig = unordered_id_sig(
             arch.iter().take(crate::inbox_model::ARCHIVED_LIMIT).map(|s| s.id.as_str()),
         );
-        let other_shown = crate::windows::other_windows_shown(win_id, here);
+        let mut other_shown = crate::windows::other_windows_shown(win_id, here);
+        crate::view::splits::keep(self, here, &mut other_shown);
         let other_sig = unordered_id_sig(other_shown.iter().map(String::as_str));
         (transcripts.len(), tr_sig, arch.len(), arch_sig, other_shown.len(), other_sig)
             .hash(&mut h);
@@ -327,7 +328,8 @@ impl App {
         if crate::windows::any_other_window_unreported(win_id) || !policy.should_prune(list) {
             return None;
         }
-        let other_shown = crate::windows::other_windows_shown(win_id, here);
+        let mut other_shown = crate::windows::other_windows_shown(win_id, here);
+        crate::view::splits::keep(self, here, &mut other_shown);
         let has_manual_unread = self
             .kernel
             .slots
