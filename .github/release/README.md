@@ -48,9 +48,10 @@ scripts, but production holds an account-wide token and a bad deploy is live.
 
 Before promoting:
 
-1. Confirm every dev deploy job is green on the commit being promoted
-   (`deploy`, `deploy-site`, `deploy-files`; `deploy-update` runs on production
-   only).
+1. Confirm the latest `dev` run of each deploy workflow is green at or before
+   the commit being promoted (`deploy`, `deploy-site`, `deploy-files` are
+   path-filtered, so unrelated commits skip them and do not retry an earlier
+   failure; `deploy-update` runs on production only).
 2. Diff `.github/release/targets/` against `origin/production`. Any change here
    is a change to what production may deploy.
 3. Rollback is a fast-forward back to the previous `production` commit, which

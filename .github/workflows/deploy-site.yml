@@ -26,9 +26,11 @@ on:
       - packages/theme/**
       - packages/schema/**
       - packages/ai/examples/**
+      - packages/ai-rs/crates/opencode-ai/examples/**
       - packages/protocol/openapi.json
       - packages/cli/script/schema.ts
       - packages/cli/src/config/**
+      - packages/tui/src/config/**
       - CHANGELOG.md
       - bun.lock
       - package.json
