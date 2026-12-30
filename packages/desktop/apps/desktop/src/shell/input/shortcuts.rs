@@ -358,6 +358,8 @@ pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
         || TABLE.iter().any(|e| {
             matches!(e.phase, Phase::WindowAccelerator | Phase::Global)
                 && e.claims_from_browser
+                && (!matches!(e.bind, Bind::PanelChatOnly | Bind::PanelSplit | Bind::PanelFull)
+                    || opencode_ui::keymap::panel_layout_enabled())
                 && e.bind.matches_tx(ev, tx)
         })
 }

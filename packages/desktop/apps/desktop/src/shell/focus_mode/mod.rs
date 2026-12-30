@@ -123,8 +123,10 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
 }
 
 fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let full_panel = Tracked::untracked(&s.settings).full_panel();
+    opencode_ui::keymap::set_panel_layout_enabled(full_panel);
     let aim_closed = poll_tray_aim(s, now, tx);
-    if !Tracked::untracked(&s.settings).full_panel()
+    if !full_panel
         && s.kernel.slots.try_untracked(&FOCUS_MODE).is_some_and(FocusState::is_active)
     {
         dispatch(s, Event::SideClosed, tx);
@@ -405,7 +407,7 @@ pub(crate) fn set_panel_layout(s: &mut App, target: PanelLayout, tx: &mut Tx) {
     }
     match target {
         PanelLayout::Closed => {
-            crate::panels::set_side_region_open(s, false, true, tx);
+            crate::panels::set_side_region_open(s, false, false, tx);
             if is_active_untracked(s) {
                 dispatch(s, Event::Exit, tx);
             }
@@ -436,7 +438,9 @@ pub(crate) fn wrap_side_toggle(s: &App, p: &Pal, cx: &Cx<App>, toggle: El, top: 
     let sw = opencode_ui::style::settled_software();
     let snap = sw || resizing;
     let apply_motion = |node: El| if snap { node.motion(Spring::NONE).instant_changes() } else { node.motion(crate::panels::view::SIDE_SPRING) };
-    if !s.settings.full_panel() {
+    let full_panel = s.settings.full_panel();
+    opencode_ui::keymap::set_panel_layout_enabled(full_panel);
+    if !full_panel {
         return apply_motion(toggle.pin(None, Some(top), Some(right), None));
     }
     let quiet = sw || s.reduced_motion();
@@ -556,7 +560,7 @@ pub(crate) fn wrap_side_toggle(s: &App, p: &Pal, cx: &Cx<App>, toggle: El, top: 
 /// Observes pointer motion across `window` only while `side-toggle-tray` is open so diagonal moves
 /// through the safe triangle keep the tray open without intercepting clicks on controls underneath.
 pub(crate) fn watch_tray_pointer(s: &App, host: El) -> El {
-    if !s.kernel.slots.try_get(&FOCUS_MODE).is_some_and(|st| st.tray.is_open()) {
+    if !s.settings.full_panel() || !s.kernel.slots.try_get(&FOCUS_MODE).is_some_and(|st| st.tray.is_open()) {
         return host;
     }
     host.on_pointer_move_local(|app: &mut App, ev: rune::PointerEvent, tx: &mut Tx| {

@@ -467,8 +467,23 @@ pub fn all() -> &'static [Binding] {
 /// window-wide command's chord. Scoped ones stay with the pane: Rename, which Desktop leaves to
 /// plugin panes, Move to background, which acts only while something blocks, and the dock's,
 /// Settings' and the browser pane's own.
+static PANEL_LAYOUT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Syncs whether `Experimental › Full panel` layout shortcuts (`mod+alt+1/2/3`) are claimed from
+/// focused browser and terminal panes.
+pub fn set_panel_layout_enabled(on: bool) {
+    PANEL_LAYOUT_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn panel_layout_enabled() -> bool {
+    PANEL_LAYOUT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn takes_from_pane(ev: &KeyEvent, tx: &Tx) -> bool {
-    hits(ev, tx).any(|b| !b.binding().scoped)
+    hits(ev, tx).any(|b| {
+        !b.binding().scoped
+            && (!matches!(b, Bind::PanelChatOnly | Bind::PanelSplit | Bind::PanelFull) || panel_layout_enabled())
+    })
 }
 
 /// Whether `m` holds the logo key: ⌘ on macOS, where it is the primary key; Win or Super elsewhere.

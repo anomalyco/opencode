@@ -309,7 +309,6 @@ fn composer_focus_flight_id(s: &App) -> Option<&str> {
     if !rune::Tracked::untracked(&s.settings).full_panel()
         || s.narrow()
         || s.settings_open()
-        || !s.side_open()
         || !session_view::TimelineHost::smooth_timeline(s)
         || opencode_i18n::direction() == opencode_i18n::Direction::Rtl
     {
@@ -322,7 +321,7 @@ fn composer_focus_flight_id(s: &App) -> Option<&str> {
         .kernel
         .slots
         .try_untracked(&crate::shell::focus_mode::FOCUS_MODE)
-        .is_some_and(|st| st.is_active() || st.tray.is_open());
+        .is_some_and(|st| (st.is_active() && s.side_open()) || st.tray.is_open());
     armed.then_some(id.as_str())
 }
 
