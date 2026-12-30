@@ -946,7 +946,9 @@ function wrapExecute(execute: Tool.Execute): Tool.Execute {
         })
       : Tool.isIdempotent(execute)
         ? Tool.idempotent((input, context) => execute(input, context).pipe(Effect.mapError(toToolError)))
-        : (input, context) => execute(input, context).pipe(Effect.mapError(toToolError))
+        : function (this: unknown, input, context) {
+            return execute.call(this, input, context).pipe(Effect.mapError(toToolError))
+          }
   wrappedExecutes.add(wrapped)
   return wrapped
 }
