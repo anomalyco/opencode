@@ -431,7 +431,7 @@ class Parser {
   }
 
   private consumeOptionalBracket(): void {
-    this.skipMathWhitespace()
+    // Like amsmath and KaTeX, whitespace after `\\` makes the bracket row content.
     if (this.peek() !== "[") return
     let depth = 0
     while (!this.done()) {

@@ -589,7 +589,7 @@ impl Parser {
     }
 
     fn skip_optional_bracket(&mut self) {
-        self.skip_whitespace();
+        // Like amsmath and KaTeX, whitespace after `\\` makes the bracket row content.
         if self.peek() != Some('[') {
             return;
         }

@@ -84,4 +84,13 @@ describe("renderLatexToString", () => {
     expect(renderLatexToString(String.raw`x\in[0,1]`)).toBe("x ∈ [0,1]")
     expect(renderLatexToString(String.raw`[-1,1]`)).toBe("[-1,1]")
   })
+
+  test("keeps a bracket that starts a row unless it is attached to the row break", () => {
+    for (const gap of ["\n", " "]) {
+      expect(renderLatexToString(String.raw`\begin{aligned}x &= 1 \\${gap}[A, B] &= C\end{aligned}`)).toBe(
+        "    x  = 1\n\n[A,B]  = C",
+      )
+    }
+    expect(renderLatexToString(String.raw`\begin{aligned}x &= 1 \\[2pt] y &= C\end{aligned}`)).toBe("x  = 1\n\ny  = C")
+  })
 })
