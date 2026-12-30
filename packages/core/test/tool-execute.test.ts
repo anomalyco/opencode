@@ -1523,8 +1523,14 @@ describe("execute multiline output formatting", () => {
     expect(await run({ type: "text", offset: 1, content: "" })).toBe("[text, 0 lines]")
     expect(await run({ type: "text", offset: 1, content: "single" })).toBe("[text, lines 1-1]\n1: single")
     expect(await run({ type: "text", offset: 1, content: "a\n\n" })).toBe("[text, lines 1-2]\n1: a\n2: ")
-    expect(await run({ type: "text", offset: 10, content: "alpha\nbeta\n", next: 12 })).toBe(
+    expect(await run({ type: "text", offset: 10, content: "alpha\nbeta", next: 12 })).toBe(
       "[text, lines 10-11]\n10: alpha\n11: beta\n[Output truncated. Continue reading with offset: 12]",
+    )
+    expect(await run({ type: "text", offset: 1, content: "first\n", next: 3 })).toBe(
+      "[text, lines 1-2]\n1: first\n2: \n[Output truncated. Continue reading with offset: 3]",
+    )
+    expect(await run({ type: "text", offset: 2, content: "", next: 3 })).toBe(
+      "[text, lines 2-2]\n2: \n[Output truncated. Continue reading with offset: 3]",
     )
     expect(await run({ type: "directory", entries: ["a.ts", "src/"], next: 3 })).toBe(
       "[directory, 2 entries]\na.ts\nsrc/\n[Output truncated. Continue reading with offset: 3]",
@@ -1616,6 +1622,11 @@ describe("execute multiline output formatting", () => {
         "=== [1] rejected ===",
         "ToolError: missing",
       ].join("\n"),
+    )
+
+    expect(await run({ stdout: "a\nb", exitCode: 1 })).toBe("exitCode: 1\n=== stdout ===\na\nb")
+    expect(await run([{ status: "rejected", reason: { message: "bad", code: 42 } }])).toBe(
+      '=== [0] rejected ===\n{"message":"bad","code":42}',
     )
   })
 

@@ -1718,12 +1718,14 @@ function formatValue(value: CodeMode.DataValue, depth = 0): string {
     return body.includes("\n") ? `[fulfilled]\n${body}` : `[fulfilled] ${body}`
   }
   if (isReadText(record)) {
-    if (record.content.length === 0) return "[text, 0 lines]"
-    const trimmed = record.content.endsWith("\n") ? record.content.slice(0, -1) : record.content
-    const lines = trimmed.split("\n")
+    const paged = record.next !== undefined
+    if (!paged && record.content.length === 0) return "[text, 0 lines]"
+    // Paged reads join lines with "\n" (no trailing terminator), so a trailing "\n" is a blank line.
+    const raw = !paged && record.content.endsWith("\n") ? record.content.slice(0, -1) : record.content
+    const lines = raw.split("\n")
     const end = record.offset + lines.length - 1
     const numbered = lines.map((line, i) => `${record.offset + i}: ${line}`)
-    const tail = record.next !== undefined ? [`[Output truncated. Continue reading with offset: ${record.next}]`] : []
+    const tail = paged ? [`[Output truncated. Continue reading with offset: ${record.next}]`] : []
     return [`[text, lines ${record.offset}-${end}]`, ...numbered, ...tail].join("\n")
   }
   if (isReadDirectory(record)) {
@@ -1749,12 +1751,16 @@ function formatValue(value: CodeMode.DataValue, depth = 0): string {
 
   const entries = Object.entries(record)
   if (depth <= 2 && entries.length > 0 && entries.some(([, item]) => isRichValue(item))) {
-    return entries
-      .map(([key, item]) => {
-        const body = formatValue(item as CodeMode.DataValue, depth + 1)
-        return body.includes("\n") ? `=== ${key} ===\n${body}` : `${key}: ${body}`
-      })
-      .join("\n")
+    // Emit single-line fields before multiline sections so they are not read as trailing lines of a section.
+    const formatted = entries.map(([key, item]) => ({
+      key,
+      body: formatValue(item as CodeMode.DataValue, depth + 1),
+    }))
+    const single = formatted.filter((entry) => !entry.body.includes("\n")).map((entry) => `${entry.key}: ${entry.body}`)
+    const multi = formatted
+      .filter((entry) => entry.body.includes("\n"))
+      .map((entry) => `=== ${entry.key} ===\n${entry.body}`)
+    return [...single, ...multi].join("\n")
   }
   return JSON.stringify(value) ?? String(value)
 }
@@ -1822,10 +1828,13 @@ function isRichValue(value: unknown): boolean {
 
 function formatReason(reason: unknown): string {
   if (typeof reason === "string") return reason
-  if (isPlainRecord(reason) && typeof reason.message === "string") {
-    return typeof reason.name === "string" && reason.name.length > 0
-      ? `${reason.name}: ${reason.message}`
-      : reason.message
+  if (
+    isPlainRecord(reason) &&
+    typeof reason.message === "string" &&
+    (reason.name === undefined || typeof reason.name === "string") &&
+    Object.keys(reason).every((key) => key === "name" || key === "message")
+  ) {
+    return reason.name ? `${reason.name}: ${reason.message}` : reason.message
   }
   return JSON.stringify(reason) ?? String(reason)
 }
