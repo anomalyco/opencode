@@ -4,7 +4,6 @@ import { randomBytes } from "node:crypto"
 import type { Socket } from "node:net"
 import { Duplex } from "node:stream"
 import { EgressPolicy } from "./egress-policy.js"
-import type { Browser } from "./rpc.js"
 import { StreamWire } from "./stream-wire.js"
 import { BrowserTunnelHost } from "./tunnel-host.js"
 
@@ -39,7 +38,7 @@ export interface ServerMuxOptions extends MuxOptions {
   readonly connectTimeoutMs?: number
   /** Optional custom connector (for deterministic tests). */
   readonly connect?: (
-    target: Browser.TunnelTarget,
+    target: EgressPolicy.TunnelTarget,
     policy: EgressPolicy.AttachmentPolicy,
     options: { readonly signal?: AbortSignal; readonly timeoutMs?: number },
   ) => Promise<Socket>
@@ -63,7 +62,7 @@ export interface ClientMux {
   readonly activeStreams: () => number
   readonly bufferedBytes: () => number
   readonly isClosed: () => boolean
-  openStream(target: Browser.TunnelTarget, signal?: AbortSignal): Promise<Duplex>
+  openStream(target: EgressPolicy.TunnelTarget, signal?: AbortSignal): Promise<Duplex>
   ping(): void
   close(code?: number, reason?: string): void
 }
@@ -1120,7 +1119,7 @@ export function createClientMux(socket: BrowserTunnelHost.BinarySocket, options:
       if (closed) return
       writer.enqueueControl({ type: StreamWire.FrameType.PING, token: randomBytes(8) })
     },
-    async openStream(target: Browser.TunnelTarget, signal?: AbortSignal): Promise<Duplex> {
+    async openStream(target: EgressPolicy.TunnelTarget, signal?: AbortSignal): Promise<Duplex> {
       if (closed) throw new Error(closeReason)
       if (signal?.aborted) throw new Error("Browser tunnel open was cancelled.")
       if (streams.size >= cfg.maxStreams || pendingConnects >= cfg.maxPendingConnects) {

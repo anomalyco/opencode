@@ -51,6 +51,7 @@ fn client_with_sse(body: &str) -> Client {
         .transport(Arc::new(FixedSseTransport {
             body: body.to_owned(),
         }))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -313,6 +314,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingHeaders))
+        .no_retry()
         .build()
         .unwrap();
     let model = zai::Zai::from_env().api_key("fixture").model("glm-5.3");
@@ -359,6 +361,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingChunk))
+        .no_retry()
         .build()
         .unwrap();
     let model = minimax::MiniMax::from_env()
@@ -962,7 +965,10 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
                 .max_tokens(1024),
             )
             .await

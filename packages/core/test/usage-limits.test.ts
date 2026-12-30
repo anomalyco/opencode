@@ -1,4 +1,5 @@
 import { expect } from "bun:test"
+import { App } from "@opencode/core/app"
 import { ConsoleAccess } from "@opencode/core/console-access"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -74,6 +75,7 @@ const withLimits = <A, E>(
   return Effect.flatMap(UsageLimits.Service, body).pipe(
     Effect.provide(
       UsageLimits.layer.pipe(
+        Layer.provide(App.layer({ name: "test", version: "1.2.3", channel: "beta" })),
         Layer.provide(
           Layer.merge(
             Layer.mock(Integration.Service, {
@@ -190,6 +192,7 @@ it.effect("reads the member's Go allowance and budgets from the Console they sig
         .map((request) => ({
           url: request.url,
           authorization: request.headers.authorization,
+          userAgent: request.headers["user-agent"],
           workspace: Object.entries(request.headers).filter(([name]) => name.endsWith("org-id")),
         }))
         .toSorted((a, b) => a.url.localeCompare(b.url)),
@@ -197,11 +200,13 @@ it.effect("reads the member's Go allowance and budgets from the Console they sig
       {
         url: "https://dev.opencode.ai/console/api/policies/current-budgets",
         authorization: "Bearer console-access",
+        userAgent: "opencode/beta/1.2.3/test",
         workspace: [["x-org-id", "wrk_anomaly"]],
       },
       {
         url: "https://dev.opencode.ai/zen/go/v1/usage",
         authorization: "Bearer console-access",
+        userAgent: "opencode/beta/1.2.3/test",
         workspace: [["x-opencode-org-id", "wrk_anomaly"]],
       },
     ])

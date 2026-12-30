@@ -66,6 +66,7 @@ impl Transport for MockTransport {
 fn client_sse(events: Vec<Value>) -> Client {
     Client::builder()
         .transport(MockTransport::sse(events))
+        .no_retry()
         .build()
         .unwrap()
 }

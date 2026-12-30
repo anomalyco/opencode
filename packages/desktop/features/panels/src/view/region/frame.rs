@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
-use rune::{El, col, el};
+use rune::{Anim, El, col, el};
 
 use super::super::{SIDE_SPRING, toggle_in_strip, toggle_in_strip_when_open};
 use super::slot::SLOT_EPS;
@@ -175,16 +175,11 @@ pub(super) fn side_card_base(p: &Pal, col_open: bool) -> El {
 }
 
 #[inline(never)]
-pub(super) fn finish_side_card(mut card: El, col_open: bool, shown: bool) -> El {
+pub(super) fn finish_side_card(mut card: El, col_open: bool) -> El {
     if !col_open {
         // Detach the closing/closed side card from `A11yTree` so Review diff rows and
         // `TextRun`s do not slide through UIA during `CLOSE_FADE` (matching `sidebar.rs`).
         card = card.inert().a11y_hidden();
-    }
-    if !shown {
-        // Completely shut at rest: skip painting the card and its raised shadow so nothing
-        // bleeds into the constant `-SIDE_BLEED` clip outset while closed.
-        card = card.opacity(0.0).opacity_motion(opencode_ui::style::INSTANT);
     }
     card
 }
@@ -469,9 +464,9 @@ pub(super) fn finish_side_region(
     // Into, out of or across Full panel the column holds its trailing edge at the resting gutter,
     // so the toolbar's trailing controls stay still while the slot's leading edge travels.
     let hold_end = prep.sliding && eff.hold_end && !prep.follow_sidebar;
-    // Back to Split view, its leading edge also follows the slot's: the card stays whole and its
-    // contents lay out at its live width, rather than a held Full-width layout passing under the
-    // slot's edge and the Split one popping in when the slide ends.
+    // Between Split and Full panel, the leading edge also follows the slot's: the card stays whole
+    // and its contents lay out at its live width, rather than the destination layout snapping in
+    // under the slot's edge or a held Full-width layout passing under it.
     let follow_slot = hold_end && eff.follow_slot;
     let right = if prep.follow_sidebar {
         Some(prep.slot_w - eff.w - prep.left_inset)
@@ -521,11 +516,16 @@ pub(super) fn finish_side_region(
         );
     }
     let col_bottom_inset = eff.col_bottom - (prep.layer_top - prep.top);
+    // These wrappers track the side region's live spring width. Land their own frames with it:
+    // if a commit starts a layout spring on either (such as the clip's trailing inset changing at
+    // slide start), every later live width step would retarget that spring and leave the trailing
+    // edge lagging behind the slot, showing a gap that closes only after the slide settles.
     let col_area = el()
         .key("side-column-area")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .frame_motion(Anim::INSTANT)
         .child(if prep.col_open { column } else { column.inert() })
         .children(show_scrim.then(|| {
             trailing_toggle_scrim(p, prep.layer_top, CARD_RADIUS, 8.0 - clip_right)
@@ -538,6 +538,13 @@ pub(super) fn finish_side_region(
             prep.sliding,
             eff.expanded,
         ));
+    // Fade the whole column area, not the card alone: the trailing toggle scrim is a sibling of
+    // the card and would otherwise stay at its fixed `bg_base` colour while the card fades in.
+    let col_area = if shown {
+        col_area.opacity(1.0)
+    } else {
+        col_area.opacity(0.0).opacity_motion(opencode_ui::style::INSTANT)
+    };
     let mut bottom_spacer =
         el().key("side-bottom-spacer")
             .w_full()
@@ -550,6 +557,7 @@ pub(super) fn finish_side_region(
         .key("side-region-clip")
         .pin(Some(-SIDE_BLEED), Some(0.0), Some(clip_right), Some(0.0))
         .clip_soft(0.0)
+        .frame_motion(Anim::INSTANT)
         .child(col_area)
         .child(bottom_spacer);
     el().key("side-region-wrap")

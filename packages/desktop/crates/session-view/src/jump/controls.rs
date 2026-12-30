@@ -76,13 +76,21 @@ pub(super) fn wrap_timeline_scroll(
     fade.child(stage).children(top_fade).children(bottom_fade)
 }
 
+fn with_scoped_key<R>(primary: bool, base: &str, prefix: &str, id: &str, f: impl FnOnce(&str) -> R) -> R {
+    if primary {
+        f(base)
+    } else {
+        with_prefixed_key(prefix, id, f)
+    }
+}
+
 #[inline(never)]
 pub(super) fn controls_counted_inner(
     ends: &Ends,
     knobs: &rune_knobs::Knobs,
     p: &Pal,
     id: &str,
-    (pill_count, pills, quiet): (usize, Vec<El>, bool),
+    (pill_count, pills, quiet, primary): (usize, Vec<El>, bool, bool),
     hooks: &ControlsHooks<'_>,
 ) -> (El, Option<El>) {
     let shown = ends.is_far_untracked(id);
@@ -147,7 +155,7 @@ pub(super) fn controls_counted_inner(
     let landing = room != Fit::Measuring && was_lane == LiftSlot::Unmounted;
     let base_fade = knobs.get(&crate::knobs::COMPOSER_FADE);
     look.footer.sync(base_fade.max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet || landing);
-    let build_button = || rune::region_with("jump-rise", btn_key, || {
+    let build_button = || with_scoped_key(primary, "jump-rise", "jump-rise-", id, |k| rune::region_with(k, btn_key, || {
         let (enter, leave) = (crate::knobs::jump(knobs, true), crate::knobs::jump(knobs, false));
         let mut button = styles::face_styled(p, style, knobs, executing, quiet, shown, rim_attached)
             .live_offset(look.rise_out.smooth_with(leave));
@@ -157,10 +165,11 @@ pub(super) fn controls_counted_inner(
             button = button.inert().a11y_hidden();
         }
         el().shrink_by(0.0).live_opacity(look.fade.smooth_with(enter).rest_with(leave)).live_offset(look.rise_in.smooth_with(enter)).child(button)
-    });
+    }));
     let inline_btn = matches!(placement, styles::Placement::Floating { .. }) && offset.is_none();
     let build_lane = |pill_group: Option<El>| {
-        let mut activity = row().key("activity-lane").w_full().max_w(dock_w).min_h(chip_height()).center_y();
+        let mut activity = with_scoped_key(primary, "activity-lane", "activity-lane-", id, |k| row().key(k))
+            .w_full().max_w(dock_w).min_h(chip_height()).center_y();
         if !quiet { activity = activity.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
         let mut activity = match align {
             Align::Start => activity.children(pill_group).child(spacer()),
@@ -175,16 +184,18 @@ pub(super) fn controls_counted_inner(
     };
     let jump_lane = if has_pills {
         let grp = with_prefixed_key("activity-pills-", id, |k| row().key(k).shrink().min_w(0.0).center_y().children(pills));
-        build_lane(Some(grp)).key("jump-lane")
+        with_scoped_key(primary, "jump-lane", "jump-lane-", id, |k| build_lane(Some(grp)).key(k))
     } else {
-        rune::region_with("jump-lane", (id, look.id, quiet, align, dock_w.to_bits(), hover_none, inline_btn, inline_btn.then_some(btn_key)), || build_lane(None))
+        with_scoped_key(primary, "jump-lane", "jump-lane-", id, |k| {
+            rune::region_with(k, (id, look.id, quiet, align, dock_w.to_bits(), hover_none, inline_btn, inline_btn.then_some(btn_key)), || build_lane(None))
+        })
     };
     let overlay = match placement {
-        styles::Placement::Floating { .. } => offset.map(|_| rune::region_with("jump-centre", btn_key, || {
+        styles::Placement::Floating { .. } => offset.map(|_| with_scoped_key(primary, "jump-centre", "jump-centre-", id, |k| rune::region_with(k, btn_key, || {
             row().pin(Some(0.0), None, Some(0.0), Some(styles::LIFT_DEFAULT))
                 .center().live_offset(look.centre_lift.smooth_with(opencode_ui::roll::SLIDE)).child(build_button())
-        })),
-        styles::Placement::ComposerRim { end_inset } => Some(rune::region_with("jump-dock-tab", (btn_key, dock_w.to_bits()), || {
+        }))),
+        styles::Placement::ComposerRim { end_inset } => Some(with_scoped_key(primary, "jump-dock-tab", "jump-dock-tab-", id, |k| rune::region_with(k, (btn_key, dock_w.to_bits()), || {
             let (tab_slot, tab_bottom) = if rim_attached {
                 let pad_x = 8.0_f32.min(end_inset);
                 (el().key("jump-tab-clip").pt(12.0).px(pad_x).mr((end_inset - pad_x).max(0.0)).clip_soft(0.0).child(build_button()), 0.0)
@@ -193,7 +204,7 @@ pub(super) fn controls_counted_inner(
             };
             row().pin(Some(0.0), None, Some(0.0), Some(tab_bottom)).px(DOCK_SIDE).justify_center().items_end()
                 .child(row().w_full().max_w(dock_w).items_end().child(spacer()).child(tab_slot))
-        })),
+        }))),
     };
     (jump_lane, overlay)
 }

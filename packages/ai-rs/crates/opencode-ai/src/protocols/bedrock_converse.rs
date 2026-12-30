@@ -832,6 +832,10 @@ fn encode_converse_request(request: &TextRequest) -> Result<Map<String, Value>> 
     if let Some(t) = thinking {
         additional.insert("thinking".into(), Value::Object(t));
     }
+    // Forward lowered Nova toggle config before `effort_fields` so an explicit `effort` wins.
+    if let Some(cfg) = request.native_raw.get("reasoningConfig") {
+        additional.insert("reasoningConfig".into(), cfg.clone());
+    }
     if let Some(effort) = effort_str {
         let (k, v) = effort_fields(request.model.id(), effort);
         additional.insert(k, v);

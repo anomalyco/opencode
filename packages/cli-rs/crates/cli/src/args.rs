@@ -177,10 +177,6 @@ impl Spec {
         Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false, own: false }
     }
 
-    const fn hidden(self) -> Spec {
-        Spec { hidden: true, ..self }
-    }
-
     const fn own(self) -> Spec {
         Spec { own: true, ..self }
     }
@@ -301,7 +297,7 @@ const CREDENTIAL: Param =
     Param::Arg(optional("credential", "Credential ID or label (opens an account picker when omitted)"));
 /// `Updater.methods`.
 const UPGRADE_METHODS: &[&str] = &["curl", "npm", "pnpm", "bun", "yarn", "vp", "brew", "winget"];
-/// `auth login` and its hidden shortcut `login`.
+/// `auth login` and its shortcut `login`.
 const LOGIN: &[Param] = &[
     Param::Arg(optional("target", "Integration ID, name, or well-known provider URL")),
     Param::Flag(string("method", "Authentication method ID")),
@@ -374,10 +370,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 .params(&[Param::Arg(optional("file", "JSON file to import (reads stdin when omitted)"))]),
             Spec::new("switch", "switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
         ]),
-        Spec::new("login", "Connect an integration (alias for auth login)")
-            .hidden()
-            .globals(SERVER_FLAGS)
-            .params(LOGIN),
+        Spec::new("login", "Connect an integration (alias for auth login)").globals(SERVER_FLAGS).params(LOGIN),
         Spec::new("mcp", "Manage MCP (Model Context Protocol) servers").commands(&[
             Spec::new("list", "List configured MCP servers and their status").globals(SERVER_FLAGS),
             Spec::new("add", "Add an MCP server to your configuration").params(&[

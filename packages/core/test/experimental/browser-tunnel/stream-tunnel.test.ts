@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { request as httpRequest } from "node:http"
-import { createServer as createNetServer, type Socket } from "node:net"
+import { createServer, type Socket } from "node:net"
 import { PassThrough } from "node:stream"
-import { Schema } from "effect"
-import { EgressPolicy } from "../src/egress-policy.js"
-import { Browser } from "../src/rpc.js"
-import { BrowserProxy } from "../src/proxy.js"
-import { StreamMux } from "../src/stream-mux.js"
-import { StreamWire } from "../src/stream-wire.js"
-import { BrowserTunnelHost } from "../src/tunnel-host.js"
+import { EgressPolicy } from "../../../src/experimental/browser-tunnel/egress-policy.js"
+import { StreamMux } from "../../../src/experimental/browser-tunnel/stream-mux.js"
+import { StreamWire } from "../../../src/experimental/browser-tunnel/stream-wire.js"
+import { BrowserTunnelHost } from "../../../src/experimental/browser-tunnel/tunnel-host.js"
 
 /**
  * In-memory paired BinarySockets with optional deterministic manual flush and backpressure
@@ -222,7 +218,7 @@ describe("StreamMux flow control, fairness, half-close, and RESET cancellation",
     for (let i = 0; i < payload.length; i++) payload[i] = (i * 31) & 0xff
     const expectedHash = createHash("sha256").update(payload).digest("hex")
 
-    const echo = createNetServer((socket) => socket.pipe(socket))
+    const echo = createServer((socket) => socket.pipe(socket))
     await once(echo.listen(0, "127.0.0.1"), "listening")
     const addr = echo.address()
     if (!addr || typeof addr === "string") throw new Error("No TCP address")
@@ -400,7 +396,7 @@ describe("StreamMux flow control, fairness, half-close, and RESET cancellation",
 
   test("destroying a client stream mid-transfer sends RESET and destroys the server target socket", async () => {
     const peerClosed = Promise.withResolvers<void>()
-    const server = createNetServer((socket) => {
+    const server = createServer((socket) => {
       socket.once("close", () => peerClosed.resolve())
       socket.write(Buffer.alloc(16 * 1024))
     })
@@ -435,10 +431,10 @@ describe("StreamMux flow control, fairness, half-close, and RESET cancellation",
   }, 15_000)
 
   test("a stalled slow reader on stream 1 does not block stream 2 and respects window cap", async () => {
-    const slowServer = createNetServer((socket) => {
+    const slowServer = createServer((socket) => {
       socket.write(Buffer.alloc(256 * 1024, 0x11))
     })
-    const fastServer = createNetServer((socket) => {
+    const fastServer = createServer((socket) => {
       socket.end("fast-ok")
     })
     await Promise.all([
@@ -568,126 +564,3 @@ describe("StreamMux flow control, fairness, half-close, and RESET cancellation",
   })
 })
 
-describe("BrowserProxy attachment lifetime", () => {
-  test("TunnelTicket schema accepts only the fixed experimental browser tunnel path", () => {
-    expect(
-      Schema.decodeUnknownSync(Browser.TunnelTicket)({
-        ticket: "tkt_1",
-        expiresIn: 30,
-        protocol: 1,
-        path: BrowserTunnelHost.BROWSER_TUNNEL_PATH,
-      }).path,
-    ).toBe("/api/experimental/browser/tunnel")
-    for (const bad of ["https://evil.example/api/experimental/browser/tunnel", "//evil.example/x", "/api/other"]) {
-      expect(() =>
-        Schema.decodeUnknownSync(Browser.TunnelTicket)({
-          ticket: "tkt_1",
-          expiresIn: 30,
-          protocol: 1,
-          path: bad,
-        }),
-      ).toThrow()
-    }
-  })
-
-  test.each(["detach", "disconnect"] as const)("%s closes upgraded and pooled sockets", async (ending) => {
-    const stalled = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<Response>()
-    const target = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(req, server) {
-        const path = new URL(req.url).pathname
-        if (path === "/ws" && server.upgrade(req)) return
-        if (path === "/stall") {
-          stalled.resolve()
-          return release.promise
-        }
-        return new Response("ok")
-      },
-      websocket: {
-        message(ws, message) {
-          ws.send(message)
-        },
-      },
-    })
-    const pair = createSocketPair({ simulateBuffered: true })
-    const server = StreamMux.createServerMux(pair.server, { policy: EgressPolicy.makePolicy(), heartbeatIntervalMs: 0 })
-    const client = StreamMux.createClientMux(pair.client, { heartbeatIntervalMs: 0 })
-    let opens = 0
-    const listeners = new Set<() => void>()
-    const proxy = await BrowserProxy.make({
-      openStream(destination, signal) {
-        opens++
-        return client.openStream(destination, signal)
-      },
-      onReset(listener) {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
-    })
-    void client.closed.then(() => listeners.forEach((reset) => reset()))
-    const headers = {
-      "proxy-authorization": `Basic ${Buffer.from(`${proxy.credentials.username}:${proxy.credentials.password}`).toString("base64")}`,
-    }
-    const options = { hostname: proxy.host, port: proxy.port }
-    const get = (path: string, host = "127.0.0.1") =>
-      new Promise<number | undefined>((resolve, reject) => {
-        const req = httpRequest({ ...options, headers, path: `http://${host}:${target.port}${path}` }, (res) => {
-          res.resume()
-          res.once("end", () => resolve(res.statusCode))
-          res.once("error", reject)
-        })
-        req.once("error", reject).end()
-      })
-
-    try {
-      expect(await get("/a")).toBe(200)
-      expect(await get("/b")).toBe(200)
-      expect(opens).toBe(1)
-
-      // Keep the upgraded connection open alongside the idle HTTP pool until the attachment ends.
-      const method = ending === "detach" ? "GET" : "CONNECT"
-      const upgraded = httpRequest({
-        ...options,
-        method,
-        path: method === "GET" ? new URL("/ws", target.url).href : target.url.host,
-        headers:
-          method === "CONNECT"
-            ? headers
-            : {
-                ...headers,
-                connection: "upgrade",
-                upgrade: "websocket",
-                "sec-websocket-version": "13",
-                "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
-              },
-      })
-      const established = once(upgraded, method === "GET" ? "upgrade" : "connect")
-      upgraded.end()
-      const [response, socket] = await established
-      expect(response.statusCode).toBe(method === "GET" ? 101 : 200)
-      const closed = once(socket, "close")
-
-      if (ending === "detach") {
-        client.close(1000, "desktop detached")
-        await proxy.close()
-      } else {
-        // Use a second origin so the previously warmed socket is still idle when the tunnel drops.
-        const pending = get("/stall", "localhost").catch(() => "closed")
-        await stalled.promise
-        pair.server.terminate()
-        expect([502, "closed"]).toContain((await pending) ?? 0)
-      }
-      await closed
-      await server.closed
-      expect(server.activeStreams()).toBe(0)
-    } finally {
-      release.resolve(new Response(null, { status: 503 }))
-      await proxy.close()
-      client.close()
-      server.close()
-      await target.stop(true)
-    }
-  })
-})

@@ -9,8 +9,9 @@
 //! cut titles fade into the run time (or Stop, under the pointer). The Media variant runs the media
 //! jobs alone and Videos the two videos alone, so the capsule names them. Nested puts a script under
 //! a nested subagent; Spawned puts a script at the root with the agents it spawned nested under it;
-//! Everything combines nested subagents, scripts, media jobs and shells in one list. O opens and
-//! closes it, C drills into or leaves the script, R replays.
+//! Everything combines nested subagents, scripts, media jobs and shells in one list; Children runs
+//! one script with one subagent and one shell under it. Script-started media and shell rows nest
+//! under their script. O opens and closes it, C drills into or leaves the script, R replays.
 
 use opencode_kit::model::{Assistant, Message, ModelRef, Pending, Retry, SessionInfo, Transcript};
 use rune::{Play, Tx};
@@ -18,7 +19,16 @@ use rune::{Play, Tx};
 use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
-const VARIANTS: &[(&str, usize)] = &[("List", 0), ("Script", 1), ("Media", 2), ("Videos", 3), ("Nested", 4), ("Spawned", 5), ("Everything", 6)];
+const VARIANTS: &[(&str, usize)] = &[
+    ("List", 0),
+    ("Script", 1),
+    ("Media", 2),
+    ("Videos", 3),
+    ("Nested", 4),
+    ("Spawned", 5),
+    ("Everything", 6),
+    ("Children", 7),
+];
 
 pub const KEYS: &[Trigger] = &[
     replay(open),
@@ -137,6 +147,50 @@ fn open(s: &mut App, play: &mut Play<App>) {
     let variant = *s.fixture_run.variant;
     let nested = variant == 4;
     s.sessions.retain(|i| !i.id.starts_with("ses_story_rows_"));
+    if variant == 7 {
+        // One script with one subagent and one shell it started, and nothing else running.
+        let job = "cm_story_rows_children_script";
+        let info = serde_json::json!({
+            "id": job,
+            "kind": "codemode",
+            "status": "running",
+            "sessionID": parent,
+            "time": { "started": now - 600_000 },
+        });
+        crate::subagents::jobs::event(s, "experimental.job.updated", &serde_json::json!({ "info": info }));
+        super::capsule::name_script(
+            s,
+            &parent,
+            job,
+            "// Check with an agent and a shell\nconst [review, check] = await Promise.all([\n  agent(\"Run the workspace checks\"),\n  tools.shell({ command: \"cargo check --workspace\" }),\n]);",
+        );
+        let agent = "ses_story_rows_children_agent";
+        let mut child = SessionInfo {
+            id: agent.into(),
+            parent: opencode_kit::model::intern_parent(&parent),
+            project: from.project.clone(),
+            directory: from.directory.share(),
+            title: "Run the workspace checks".into(),
+            agent: opencode_kit::model::intern_agent_opt("general"),
+            created: now - 480_000,
+            updated: now,
+            ..Default::default()
+        };
+        child.set_codemode_run(Some(job));
+        s.sessions.push(child);
+        s.running.insert(agent.to_owned());
+        s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
+            id: "sh_story_rows_children".into(),
+            session: parent.clone(),
+            call: format!("call_{job}"),
+            command: "cargo check --workspace".into(),
+            started: now - 420_000,
+            directory: from.directory.clone(),
+        });
+        crate::subagents::shells::set_open(s, false);
+        crate::subagents::shells::set_open(s, true);
+        return;
+    }
     if nested {
         for (suffix, parent_suffix, agent, provider, model, title, ago) in NESTED {
             let id = format!("ses_story_rows_nested_{suffix}");
@@ -296,7 +350,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
             s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
                 id: format!("sh_story_rows_{k}"),
                 session: parent.clone(),
-                call: String::new(),
+                call: if k == 0 { format!("call_{SCRIPT_ID}") } else { String::new() },
                 command: (*command).into(),
                 started: now - ago,
                 directory: from.directory.clone(),
@@ -308,7 +362,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
             s.kernel.slots.get_mut(&crate::subagents::SHELLS).push_running(opencode_feature_subagents::Shell {
                 id: format!("sh_story_rows_{k}"),
                 session: parent.clone(),
-                call: String::new(),
+                call: if k == 0 { format!("call_{SPAWNER_ID}") } else { String::new() },
                 command: (*command).into(),
                 started: now - ago,
                 directory: from.directory.clone(),
@@ -316,6 +370,11 @@ fn open(s: &mut App, play: &mut Play<App>) {
         }
     }
     // The Videos variant runs video generations alone, so the capsule names them.
+    let media_script = match variant {
+        0 | 1 => Some(SCRIPT_ID),
+        6 => Some(SPAWNER_ID),
+        _ => None,
+    };
     for (k, m) in MEDIA
         .iter()
         .enumerate()
@@ -330,6 +389,9 @@ fn open(s: &mut App, play: &mut Play<App>) {
             "path": m.path,
             "model": m.model,
         });
+        if let Some(job) = media_script {
+            info["callID"] = serde_json::json!(format!("call_{job}"));
+        }
         if let Some(done) = m.progress {
             info["progress"] = serde_json::json!({ "progress": done });
         }

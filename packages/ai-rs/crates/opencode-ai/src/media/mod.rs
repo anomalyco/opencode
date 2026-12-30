@@ -34,6 +34,18 @@ macro_rules! define_media_await_call {
                 self
             }
 
+            /// Override the client's retry policy for this call.
+            pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+                self.options.run = self.options.run.retry(options);
+                self
+            }
+
+            /// Disable automatic retries for this call, overriding the client's default.
+            pub fn no_retry(mut self) -> Self {
+                self.options.run = self.options.run.no_retry();
+                self
+            }
+
             /// Merge per-call [`crate::RunOptions`] into this call.
             pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
                 self.options.run = self.options.run.merge(options);
@@ -88,6 +100,18 @@ macro_rules! define_media_run_call {
                 middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
             ) -> Self {
                 self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Override the client's retry policy for this call.
+            pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+                self.options = self.options.retry(options);
+                self
+            }
+
+            /// Disable automatic retries for this call, overriding the client's default.
+            pub fn no_retry(mut self) -> Self {
+                self.options = self.options.no_retry();
                 self
             }
 

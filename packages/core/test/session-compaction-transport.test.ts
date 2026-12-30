@@ -90,7 +90,7 @@ for (const recovery of ["reconnect", "http-fallback", "ambiguous-send"] as const
           })
           const third = { ...second, messages: [...second.messages, Message.user("third")] }
           if (recovery === "ambiguous-send") {
-            const error = yield* ai.generate(third, options).pipe(Effect.flip)
+            const error = yield* ai.generate(third, { ...options, retry: false }).pipe(Effect.flip)
             expect(error.reason).toMatchObject({ _tag: "Network", delivery: "ambiguous" })
             expect(http).toHaveLength(0)
             expect(websocket).toHaveLength(3)

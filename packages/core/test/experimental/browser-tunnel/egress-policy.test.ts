@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { EgressPolicy } from "../src/egress-policy.js"
+import { EgressPolicy } from "../../../src/experimental/browser-tunnel/egress-policy.js"
 
 describe("EgressPolicy protection and dev loopback support", () => {
   test("blocks cloud metadata, link-local, unspecified, multicast, and IPv4-mapped/NAT64/6to4 bypasses", () => {

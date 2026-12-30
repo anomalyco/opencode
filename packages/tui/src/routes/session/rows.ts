@@ -1,6 +1,6 @@
 import type { SessionInboxEnqueued, SessionMessageAssistant, SessionMessageInfo } from "@opencode/client"
 import { batch, createEffect, on, onCleanup, type Accessor } from "solid-js"
-import { createStore, produce, reconcile } from "solid-js/store"
+import { createStore, produce, reconcile, unwrap } from "solid-js/store"
 import { useConfig } from "../../config"
 import { useData } from "../../context/data"
 import { useClient } from "../../context/client"
@@ -222,14 +222,16 @@ export function createSessionRows(
       }),
     )
 
-  const appendPart = (ref: PartRef, part: AppendPart) =>
+  const appendPart = (ref: PartRef, part: AppendPart) => {
+    const exists = hasPart(unwrap(rows), ref)
+    // setRows walks every row even when nothing changes, which is too slow for every streamed delta.
+    if (exists && (part.type !== "reasoning" || part.time?.completed === undefined)) return
     setRows(
       produce((draft) => {
-        if (!hasPart(draft, ref)) {
+        if (!exists) {
           append(draft, ref, part, queuedStart(draft), verbosity())
           return
         }
-        if (part.type !== "reasoning" || part.time?.completed === undefined) return
         const row = draft.find(
           (row) =>
             row.type === "group" &&
@@ -239,6 +241,7 @@ export function createSessionRows(
         if (row?.type === "group" && row.kind === "reasoning") row.completed = true
       }),
     )
+  }
 
   const appendFooter = (messageID: string) =>
     setRows(

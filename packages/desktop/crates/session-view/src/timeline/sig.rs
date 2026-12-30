@@ -705,7 +705,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                     .marks(&t.session)
                     .group_header_stamp(disc, mounted)
             },
-            files_col_bucket: &|| super::super::row_height::files_col_bucket(s),
+            files_col_bucket: &|| super::super::row_height::files_col_bucket(s, &t.session),
             working_sealed_footer: &|key| {
                 s.working_state().sealed_footer(&t.session, key).is_some()
             },

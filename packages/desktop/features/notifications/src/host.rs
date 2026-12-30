@@ -141,6 +141,11 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     fn has_pending_request_on(&self, server: &ServerKey, request_id: &str) -> bool {
         *server == self.active_server_key() && self.has_pending_request(request_id)
     }
+    /// Whether pending permission request `request_id` on `server` can be saved (`"always"`).
+    fn can_save_permission_on(&self, server: &ServerKey, request_id: &str) -> bool {
+        let _ = (server, request_id);
+        false
+    }
     /// Whether this window tracks `session_id` (or its root session) on `server`.
     fn has_tab_for_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
         *server == self.active_server_key() && self.has_tab_for_root(self.root_session_id(session_id))

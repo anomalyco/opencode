@@ -50,6 +50,45 @@ pub(super) fn pin_to_main(
     }
 }
 
+/// Frames a plugin's server cover (`PluginServerCover`) inside the main card's gutter, corner
+/// radius, and raised elevation so it matches normal session and draft pages while spanning any
+/// mounted side or bottom panels underneath.
+pub(super) fn server_cover_frame(
+    p: &Pal,
+    cover: El,
+    sb: safe_area::ShellBleed,
+    area: safe_area::Insets,
+) -> El {
+    let bot_r = if sb.narrow_bleed_x { 0.0 } else { 10.0 };
+    let body = col()
+        .key("plugin-server-cover-clip")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pl(area.inset_l)
+        .pr(area.inset_r)
+        .pb(sb.panel_pb)
+        .clip_corners([10.0, 10.0, bot_r, bot_r])
+        .child(cover.w_full().grow(1.0).min_h(0.0));
+    let card = col()
+        .key("plugin-server-cover-card")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(p.bg_base)
+        .elevate(p.raised);
+    let card = if sb.narrow_bleed_x {
+        card.corners([10.0, 10.0, 0.0, 0.0])
+    } else {
+        card.radius(10.0)
+    };
+    col()
+        .key("plugin-server-cover-wrap")
+        .pl(sb.panel_inset_x)
+        .pr(sb.panel_inset_x)
+        .child(card.child(body))
+}
+
 /// Untracked inputs shared across top-level shell panel cached regions.
 pub(super) fn shell_region_stamp(p: &Pal) -> impl std::hash::Hash {
     (

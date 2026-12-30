@@ -28,7 +28,10 @@ export const submit =
  */
 export const pasted = (text: string, state: string) =>
   Effect.gen(function* () {
-    const url = URL.parse(text.trim())
+    const address = text.trim()
+    // Mobile browsers can copy the address without its scheme. `localhost:1455/…` would parse with `localhost:` as the
+    // scheme, so match the host itself instead of waiting for the parse to fail.
+    const url = URL.parse(/^(\[[^\]]+\]|[^\s/?#:]+)(:\d+)?[/?]/.test(address) ? `http://${address}` : address)
     if (!url) return yield* Effect.fail(new Error("Paste the full URL from the browser's address bar"))
     const params = url.searchParams
     if (params.get("state") !== state) return yield* Effect.fail(new Error("This URL belongs to a different sign-in"))

@@ -289,6 +289,16 @@ describe("Permission.isActionDenied", () => {
       ),
     ).toEqual([])
   })
+
+  test("evaluates requests without resources against wildcard rules", () => {
+    expect(Permission.Policy.evaluateAll(Permission.Policy.empty, "opencode_list_mcp_resources", [])).toBe("ask")
+    const scoped = Permission.Policy.fromRules([{ action: "read", resource: "src/**", effect: "deny" }])
+    expect(Permission.Policy.evaluateAll(scoped, "opencode_list_mcp_resources", [])).toBe("ask")
+    const deny = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "deny" }])
+    expect(Permission.Policy.evaluateAll(deny, "opencode_list_mcp_resources", [])).toBe("deny")
+    const allow = Permission.Policy.fromRules([{ action: "*", resource: "*", effect: "allow" }])
+    expect(Permission.Policy.evaluateAll(allow, "opencode_list_mcp_resources", [])).toBe("allow")
+  })
 })
 
 describe("Permission", () => {
@@ -321,6 +331,22 @@ describe("Permission", () => {
         .assert(assertion())
         .pipe(Effect.provideService(Permission.Unattended, []), Effect.flip)
       expect(error).toBeInstanceOf(Permission.BlockedError)
+    }),
+  )
+
+  it.effect("allows empty-resource requests when Unattended explicitly allows wildcards", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "read", resource: "*", effect: "allow" }])
+      const hooks = yield* PluginHooks.Service
+      const service = yield* Permission.Service
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          event.effect = "ask"
+        }),
+      )
+      yield* service
+        .assert(assertion({ resources: [] }))
+        .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
     }),
   )
 
@@ -1078,6 +1104,17 @@ describe("Permission", () => {
       const first = yield* ask("first", "msg_one")
       yield* ask("sibling", "msg_one")
       const other = yield* ask("other", "msg_two")
+      yield* service.reply({ requestID: first.id, reply: "reject" })
+      expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
+    }),
+  )
+
+  it.effect("rejecting a request without a source leaves other sourceless requests pending", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const first = yield* service.ask(assertion({ id: Permission.ID.create("per_first") }))
+      const other = yield* service.ask(assertion({ id: Permission.ID.create("per_other") }))
       yield* service.reply({ requestID: first.id, reply: "reject" })
       expect((yield* service.list()).map((request) => request.id)).toEqual([other.id])
     }),
