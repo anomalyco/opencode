@@ -358,7 +358,8 @@ export function make(script: readonly Step[], options?: { readonly probes?: bool
       const sessionID = crypto.randomUUID()
       const messages = new Map<string, string>()
       const copied = history.slice(0, end + 1).map((message) => {
-        const uuid = crypto.randomUUID()
+        // Claude Code keeps a prompt it absorbed mid-turn as an attachment, whose uuid survives a fork.
+        const uuid = "isQueuedCommand" in message ? message.uuid : crypto.randomUUID()
         messages.set(message.uuid, uuid)
         return { ...message, session_id: sessionID, uuid }
       })

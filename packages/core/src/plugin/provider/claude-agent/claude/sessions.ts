@@ -421,15 +421,25 @@ export function registry() {
         input.io.fork(source.claudeSessionID, boundary.messageID, request.connection?.CLAUDE_CONFIG_DIR),
       )
       if (!fork) return 0
-      const history = boundary.history.map((checkpoint) => ({
-        hash: checkpoint.hash,
-        claudeMessageID: checkpoint.claudeMessageID ? fork.messages.get(checkpoint.claudeMessageID) : undefined,
-      }))
-      entry.record = { claudeSessionID: fork.sessionID, history }
+      const history = boundary.history.map((checkpoint) => {
+        const claudeMessageID = checkpoint.claudeMessageID ? fork.messages.get(checkpoint.claudeMessageID) : undefined
+        // A prompt Claude Code absorbed mid-turn is saved as an attachment. It keeps its uuid in a fork, and Claude Code
+        // refuses to resume at it.
+        return {
+          hash: checkpoint.hash,
+          claudeMessageID: claudeMessageID === checkpoint.claudeMessageID ? undefined : claudeMessageID,
+        }
+      })
+      const target = SyncDecision.boundary(request.prompt, { claudeSessionID: fork.sessionID, history })
+      if (!target) {
+        yield* attempt(() => input.io.remove(fork.sessionID, request.connection?.CLAUDE_CONFIG_DIR))
+        return 0
+      }
+      entry.record = { claudeSessionID: fork.sessionID, history: target.history }
       // Resuming a fork that ends on a user or tool_result entry makes Claude Code append a synthetic
       // "No response requested." assistant message and send it to the model; slicing at the boundary drops it.
-      entry.resumeAt = boundary.role === "assistant" ? undefined : fork.messages.get(boundary.messageID)
-      return boundary.start
+      entry.resumeAt = target.role === "assistant" && target.start === boundary.start ? undefined : target.messageID
+      return target.start
     }, Effect.uninterruptible)
 
     const snapshot = Effect.fn("ClaudeSessions.snapshot")(function* (entry: Entry, request: Request) {
