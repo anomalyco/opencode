@@ -458,18 +458,19 @@ function directoryArgs(
 
   if (!powershell) {
     let endOfOptions = false
-    const operands = command.slice(1).filter((part) => {
-      if (endOfOptions) return true
+    const operands = command.slice(1).flatMap((part) => {
+      if (endOfOptions) return [{ part, literal: true }]
       if (part.text === "--") {
         endOfOptions = true
-        return false
+        return []
       }
-      if (part.text === "-") return true
-      return !part.text.startsWith("-")
+      if (part.text === "-") return [{ part, literal: false }]
+      return part.text.startsWith("-") ? [] : [{ part, literal: false }]
     })
     if (operands.length === 0) return { directories: [], complete: false }
-    const resolved = operands.map((part) =>
-      part.text === "-"
+    const resolved = operands.map(({ part, literal }) =>
+      // `pushd +N` rotates the directory stack; the target is not in the command text.
+      part.text === "-" || (head === "pushd" && !literal && /^\+\d+$/.test(part.text))
         ? undefined
         : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules),
     )
