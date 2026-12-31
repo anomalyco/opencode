@@ -284,12 +284,12 @@ describe("WarmingPlugin interval", () => {
     Effect.gen(function* () {
       const converse: ModelResolver.Resolved["model"] = {
         ...AmazonBedrock.model("us.anthropic.claude-sonnet-4-5-20250929-v1:0", { apiKey: "fixture" }),
-        capabilities: { cache: { explicit: { targets: ["system", "messages"] } } },
+        capabilities: { cache: { explicit: { ttl: ["5m"], targets: ["system", "messages"] } } },
       }
       const warming = yield* run(true, undefined, [], Duration.zero, converse)
       yield* warming.turn
-      for (const minutes of [4, 8]) yield* warming.at(minutes)
-      expect(warming.warms).toEqual([4, 8])
+      for (const minutes of [4, 4.5, 9]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4.5, 9])
     }),
   )
 
@@ -306,7 +306,7 @@ describe("WarmingPlugin interval", () => {
 describe("WarmingPlugin cache miss", () => {
   it.effect("keeps warming after a ping hits the cache", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true, undefined, [hit, hit, hit])
+      const warming = yield* run({ interval: "4 minutes" }, undefined, [hit, hit, hit])
       yield* warming.turn
       for (const minutes of [4, 8, 12]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4, 8, 12])
@@ -315,7 +315,7 @@ describe("WarmingPlugin cache miss", () => {
 
   it.effect("stops warming after a ping misses the cache", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true, undefined, [hit, miss, hit])
+      const warming = yield* run({ interval: "4 minutes" }, undefined, [hit, miss, hit])
       yield* warming.turn
       for (const minutes of [4, 8, 12, 16]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4, 8])
@@ -324,7 +324,7 @@ describe("WarmingPlugin cache miss", () => {
 
   it.effect("resumes warming on the next real request after a miss", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true, undefined, [miss, hit, hit])
+      const warming = yield* run({ interval: "4 minutes" }, undefined, [miss, hit, hit])
       yield* warming.turn
       for (const minutes of [4, 8]) yield* warming.at(minutes)
       yield* warming.turn
@@ -335,7 +335,7 @@ describe("WarmingPlugin cache miss", () => {
 
   it.effect("doesn't count a ping without cache usage as a miss", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true, undefined, [unreported, unreported])
+      const warming = yield* run({ interval: "4 minutes" }, undefined, [unreported, unreported])
       yield* warming.turn
       for (const minutes of [4, 8]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4, 8])
@@ -418,14 +418,14 @@ describe("WarmingPlugin timing", () => {
 describe("WarmingPlugin lifecycle", () => {
   it.effect("keeps one loop when warming is turned off and on again before the next ping", () =>
     Effect.gen(function* () {
-      const cache: { warming: boolean } = { warming: true }
+      const cache: { warming: Provider.Cache["warming"] } = { warming: { interval: "4 minutes" } }
       const warming = yield* run(false, cache, [], Duration.seconds(30))
       yield* warming.turn
       yield* warming.at(1)
       cache.warming = false
       yield* warming.turn
       yield* warming.at(2)
-      cache.warming = true
+      cache.warming = { interval: "4 minutes" }
       yield* warming.turn
       for (let minutes = 3; minutes <= 40; minutes++) yield* warming.at(minutes)
       expect(warming.warms).toEqual([6, 10, 14, 18, 22, 26, 30])
@@ -447,7 +447,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("stops warming when execution fails, and resumes on the next request", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.turn
       yield* warming.at(4)
       yield* warming.send
@@ -478,7 +478,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("stops warming an archived session", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.turn
       yield* warming.at(4)
       yield* warming.archive
@@ -501,7 +501,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("does not schedule warming for an archived session", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.archive
       yield* warming.turn
       yield* warming.compact
@@ -514,7 +514,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("does not auto-start warming on unarchive, and resumes on the next request", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.turn
       yield* warming.at(4)
       yield* warming.archive
@@ -530,7 +530,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("stops warming a deleted session", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.turn
       yield* warming.at(4)
       yield* warming.remove
@@ -541,7 +541,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("stops warming a session that moves to another location", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.turn
       yield* warming.at(4)
       yield* warming.move("/elsewhere")
@@ -552,7 +552,7 @@ describe("WarmingPlugin lifecycle", () => {
 
   it.effect("keeps warming a session that moves to this location", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true)
+      const warming = yield* run({ interval: "4 minutes" })
       yield* warming.turn
       yield* warming.at(4)
       yield* warming.move("/workspace")
@@ -564,7 +564,7 @@ describe("WarmingPlugin lifecycle", () => {
   it.effect("stops every loop when the plugin closes", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make()
-      const warming = yield* run(true).pipe(Scope.provide(scope))
+      const warming = yield* run({ interval: "4 minutes" }).pipe(Scope.provide(scope))
       yield* warming.turn
       yield* Scope.close(scope, Exit.void)
       for (const minutes of [4, 8]) yield* warming.at(minutes)

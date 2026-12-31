@@ -30,6 +30,8 @@ type Decision = Data.TaggedEnum<{
   Off: {}
   /** `"auto"` timing only makes sense when the provider supports explicit prompt-cache markers. */
   NoExplicitCache: {}
+  /** `"auto"` timing needs a configured or declared cache TTL instead of guessing one. */
+  NoCacheTTL: {}
   /** `"auto"` timing on a cache that lasts at least `duration`, so no ping is needed before the window closes. */
   CacheOutlivesWindow: {}
   /** An explicit interval that isn't positive and shorter than a finite `duration`. */
@@ -37,8 +39,15 @@ type Decision = Data.TaggedEnum<{
 }>
 const Decision = Data.taggedEnum<Decision>()
 
-// The interval for "auto" when the model has no cache.ttl, a little under the five minutes most explicit caches last.
-const fallbackInterval = Duration.minutes(4)
+type SkipReason = "CacheOutlivesWindow" | "NoExplicitCache" | "NoCacheTTL"
+
+const skipMessages: Record<SkipReason, string> = {
+  CacheOutlivesWindow: "not warming: the prompt cache outlives the warming window",
+  NoExplicitCache: "not warming: the model does not support explicit prompt caching",
+  NoCacheTTL: "not warming: the model does not declare a prompt cache TTL",
+}
+
+// Assumed cache lifetime for an explicit interval when the model has no cache.ttl.
 const fallbackTTL = Duration.minutes(5)
 
 export const Plugin = define({
@@ -77,10 +86,10 @@ export const Plugin = define({
       const { duration } = settings
       const ttl = parseTTL(cache?.ttl) ?? (typeof explicit === "object" ? shortestTTL(explicit.ttl) : undefined)
       // "auto" pings at 90% of the cache's lifetime, so it lands before the cache expires.
-      const interval =
-        settings.interval === "auto" ? (ttl ? Duration.times(ttl, 0.9) : fallbackInterval) : settings.interval
+      const interval = settings.interval === "auto" ? (ttl ? Duration.times(ttl, 0.9) : undefined) : settings.interval
+      if (!interval) return Decision.NoCacheTTL()
       // The full TTL can cover the window even when the 90% interval falls inside it.
-      if (auto && Duration.isFinite(duration) && Duration.isGreaterThanOrEqualTo(ttl ?? fallbackTTL, duration))
+      if (auto && ttl && Duration.isFinite(duration) && Duration.isGreaterThanOrEqualTo(ttl, duration))
         return Decision.CacheOutlivesWindow()
       const valid =
         Duration.isFinite(duration) &&
@@ -101,7 +110,7 @@ export const Plugin = define({
     // event completes and removes its entry.
     const running = new Map<Session.ID, Deferred.Deferred<void>>()
     // Sessions already told why automatic warming is skipped; the checks still run on every request.
-    const skipped = new Map<Session.ID, "CacheOutlivesWindow" | "NoExplicitCache">()
+    const skipped = new Map<Session.ID, SkipReason>()
 
     // The interval counts from when the latest request or ping was sent, since that is when the cache's lifetime starts.
     const warm = Effect.fnUntraced(function* (sessionID: Session.ID, settings: Settings, sent: number) {
@@ -155,17 +164,12 @@ export const Plugin = define({
         }
         if (tracked && !running.has(event.sessionID)) running.set(event.sessionID, yield* Deferred.make<void>())
         const stop = FiberMap.remove(loops, event.sessionID)
-        const skip = (reason: "CacheOutlivesWindow" | "NoExplicitCache") =>
+        const skip = (reason: SkipReason) =>
           Effect.gen(function* () {
             yield* stop
             if (skipped.get(event.sessionID) === reason) return
             skipped.set(event.sessionID, reason)
-            yield* Effect.logInfo(
-              reason === "CacheOutlivesWindow"
-                ? "not warming: the prompt cache outlives the warming window"
-                : "not warming: the model does not support explicit prompt caching",
-              { sessionID: event.sessionID, model: event.model },
-            )
+            yield* Effect.logInfo(skipMessages[reason], { sessionID: event.sessionID, model: event.model })
           })
         yield* Decision.$match(yield* decide(event), {
           Warm: ({ settings }) =>
@@ -193,6 +197,7 @@ export const Plugin = define({
             }).pipe(Effect.andThen(stop)),
           CacheOutlivesWindow: () => skip("CacheOutlivesWindow"),
           NoExplicitCache: () => skip("NoExplicitCache"),
+          NoCacheTTL: () => skip("NoCacheTTL"),
         })
       })
     yield* ctx.session.hook("context", hook(true))
