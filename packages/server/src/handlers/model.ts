@@ -1,4 +1,5 @@
 import { Model } from "@opencode/core/model"
+import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
@@ -11,7 +12,11 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
         "model.list",
         Effect.fnUntraced(function* (ctx) {
           const models = yield* Model.Service
-          return yield* response(models.available(ctx.query.types))
+          const refreshes = yield* ProviderRefresh.Service
+          // Sample before the read so discovery finishing during it cannot mark a stale snapshot as complete.
+          const discovering = yield* refreshes.discovering
+          const result = yield* response(models.available(ctx.query.types))
+          return discovering ? { ...result, discovering } : result
         }),
       )
       .handle(

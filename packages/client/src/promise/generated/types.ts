@@ -4739,7 +4739,7 @@ export type ModelListInput = {
     | undefined
 }
 
-export type ModelListOutput = { location: LocationPublicRef; data: Array<ModelInfo> }
+export type ModelListOutput = { location: LocationPublicRef; data: Array<ModelInfo>; discovering?: boolean }
 
 export type ModelDefaultInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

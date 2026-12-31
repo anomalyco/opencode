@@ -7,7 +7,7 @@ Retrieve the current snapshot of available models of the requested types, chat b
 Parameters:
 - `types?: Model.Type | Model.Type[]` Only list models of these types. Defaults to chat, the only type offered for sessions.
 
-Returns: `{ location: Location.PublicRef; data: Model.Info[] }`
+Returns: `{ location: Location.PublicRef; data: Model.Info[]; discovering?: boolean }`
 
 ## GET /api/model/default
 

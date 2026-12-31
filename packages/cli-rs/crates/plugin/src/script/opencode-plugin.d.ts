@@ -5740,6 +5740,7 @@ declare module "opencode:plugin" {
       }) => Promise<{
         location: LocationPublicRef
         data: ModelInfo[]
+        discovering?: boolean
       }>
     }
     permission: {

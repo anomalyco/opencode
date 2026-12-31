@@ -5811,6 +5811,10 @@
                       "items": {
                         "$ref": "#/components/schemas/Model.Info"
                       }
+                    },
+                    "discovering": {
+                      "type": "boolean",
+                      "description": "A local provider is still discovering its initial models for this location."
                     }
                   },
                   "required": ["location", "data"],

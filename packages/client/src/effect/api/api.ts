@@ -1585,7 +1585,11 @@ export type ModelListInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly types?: ReadonlyArray<Model.Type> | undefined
 }
-export type ModelListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Model.Info> }
+export type ModelListOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<Model.Info>
+  readonly discovering?: boolean
+}
 export type ModelListOperation<E = never> = (input?: ModelListInput) => Effect.Effect<ModelListOutput, E>
 
 export type ModelDefaultInput = { readonly location?: { readonly directory?: string | undefined } | undefined }

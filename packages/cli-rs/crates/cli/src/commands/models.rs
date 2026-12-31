@@ -2,6 +2,7 @@ use opencode_api::client::Client;
 use opencode_api::generated::ModelListInput;
 use opencode_util::error;
 use serde_json::Value;
+use std::time::Duration;
 
 use super::Context;
 use super::client::{block_on, connect, here, locale_compare};
@@ -13,7 +14,18 @@ pub fn run(context: &Context) -> error::Result<()> {
             .await
             .map_err(|error| super::client::report_plugins_not_loaded(&error))?;
         let input = ModelListInput { location: Some(here()?), types: None };
-        Ok::<_, error::Error>(server.client.json::<Value>(Client::model_list_call(&input)?).await?)
+        let mut response = server.client.json::<Value>(Client::model_list_call(&input)?).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while response["discovering"].as_bool() == Some(true) {
+            let call = Client::model_list_call(&input)?;
+            let read = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                server.client.json::<Value>(call).await
+            };
+            let Ok(next) = tokio::time::timeout_at(deadline, read).await else { break };
+            response = next?;
+        }
+        Ok::<_, error::Error>(response)
     })??;
     let mut models: Vec<String> =
         data(&response).iter().map(|model| format!("{}/{}", text(&model["providerID"]), text(&model["id"]))).collect();
