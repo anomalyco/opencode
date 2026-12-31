@@ -7,6 +7,8 @@ pub mod go_limit;
 pub mod line_comments;
 pub mod location_missing;
 pub mod mentions;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod pasted_image;
 pub mod pickers;
 pub mod pill_menu;
 pub mod prompt_history;

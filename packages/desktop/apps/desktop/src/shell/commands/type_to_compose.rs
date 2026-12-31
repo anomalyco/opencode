@@ -343,6 +343,16 @@ fn read_named_media(
             return;
         }
         if let Some(bytes) = data {
+            // WeChat for Linux answers every image type, `image/png` included, with BMP bytes
+            // (`#77602`), which models don't accept. Windows reads the bitmap itself below.
+            #[cfg(not(target_os = "windows"))]
+            if mime.starts_with("image/") && bytes.starts_with(b"BM") {
+                let png = move || session_view::images::menu::to_png(&bytes);
+                crate::session::composer::pasted_image::spawn(
+                    s, "clipboard-bmp-paste", png, draft, require_focused, fallback, tx,
+                );
+                return;
+            }
             let outcome = if mime.starts_with("audio/") {
                 paste_audio(s, mime, ext, bytes)
             } else if attachments::has_image_magic(mime, &bytes) {

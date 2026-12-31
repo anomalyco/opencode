@@ -587,8 +587,8 @@ impl Feature<App> for ComposerInputFeature {
             .register_slot(&crate::prompt_history::PROMPTS)
             .register_slot(&crate::suggestions::SUGGEST)
             .register_slot(&crate::add_menu::ADD_MENU);
-        #[cfg(target_os = "windows")]
-        builder.register_slot(&crate::session::composer::win_clipboard::PENDING);
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_slot(&crate::session::composer::pasted_image::PENDING);
         builder.add_setup("composer_input.attach_waker", |s, waker| {
             s.composer_ext.attach.set_waker(waker.clone());
             split::setup_waker(s, waker);
@@ -632,8 +632,8 @@ impl Feature<App> for ComposerInputFeature {
                 "composer_input.uploads",
                 |s, _, tx| {
                     let changed = s.poll_uploads(tx);
-                    #[cfg(target_os = "windows")]
-                    let changed = changed | crate::session::composer::win_clipboard::poll(s, tx);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let changed = changed | crate::session::composer::pasted_image::poll(s, tx);
                     changed
                 },
             )

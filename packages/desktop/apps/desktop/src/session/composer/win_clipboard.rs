@@ -15,12 +15,10 @@
 
 #![allow(unsafe_code)]
 
-use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use opencode_kernel::Slot;
 use rune::Tx;
-use session_view::composer::attachments::{self, FallbackText};
+use session_view::composer::attachments::FallbackText;
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     OpenClipboard,
@@ -28,6 +26,7 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
 use crate::App;
+use crate::session::composer::pasted_image;
 
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
@@ -43,22 +42,6 @@ const PROFILE_EMBEDDED: u32 = 0x4D42_4544; // 'MBED'
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 /// 64 MP at 4 bytes/pixel plus room for header, palette, and ICC profile.
 const MAX_DIB_BYTES: usize = 256 * 1024 * 1024 + 4 * 1024 * 1024;
-
-/// In-flight background DIB clipboard read awaiting UI-thread delivery.
-struct PendingPaste {
-    rx: Receiver<Option<Vec<u8>>>,
-    draft: Option<String>,
-    require_focused: bool,
-    fallback: Option<FallbackText>,
-}
-
-/// Kernel slot holding in-flight Windows DIB clipboard fallback channels (`0` new `App` fields).
-#[derive(Default)]
-pub(crate) struct PendingClipboard {
-    in_flight: Vec<PendingPaste>,
-}
-
-pub(crate) static PENDING: Slot<PendingClipboard> = Slot::new();
 
 fn has_format(fmt: u32) -> bool {
     // SAFETY: `IsClipboardFormatAvailable` takes only an integer format ID and needs no open clipboard.
@@ -80,86 +63,7 @@ pub(crate) fn spawn(
     fallback: Option<FallbackText>,
     tx: &mut Tx,
 ) {
-    let waker = rune::Tracked::untracked(&s.composer_ext.attach.store).waker.clone();
-    let (send, recv) = mpsc::channel();
-    let spawned = rune::task::spawn("clipboard-dib-paste", move || {
-        let png = read_clipboard_dib_png();
-        send.send(png).ok();
-        if let Some(wake) = waker {
-            wake();
-        }
-    });
-    if spawned.is_ok() {
-        s.kernel.slots.get_mut(&PENDING).in_flight.push(PendingPaste {
-            rx: recv,
-            draft,
-            require_focused,
-            fallback,
-        });
-    } else if let Some(fb) = fallback {
-        fb.apply(s, tx);
-    }
-}
-
-/// Drains finished background Windows DIB reads into the composer.
-pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let mut settled: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
-    for (idx, item) in s.kernel.slots.untracked(&PENDING).in_flight.iter().enumerate() {
-        match item.rx.try_recv() {
-            Ok(png) => settled.push((idx, png)),
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => settled.push((idx, None)),
-        }
-    }
-    if settled.is_empty() {
-        return false;
-    }
-    let mut ready = Vec::with_capacity(settled.len());
-    let in_flight = &mut s.kernel.slots.get_mut(&PENDING).in_flight;
-    for (idx, png) in settled.into_iter().rev() {
-        let item = in_flight.remove(idx);
-        ready.push((item.draft, item.require_focused, png, item.fallback));
-    }
-    if in_flight.is_empty() {
-        *in_flight = Vec::new();
-    }
-    ready.reverse();
-    let mut changed = false;
-    for (draft, require_focused, png, fallback) in ready {
-        if !crate::type_to_compose::can_paste_in(s, &draft, require_focused) {
-            continue;
-        }
-        if session_view::composer::ComposerHost::composer_shell_mode(s) {
-            if let Some(fb) = fallback {
-                fb.apply(s, tx);
-                changed = true;
-            }
-            continue;
-        }
-        if let Some(png) = png {
-            match attachments::try_attach_pasted_image(s, "image/png", "png", png) {
-                attachments::PasteOutcome::Attached => {
-                    tx.animated();
-                    tx.follow_edge();
-                    changed = true;
-                }
-                attachments::PasteOutcome::Rejected => {
-                    tx.instant();
-                    changed = true;
-                }
-                attachments::PasteOutcome::Unhandled => {
-                    if let Some(fb) = fallback {
-                        fb.apply(s, tx);
-                        changed = true;
-                    }
-                }
-            }
-        } else if let Some(fb) = fallback {
-            fb.apply(s, tx);
-            changed = true;
-        }
-    }
-    changed
+    pasted_image::spawn(s, "clipboard-dib-paste", read_clipboard_dib_png, draft, require_focused, fallback, tx);
 }
 
 struct ClipboardGuard;

@@ -247,6 +247,12 @@ fn to_clipboard_image(bytes: &[u8]) -> Option<ClipboardImage> {
     ClipboardImage::from_rgba(w, h, &rgba)
 }
 
+/// Transcodes non-PNG image bytes to PNG; blocks while decoding, so call it off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    to_clipboard_image(bytes).map(|image| image.png().to_vec())
+}
+
 #[cfg(target_arch = "wasm32")]
 fn to_clipboard_image(_bytes: &[u8]) -> Option<ClipboardImage> {
     // Non-PNG raster transcode relies on CPU image codecs omitted from wasm32; PNG inputs pass
