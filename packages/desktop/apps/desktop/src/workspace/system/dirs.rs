@@ -223,16 +223,21 @@ impl App {
     /// fixture's, in a fixture run) for the app's own server, another's as it reported it
     /// (`servers::health::home`), else the folder as it is (`previewPath`, `tab-nav.tsx:146-155`).
     pub(crate) fn tilde(&self, server: &opencode_kit::servers::ServerKey, dir: &str) -> String {
-        self.home_folder_on(server).map_or_else(|| dir.to_owned(), |home| opencode_kit::path::tilde(dir, &home))
+        self.server_home(server).map_or_else(|| dir.to_owned(), |home| opencode_kit::path::tilde(dir, &home))
     }
 
     /// The home folder of the server the turn works against, once known and while Settings ›
     /// Experimental › Home folder is on.
     pub(crate) fn home_folder(&self) -> Option<Cow<'_, str>> {
-        self.settings.home_folder().then(|| self.home_folder_on(crate::servers::runtime::active(self))).flatten()
+        self.home_folder_on(crate::servers::runtime::active(self))
     }
 
-    fn home_folder_on(&self, server: &opencode_kit::servers::ServerKey) -> Option<Cow<'_, str>> {
+    /// `server`'s home folder, once known and while Settings › Experimental › Home folder is on.
+    pub(crate) fn home_folder_on(&self, server: &opencode_kit::servers::ServerKey) -> Option<Cow<'_, str>> {
+        self.settings.home_folder().then(|| self.server_home(server)).flatten()
+    }
+
+    fn server_home(&self, server: &opencode_kit::servers::ServerKey) -> Option<Cow<'_, str>> {
         if crate::servers::runtime::is_local_sidecar(server) {
             return (!self.home.is_empty()).then(|| Cow::Borrowed(self.home.as_str()));
         }

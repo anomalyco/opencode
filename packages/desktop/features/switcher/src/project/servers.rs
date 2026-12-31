@@ -35,6 +35,8 @@ pub struct Listed {
     /// "This computer" beside the app's own.
     pub hint: Option<String>,
     pub kind: Kind,
+    /// The server's home folder to pin, once known and while the experiment is on.
+    pub home: Option<String>,
     pub used: Vec<Project>,
     pub others: Vec<Project>,
     /// Each drilled project's worktrees.
@@ -59,6 +61,7 @@ impl PartialEq for Listed {
             && self.name == other.name
             && self.hint == other.hint
             && self.kind == other.kind
+            && self.home == other.home
             && self.checkout_branch == other.checkout_branch
             && self.worktrees == other.worktrees
             && projects_eq(&self.used, &other.used)
@@ -143,19 +146,19 @@ pub fn server_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> 
 /// The projects step across servers: top actions, then every project in one flat list.
 pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> {
     let mut matcher = QueryMatcher::new(q);
-    let (home, active) = (host.home_folder(), host.active_server());
+    let listed = host.project_switcher().servers();
     let mut all: Vec<(&Listed, &Project, bool)> = Vec::new();
-    for l in host.project_switcher().servers() {
+    for l in listed {
         all.extend(l.used.iter().map(|p| (l, p, true)));
         all.extend(l.others.iter().map(|p| (l, p, false)));
     }
     // Used first, then by recent activity (`selector.tsx:60-66`).
     all.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.active.cmp(&a.1.active)));
-    let mut out = Vec::with_capacity(all.len() + 2);
+    let mut out = Vec::with_capacity(all.len() + 1 + listed.len());
     push_project_action_rows(host, &mut out, &mut matcher);
     out.extend(
         all.into_iter()
-            .filter(|(l, p, _)| l.key != active || !opencode_kit::project::with_project_scope(l.key.as_str(), || shown_as_home(home.as_deref(), p)))
+            .filter(|(l, p, _)| !opencode_kit::project::with_project_scope(l.key.as_str(), || shown_as_home(l.home.as_deref(), p)))
             .filter(|(l, p, _)| matcher.matches_any(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
             .map(|(l, p, used)| {
                 let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
@@ -211,18 +214,34 @@ pub(super) fn push_project_action_rows(host: &dyn ProjectSwitcherHost, out: &mut
         section: "Actions",
         kind: RowKind::Add,
     });
-    if let Some(home) = host.home_folder() && matcher.matches_any(&[t!("rune.location.home"), &home]) {
-        out.push(home_row(home.into_owned()));
+    let title = t!("rune.location.home");
+    let listed = host.project_switcher().servers();
+    if listed.is_empty() {
+        if let Some(home) = host.home_folder() && matcher.matches_any(&[title, &home]) {
+            out.push(home_row(home.into_owned(), None));
+        }
+        return;
+    }
+    for l in listed {
+        let Some(home) = &l.home else { continue };
+        let server_name = if l.kind == Kind::Current { "" } else { l.name.as_str() };
+        if matcher.matches_any(&[title, home, server_name]) {
+            out.push(home_row(home.clone(), Some(l.key.clone())));
+        }
     }
 }
 
-pub(super) fn home_row(directory: String) -> SwitcherRow {
+pub(super) fn home_row(directory: String, server: Option<ServerKey>) -> SwitcherRow {
+    let key = match &server {
+        Some(k) => format!("home:{k}"),
+        None => "home".into(),
+    };
     SwitcherRow {
-        key: "home".into(),
+        key,
         title: t!("rune.location.home").into(),
         subtitle: directory.clone(),
         section: "Actions",
-        kind: RowKind::Home { directory },
+        kind: RowKind::Home { directory, server },
     }
 }
 

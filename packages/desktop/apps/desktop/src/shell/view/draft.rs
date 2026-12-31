@@ -44,7 +44,7 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
         session_view::style::dock_w().to_bits(),
         (s.narrow(), s.layout.narrow.sm()),
         crate::speech::listening(s),
-        super::project_servers_stamp(),
+        (super::project_servers_stamp(), crate::projects::home::store_version(), crate::servers::local_server_version()),
         (
             crate::plugin_host::composer_surfaces_version(s),
             pill_tip_ver,
@@ -167,6 +167,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         let location_inputs = (
             super::shell_region_stamp(p),
             super::project_servers_stamp(),
+            crate::projects::home::store_version(),
+            crate::servers::local_server_version(),
             s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
             super::draft_location::used_state(),
             s.draft_project().is_some_and(|proj| opencode_kit::model::project_git(&proj.id)),
