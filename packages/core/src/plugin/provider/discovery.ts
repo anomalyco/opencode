@@ -1,8 +1,8 @@
 import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
-import { Effect, FiberHandle, Option, Result, Schema, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Duration, Effect, FiberHandle, Option, Result, Schema, Stream } from "effect"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { isDeepStrictEqual } from "node:util"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
@@ -140,6 +140,14 @@ const decodeLiteLLMListed = Schema.decodeUnknownOption(
   }),
 )
 
+// How soon a gateway that has given no list yet is asked again, such as a local server started after OpenCode or still
+// loading its model. The local runtimes poll at the same pace.
+const retry = Duration.seconds(30)
+
+// A rate-limited gateway is running, so it keeps the usual interval.
+const down = (error: unknown) =>
+  SharedCache.transient(error) && !(HttpClientError.isHttpClientError(error) && error.response?.status === 429)
+
 export const GatewayDiscoveryPlugin = define({
   id: "opencode.provider.discovery",
   effect: Effect.fn(function* (ctx) {
@@ -150,7 +158,7 @@ export const GatewayDiscoveryPlugin = define({
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
     const ai = yield* AIHttpClient
-    const states = { current: new Map<string, State>() }
+    const states = { current: new Map<string, State>(), waiting: new Set<string>() }
 
     const targets = Effect.fnUntraced(function* () {
       const entries = yield* config.entries()
@@ -238,6 +246,7 @@ export const GatewayDiscoveryPlugin = define({
       )
       const removed = current.size !== states.current.size
       states.current = current
+      states.waiting = new Set(prepared.flatMap((item) => (item.key && states.waiting.has(item.key) ? [item.key] : [])))
       if (removed) yield* ctx.provider.reload()
 
       yield* Effect.forEach(
@@ -256,6 +265,7 @@ export const GatewayDiscoveryPlugin = define({
                 Effect.provideService(AI.CurrentTls, tls),
               ),
               keep: (error) => named || !(error instanceof Rejected),
+              interval: states.waiting.has(item.key) ? retry : SharedCache.interval,
             })
             .pipe(Effect.result)
           const refused = Result.isFailure(result) && result.failure instanceof Rejected ? result.failure : undefined
@@ -269,12 +279,14 @@ export const GatewayDiscoveryPlugin = define({
           // Publish into this refresh's map only. Shared loads can outlive a change of endpoint or account.
           if (current !== states.current) return
           const id = item.target.providerID
+          states.waiting.delete(item.key)
           if (Result.isSuccess(result)) {
             const next = { key: item.key, models: result.success }
             if (isDeepStrictEqual(current.get(id), next)) return
             current.set(id, next)
             return yield* ctx.provider.reload()
           }
+          if (!current.has(id) && down(result.failure)) states.waiting.add(item.key)
           // A refused key's models go until a new one works.
           if (refused && !named && current.delete(id)) yield* ctx.provider.reload()
         }),
@@ -328,6 +340,17 @@ export const GatewayDiscoveryPlugin = define({
     yield* FiberHandle.awaitEmpty(loading).pipe(
       Effect.andThen(Effect.sleep(SharedCache.interval)),
       Effect.andThen(FiberHandle.run(loading, refresh(), { onlyIfMissing: true })),
+      Effect.forever,
+      Effect.forkScoped,
+    )
+
+    yield* FiberHandle.awaitEmpty(loading).pipe(
+      Effect.andThen(Effect.sleep(retry)),
+      Effect.andThen(
+        Effect.suspend(() =>
+          states.waiting.size > 0 ? FiberHandle.run(loading, refresh(), { onlyIfMissing: true }) : Effect.void,
+        ),
+      ),
       Effect.forever,
       Effect.forkScoped,
     )
