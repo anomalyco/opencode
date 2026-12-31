@@ -78,7 +78,7 @@ enum Answer {
     },
     /// Its home folder, asked for once it answers (`sync.data.path.home`), after the probe's
     /// answer: a server that just started takes seconds over it.
-    Home { key: ServerKey, home: String },
+    Home { key: ServerKey, home: String, run: ServerRun },
 }
 
 /// 750 ms `/api/info` response deduplication TTL on native (`packages/app/src/runtime/server/health.ts:32-36,161-178`);
@@ -99,6 +99,9 @@ fn page_hidden(_tx: &Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn page_hidden(tx: &Tx) -> bool { !tx.window_visible() }
 
+/// Which run of a server answered: its version and pid. Both, since a container's pid is often 1.
+type ServerRun = (Option<String>, Option<u32>);
+
 struct WindowDemand { id: String, visible: bool, active: ServerKey, multi: bool }
 
 struct Runtime {
@@ -113,8 +116,8 @@ struct Runtime {
     aliases: FxHashMap<ServerKey, ServerKey>,
     /// What each server's `/api/info` last called its machine (`store.hostnames`).
     hostnames: FxHashMap<ServerKey, String>,
-    /// Each server's home folder, inferred from where it runs (`loadPathQuery`), for `~`.
-    homes: FxHashMap<ServerKey, String>,
+    /// Each server's home folder, for `~`, and the run that gave it: a new run is asked again.
+    homes: FxHashMap<ServerKey, (ServerRun, String)>,
     /// Native 750 ms response deduplication cache keyed by endpoint credentials (populated only
     /// on genuine network answers so cache hits never extend TTL).
     #[cfg(not(target_arch = "wasm32"))]
@@ -192,10 +195,9 @@ pub fn is_unauthorized(key: &ServerKey) -> bool { health::is_unauthorized(get(ke
 /// The hostname server `key` last reported.
 pub fn hostname(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.hostnames.get(h.resolve(key)).cloned()) }
 
-/// Server `key`'s home folder, as Desktop infers it from where the server runs
-/// (`inferHomeDirectory(location.directory) || inferHomeDirectory(location.project.directory)`);
-/// None until it has answered, or when it runs outside a home.
-pub fn home(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.homes.get(h.resolve(key)).cloned()).filter(|h| !h.is_empty()) }
+/// Server `key`'s home folder ([`opencode_kit::servers::probe::home`]); None until it has
+/// answered, or when an older server that doesn't report it runs outside a standard home.
+pub fn home(key: &ServerKey) -> Option<String> { HEALTH.with_borrow(|h| h.homes.get(h.resolve(key)).map(|(_, home)| home.clone())).filter(|h| !h.is_empty()) }
 
 /// Changes whenever any server's health does.
 pub fn version() -> u64 { HEALTH.with_borrow(|h| h.version) }
@@ -403,10 +405,10 @@ pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {
     };
     for a in answers {
         let (key, attempt, result, pid, fresh, sidecar_gen, notice_gen, discovered) = match a {
-            Answer::Home { key, home } => {
+            Answer::Home { key, home, run } => {
                 if !(key.is_sidecar() && super::local_server_disabled()) {
                     HEALTH.with_borrow_mut(|h| {
-                        h.homes.insert(key, home);
+                        h.homes.insert(key, (run, home));
                         h.version += 1;
                     });
                 }
@@ -624,25 +626,21 @@ fn deliver(send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn infer_home_dir(dir: Option<&str>, project_dir: Option<&str>) -> String {
-    dir.map(opencode_kit::path::infer_home)
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.unwrap_or_default()))
+/// The run a healthy probe answered from.
+fn server_run(result: &ProbeResult, pid: Option<u32>) -> Option<ServerRun> {
+    let ProbeResult::Healthy { version, .. } = result else { return None };
+    Some((version.clone(), pid))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
-        return (
-            opencode_kit::async_task::block_on_fast(opencode_kit::servers::probe::probe_with(
-                http,
-                HEALTH_PROBE_TIMEOUT,
-                opencode_kit::servers::probe::PROBE_RETRIES,
-                opencode_kit::servers::probe::PROBE_RETRY_DELAY,
-            )),
-            None,
-        );
+        return opencode_kit::async_task::block_on_fast(opencode_kit::servers::probe::probe_with(
+            http,
+            HEALTH_PROBE_TIMEOUT,
+            opencode_kit::servers::probe::PROBE_RETRIES,
+            opencode_kit::servers::probe::PROBE_RETRY_DELAY,
+        ));
     }
     // Sidecar carries its resolved Basic auth header on `server`, so probe with the same
     // 2-retry / 100 ms linear backoff policy on transport errors as `checkServerHealth`.
@@ -688,24 +686,24 @@ pub(super) fn probe_http(server: &opencode_kit::client::Server, conn: &ServerCon
 fn deliver_probe(
     send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
     key: ServerKey, attempt: Attempt, (result, pid, fresh): (ProbeResult, Option<u32>, bool),
-) -> bool {
-    let healthy = matches!(result, ProbeResult::Healthy { .. });
+) -> Option<ServerRun> {
+    let run = server_run(&result, pid);
     deliver(send, has_answers, wake, Answer::Probe { key, attempt, result, pid, fresh, sidecar_gen: 0, notice_gen: 0, discovered: None });
-    healthy
+    run
 }
 
 #[cfg(target_arch = "wasm32")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn deliver_home(
     send: &Sender<Answer>, has_answers: &AtomicBool, wake: Option<&rune::Waker>,
-    key: ServerKey, dir: Option<String>, project_dir: Option<String>,
+    key: ServerKey, home: String, run: ServerRun,
 ) {
-    deliver(send, has_answers, wake, Answer::Home { key, home: infer_home_dir(dir.as_deref(), project_dir.as_deref()) });
+    deliver(send, has_answers, wake, Answer::Home { key, home, run });
 }
 
 /// On `wasm32`, runs `/api/info` through `opencode_kit::client::web::probe_info_cached` (shared
 /// single-flight + 750 ms cache with `client::web::lifecycle` resume probes, using zero JSPI
-/// fibers) and fetches `/api/location` once on first healthy answer to infer the home folder.
+/// fibers) and asks each run of the server for its home folder once.
 #[cfg(target_arch = "wasm32")]
 fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     if key.is_sidecar() && super::local_server_disabled() {
@@ -714,25 +712,25 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
     let conn = HEALTH.with_borrow(|h| h.conns.get(key).cloned())?;
     let server = super::registry::server_for(&conn)?;
     let wake = host.inbox_or_window_waker();
-    let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
+    let home_run = HEALTH.with_borrow(|h| h.homes.get(key).map(|(run, _)| run.clone()));
     let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
     drop(opencode_kit::async_task::spawn_async("server-health", async move {
         let outcome = opencode_kit::client::web::probe_info_fresh(
             &server, HEALTH_PROBE_TIMEOUT, opencode_kit::client::web::ProbePolicy::Cached, None,
         ).await;
-        let healthy = deliver_probe(&send, &has_answers, wake.as_ref(), key.clone(), attempt, outcome);
-        if ask_home && healthy
-            && let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).await
+        let run = deliver_probe(&send, &has_answers, wake.as_ref(), key.clone(), attempt, outcome);
+        if let Some(run) = run && home_run.as_ref() != Some(&run)
+            && let Ok(home) = opencode_kit::servers::probe::home(&server).await
         {
-            deliver_home(&send, &has_answers, wake.as_ref(), key, dir, project_dir);
+            deliver_home(&send, &has_answers, wake.as_ref(), key, home, run);
         }
     }));
     None
 }
 
-/// Runs `checkServerHealth` on a worker thread and fetches `/api/location` once on first healthy
-/// answer to infer the server's home folder (`loadPathQuery`).
+/// Runs `checkServerHealth` on a worker thread and asks each run of the server for its
+/// home folder once.
 #[cfg(not(target_arch = "wasm32"))]
 fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     if key.is_sidecar() && super::local_server_disabled() {
@@ -742,9 +740,9 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
     let server = super::registry::server_for(&conn)?;
     let discover_sidecar = key.is_sidecar() && !super::has_explicit_server() && !super::local_server_disabled();
     let local_sidecar = discover_sidecar && super::runtime::is_local_sidecar(key);
-    let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
+    let home_run = HEALTH.with_borrow(|h| h.homes.get(key).map(|(run, _)| run.clone()));
     if !discover_sidecar
-        && !ask_home
+        && home_run.is_some()
         && let Some(cred) = conn.credentials().auth
         && let Some(cached) = HEALTH.with_borrow(|h| {
             let now = rune::time::Instant::now();
@@ -764,7 +762,7 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
             let (result, pid) = probe_http(&server, &conn);
             super::host::NativeProbeOutcome { server, result, pid, sidecar_gen: 0, notice_gen: 0, discovered: None }
         };
-        let healthy = matches!(outcome.result, ProbeResult::Healthy { .. });
+        let run = server_run(&outcome.result, outcome.pid);
         deliver(&send, &has_answers, wake.as_ref(), Answer::Probe {
             key: key.clone(),
             attempt,
@@ -775,22 +773,18 @@ fn probe(host: &dyn ServerRuntimeHost, key: &ServerKey, attempt: Attempt) -> Opt
             notice_gen: outcome.notice_gen,
             discovered: outcome.discovered,
         });
-        if !ask_home || !healthy {
-            return;
-        }
+        let Some(run) = run.filter(|run| home_run.as_ref() != Some(run)) else { return };
         let home = if local_sidecar && outcome.server.is_local() {
             // The managed local sidecar runs on this machine with `current_dir(home)`. Use the
             // local home directly instead of `GET /api/location`, which resolves and unarchives it.
             crate::dirs::home()
         } else {
-            let Ok((dir, project_dir)) = opencode_kit::async_task::block_on_fast(
-                outcome.server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes),
-            ) else {
+            let Ok(home) = opencode_kit::async_task::block_on_fast(opencode_kit::servers::probe::home(&outcome.server)) else {
                 return;
             };
-            infer_home_dir(dir.as_deref(), project_dir.as_deref())
+            home
         };
-        deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home });
+        deliver(&send, &has_answers, wake.as_ref(), Answer::Home { key, home, run });
     });
     None
 }

@@ -21,7 +21,6 @@ use opencode_kit::servers::fs::{Kind, canonical, list_server_dir};
 use rune::machine::{Attempt, Seq};
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
-pub(crate) use paths::infer_home;
 pub use paths::{display, parent_of, root_of, shorten};
 use paths::{is_windows_drive, is_windows_path, resolve, split_typed};
 

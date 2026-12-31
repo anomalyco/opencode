@@ -11,6 +11,8 @@ export const ServerInfo = Schema.Struct({
   urls: Schema.Array(Schema.String),
   paths: Schema.Struct({
     tmp: Schema.String,
+    // The server user's home directory. Optional so clients still decode servers that predate it.
+    home: Schema.optional(Schema.String),
   }),
   // Optional at every level so clients still decode servers that predate a capability.
   capabilities: Schema.optional(

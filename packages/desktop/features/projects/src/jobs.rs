@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, parse_session};
+use opencode_kit::servers::fs::canonical;
 use opencode_kit::wire_error::WireError;
 use rune::Tx;
 use rune::machine::Attempt;
@@ -84,17 +85,12 @@ pub async fn execute_import(srv: &Server, attempt: Attempt, payload: Map<String,
 pub async fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
     match request {
         RemoteRequest::Locate { attempt } => {
-            // `bootstrapGlobal`: the home is inferred from the server's location or its project's.
-            let (location, project_dir) = srv
+            let home = opencode_kit::servers::probe::home(srv).await.ok().filter(|h| !h.is_empty()).map(|h| canonical(&h));
+            let (location, _) = srv
                 .get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)
                 .await
                 .ok()
                 .unwrap_or((None, None));
-            let home = [location.as_deref(), project_dir.as_deref()]
-                .into_iter()
-                .flatten()
-                .map(remote_picker::infer_home)
-                .find(|h| !h.is_empty());
             ProjectsReply::RemoteLocated { attempt, home, location }
         }
         RemoteRequest::ListDirs { location, dir, attempt, fresh } => {

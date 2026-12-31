@@ -3,12 +3,6 @@
 
 use opencode_kit::servers::fs::{absolute_path, canonical};
 
-/// `inferHomeDirectory`: `/Users/<you>`, `/home/<you>`, `/root` or `C:/Users/<you>` that `dir`
-/// starts with.
-pub(crate) fn infer_home(dir: &str) -> String {
-    canonical(&opencode_kit::path::infer_home(dir))
-}
-
 pub(super) fn is_windows_drive(p: &str) -> bool {
     let b = p.as_bytes();
     b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
