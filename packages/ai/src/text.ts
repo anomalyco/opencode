@@ -230,13 +230,24 @@ export const loop = <
 >(
   input: LoopInput<M, Tools, Choice>,
   options?: StreamOptions,
+): Stream.Stream<StreamEvent, AIError, AI.Service> => loopWithSignal(input, options, undefined)
+
+/** Internal: the Promise client passes its `RunOptions.signal` so unstarted tool calls do not run after abort. */
+export const loopWithSignal = <
+  const M extends Model,
+  Tools extends LoopTools = LoopTools,
+  const Choice extends ToolChoice.Input = ToolChoice.Input,
+>(
+  input: LoopInput<M, Tools, Choice>,
+  options?: StreamOptions,
+  signal?: AbortSignal,
 ): Stream.Stream<StreamEvent, AIError, AI.Service> => {
   const { tools, until, ...rest } = input
   return Stream.unwrap(
     prepare({ ...rest, tools }).pipe(
       // Untyped callers may omit `tools`.
       Effect.map((built) =>
-        driveLoop({ tools: runnableTools(tools ?? [], input.messages ?? []), until, options }, built, [], undefined),
+        driveLoop({ tools: runnableTools(tools ?? [], input.messages ?? []), until, options, signal }, built, [], undefined),
       ),
     ),
   )
@@ -329,6 +340,7 @@ interface LoopContext {
   readonly tools: ReadonlyArray<AnyTool>
   readonly until: LoopInput["until"]
   readonly options: StreamOptions | undefined
+  readonly signal?: AbortSignal
 }
 
 const driveLoop = (
@@ -344,7 +356,7 @@ const driveLoop = (
     if (calls.length === 0 || context.until?.({ steps: done }))
       return Stream.succeed({ ...step.finish, usage: total, message: step.response.message })
     return Stream.unwrap(
-      runTools(context.tools, calls).pipe(
+      runTools(context.tools, calls, context.signal).pipe(
         Effect.map((results) =>
           Stream.fromIterable(results.flatMap((result) => result.events)).pipe(
             Stream.concat(driveLoop(context, nextRequest(request, step.response, calls, results), done, total)),

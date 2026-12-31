@@ -280,7 +280,7 @@ const make = (options: ClientOptions = {}) => {
     input: PromiseLoopInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): LoopStream => {
-    const events = iterate(Text.loop(input, { ...options, http: undefined }), options)
+    const events = iterate(Text.loopWithSignal(input, { ...options, http: undefined }, options?.signal), options)
     return {
       [Symbol.asyncIterator]: () => events[Symbol.asyncIterator](),
       collect: (collectOptions) =>

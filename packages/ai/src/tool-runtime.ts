@@ -21,7 +21,14 @@ export interface DispatchResult {
  * a call it got wrong or a `ToolFailure`; a value that breaks the tool's own `output` schema is a bug in the tool, so
  * it fails with an `AIError` instead.
  */
-export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> => {
+export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Effect.Effect<DispatchResult, AIError> =>
+  dispatchCall(tools, call)
+
+const dispatchCall = (
+  tools: ReadonlyArray<AnyTool>,
+  call: ToolCallPart,
+  signal?: AbortSignal,
+): Effect.Effect<DispatchResult, AIError> => {
   const name = call.namespace === undefined ? call.name : `${call.namespace}.${call.name}`
   const tool = tools.find((item) => item.name === name)
   if (!tool)
@@ -34,7 +41,7 @@ export const dispatch = (tools: ReadonlyArray<AnyTool>, call: ToolCallPart): Eff
   const execute = tool.execute as ExecuteFn | undefined
   if (!execute) return Effect.succeed(result(call, { type: "error", value: `Tool has no execute handler: ${name}` }))
 
-  return decodeAndExecute(tool, execute, call).pipe(
+  return decodeAndExecute(tool, execute, call, signal).pipe(
     Effect.map((value) => result(call, value)),
     Effect.catchTag("Tool.Error", (failure) => Effect.succeed(result(call, { type: "error", value: failure.message }))),
   )
@@ -47,13 +54,13 @@ export interface PendingCall {
 }
 
 /** Run a step's tool calls concurrently, with results in call order. */
-export const runTools = (tools: ReadonlyArray<AnyTool>, calls: ReadonlyArray<PendingCall>) =>
+export const runTools = (tools: ReadonlyArray<AnyTool>, calls: ReadonlyArray<PendingCall>, signal?: AbortSignal) =>
   Effect.forEach(
     calls,
     (item) =>
       item.error !== undefined
         ? Effect.succeed(result(item.call, { type: "error", value: item.error }))
-        : dispatch(tools, item.call),
+        : dispatchCall(tools, item.call, signal),
     { concurrency: "unbounded" },
   )
 
@@ -69,8 +76,16 @@ const isPromiseLike = (value: unknown): value is PromiseLike<unknown> =>
 type ExecuteFn = (input: unknown, context: ToolExecuteContext & { readonly signal: AbortSignal }) => unknown
 
 // `execute` may be a Promise tool's, which reads `context.signal`; it is aborted when the call is interrupted.
-const invoke = (execute: ExecuteFn, input: unknown, context: ToolExecuteContext): Effect.Effect<unknown, ToolFailure> =>
+const invoke = (
+  execute: ExecuteFn,
+  input: unknown,
+  context: ToolExecuteContext,
+  signal?: AbortSignal,
+): Effect.Effect<unknown, ToolFailure> =>
   Effect.suspend(() => {
+    // The caller's signal can abort while an earlier sibling is executing. Do not start this tool; the
+    // interrupted loop ends the step and rejects with the abort reason.
+    if (signal?.aborted) return Effect.never
     const controller = new AbortController()
     return Effect.try({
       try: () => execute(input, { ...context, signal: controller.signal }),
@@ -86,16 +101,21 @@ const invoke = (execute: ExecuteFn, input: unknown, context: ToolExecuteContext)
     )
   })
 
-const decodeAndExecute = (tool: AnyTool, execute: ExecuteFn, call: ToolCallPart) => {
+const decodeAndExecute = (tool: AnyTool, execute: ExecuteFn, call: ToolCallPart, signal?: AbortSignal) => {
   const codecs = compiled(tool)
   return codecs.decode(call.input).pipe(
     Effect.mapError((error) => new ToolFailure({ message: `Invalid tool input: ${error.message}` })),
     Effect.flatMap((decoded) =>
-      invoke(execute, decoded, {
-        id: call.id,
-        name: call.name,
-        namespace: call.namespace,
-      }).pipe(
+      invoke(
+        execute,
+        decoded,
+        {
+          id: call.id,
+          name: call.name,
+          namespace: call.namespace,
+        },
+        signal,
+      ).pipe(
         Effect.flatMap((value) =>
           codecs.encode(value).pipe(
             Effect.mapError(

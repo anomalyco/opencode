@@ -638,6 +638,54 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an abort inside a tool does not dispatch unstarted sibling calls", async () => {
+    const ai = AI.make({
+      fetch: handlerFetch((input) =>
+        Effect.succeed(
+          input.respond(
+            sseEvents(
+              toolCallChunk("call-a", "first", "{}", 0),
+              toolCallChunk("call-b", "second", "{}", 1),
+              finishChunk("tool_calls"),
+            ),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        ),
+      ),
+    })
+    const controller = new AbortController()
+    const dispatched: Array<string> = []
+    const first = tool({
+      name: "first",
+      description: "Abort the caller.",
+      input: Schema.Struct({}),
+      execute: () => {
+        controller.abort(new Error("aborted in first"))
+        return "first"
+      },
+    })
+    const second = tool({
+      name: "second",
+      description: "Sibling.",
+      input: Schema.Struct({}),
+      execute: () => {
+        dispatched.push("second")
+        return "second"
+      },
+    })
+
+    const rejected = await Array.fromAsync(
+      ai.loop(
+        { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Go.", tools: [first, second] },
+        { signal: controller.signal },
+      ),
+    ).catch((error: unknown) => error)
+
+    expect(rejected).toBe(controller.signal.reason)
+    expect(dispatched).toEqual([])
+    await ai.dispose()
+  })
+
   test("collects a stream and a loop into their final results", async () => {
     const ai = AI.make({
       fetch: handlerFetch((input) =>
