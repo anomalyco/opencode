@@ -45,6 +45,11 @@ pub struct StreamEntry {
     pub id: Rc<str>,
     /// The VM that opened the stream; its events fire only while that VM runs.
     pub vm: u64,
+    /// The session the stream was opened for (`spec.session_id`, else the routed session at
+    /// OpenStream time): when that session is removed for good, [`reap_for_sessions`] drops the
+    /// stream and its tab with it. `OpenStream` refuses a stream without one, so it is always
+    /// `Some` in practice.
+    pub owner_sid: Option<String>,
     /// The worker's handle: `Feed` and `Exit` go through it.
     pub handle: StreamHandle,
     /// The surface's events, from the worker.
@@ -134,6 +139,25 @@ impl PluginStreams {
             .filter_map(|key| map.remove(&key))
             .collect()
     }
+
+    /// Drops the streams opened for sessions in `gone` and returns them, so the caller can
+    /// remove their tabs: a session removed for good takes the streams opened for it with it.
+    pub fn reap_sessions(&self, gone: &[String]) -> Vec<Rc<StreamEntry>> {
+        let mut map = self.map.borrow_mut();
+        let hit: Vec<String> = map
+            .iter()
+            .filter(|(_, entry)| {
+                entry
+                    .owner_sid
+                    .as_deref()
+                    .is_some_and(|sid| gone.iter().any(|g| g == sid))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        hit.into_iter()
+            .filter_map(|key| map.remove(&key))
+            .collect()
+    }
 }
 
 /// Drains `half`'s streams for `vm`, for the lifecycle's work dispatch.
@@ -149,6 +173,24 @@ pub fn reap_plugin(app: &mut App, half: &Half, keep_vm: Option<u64>) {
     }
 }
 
+/// Drops every half's streams opened for sessions in `gone` and removes their tabs from the
+/// terminal pane, the way [`reap_plugin`] does for a half's teardown. Called where a session is
+/// removed for good: the delete confirm, a remote `session.deleted`, a 404 lookup — all through
+/// `App::prune_deleted_session_tabs`. Dropping the entry drops the event receiver and the pinned
+/// signals; removing the workspace drops the worker with it. A surface still rendering the tab
+/// degrades to its `Missing` state on the next frame, never panics.
+pub fn reap_for_sessions(app: &mut App, gone: &[String]) {
+    if gone.is_empty() {
+        return;
+    }
+    for index in 0..app.plugins.list.len() {
+        let half = app.plugins.list[index].half.clone();
+        for entry in half.streams.reap_sessions(gone) {
+            crate::terminal::ops::remove_plugin_stream(app, &entry.id);
+        }
+    }
+}
+
 /// `Terminal.OpenStream`: a terminal the plugin owns. The host draws its screen and encodes its
 /// input; the plugin owns the bytes (`Feed`), the title and the end (`Exit`). No process runs
 /// behind it, and the stream never joins a session's terminals: its tab lives in a workspace
@@ -161,9 +203,10 @@ pub(super) fn open_stream(
 ) -> JsResult<HostHandle<spec::TerminalStream>> {
     use terminal::TerminalConfig;
 
-    // The session the stream belongs to: the spec's, else the routed one.
-    let (waker, title) = with_app("Terminal.OpenStream", |app| {
-        let _sid = spec
+    // The session the stream belongs to: the spec's, else the routed one. It rides into the
+    // entry as `owner_sid`, so the session's removal reaps the stream with it.
+    let (waker, title, owner_sid) = with_app("Terminal.OpenStream", |app| {
+        let sid = spec
             .session_id
             .as_deref()
             .or_else(|| app.active_session_id())
@@ -173,7 +216,7 @@ pub(super) fn open_stream(
         let m = crate::terminal::split::ready_module(app).ok_or_else(|| {
             JsError::runtime("Terminal.OpenStream: the terminal engine is not ready")
         })?;
-        Ok(((m.terminal_waker)(app), spec.title.clone()))
+        Ok(((m.terminal_waker)(app), spec.title.clone(), sid.to_owned()))
     })?;
 
     let Some(id) = vmx.half.streams.next_id(&vmx.half.id) else {
@@ -206,6 +249,7 @@ pub(super) fn open_stream(
     let entry = Rc::new(StreamEntry {
         id: id.as_str().into(),
         vm: vmx.vm.get(),
+        owner_sid: Some(owner_sid),
         handle: handle.clone(),
         events,
         input,
