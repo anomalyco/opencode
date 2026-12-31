@@ -36,6 +36,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { LocationActivity } from "@opencode/core/location-activity"
+import { Devices } from "@opencode/core/device"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machines } from "@opencode/core/machine/machines"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
@@ -62,11 +63,12 @@ import { ServerAuth } from "./auth"
 import { SpaceStore } from "./space-store"
 import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
-import { MachinesFlag } from "./handlers/machine"
+import { DeviceP2p, DevicesFlag } from "./handlers/device"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
+import { DeviceStreamTracker } from "./stream-tracker"
 import { RemoteAccess } from "./remote-access"
 import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
@@ -110,6 +112,7 @@ const applicationServiceNodes = [
   Credential.node,
   WellKnown.node,
   ServerPairing.node,
+  DeviceStreamTracker.node,
   SpaceStore.node,
   LocationServiceMap.node,
   LocationActivity.node,
@@ -125,9 +128,12 @@ const applicationServiceNodes = [
   Environments.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
-  MachinesFlag.node,
   // The home's key, which the link's handshake signs with.
   Identity.node,
+  // Unified devices registry, flag provider, and P2P coordinator (only bound in ServerProcess.start).
+  Devices.node,
+  DevicesFlag.node,
+  DeviceP2p.node,
   FileWatch.node,
   PushList.node,
   PushSender.node,
@@ -221,6 +227,7 @@ function makeRoutes(
         content: options.config?.content,
       }),
     ),
+    DevicesFlag.node.replace(DevicesFlag.configured(options.config?.content)),
     InstructionDiscovery.node.replace(
       InstructionDiscovery.configured({
         project: options.config?.project,

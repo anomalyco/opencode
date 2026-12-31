@@ -24,7 +24,7 @@ const SENSITIVE_PREFIXES: &[&str] = &[
     "/api/credential",
     "/api/pair",
     "/api/fs/read",
-    "/api/experimental/machine/file",
+    "/api/experimental/device/file",
 ];
 
 /// Returns `true` when `path` is not a sensitive or file-download route excluded from caching.

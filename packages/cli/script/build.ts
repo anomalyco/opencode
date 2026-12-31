@@ -9,6 +9,7 @@ import { embed } from "@opencode/script/highlights"
 import { createSolidTransformPlugin } from "@opentui/solid/bun-plugin"
 import type { BunPlugin } from "bun"
 import pkg from "../package.json"
+import corePkg from "../../core/package.json"
 import { discoverPluginRuntimeSpecifiers, pluginRuntimeLoaderCode } from "@opencode/plugin/runtime-modules"
 import { buildAppArchive } from "./app-assets"
 import { verifyArtifact, verifySimulationGraph } from "./verify-artifact"
@@ -75,7 +76,7 @@ if (!targets.length) throw new Error(`Unknown build target: ${requestedTarget}`)
 
 // Bun 1.4.4 skips native packages for the other libc by default, but the musl targets need them.
 if (!skipInstall)
-  await $`bun install --os="*" --cpu="*" --libc="*" @opentui/core@${pkg.dependencies["@opentui/core"]} @opencode/pty@${pkg.dependencies["@opencode/pty"]}`
+  await $`bun install --os="*" --cpu="*" --libc="*" @opentui/core@${pkg.dependencies["@opentui/core"]} @opencode/pty@${pkg.dependencies["@opencode/pty"]} @anomaly/p2p@${corePkg.dependencies["@anomaly/p2p"]}`
 const appArchive = path.join(dir, ".cache", "bun-app-archive.bin")
 await Bun.write(appArchive, await buildAppArchive(Script.channel, Script.version, { skipBuild: skipWebUi }))
 const appAssetsPlugin: BunPlugin = {
@@ -182,19 +183,41 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       }))
     },
   }
-  // The machine link's Iroh binding: this target's native package is embedded, and a target with none (Intel Macs)
-  // gets `undefined`, which the server takes as Iroh being unavailable.
-  const irohPackage =
-    item.os === "darwin" && item.arch === "x64"
+  // The blood-p2p binding: targets with prebuilt `@anomaly/p2p-<os>-<arch>` binaries (darwin-arm64, darwin-x64,
+  // linux-x64 glibc, linux-arm64 glibc, win32-x64) embed the native library and bundle `@anomaly/p2p/bun` +
+  // `@anomaly/p2p/pair`. Targets without a native build (musl, win32-arm64) resolve to `undefined` cleanly.
+  const p2pNativeFile =
+    item.abi === "musl" || (item.os === "win32" && item.arch === "arm64")
       ? undefined
-      : `@number0/iroh-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi === "musl" ? "musl" : "gnu"}` : item.os === "win32" ? "-msvc" : ""}`
-  const irohBindingPlugin: BunPlugin = {
-    name: "iroh-binding",
+      : `@anomaly/p2p-${item.os}-${item.arch}/${item.os === "win32" ? "blood_p2p.dll" : item.os === "darwin" ? "libblood_p2p.dylib" : "libblood_p2p.so"}`
+  const p2pBindingPlugin: BunPlugin = {
+    name: "p2p-binding",
     setup(build) {
-      build.onLoad({ filter: /machine[/\\]iroh-binding\.ts$/ }, () => ({
-        contents: `export default async () => ${irohPackage ? `require(${JSON.stringify(irohPackage)})` : "undefined"}`,
-        loader: "js",
-      }))
+      build.onLoad({ filter: /machine[/\\]p2p-binding\.ts$/ }, async (args) => {
+        const source = await Bun.file(args.path).text()
+        const cut = source.indexOf("async function loadModule")
+        if (cut === -1) throw new Error(`Unexpected p2p-binding.ts structure at ${args.path}`)
+        const prefix = source.slice(0, cut).replace(/^import \{ createRequire \} from "node:module"\r?\n\r?\n?/, "")
+        const loader = p2pNativeFile
+          ? `import p2pLibFile from ${JSON.stringify(p2pNativeFile)} with { type: "file" }
+import * as p2pBun from "@anomaly/p2p/bun"
+import * as p2pPair from "@anomaly/p2p/pair"
+export async function loadBinding(): Promise<Binding | undefined> {
+  process.env.BLOOD_P2P_LIB ??= p2pLibFile
+  return { bun: p2pBun as unknown as BunBinding, pair: p2pPair as unknown as PairBinding }
+}
+export default loadBinding
+`
+          : `export async function loadBinding(): Promise<Binding | undefined> {
+  return undefined
+}
+export default loadBinding
+`
+        return {
+          contents: `${prefix}${loader}`,
+          loader: "ts",
+        }
+      })
     },
   }
   const target = targetName(item)
@@ -208,7 +231,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
       appAssetsPlugin,
       solidPlugin,
       parcelWatcherPlugin,
-      irohBindingPlugin,
+      p2pBindingPlugin,
       opencodePtyPlugin,
       ripgrepPlugin,
       pluginRuntimePlugin,

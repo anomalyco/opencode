@@ -1,0 +1,412 @@
+/// `opencode-link-v1` Noise XX authenticated handshake (worker initiator & home responder).
+namespace worker_proto
+
+pub const LINK_PROLOGUE: str = "opencode-link-v1"
+pub const LINK_HOME_LABEL: str = "opencode-link-v1/home:"
+pub const LINK_MACHINE_LABEL: str = "opencode-link-v1/machine:"
+pub const LINK_MSG1_LEN: u64 = 32u64
+pub const LINK_MSG2_LEN: u64 = 192u64
+pub const LINK_MSG3_LEN: u64 = 193u64
+pub const LINK_MSG2_PAYLOAD_LEN: u64 = 96u64
+pub const LINK_MSG3_PAYLOAD_LEN: u64 = 129u64
+
+@derive(std.Eq, std.Show, Copy)
+pub enum HandshakeError {
+    NoiseInit,
+    NoiseWrite,
+    NoiseRead,
+    BadLength,
+    HomeKeyMismatch,
+    InvalidHomeKey,
+    InvalidHomeSignature,
+    InvalidWorkerSignature,
+    WorkerKeyMismatch,
+    BadSecretFlag,
+    InvalidWelcomeUtf8,
+    InvalidMachineName,
+}
+
+pub fn is_valid_machine_name(name: str) -> bool {
+    let n = name.len()
+    if n < 1u64 || n > 63u64 { return false }
+    if name == "local" { return false }
+    let first = name.byte(0)
+    let first_ok = (first >= 97u8 && first <= 122u8) || (first >= 48u8 && first <= 57u8)
+    if !first_ok { return false }
+    for i: u64 in 0u64..n {
+        let b = name.byte(i)
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn build_signed_msg(label: str, key: [u8; 32], h: [u8; 32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(label.len() + 64u64)
+    out.push_str(label)
+    out.push_bytes(key)
+    out.push_bytes(h)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub struct DialState {
+    pub hs: NoiseHandshake,
+    pub h1: [u8; 32],
+    pub local_static_pub: [u8; 32],
+    pub home_pub: [u8; 32],
+    pub worker_seed: [u8; 32],
+    pub secret: Option<[u8; 32]>,
+    pub rekey_interval: u64,
+    pub max_piece: u64,
+}
+
+pub fn DialState.wipe(mut d: DialState) {
+    d.hs.wipe()
+    for i: u64 in 0u64..32u64 { d.worker_seed[i] = 0u8 }
+    d.secret = .None
+}
+
+/// Start the worker side of `opencode-link-v1`, returning `(DialState, message_1)`.
+pub fn link_dial_start(
+    home_pub: [u8; 32],
+    worker_seed: [u8; 32],
+    secret: Option<[u8; 32]>,
+    static_priv: [u8; 32],
+    ephemeral_priv: [u8; 32],
+    rekey_interval: u64,
+    max_piece: u64,
+) -> (DialState, Vec<u8>) fails { HandshakeError } {
+    let static_kp = NoiseKeyPair.from_private(static_priv)
+    let ephem_kp = NoiseKeyPair.from_private(ephemeral_priv)
+    let pro = std.bytes.of_str(LINK_PROLOGUE)
+    let hs = NoiseHandshake.new(true, pro.view_of(), static_kp, ephem_kp)
+    let empty: [u8; 0] = []
+    let msg1 = try {
+        hs.write_message(empty)?
+    } catch {
+        _ => { fail HandshakeError.NoiseWrite }
+    }
+    if msg1.len() != LINK_MSG1_LEN { fail HandshakeError.BadLength }
+    let h1 = hs.h
+    let st = DialState {
+        hs,
+        h1,
+        local_static_pub: static_kp.public_key,
+        home_pub,
+        worker_seed,
+        secret,
+        rekey_interval,
+        max_piece,
+    }
+    (st, msg1)
+}
+
+pub struct AwaitingWelcome {
+    pub transport: NoiseTransport,
+    pub rekey_interval: u64,
+    pub max_piece: u64,
+}
+
+/// Process message 2 from home, verify pinned home Ed25519 key + transcript signature,
+/// and return `(AwaitingWelcome, message_3)`.
+pub fn link_dial_read_msg2(move d: DialState, msg2: [u8]) -> (AwaitingWelcome, Vec<u8>) fails { HandshakeError } {
+    if msg2.len != LINK_MSG2_LEN {
+        d.wipe()
+        fail HandshakeError.BadLength
+    }
+    let payload = try {
+        d.hs.read_message(msg2)?
+    } catch {
+        _ => {
+            d.wipe()
+            fail HandshakeError.NoiseRead
+        }
+    }
+    if payload.len() != LINK_MSG2_PAYLOAD_LEN {
+        d.wipe()
+        fail HandshakeError.BadLength
+    }
+    let .Some(remote_static) = d.hs.rs else {
+        d.wipe()
+        fail HandshakeError.NoiseRead
+    }
+    let h2 = d.hs.h
+    let peer_home: [u8; 32] = [0u8; 32]
+    for i: u64 in 0u64..32u64 { peer_home[i] = payload[i] }
+    if !std.crypto.ct_eq(peer_home, d.home_pub) {
+        d.wipe()
+        fail HandshakeError.HomeKeyMismatch
+    }
+    let sig: [u8; 64] = [0u8; 64]
+    for i: u64 in 0u64..64u64 { sig[i] = payload[32u64 + i] }
+    let signed_home = build_signed_msg(LINK_HOME_LABEL, remote_static, d.h1)
+    let check = std.crypto.ed25519_verify_bytes(d.home_pub, signed_home.view_of(), sig)
+    if check is .Invalid {
+        d.wipe()
+        fail HandshakeError.InvalidHomeSignature
+    }
+
+    let worker_pub = std.crypto.ed25519_public(d.worker_seed)
+    let signed_worker = build_signed_msg(LINK_MACHINE_LABEL, d.local_static_pub, h2)
+    let worker_sig = std.crypto.ed25519_sign_bytes(d.worker_seed, signed_worker.view_of())
+
+    let msg3_payload: [u8; 129] = [0u8; 129]
+    for i: u64 in 0u64..32u64 { msg3_payload[i] = worker_pub[i] }
+    for i: u64 in 0u64..64u64 { msg3_payload[32u64 + i] = worker_sig[i] }
+    if d.secret is .Some(sec) {
+        msg3_payload[96] = 1u8
+        for i: u64 in 0u64..32u64 { msg3_payload[97u64 + i] = sec[i] }
+    }
+
+    let msg3 = try {
+        d.hs.write_message(msg3_payload)?
+    } catch {
+        _ => {
+            d.wipe()
+            fail HandshakeError.NoiseWrite
+        }
+    }
+    if msg3.len() != LINK_MSG3_LEN {
+        d.wipe()
+        fail HandshakeError.BadLength
+    }
+    let transport = try {
+        d.hs.split()?
+    } catch {
+        _ => {
+            d.wipe()
+            fail HandshakeError.NoiseWrite
+        }
+    }
+    let rekey = d.rekey_interval
+    let mp = d.max_piece
+    d.wipe()
+    (AwaitingWelcome { transport, rekey_interval: rekey, max_piece: mp }, msg3)
+}
+
+/// Decrypt the home's welcome transport message (UTF-8 machine name) and enter framed mode.
+pub fn link_read_welcome(move aw: AwaitingWelcome, welcome: [u8]) -> FramedSession fails { HandshakeError } {
+    if welcome.len < NOISE_TAGLEN || welcome.len > NOISE_MAX_MESSAGE {
+        aw.transport.wipe()
+        fail HandshakeError.BadLength
+    }
+    let plain = try {
+        aw.transport.decrypt(welcome)?
+    } catch {
+        _ => {
+            aw.transport.wipe()
+            fail HandshakeError.NoiseRead
+        }
+    }
+    // Welcome is transport message #1 from the home and counts toward its rekey interval.
+    let received: u64 = 1u64
+    if aw.rekey_interval > 0u64 && (received % aw.rekey_interval) == 0u64 {
+        try { aw.transport.rekey_recv()? } catch { _ => { aw.transport.wipe(); fail HandshakeError.NoiseRead } }
+    }
+    let machine = try {
+        std.text.from_utf8(plain)?
+    } catch {
+        _ => {
+            aw.transport.wipe()
+            fail HandshakeError.InvalidWelcomeUtf8
+        }
+    }
+    if !is_valid_machine_name(machine) {
+        aw.transport.wipe()
+        fail HandshakeError.InvalidMachineName
+    }
+    FramedSession.new(move machine, move aw.transport, received, aw.rekey_interval, aw.max_piece)
+}
+pub struct ServeState {
+    pub hs: NoiseHandshake,
+    pub h2: [u8; 32],
+    pub rekey_interval: u64,
+    pub max_piece: u64,
+}
+
+pub fn ServeState.wipe(mut st: ServeState) {
+    st.hs.wipe()
+}
+
+pub struct ServeVerified {
+    pub worker_pub: [u8; 32],
+    pub secret: Option<[u8; 32]>,
+    pub transport: NoiseTransport,
+    pub rekey_interval: u64,
+    pub max_piece: u64,
+}
+
+pub fn ServeVerified.wipe(mut sv: ServeVerified) {
+    sv.transport.wipe()
+    sv.secret = .None
+}
+
+/// Home responder step 1: read worker's `message_1` (32 B ephemeral), sign `(HOME || static_pub || h1)`
+/// with `home_seed`, and return `(ServeState, message_2)` (192 B).
+pub fn link_serve_accept_msg1(
+    home_seed: [u8; 32],
+    msg1: [u8],
+    static_priv: [u8; 32],
+    ephem_priv: [u8; 32],
+    rekey_interval: u64,
+    max_piece: u64,
+) -> (ServeState, Vec<u8>) fails { HandshakeError } {
+    if msg1.len != LINK_MSG1_LEN {
+        fail HandshakeError.BadLength
+    }
+    let static_kp = NoiseKeyPair.from_private(static_priv)
+    let ephem_kp = NoiseKeyPair.from_private(ephem_priv)
+    let pro = std.bytes.of_str(LINK_PROLOGUE)
+    let hs = NoiseHandshake.new(false, pro.view_of(), static_kp, ephem_kp)
+    let p1 = try {
+        hs.read_message(msg1)?
+    } catch {
+        _ => {
+            hs.wipe()
+            fail HandshakeError.NoiseRead
+        }
+    }
+    if p1.len() != 0u64 {
+        hs.wipe()
+        fail HandshakeError.BadLength
+    }
+    let h1 = hs.h
+    let home_pub = std.crypto.ed25519_public(home_seed)
+    let signed_home = build_signed_msg(LINK_HOME_LABEL, static_kp.public_key, h1)
+    let home_sig = std.crypto.ed25519_sign_bytes(home_seed, signed_home.view_of())
+
+    let msg2_payload: [u8; 96] = [0u8; 96]
+    for i: u64 in 0u64..32u64 { msg2_payload[i] = home_pub[i] }
+    for i: u64 in 0u64..64u64 { msg2_payload[32u64 + i] = home_sig[i] }
+
+    let msg2 = try {
+        hs.write_message(msg2_payload)?
+    } catch {
+        _ => {
+            hs.wipe()
+            fail HandshakeError.NoiseWrite
+        }
+    }
+    if msg2.len() != LINK_MSG2_LEN {
+        hs.wipe()
+        fail HandshakeError.BadLength
+    }
+    let h2 = hs.h
+    let st = ServeState {
+        hs,
+        h2,
+        rekey_interval,
+        max_piece,
+    }
+    (st, msg2)
+}
+
+/// Home responder step 2: decrypt worker's `message_3` (193 B), verify the worker's Ed25519 identity
+/// and transcript signature, optionally enforce `expected_worker`, validate the join-secret flag,
+/// and split into `NoiseTransport`.
+pub fn link_serve_read_msg3(
+    move st: ServeState,
+    msg3: [u8],
+    expected_worker: Option<[u8; 32]>,
+) -> ServeVerified fails { HandshakeError } {
+    if msg3.len != LINK_MSG3_LEN {
+        st.wipe()
+        fail HandshakeError.BadLength
+    }
+    let payload = try {
+        st.hs.read_message(msg3)?
+    } catch {
+        _ => {
+            st.wipe()
+            fail HandshakeError.NoiseRead
+        }
+    }
+    if payload.len() != LINK_MSG3_PAYLOAD_LEN {
+        st.wipe()
+        fail HandshakeError.BadLength
+    }
+    let .Some(remote_static) = st.hs.rs else {
+        st.wipe()
+        fail HandshakeError.NoiseRead
+    }
+    let worker_pub: [u8; 32] = [0u8; 32]
+    for i: u64 in 0u64..32u64 { worker_pub[i] = payload[i] }
+    if expected_worker is .Some(exp) {
+        if !std.crypto.ct_eq(worker_pub, exp) {
+            st.wipe()
+            fail HandshakeError.WorkerKeyMismatch
+        }
+    }
+    let sig: [u8; 64] = [0u8; 64]
+    for i: u64 in 0u64..64u64 { sig[i] = payload[32u64 + i] }
+    let signed_worker = build_signed_msg(LINK_MACHINE_LABEL, remote_static, st.h2)
+    let check = std.crypto.ed25519_verify_bytes(worker_pub, signed_worker.view_of(), sig)
+    if check is .Invalid {
+        st.wipe()
+        fail HandshakeError.InvalidWorkerSignature
+    }
+
+    let flag = payload[96]
+    let secret_bytes: [u8; 32] = [0u8; 32]
+    for i: u64 in 0u64..32u64 { secret_bytes[i] = payload[97u64 + i] }
+    let secret: Option<[u8; 32]> = if flag == 0u8 {
+        let zeros: [u8; 32] = [0u8; 32]
+        if !std.crypto.ct_eq(secret_bytes, zeros) {
+            st.wipe()
+            fail HandshakeError.BadSecretFlag
+        }
+        .None
+    } else if flag == 1u8 {
+        .Some(secret_bytes)
+    } else {
+        st.wipe()
+        fail HandshakeError.BadSecretFlag
+    }
+
+    let transport = try {
+        st.hs.split()?
+    } catch {
+        _ => {
+            st.wipe()
+            fail HandshakeError.NoiseWrite
+        }
+    }
+    let rekey = st.rekey_interval
+    let mp = st.max_piece
+    st.wipe()
+    ServeVerified {
+        worker_pub,
+        secret,
+        transport,
+        rekey_interval: rekey,
+        max_piece: mp,
+    }
+}
+
+/// Home responder step 3: encrypt the welcome machine name as transport message #1 and enter framed mode.
+pub fn link_serve_send_welcome(
+    move sv: ServeVerified,
+    machine_name: str,
+) -> (FramedSession, Vec<u8>) fails { HandshakeError } {
+    if !is_valid_machine_name(machine_name) {
+        sv.wipe()
+        fail HandshakeError.InvalidMachineName
+    }
+    let plain = std.bytes.of_str(machine_name)
+    let welcome = try {
+        sv.transport.encrypt(plain.view_of())?
+    } catch {
+        _ => {
+            sv.wipe()
+            fail HandshakeError.NoiseWrite
+        }
+    }
+    // Welcome is transport message #1 sent by home and counts toward its send rekey interval.
+    let sent: u64 = 1u64
+    if sv.rekey_interval > 0u64 && (sent % sv.rekey_interval) == 0u64 {
+        try { sv.transport.rekey_send()? } catch { _ => { sv.wipe(); fail HandshakeError.NoiseWrite } }
+    }
+    let sess = FramedSession.new(machine_name.clone(), move sv.transport, 0u64, sv.rekey_interval, sv.max_piece)
+    sess.sent = sent
+    (sess, welcome)
+}
