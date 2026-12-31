@@ -19,6 +19,26 @@ fn serialize_options<T: Serialize>(options: &T) -> Map<String, Value> {
     }
 }
 
+#[cfg(any(
+    feature = "alibaba",
+    feature = "google-vertex",
+    feature = "minimax",
+    feature = "mistral",
+    feature = "moonshot",
+    feature = "venice",
+    feature = "zai",
+))]
+pub(crate) fn deserialize_options<T: serde::de::DeserializeOwned + Default>(
+    native: &Map<String, Value>,
+    label: &str,
+) -> Result<T> {
+    if native.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(Value::Object(native.clone()))
+        .map_err(|err| AiError::invalid_request(format!("Invalid {label} options: {err}")))
+}
+
 fn mismatch_error(option_name: &str, protocol_id: &str) -> AiError {
     AiError::invalid_request(format!(
         "{option_name} cannot be used with protocol `{protocol_id}`"
@@ -31,48 +51,29 @@ fn mismatch_error(option_name: &str, protocol_id: &str) -> AiError {
 
 /// Typed options for OpenAI Chat Completions and OpenAI-compatible Chat protocols.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct OpenAiChatOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `text_verbosity`.
-    #[serde(
-        rename = "textVerbosity",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_verbosity: Option<String>,
     /// Wire option `service_tier`.
-    #[serde(
-        rename = "serviceTier",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Wire option `metadata`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     /// Wire option `safety_identifier`.
-    #[serde(
-        rename = "safetyIdentifier",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
     /// Wire option `store`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
     /// Wire option `parallel_tool_calls`.
-    #[serde(
-        rename = "parallelToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
 }
 
@@ -161,10 +162,11 @@ impl CohereThinking {
 /// Typed options for Cohere v2 Chat.
 #[cfg(feature = "cohere")]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct CohereOptions {
     /// Wire option `thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<CohereThinking>,
 }
 
@@ -185,56 +187,29 @@ impl CohereOptions {
 /// Typed options for Mistral Chat.
 #[cfg(any(feature = "mistral", feature = "google-vertex"))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct MistralOptions {
     /// Wire option `safe_prompt`.
-    #[serde(
-        rename = "safePrompt",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub safe_prompt: Option<bool>,
     /// Wire option `document_image_limit`.
-    #[serde(
-        rename = "documentImageLimit",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub document_image_limit: Option<u64>,
     /// Wire option `document_page_limit`.
-    #[serde(
-        rename = "documentPageLimit",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub document_page_limit: Option<u64>,
     /// Wire option `parallel_tool_calls`.
-    #[serde(
-        rename = "parallelToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `prompt_mode`.
-    #[serde(
-        rename = "promptMode",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_mode: Option<String>,
     /// Wire option `prompt_cache_key`.
-    #[serde(
-        rename = "promptCacheKey",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
 }
 
@@ -291,98 +266,59 @@ impl MistralOptions {
 /// Typed options for Venice Chat Completions.
 #[cfg(feature = "venice")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct VeniceOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `reasoning`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Value>,
     /// Wire option `venice_parameters`.
-    #[serde(
-        rename = "veniceParameters",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub venice_parameters: Option<Value>,
     /// Wire option `prompt_cache_key`.
-    #[serde(
-        rename = "promptCacheKey",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
     /// Wire option `prompt_cache_retention`.
-    #[serde(
-        rename = "promptCacheRetention",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_cache_retention: Option<String>,
     /// Wire option `parallel_tool_calls`.
-    #[serde(
-        rename = "parallelToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
     /// Wire option `max_completion_tokens`.
-    #[serde(
-        rename = "maxCompletionTokens",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_completion_tokens: Option<u64>,
     /// Wire option `max_tokens`.
-    #[serde(rename = "maxTokens", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
     /// Wire option `min_p`.
-    #[serde(rename = "minP", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_p: Option<f64>,
     /// Wire option `repetition_penalty`.
-    #[serde(
-        rename = "repetitionPenalty",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repetition_penalty: Option<f64>,
     /// Wire option `stop_token_ids`.
-    #[serde(
-        rename = "stopTokenIds",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_token_ids: Option<Vec<i64>>,
     /// Wire option `logprobs`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<bool>,
     /// Wire option `top_logprobs`.
-    #[serde(
-        rename = "topLogprobs",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub top_logprobs: Option<u64>,
     /// Wire option `max_temp`.
-    #[serde(rename = "maxTemp", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_temp: Option<f64>,
     /// Wire option `min_temp`.
-    #[serde(rename = "minTemp", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_temp: Option<f64>,
     /// Wire option `response_format`.
-    #[serde(
-        rename = "responseFormat",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<Value>,
     /// Wire option `user`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
 }
 
@@ -499,87 +435,44 @@ impl VeniceOptions {
 /// Typed options for Alibaba Model Studio Chat Completions.
 #[cfg(feature = "alibaba")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct AlibabaChatOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Value>,
     /// Wire option `enable_thinking`.
-    #[serde(
-        rename = "enableThinking",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_thinking: Option<bool>,
     /// Wire option `thinking_budget`.
-    #[serde(
-        rename = "thinkingBudget",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<i64>,
     /// Wire option `preserve_thinking`.
-    #[serde(
-        rename = "preserveThinking",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub preserve_thinking: Option<bool>,
     /// Wire option `clear_thinking`.
-    #[serde(
-        rename = "clearThinking",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub clear_thinking: Option<bool>,
     /// Wire option `tool_stream`.
-    #[serde(
-        rename = "toolStream",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_stream: Option<bool>,
     /// Wire option `parallel_tool_calls`.
-    #[serde(
-        rename = "parallelToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
     /// Wire option `repetition_penalty`.
-    #[serde(
-        rename = "repetitionPenalty",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repetition_penalty: Option<f64>,
     /// Wire option `enable_search`.
-    #[serde(
-        rename = "enableSearch",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_search: Option<bool>,
     /// Wire option `search_options`.
-    #[serde(
-        rename = "searchOptions",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub search_options: Option<Value>,
     /// Wire option `response_format`.
-    #[serde(
-        rename = "responseFormat",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<Value>,
 }
 
@@ -666,34 +559,23 @@ impl AlibabaChatOptions {
 /// Typed options for Alibaba Model Studio Responses.
 #[cfg(feature = "alibaba")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct AlibabaResponsesOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `store`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
     /// Wire option `enable_thinking`.
-    #[serde(
-        rename = "enableThinking",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_thinking: Option<bool>,
     /// Wire option `previous_response_id`.
-    #[serde(
-        rename = "previousResponseId",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_response_id: Option<String>,
     /// Wire option `conversation`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
 }
 
@@ -738,40 +620,29 @@ impl AlibabaResponsesOptions {
 /// Typed options for Z.AI and Z.AI Coding Plan Chat Completions.
 #[cfg(feature = "zai")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct ZaiChatOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Value>,
     /// Wire option `tool_stream`.
-    #[serde(
-        rename = "toolStream",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_stream: Option<bool>,
     /// Wire option `do_sample`.
-    #[serde(rename = "doSample", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub do_sample: Option<bool>,
     /// Wire option `response_format`.
-    #[serde(
-        rename = "responseFormat",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<Value>,
     /// Wire option `request_id`.
-    #[serde(rename = "requestID", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "requestID", skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     /// Wire option `user_id`.
-    #[serde(rename = "userID", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "userID", skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
@@ -828,61 +699,38 @@ impl ZaiChatOptions {
 /// Typed options for xAI Responses.
 #[cfg(feature = "xai")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct XaiResponsesOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `store`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
     /// Wire option `include`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
     /// Wire option `min_p`.
-    #[serde(rename = "minP", default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub min_p: Option<f64>,
     /// Wire option `parallel_tool_calls`.
-    #[serde(
-        rename = "parallelToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
     /// Wire option `max_tool_calls`.
-    #[serde(
-        rename = "maxToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u64>,
     /// Wire option `metadata`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     /// Wire option `service_tier`.
-    #[serde(
-        rename = "serviceTier",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Wire option `text_verbosity`.
-    #[serde(
-        rename = "textVerbosity",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_verbosity: Option<String>,
     /// Wire option `reasoning_summary`.
-    #[serde(
-        rename = "reasoningSummary",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_summary: Option<String>,
 }
 
@@ -933,82 +781,59 @@ impl XaiResponsesOptions {
 /// Typed options for OpenRouter Chat Completions and Open Responses.
 #[cfg(feature = "openrouter")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct OpenRouterOptions {
     /// Wire option `models`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
     /// Wire option `provider`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<Value>,
     /// Wire option `plugins`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub plugins: Option<Vec<Value>>,
     /// Wire option `debug`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub debug: Option<Value>,
     /// Wire option `user`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     /// Wire option `usage`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
     /// Wire option `web_search_options`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "web_search_options", skip_serializing_if = "Option::is_none")]
     pub web_search_options: Option<Value>,
     /// Wire option `reasoning`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Value>,
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `service_tier`.
-    #[serde(
-        rename = "serviceTier",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<crate::schema::options::ServiceTier>,
     /// Wire option `text_verbosity`.
-    #[serde(
-        rename = "textVerbosity",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_verbosity: Option<String>,
     /// Wire option `metadata`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     /// Wire option `safety_identifier`.
-    #[serde(
-        rename = "safetyIdentifier",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
     /// Wire option `parallel_tool_calls`.
-    #[serde(
-        rename = "parallelToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
     /// Wire option `max_tool_calls`.
-    #[serde(
-        rename = "maxToolCalls",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tool_calls: Option<u64>,
     /// Wire option `store`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
     /// Wire option `include`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
 }
 
@@ -1083,33 +908,26 @@ impl OpenRouterOptions {
 /// Typed options for Vercel AI Gateway (Messages, Responses, and Chat Completions).
 #[cfg(feature = "vercel-ai-gateway")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct VercelAiGatewayOptions {
     /// Wire option `gateway`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gateway: Option<Value>,
     /// Wire option `upstream`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<Value>,
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Value>,
     /// Wire option `cache_ttl`.
-    #[serde(rename = "cacheTTL", default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "cacheTTL", skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<String>,
     /// Wire option `cache_anchor_items`.
-    #[serde(
-        rename = "cacheAnchorItems",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_anchor_items: Option<u64>,
 }
 
@@ -1160,17 +978,14 @@ impl VercelAiGatewayOptions {
 /// Typed options for Moonshot Chat Completions.
 #[cfg(feature = "moonshot")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct MoonshotChatOptions {
     /// Wire option `reasoning_effort`.
-    #[serde(
-        rename = "reasoningEffort",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Wire option `thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Value>,
 }
 
@@ -1197,17 +1012,14 @@ impl MoonshotChatOptions {
 /// Typed options for MiniMax Chat Completions.
 #[cfg(feature = "minimax")]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 #[non_exhaustive]
 pub struct MiniMaxChatOptions {
     /// Wire option `thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Value>,
     /// Wire option `reasoning_split`.
-    #[serde(
-        rename = "reasoningSplit",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_split: Option<bool>,
 }
 
@@ -1232,950 +1044,336 @@ impl MiniMaxChatOptions {
 }
 
 // =============================================================================
-// Language NativeOptions enum (protocol-validated!)
+// Protocol-validated NativeOptions enums
 // =============================================================================
 
-/// Closed, protocol-validated per-provider options attached to a language [`crate::TextRequest`].
-///
-/// Construct directly from any provider options struct via `.native(...)`, for example:
-/// `TextRequest::prompt(model, "Hi").native(AnthropicOptions::new().thinking(...))`.
-/// Passing options for the wrong provider/protocol fails with [`crate::AiErrorReason::InvalidRequest`].
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum NativeOptions {
-    /// Typed options for `OpenAiChat`.
-    OpenAiChat(OpenAiChatOptions),
-    /// Typed options for `OpenAiResponses`.
-    #[cfg(any(
-        feature = "openai-responses",
-        feature = "openai",
-        feature = "azure",
-        feature = "opencode"
-    ))]
-    OpenAiResponses(Box<crate::protocols::openai_responses::OpenAiResponsesOptions>),
-    /// Typed options for `Anthropic`.
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "anthropic",
-        feature = "anthropic-compatible",
-        feature = "azure",
-        feature = "cloudflare-ai-gateway",
-        feature = "google-vertex",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "opencode",
-        feature = "vercel-ai-gateway",
-        feature = "zai-coding-plan"
-    ))]
-    Anthropic(Box<crate::protocols::anthropic_messages::AnthropicOptions>),
-    /// Typed options for `Gemini`.
-    #[cfg(feature = "google")]
-    Gemini(Box<crate::protocols::gemini::GeminiOptions>),
-    /// Typed options for `GoogleInteractions`.
-    #[cfg(feature = "google")]
-    GoogleInteractions(Box<crate::protocols::google_interactions::GoogleInteractionsOptions>),
-    /// Typed options for `BedrockConverse`.
-    #[cfg(feature = "amazon-bedrock")]
-    BedrockConverse(Box<crate::protocols::bedrock_converse::BedrockConverseOptions>),
-    /// Typed options for `Groq`.
-    #[cfg(feature = "groq")]
-    Groq(crate::providers::groq::GroqOptions),
-    /// Typed options for `Cohere`.
-    #[cfg(feature = "cohere")]
-    Cohere(CohereOptions),
-    /// Typed options for `Mistral`.
-    #[cfg(any(feature = "mistral", feature = "google-vertex"))]
-    Mistral(MistralOptions),
-    /// Typed options for `Venice`.
-    #[cfg(feature = "venice")]
-    Venice(Box<VeniceOptions>),
-    /// Typed options for `OpenRouter`.
-    #[cfg(feature = "openrouter")]
-    OpenRouter(Box<OpenRouterOptions>),
-    /// Typed options for `AlibabaChat`.
-    #[cfg(feature = "alibaba")]
-    AlibabaChat(Box<AlibabaChatOptions>),
-    /// Typed options for `AlibabaResponses`.
-    #[cfg(feature = "alibaba")]
-    AlibabaResponses(AlibabaResponsesOptions),
-    /// Typed options for `ZaiChat`.
-    #[cfg(feature = "zai")]
-    ZaiChat(ZaiChatOptions),
-    /// Typed options for `XaiResponses`.
-    #[cfg(feature = "xai")]
-    XaiResponses(Box<XaiResponsesOptions>),
-    /// Typed options for `VercelAiGateway`.
-    #[cfg(feature = "vercel-ai-gateway")]
-    VercelAiGateway(VercelAiGatewayOptions),
-    /// Typed options for `MoonshotChat`.
-    #[cfg(feature = "moonshot")]
-    MoonshotChat(MoonshotChatOptions),
-    /// Typed options for `MiniMaxChat`.
-    #[cfg(feature = "minimax")]
-    MiniMaxChat(MiniMaxChatOptions),
-}
-
-impl NativeOptions {
-    /// Validate that these typed provider options match the target wire protocol.
-    pub(crate) fn validate_for(&self, protocol_id: &str, _provider_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::OpenAiChat(_) => matches!(
-                protocol_id,
-                "openai-chat"
-                    | "digitalocean-chat"
-                    | "openrouter-chat"
-                    | "groq-chat"
-                    | "venice-chat"
-                    | "alibaba-chat"
-                    | "zai-chat"
-                    | "moonshot-chat"
-                    | "minimax-chat"
-                    | "vercel-ai-gateway-chat"
-            ),
-            #[cfg(any(
-                feature = "openai-responses",
-                feature = "openai",
-                feature = "azure",
-                feature = "opencode"
-            ))]
-            Self::OpenAiResponses(_) => matches!(
-                protocol_id,
-                "openai-responses"
-                    | "open-responses"
-                    | "openrouter-responses"
-                    | "xai-responses"
-                    | "alibaba-responses"
-                    | "meta-responses"
-                    | "vercel-ai-gateway-responses"
-            ),
-            #[cfg(any(
-                feature = "alibaba",
-                feature = "amazon-bedrock",
-                feature = "anthropic",
-                feature = "anthropic-compatible",
-                feature = "azure",
-                feature = "cloudflare-ai-gateway",
-                feature = "google-vertex",
-                feature = "meta",
-                feature = "minimax",
-                feature = "moonshot",
-                feature = "opencode",
-                feature = "vercel-ai-gateway",
-                feature = "zai-coding-plan"
-            ))]
-            Self::Anthropic(_) => matches!(
-                protocol_id,
-                "anthropic-messages"
-                    | "alibaba-messages"
-                    | "meta-messages"
-                    | "zai-messages"
-                    | "vercel-ai-gateway-messages"
-            ),
-            #[cfg(feature = "google")]
-            Self::Gemini(_) => protocol_id == "gemini",
-            #[cfg(feature = "google")]
-            Self::GoogleInteractions(_) => protocol_id == "google-interactions",
-            #[cfg(feature = "amazon-bedrock")]
-            Self::BedrockConverse(_) => protocol_id == "bedrock-converse",
-            #[cfg(feature = "groq")]
-            Self::Groq(_) => protocol_id == "groq-chat",
-            #[cfg(feature = "cohere")]
-            Self::Cohere(_) => protocol_id == "cohere-chat",
-            #[cfg(any(feature = "mistral", feature = "google-vertex"))]
-            Self::Mistral(_) => protocol_id == "mistral-chat",
-            #[cfg(feature = "venice")]
-            Self::Venice(_) => protocol_id == "venice-chat",
-            #[cfg(feature = "openrouter")]
-            Self::OpenRouter(_) => {
-                matches!(protocol_id, "openrouter-chat" | "openrouter-responses")
+macro_rules! define_native_options {
+    (@from [$($attr:meta)*] $name:ident, $variant:ident, Box<$ty:ty>) => {
+        $(#[$attr])*
+        impl From<$ty> for $name {
+            fn from(o: $ty) -> Self {
+                Self::$variant(Box::new(o))
             }
-            #[cfg(feature = "alibaba")]
-            Self::AlibabaChat(_) => protocol_id == "alibaba-chat",
-            #[cfg(feature = "alibaba")]
-            Self::AlibabaResponses(_) => protocol_id == "alibaba-responses",
-            #[cfg(feature = "zai")]
-            Self::ZaiChat(_) => protocol_id == "zai-chat",
-            #[cfg(feature = "xai")]
-            Self::XaiResponses(_) => protocol_id == "xai-responses",
-            #[cfg(feature = "vercel-ai-gateway")]
-            Self::VercelAiGateway(_) => _provider_id == "vercel-ai-gateway",
-            #[cfg(feature = "moonshot")]
-            Self::MoonshotChat(_) => protocol_id == "moonshot-chat",
-            #[cfg(feature = "minimax")]
-            Self::MiniMaxChat(_) => protocol_id == "minimax-chat",
-        };
-        if valid {
-            return Ok(());
         }
-        Err(mismatch_error(self.variant_name(), protocol_id))
-    }
-
-    fn variant_name(&self) -> &'static str {
-        match self {
-            Self::OpenAiChat(_) => "NativeOptions::OpenAiChat",
-            #[cfg(any(
-                feature = "openai-responses",
-                feature = "openai",
-                feature = "azure",
-                feature = "opencode"
-            ))]
-            Self::OpenAiResponses(_) => "NativeOptions::OpenAiResponses",
-            #[cfg(any(
-                feature = "alibaba",
-                feature = "amazon-bedrock",
-                feature = "anthropic",
-                feature = "anthropic-compatible",
-                feature = "azure",
-                feature = "cloudflare-ai-gateway",
-                feature = "google-vertex",
-                feature = "meta",
-                feature = "minimax",
-                feature = "moonshot",
-                feature = "opencode",
-                feature = "vercel-ai-gateway",
-                feature = "zai-coding-plan"
-            ))]
-            Self::Anthropic(_) => "NativeOptions::Anthropic",
-            #[cfg(feature = "google")]
-            Self::Gemini(_) => "NativeOptions::Gemini",
-            #[cfg(feature = "google")]
-            Self::GoogleInteractions(_) => "NativeOptions::GoogleInteractions",
-            #[cfg(feature = "amazon-bedrock")]
-            Self::BedrockConverse(_) => "NativeOptions::BedrockConverse",
-            #[cfg(feature = "groq")]
-            Self::Groq(_) => "NativeOptions::Groq",
-            #[cfg(feature = "cohere")]
-            Self::Cohere(_) => "NativeOptions::Cohere",
-            #[cfg(any(feature = "mistral", feature = "google-vertex"))]
-            Self::Mistral(_) => "NativeOptions::Mistral",
-            #[cfg(feature = "venice")]
-            Self::Venice(_) => "NativeOptions::Venice",
-            #[cfg(feature = "openrouter")]
-            Self::OpenRouter(_) => "NativeOptions::OpenRouter",
-            #[cfg(feature = "alibaba")]
-            Self::AlibabaChat(_) => "NativeOptions::AlibabaChat",
-            #[cfg(feature = "alibaba")]
-            Self::AlibabaResponses(_) => "NativeOptions::AlibabaResponses",
-            #[cfg(feature = "zai")]
-            Self::ZaiChat(_) => "NativeOptions::ZaiChat",
-            #[cfg(feature = "xai")]
-            Self::XaiResponses(_) => "NativeOptions::XaiResponses",
-            #[cfg(feature = "vercel-ai-gateway")]
-            Self::VercelAiGateway(_) => "NativeOptions::VercelAiGateway",
-            #[cfg(feature = "moonshot")]
-            Self::MoonshotChat(_) => "NativeOptions::MoonshotChat",
-            #[cfg(feature = "minimax")]
-            Self::MiniMaxChat(_) => "NativeOptions::MiniMaxChat",
+    };
+    (@from [$($attr:meta)*] $name:ident, $variant:ident, $ty:ty) => {
+        $(#[$attr])*
+        impl From<$ty> for $name {
+            fn from(o: $ty) -> Self {
+                Self::$variant(o)
+            }
         }
-    }
-
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::OpenAiChat(o) => serialize_options(o),
-            #[cfg(any(
-                feature = "openai-responses",
-                feature = "openai",
-                feature = "azure",
-                feature = "opencode"
-            ))]
-            Self::OpenAiResponses(o) => serialize_options(o.as_ref()),
-            #[cfg(any(
-                feature = "alibaba",
-                feature = "amazon-bedrock",
-                feature = "anthropic",
-                feature = "anthropic-compatible",
-                feature = "azure",
-                feature = "cloudflare-ai-gateway",
-                feature = "google-vertex",
-                feature = "meta",
-                feature = "minimax",
-                feature = "moonshot",
-                feature = "opencode",
-                feature = "vercel-ai-gateway",
-                feature = "zai-coding-plan"
-            ))]
-            Self::Anthropic(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "google")]
-            Self::Gemini(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "google")]
-            Self::GoogleInteractions(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "amazon-bedrock")]
-            Self::BedrockConverse(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "groq")]
-            Self::Groq(o) => serialize_options(o),
-            #[cfg(feature = "cohere")]
-            Self::Cohere(o) => serialize_options(o),
-            #[cfg(any(feature = "mistral", feature = "google-vertex"))]
-            Self::Mistral(o) => serialize_options(o),
-            #[cfg(feature = "venice")]
-            Self::Venice(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "openrouter")]
-            Self::OpenRouter(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "alibaba")]
-            Self::AlibabaChat(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "alibaba")]
-            Self::AlibabaResponses(o) => serialize_options(o),
-            #[cfg(feature = "zai")]
-            Self::ZaiChat(o) => serialize_options(o),
-            #[cfg(feature = "xai")]
-            Self::XaiResponses(o) => serialize_options(o.as_ref()),
-            #[cfg(feature = "vercel-ai-gateway")]
-            Self::VercelAiGateway(o) => serialize_options(o),
-            #[cfg(feature = "moonshot")]
-            Self::MoonshotChat(o) => serialize_options(o),
-            #[cfg(feature = "minimax")]
-            Self::MiniMaxChat(o) => serialize_options(o),
+    };
+    (@matches $protocol_id:ident, $provider_id:ident, provider, $($expected:literal)|+) => {
+        matches!($provider_id, $($expected)|+)
+    };
+    (@matches $protocol_id:ident, $provider_id:ident, , $($expected:literal)|+) => {
+        matches!($protocol_id, $($expected)|+)
+    };
+    (@enum
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            $(
+                $(#[cfg($cfg:meta)])?
+                $variant:ident($($payload:tt)+),
+            )*
         }
-    }
-}
-
-impl From<OpenAiChatOptions> for NativeOptions {
-    fn from(o: OpenAiChatOptions) -> Self {
-        Self::OpenAiChat(o)
-    }
-}
-#[cfg(any(
-    feature = "openai-responses",
-    feature = "openai",
-    feature = "azure",
-    feature = "opencode"
-))]
-impl From<crate::protocols::openai_responses::OpenAiResponsesOptions> for NativeOptions {
-    fn from(o: crate::protocols::openai_responses::OpenAiResponsesOptions) -> Self {
-        Self::OpenAiResponses(Box::new(o))
-    }
-}
-#[cfg(any(
-    feature = "alibaba",
-    feature = "amazon-bedrock",
-    feature = "anthropic",
-    feature = "anthropic-compatible",
-    feature = "azure",
-    feature = "cloudflare-ai-gateway",
-    feature = "google-vertex",
-    feature = "meta",
-    feature = "minimax",
-    feature = "moonshot",
-    feature = "opencode",
-    feature = "vercel-ai-gateway",
-    feature = "zai-coding-plan"
-))]
-impl From<crate::protocols::anthropic_messages::AnthropicOptions> for NativeOptions {
-    fn from(o: crate::protocols::anthropic_messages::AnthropicOptions) -> Self {
-        Self::Anthropic(Box::new(o))
-    }
-}
-#[cfg(feature = "google")]
-impl From<crate::protocols::gemini::GeminiOptions> for NativeOptions {
-    fn from(o: crate::protocols::gemini::GeminiOptions) -> Self {
-        Self::Gemini(Box::new(o))
-    }
-}
-#[cfg(feature = "google")]
-impl From<crate::protocols::google_interactions::GoogleInteractionsOptions> for NativeOptions {
-    fn from(o: crate::protocols::google_interactions::GoogleInteractionsOptions) -> Self {
-        Self::GoogleInteractions(Box::new(o))
-    }
-}
-#[cfg(feature = "amazon-bedrock")]
-impl From<crate::protocols::bedrock_converse::BedrockConverseOptions> for NativeOptions {
-    fn from(o: crate::protocols::bedrock_converse::BedrockConverseOptions) -> Self {
-        Self::BedrockConverse(Box::new(o))
-    }
-}
-#[cfg(feature = "groq")]
-impl From<crate::providers::groq::GroqOptions> for NativeOptions {
-    fn from(o: crate::providers::groq::GroqOptions) -> Self {
-        Self::Groq(o)
-    }
-}
-#[cfg(feature = "cohere")]
-impl From<CohereOptions> for NativeOptions {
-    fn from(o: CohereOptions) -> Self {
-        Self::Cohere(o)
-    }
-}
-#[cfg(any(feature = "mistral", feature = "google-vertex"))]
-impl From<MistralOptions> for NativeOptions {
-    fn from(o: MistralOptions) -> Self {
-        Self::Mistral(o)
-    }
-}
-#[cfg(feature = "venice")]
-impl From<VeniceOptions> for NativeOptions {
-    fn from(o: VeniceOptions) -> Self {
-        Self::Venice(Box::new(o))
-    }
-}
-#[cfg(feature = "openrouter")]
-impl From<OpenRouterOptions> for NativeOptions {
-    fn from(o: OpenRouterOptions) -> Self {
-        Self::OpenRouter(Box::new(o))
-    }
-}
-#[cfg(feature = "alibaba")]
-impl From<AlibabaChatOptions> for NativeOptions {
-    fn from(o: AlibabaChatOptions) -> Self {
-        Self::AlibabaChat(Box::new(o))
-    }
-}
-#[cfg(feature = "alibaba")]
-impl From<AlibabaResponsesOptions> for NativeOptions {
-    fn from(o: AlibabaResponsesOptions) -> Self {
-        Self::AlibabaResponses(o)
-    }
-}
-#[cfg(feature = "zai")]
-impl From<ZaiChatOptions> for NativeOptions {
-    fn from(o: ZaiChatOptions) -> Self {
-        Self::ZaiChat(o)
-    }
-}
-#[cfg(feature = "xai")]
-impl From<XaiResponsesOptions> for NativeOptions {
-    fn from(o: XaiResponsesOptions) -> Self {
-        Self::XaiResponses(Box::new(o))
-    }
-}
-#[cfg(feature = "vercel-ai-gateway")]
-impl From<VercelAiGatewayOptions> for NativeOptions {
-    fn from(o: VercelAiGatewayOptions) -> Self {
-        Self::VercelAiGateway(o)
-    }
-}
-#[cfg(feature = "moonshot")]
-impl From<MoonshotChatOptions> for NativeOptions {
-    fn from(o: MoonshotChatOptions) -> Self {
-        Self::MoonshotChat(o)
-    }
-}
-#[cfg(feature = "minimax")]
-impl From<MiniMaxChatOptions> for NativeOptions {
-    fn from(o: MiniMaxChatOptions) -> Self {
-        Self::MiniMaxChat(o)
-    }
-}
-
-// =============================================================================
-// Per-modality typed NativeOptions enums
-// =============================================================================
-
-/// Closed, protocol-validated per-provider options for [`crate::ImageRequest`].
-#[cfg(feature = "image")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum ImageNativeOptions {
-    /// Typed options for `OpenAi`.
-    OpenAi(Box<crate::protocols::openai_images::OpenAiImageOptions>),
-    /// Typed options for `Google`.
-    Google(Box<crate::protocols::google_images::GoogleImageOptions>),
-    /// Typed options for `GoogleInteractions`.
-    GoogleInteractions(
-        Box<crate::protocols::google_interactions_images::GoogleInteractionsImageOptions>,
-    ),
-    /// Typed options for `Xai`.
-    Xai(crate::protocols::xai_images::XaiImageOptions),
-    /// Typed options for `Alibaba`.
-    Alibaba(crate::protocols::alibaba_images::AlibabaImageOptions),
-    /// Typed options for `Meta`.
-    Meta(crate::protocols::meta_images::MetaImageOptions),
-    /// Typed options for `MiniMax`.
-    MiniMax(Box<crate::protocols::minimax_images::MiniMaxImageOptions>),
-    /// Typed options for `Zai`.
-    Zai(crate::protocols::zai_images::ZaiImageOptions),
-    /// Typed options for `CloudflareWorkersAi`.
-    CloudflareWorkersAi(
-        crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions,
-    ),
-}
-
-#[cfg(feature = "image")]
-impl ImageNativeOptions {
-    pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::OpenAi(_) => protocol_id == "openai-images",
-            Self::Google(_) => protocol_id == "google-images",
-            Self::GoogleInteractions(_) => protocol_id == "google-interactions-images",
-            Self::Xai(_) => protocol_id == "xai-images",
-            Self::Alibaba(_) => protocol_id == "alibaba-images",
-            Self::Meta(_) => protocol_id == "meta-images",
-            Self::MiniMax(_) => protocol_id == "minimax-images",
-            Self::Zai(_) => protocol_id == "zai-images",
-            Self::CloudflareWorkersAi(_) => protocol_id == "cloudflare-workers-ai-images",
-        };
-        if valid {
-            return Ok(());
+    ) => {
+        $(#[$meta])*
+        #[non_exhaustive]
+        pub enum $name {
+            $(
+                #[doc = concat!("Typed options for `", stringify!($variant), "`.")]
+                $(#[cfg($cfg)])?
+                $variant($($payload)+),
+            )*
         }
-        Err(mismatch_error("ImageNativeOptions", protocol_id))
-    }
-
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::OpenAi(o) => serialize_options(o.as_ref()),
-            Self::Google(o) => serialize_options(o.as_ref()),
-            Self::GoogleInteractions(o) => serialize_options(o.as_ref()),
-            Self::Xai(o) => serialize_options(o),
-            Self::Alibaba(o) => serialize_options(o),
-            Self::Meta(o) => serialize_options(o),
-            Self::MiniMax(o) => serialize_options(o.as_ref()),
-            Self::Zai(o) => serialize_options(o),
-            Self::CloudflareWorkersAi(o) => serialize_options(o),
+    };
+    // Language options: validated with `(protocol_id, provider_id)`, mismatch names `Enum::Variant`.
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident with provider {
+            $(
+                $(#[cfg($cfg:meta)])?
+                $variant:ident($($payload:tt)+) => $($kind:ident)? $($expected:literal)|+
+            ),* $(,)?
         }
-    }
-}
+    ) => {
+        define_native_options!(@enum
+            $(#[$meta])*
+            pub enum $name {
+                $( $(#[cfg($cfg)])? $variant($($payload)+), )*
+            }
+        );
 
-#[cfg(feature = "image")]
-impl From<crate::protocols::openai_images::OpenAiImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::openai_images::OpenAiImageOptions) -> Self {
-        Self::OpenAi(Box::new(o))
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::google_images::GoogleImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::google_images::GoogleImageOptions) -> Self {
-        Self::Google(Box::new(o))
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::google_interactions_images::GoogleInteractionsImageOptions>
-    for ImageNativeOptions
-{
-    fn from(
-        o: crate::protocols::google_interactions_images::GoogleInteractionsImageOptions,
-    ) -> Self {
-        Self::GoogleInteractions(Box::new(o))
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::xai_images::XaiImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::xai_images::XaiImageOptions) -> Self {
-        Self::Xai(o)
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::alibaba_images::AlibabaImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::alibaba_images::AlibabaImageOptions) -> Self {
-        Self::Alibaba(o)
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::meta_images::MetaImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::meta_images::MetaImageOptions) -> Self {
-        Self::Meta(o)
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::minimax_images::MiniMaxImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::minimax_images::MiniMaxImageOptions) -> Self {
-        Self::MiniMax(Box::new(o))
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::zai_images::ZaiImageOptions> for ImageNativeOptions {
-    fn from(o: crate::protocols::zai_images::ZaiImageOptions) -> Self {
-        Self::Zai(o)
-    }
-}
-#[cfg(feature = "image")]
-impl From<crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions>
-    for ImageNativeOptions
-{
-    fn from(
-        o: crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions,
-    ) -> Self {
-        Self::CloudflareWorkersAi(o)
-    }
-}
+        impl $name {
+            /// Validate that these typed provider options match the target wire protocol.
+            pub(crate) fn validate_for(&self, protocol_id: &str, _provider_id: &str) -> Result<()> {
+                let (valid, label) = match self {
+                    $(
+                        $(#[cfg($cfg)])?
+                        Self::$variant(_) => (
+                            define_native_options!(
+                                @matches protocol_id, _provider_id, $($kind)?, $($expected)|+
+                            ),
+                            concat!(stringify!($name), "::", stringify!($variant)),
+                        ),
+                    )*
+                };
+                valid
+                    .then_some(())
+                    .ok_or_else(|| mismatch_error(label, protocol_id))
+            }
 
-/// Closed, protocol-validated per-provider options for [`crate::VideoRequest`].
-#[cfg(feature = "video")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum VideoNativeOptions {
-    /// Typed options for `Google`.
-    Google(Box<crate::protocols::google_interactions_video::GoogleVideoOptions>),
-    /// Typed options for `Xai`.
-    Xai(crate::protocols::xai_video::XaiVideoOptions),
-    /// Typed options for `MiniMax`.
-    MiniMax(crate::protocols::minimax_video::MiniMaxVideoOptions),
-    /// Typed options for `Seedance`.
-    Seedance(Box<crate::protocols::seedance_video::SeedanceVideoOptions>),
-    /// Typed options for `OpenRouter`.
-    OpenRouter(crate::protocols::openrouter_video::OpenRouterVideoOptions),
-    /// Typed options for `Meta`.
-    Meta(crate::protocols::meta_video::MetaVideoOptions),
-}
-
-#[cfg(feature = "video")]
-impl VideoNativeOptions {
-    pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::Google(_) => protocol_id == "google-interactions-video",
-            Self::Xai(_) => protocol_id == "xai-video",
-            Self::MiniMax(_) => protocol_id == "minimax-video",
-            Self::Seedance(_) => protocol_id == "seedance-video",
-            Self::OpenRouter(_) => protocol_id == "openrouter-video",
-            Self::Meta(_) => protocol_id == "meta-video",
-        };
-        if valid {
-            return Ok(());
+            pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
+                match self {
+                    $(
+                        $(#[cfg($cfg)])?
+                        Self::$variant(o) => serialize_options(o),
+                    )*
+                }
+            }
         }
-        Err(mismatch_error("VideoNativeOptions", protocol_id))
-    }
 
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::Google(o) => serialize_options(o.as_ref()),
-            Self::Xai(o) => serialize_options(o),
-            Self::MiniMax(o) => serialize_options(o),
-            Self::Seedance(o) => serialize_options(o.as_ref()),
-            Self::OpenRouter(o) => serialize_options(o),
-            Self::Meta(o) => serialize_options(o),
+        $(
+            define_native_options!(@from [$(cfg($cfg))?] $name, $variant, $($payload)+);
+        )*
+    };
+    // Per-modality options: feature-gated, validated with `protocol_id`, mismatch names `Enum`.
+    (
+        $(#[doc = $doc:expr])*
+        #[cfg($enum_cfg:meta)]
+        #[derive($($derive:path),* $(,)?)]
+        pub enum $name:ident {
+            $(
+                $(#[cfg($cfg:meta)])?
+                $variant:ident($($payload:tt)+) => $($expected:literal)|+
+            ),* $(,)?
         }
-    }
-}
+    ) => {
+        define_native_options!(@enum
+            $(#[doc = $doc])*
+            #[cfg($enum_cfg)]
+            #[derive($($derive),*)]
+            pub enum $name {
+                $( $(#[cfg($cfg)])? $variant($($payload)+), )*
+            }
+        );
 
-#[cfg(feature = "video")]
-impl From<crate::protocols::google_interactions_video::GoogleVideoOptions> for VideoNativeOptions {
-    fn from(o: crate::protocols::google_interactions_video::GoogleVideoOptions) -> Self {
-        Self::Google(Box::new(o))
-    }
-}
-#[cfg(feature = "video")]
-impl From<crate::protocols::xai_video::XaiVideoOptions> for VideoNativeOptions {
-    fn from(o: crate::protocols::xai_video::XaiVideoOptions) -> Self {
-        Self::Xai(o)
-    }
-}
-#[cfg(feature = "video")]
-impl From<crate::protocols::minimax_video::MiniMaxVideoOptions> for VideoNativeOptions {
-    fn from(o: crate::protocols::minimax_video::MiniMaxVideoOptions) -> Self {
-        Self::MiniMax(o)
-    }
-}
-#[cfg(feature = "video")]
-impl From<crate::protocols::seedance_video::SeedanceVideoOptions> for VideoNativeOptions {
-    fn from(o: crate::protocols::seedance_video::SeedanceVideoOptions) -> Self {
-        Self::Seedance(Box::new(o))
-    }
-}
-#[cfg(feature = "video")]
-impl From<crate::protocols::openrouter_video::OpenRouterVideoOptions> for VideoNativeOptions {
-    fn from(o: crate::protocols::openrouter_video::OpenRouterVideoOptions) -> Self {
-        Self::OpenRouter(o)
-    }
-}
-#[cfg(feature = "video")]
-impl From<crate::protocols::meta_video::MetaVideoOptions> for VideoNativeOptions {
-    fn from(o: crate::protocols::meta_video::MetaVideoOptions) -> Self {
-        Self::Meta(o)
-    }
-}
+        #[cfg($enum_cfg)]
+        impl $name {
+            pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
+                let valid = match self {
+                    $(
+                        $(#[cfg($cfg)])?
+                        Self::$variant(_) => matches!(protocol_id, $($expected)|+),
+                    )*
+                };
+                valid
+                    .then_some(())
+                    .ok_or_else(|| mismatch_error(stringify!($name), protocol_id))
+            }
 
-/// Closed, protocol-validated per-provider options for [`crate::SpeechRequest`].
-#[cfg(feature = "speech")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum SpeechNativeOptions {
-    /// Typed options for `OpenAi`.
-    OpenAi(crate::protocols::openai_speech::OpenAiSpeechOptions),
-    /// Typed options for `Google`.
-    Google(crate::protocols::google_speech::GoogleSpeechOptions),
-    /// Typed options for `ElevenLabs`.
-    ElevenLabs(crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions),
-    /// Typed options for `Cartesia`.
-    Cartesia(crate::protocols::cartesia_speech::CartesiaSpeechOptions),
-    /// Typed options for `Deepgram`.
-    Deepgram(crate::protocols::deepgram_speech::DeepgramSpeechOptions),
-    /// Typed options for `Xai`.
-    Xai(crate::protocols::xai_speech::XaiSpeechOptions),
-}
-
-#[cfg(feature = "speech")]
-impl SpeechNativeOptions {
-    pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::OpenAi(_) => protocol_id == "openai-speech",
-            Self::Google(_) => protocol_id == "google-speech",
-            Self::ElevenLabs(_) => protocol_id == "elevenlabs-speech",
-            Self::Cartesia(_) => protocol_id == "cartesia-speech",
-            Self::Deepgram(_) => protocol_id == "deepgram-speech",
-            Self::Xai(_) => protocol_id == "xai-speech",
-        };
-        if valid {
-            return Ok(());
+            pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
+                match self {
+                    $(
+                        $(#[cfg($cfg)])?
+                        Self::$variant(o) => serialize_options(o),
+                    )*
+                }
+            }
         }
-        Err(mismatch_error("SpeechNativeOptions", protocol_id))
-    }
 
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::OpenAi(o) => serialize_options(o),
-            Self::Google(o) => serialize_options(o),
-            Self::ElevenLabs(o) => serialize_options(o),
-            Self::Cartesia(o) => serialize_options(o),
-            Self::Deepgram(o) => serialize_options(o),
-            Self::Xai(o) => serialize_options(o),
-        }
-    }
+        $(
+            define_native_options!(@from [cfg($enum_cfg) $(cfg($cfg))?] $name, $variant, $($payload)+);
+        )*
+    };
 }
 
-#[cfg(feature = "speech")]
-impl From<crate::protocols::openai_speech::OpenAiSpeechOptions> for SpeechNativeOptions {
-    fn from(o: crate::protocols::openai_speech::OpenAiSpeechOptions) -> Self {
-        Self::OpenAi(o)
-    }
-}
-#[cfg(feature = "speech")]
-impl From<crate::protocols::google_speech::GoogleSpeechOptions> for SpeechNativeOptions {
-    fn from(o: crate::protocols::google_speech::GoogleSpeechOptions) -> Self {
-        Self::Google(o)
-    }
-}
-#[cfg(feature = "speech")]
-impl From<crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions> for SpeechNativeOptions {
-    fn from(o: crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions) -> Self {
-        Self::ElevenLabs(o)
-    }
-}
-#[cfg(feature = "speech")]
-impl From<crate::protocols::cartesia_speech::CartesiaSpeechOptions> for SpeechNativeOptions {
-    fn from(o: crate::protocols::cartesia_speech::CartesiaSpeechOptions) -> Self {
-        Self::Cartesia(o)
-    }
-}
-#[cfg(feature = "speech")]
-impl From<crate::protocols::deepgram_speech::DeepgramSpeechOptions> for SpeechNativeOptions {
-    fn from(o: crate::protocols::deepgram_speech::DeepgramSpeechOptions) -> Self {
-        Self::Deepgram(o)
-    }
-}
-#[cfg(feature = "speech")]
-impl From<crate::protocols::xai_speech::XaiSpeechOptions> for SpeechNativeOptions {
-    fn from(o: crate::protocols::xai_speech::XaiSpeechOptions) -> Self {
-        Self::Xai(o)
-    }
-}
-
-/// Closed, protocol-validated per-provider options for [`crate::TranscriptionRequest`].
-#[cfg(feature = "transcription")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum TranscriptionNativeOptions {
-    /// Typed options for `OpenAi`.
-    OpenAi(crate::protocols::openai_transcription::OpenAiTranscriptionOptions),
-    /// Typed options for `Google`.
-    Google(crate::protocols::google_transcription::GoogleTranscriptionOptions),
-    /// Typed options for `ElevenLabs`.
-    ElevenLabs(Box<crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions>),
-    /// Typed options for `Deepgram`.
-    Deepgram(crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions),
-    /// Typed options for `AssemblyAi`.
-    AssemblyAi(crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions),
-}
-
-#[cfg(feature = "transcription")]
-impl TranscriptionNativeOptions {
-    pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::OpenAi(_) => protocol_id == "openai-transcription",
-            Self::Google(_) => protocol_id == "google-transcription",
-            Self::ElevenLabs(_) => protocol_id == "elevenlabs-transcription",
-            Self::Deepgram(_) => protocol_id == "deepgram-transcription",
-            Self::AssemblyAi(_) => protocol_id == "assemblyai-transcription",
-        };
-        if valid {
-            return Ok(());
-        }
-        Err(mismatch_error("TranscriptionNativeOptions", protocol_id))
-    }
-
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::OpenAi(o) => serialize_options(o),
-            Self::Google(o) => serialize_options(o),
-            Self::ElevenLabs(o) => serialize_options(o.as_ref()),
-            Self::Deepgram(o) => serialize_options(o),
-            Self::AssemblyAi(o) => serialize_options(o),
-        }
-    }
-}
-
-#[cfg(feature = "transcription")]
-impl From<crate::protocols::openai_transcription::OpenAiTranscriptionOptions>
-    for TranscriptionNativeOptions
-{
-    fn from(o: crate::protocols::openai_transcription::OpenAiTranscriptionOptions) -> Self {
-        Self::OpenAi(o)
-    }
-}
-#[cfg(feature = "transcription")]
-impl From<crate::protocols::google_transcription::GoogleTranscriptionOptions>
-    for TranscriptionNativeOptions
-{
-    fn from(o: crate::protocols::google_transcription::GoogleTranscriptionOptions) -> Self {
-        Self::Google(o)
-    }
-}
-#[cfg(feature = "transcription")]
-impl From<crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions>
-    for TranscriptionNativeOptions
-{
-    fn from(o: crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions) -> Self {
-        Self::ElevenLabs(Box::new(o))
-    }
-}
-#[cfg(feature = "transcription")]
-impl From<crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions>
-    for TranscriptionNativeOptions
-{
-    fn from(o: crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions) -> Self {
-        Self::Deepgram(o)
-    }
-}
-#[cfg(feature = "transcription")]
-impl From<crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions>
-    for TranscriptionNativeOptions
-{
-    fn from(o: crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions) -> Self {
-        Self::AssemblyAi(o)
+define_native_options! {
+    /// Closed, protocol-validated per-provider options attached to a language [`crate::TextRequest`].
+    ///
+    /// Construct directly from any provider options struct via `.native(...)`, for example:
+    /// `TextRequest::prompt(model, "Hi").native(AnthropicOptions::new().thinking(...))`.
+    /// Passing options for the wrong provider/protocol fails with [`crate::AiErrorReason::InvalidRequest`].
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum NativeOptions with provider {
+        OpenAiChat(OpenAiChatOptions) =>
+            "openai-chat"
+            | "digitalocean-chat"
+            | "openrouter-chat"
+            | "groq-chat"
+            | "venice-chat"
+            | "alibaba-chat"
+            | "zai-chat"
+            | "moonshot-chat"
+            | "minimax-chat"
+            | "vercel-ai-gateway-chat",
+        #[cfg(any(
+            feature = "openai-responses",
+            feature = "openai",
+            feature = "azure",
+            feature = "opencode"
+        ))]
+        OpenAiResponses(Box<crate::protocols::openai_responses::OpenAiResponsesOptions>) =>
+            "openai-responses"
+            | "open-responses"
+            | "openrouter-responses"
+            | "xai-responses"
+            | "alibaba-responses"
+            | "meta-responses"
+            | "vercel-ai-gateway-responses",
+        #[cfg(any(
+            feature = "alibaba",
+            feature = "amazon-bedrock",
+            feature = "anthropic",
+            feature = "anthropic-compatible",
+            feature = "azure",
+            feature = "cloudflare-ai-gateway",
+            feature = "google-vertex",
+            feature = "meta",
+            feature = "minimax",
+            feature = "moonshot",
+            feature = "opencode",
+            feature = "vercel-ai-gateway",
+            feature = "zai-coding-plan"
+        ))]
+        Anthropic(Box<crate::protocols::anthropic_messages::AnthropicOptions>) =>
+            "anthropic-messages"
+            | "alibaba-messages"
+            | "meta-messages"
+            | "zai-messages"
+            | "vercel-ai-gateway-messages",
+        #[cfg(feature = "google")]
+        Gemini(Box<crate::protocols::gemini::GeminiOptions>) => "gemini",
+        #[cfg(feature = "google")]
+        GoogleInteractions(Box<crate::protocols::google_interactions::GoogleInteractionsOptions>) =>
+            "google-interactions",
+        #[cfg(feature = "amazon-bedrock")]
+        BedrockConverse(Box<crate::protocols::bedrock_converse::BedrockConverseOptions>) =>
+            "bedrock-converse",
+        #[cfg(feature = "groq")]
+        Groq(crate::providers::groq::GroqOptions) => "groq-chat",
+        #[cfg(feature = "cohere")]
+        Cohere(CohereOptions) => "cohere-chat",
+        #[cfg(any(feature = "mistral", feature = "google-vertex"))]
+        Mistral(MistralOptions) => "mistral-chat",
+        #[cfg(feature = "venice")]
+        Venice(Box<VeniceOptions>) => "venice-chat",
+        #[cfg(feature = "openrouter")]
+        OpenRouter(Box<OpenRouterOptions>) => "openrouter-chat" | "openrouter-responses",
+        #[cfg(feature = "alibaba")]
+        AlibabaChat(Box<AlibabaChatOptions>) => "alibaba-chat",
+        #[cfg(feature = "alibaba")]
+        AlibabaResponses(AlibabaResponsesOptions) => "alibaba-responses",
+        #[cfg(feature = "zai")]
+        ZaiChat(ZaiChatOptions) => "zai-chat",
+        #[cfg(feature = "xai")]
+        XaiResponses(Box<XaiResponsesOptions>) => "xai-responses",
+        #[cfg(feature = "vercel-ai-gateway")]
+        VercelAiGateway(VercelAiGatewayOptions) => provider "vercel-ai-gateway",
+        #[cfg(feature = "moonshot")]
+        MoonshotChat(MoonshotChatOptions) => "moonshot-chat",
+        #[cfg(feature = "minimax")]
+        MiniMaxChat(MiniMaxChatOptions) => "minimax-chat",
     }
 }
 
-/// Closed, protocol-validated per-provider options for [`crate::EmbeddingRequest`].
-#[cfg(feature = "embedding")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum EmbeddingNativeOptions {
-    /// Typed options for `OpenAi`.
-    OpenAi(crate::protocols::openai_embeddings::OpenAiEmbeddingOptions),
-    /// Typed options for `Google`.
-    Google(crate::protocols::google_embed_content::GoogleEmbeddingOptions),
-    /// Typed options for `GoogleVertex`.
-    GoogleVertex(crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions),
-    /// Typed options for `GoogleVertexPredict`.
-    GoogleVertexPredict(
-        crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions,
-    ),
-}
-
-#[cfg(feature = "embedding")]
-impl EmbeddingNativeOptions {
-    pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::OpenAi(_) => protocol_id == "openai-embeddings",
-            Self::Google(_) => protocol_id == "google-embed-content",
-            Self::GoogleVertex(_) => protocol_id == "google-vertex-embed-content",
-            Self::GoogleVertexPredict(_) => protocol_id == "google-vertex-predict-embeddings",
-        };
-        if valid {
-            return Ok(());
-        }
-        Err(mismatch_error("EmbeddingNativeOptions", protocol_id))
-    }
-
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::OpenAi(o) => serialize_options(o),
-            Self::Google(o) => serialize_options(o),
-            Self::GoogleVertex(o) => serialize_options(o),
-            Self::GoogleVertexPredict(o) => serialize_options(o),
-        }
+define_native_options! {
+    /// Closed, protocol-validated per-provider options for [`crate::ImageRequest`].
+    #[cfg(feature = "image")]
+    #[derive(Debug, Clone)]
+    pub enum ImageNativeOptions {
+        OpenAi(Box<crate::protocols::openai_images::OpenAiImageOptions>) => "openai-images",
+        Google(Box<crate::protocols::google_images::GoogleImageOptions>) => "google-images",
+        GoogleInteractions(
+            Box<crate::protocols::google_interactions_images::GoogleInteractionsImageOptions>
+        ) => "google-interactions-images",
+        Xai(crate::protocols::xai_images::XaiImageOptions) => "xai-images",
+        Alibaba(crate::protocols::alibaba_images::AlibabaImageOptions) => "alibaba-images",
+        Meta(crate::protocols::meta_images::MetaImageOptions) => "meta-images",
+        MiniMax(Box<crate::protocols::minimax_images::MiniMaxImageOptions>) => "minimax-images",
+        Zai(crate::protocols::zai_images::ZaiImageOptions) => "zai-images",
+        CloudflareWorkersAi(
+            crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions
+        ) => "cloudflare-workers-ai-images",
     }
 }
 
-#[cfg(feature = "embedding")]
-impl From<crate::protocols::openai_embeddings::OpenAiEmbeddingOptions> for EmbeddingNativeOptions {
-    fn from(o: crate::protocols::openai_embeddings::OpenAiEmbeddingOptions) -> Self {
-        Self::OpenAi(o)
-    }
-}
-#[cfg(feature = "embedding")]
-impl From<crate::protocols::google_embed_content::GoogleEmbeddingOptions>
-    for EmbeddingNativeOptions
-{
-    fn from(o: crate::protocols::google_embed_content::GoogleEmbeddingOptions) -> Self {
-        Self::Google(o)
-    }
-}
-#[cfg(feature = "embedding")]
-impl From<crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions>
-    for EmbeddingNativeOptions
-{
-    fn from(
-        o: crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions,
-    ) -> Self {
-        Self::GoogleVertex(o)
-    }
-}
-#[cfg(feature = "embedding")]
-impl From<crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions>
-    for EmbeddingNativeOptions
-{
-    fn from(
-        o: crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions,
-    ) -> Self {
-        Self::GoogleVertexPredict(o)
+define_native_options! {
+    /// Closed, protocol-validated per-provider options for [`crate::VideoRequest`].
+    #[cfg(feature = "video")]
+    #[derive(Debug, Clone)]
+    pub enum VideoNativeOptions {
+        Google(Box<crate::protocols::google_interactions_video::GoogleVideoOptions>) =>
+            "google-interactions-video",
+        Xai(crate::protocols::xai_video::XaiVideoOptions) => "xai-video",
+        MiniMax(crate::protocols::minimax_video::MiniMaxVideoOptions) => "minimax-video",
+        Seedance(Box<crate::protocols::seedance_video::SeedanceVideoOptions>) => "seedance-video",
+        OpenRouter(crate::protocols::openrouter_video::OpenRouterVideoOptions) =>
+            "openrouter-video",
+        Meta(crate::protocols::meta_video::MetaVideoOptions) => "meta-video",
     }
 }
 
-/// Closed, protocol-validated per-provider options for [`crate::DecisionRequest`].
-#[cfg(feature = "decision")]
-#[derive(Debug, Clone)]
-#[non_exhaustive]
-pub enum DecisionNativeOptions {
-    /// Typed options for `OpenAi`.
-    OpenAi(crate::protocols::openai_decisions::OpenAiDecisionOptions),
-    /// Typed options for `Google`.
-    Google(crate::protocols::google_decisions::GoogleDecisionOptions),
-    /// Typed options for `Baseten`.
-    #[cfg(feature = "baseten")]
-    Baseten(crate::providers::baseten::BasetenDecisionOptions),
-}
-
-#[cfg(feature = "decision")]
-impl DecisionNativeOptions {
-    pub(crate) fn validate_for(&self, protocol_id: &str) -> Result<()> {
-        let valid = match self {
-            Self::OpenAi(_) => protocol_id == "openai-decisions",
-            Self::Google(_) => protocol_id == "google-decisions",
-            #[cfg(feature = "baseten")]
-            Self::Baseten(_) => protocol_id == "baseten-system-one",
-        };
-        if valid {
-            return Ok(());
-        }
-        Err(mismatch_error("DecisionNativeOptions", protocol_id))
-    }
-
-    pub(crate) fn to_wire_map(&self) -> Map<String, Value> {
-        match self {
-            Self::OpenAi(o) => serialize_options(o),
-            Self::Google(o) => serialize_options(o),
-            #[cfg(feature = "baseten")]
-            Self::Baseten(o) => serialize_options(o),
-        }
+define_native_options! {
+    /// Closed, protocol-validated per-provider options for [`crate::SpeechRequest`].
+    #[cfg(feature = "speech")]
+    #[derive(Debug, Clone)]
+    pub enum SpeechNativeOptions {
+        OpenAi(crate::protocols::openai_speech::OpenAiSpeechOptions) => "openai-speech",
+        Google(crate::protocols::google_speech::GoogleSpeechOptions) => "google-speech",
+        ElevenLabs(crate::protocols::elevenlabs_speech::ElevenLabsSpeechOptions) =>
+            "elevenlabs-speech",
+        Cartesia(crate::protocols::cartesia_speech::CartesiaSpeechOptions) => "cartesia-speech",
+        Deepgram(crate::protocols::deepgram_speech::DeepgramSpeechOptions) => "deepgram-speech",
+        Xai(crate::protocols::xai_speech::XaiSpeechOptions) => "xai-speech",
     }
 }
 
-#[cfg(feature = "decision")]
-impl From<crate::protocols::openai_decisions::OpenAiDecisionOptions> for DecisionNativeOptions {
-    fn from(o: crate::protocols::openai_decisions::OpenAiDecisionOptions) -> Self {
-        Self::OpenAi(o)
+define_native_options! {
+    /// Closed, protocol-validated per-provider options for [`crate::TranscriptionRequest`].
+    #[cfg(feature = "transcription")]
+    #[derive(Debug, Clone)]
+    pub enum TranscriptionNativeOptions {
+        OpenAi(crate::protocols::openai_transcription::OpenAiTranscriptionOptions) =>
+            "openai-transcription",
+        Google(crate::protocols::google_transcription::GoogleTranscriptionOptions) =>
+            "google-transcription",
+        ElevenLabs(Box<crate::protocols::elevenlabs_transcription::ElevenLabsTranscriptionOptions>) =>
+            "elevenlabs-transcription",
+        Deepgram(crate::protocols::deepgram_transcription::DeepgramTranscriptionOptions) =>
+            "deepgram-transcription",
+        AssemblyAi(crate::protocols::assemblyai_transcription::AssemblyAiTranscriptionOptions) =>
+            "assemblyai-transcription",
     }
 }
-#[cfg(feature = "decision")]
-impl From<crate::protocols::google_decisions::GoogleDecisionOptions> for DecisionNativeOptions {
-    fn from(o: crate::protocols::google_decisions::GoogleDecisionOptions) -> Self {
-        Self::Google(o)
+
+define_native_options! {
+    /// Closed, protocol-validated per-provider options for [`crate::EmbeddingRequest`].
+    #[cfg(feature = "embedding")]
+    #[derive(Debug, Clone)]
+    pub enum EmbeddingNativeOptions {
+        OpenAi(crate::protocols::openai_embeddings::OpenAiEmbeddingOptions) => "openai-embeddings",
+        Google(crate::protocols::google_embed_content::GoogleEmbeddingOptions) =>
+            "google-embed-content",
+        GoogleVertex(crate::protocols::google_vertex_embed_content::GoogleVertexEmbeddingOptions) =>
+            "google-vertex-embed-content",
+        GoogleVertexPredict(
+            crate::protocols::google_vertex_predict_embeddings::GoogleVertexPredictEmbeddingOptions
+        ) => "google-vertex-predict-embeddings",
     }
 }
-#[cfg(all(feature = "decision", feature = "baseten"))]
-impl From<crate::providers::baseten::BasetenDecisionOptions> for DecisionNativeOptions {
-    fn from(o: crate::providers::baseten::BasetenDecisionOptions) -> Self {
-        Self::Baseten(o)
+
+define_native_options! {
+    /// Closed, protocol-validated per-provider options for [`crate::DecisionRequest`].
+    #[cfg(feature = "decision")]
+    #[derive(Debug, Clone)]
+    pub enum DecisionNativeOptions {
+        OpenAi(crate::protocols::openai_decisions::OpenAiDecisionOptions) => "openai-decisions",
+        Google(crate::protocols::google_decisions::GoogleDecisionOptions) => "google-decisions",
+        #[cfg(feature = "baseten")]
+        Baseten(crate::providers::baseten::BasetenDecisionOptions) => "baseten-system-one",
     }
 }
 

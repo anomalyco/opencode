@@ -233,7 +233,7 @@ describe("FileAccess.resolve", () => {
           Location.node.replace(tempLocationLayer),
           Permission.node.replace(permissionLayer()),
           Global.node.replace(tempGlobalLayer),
-          Flag.node.replace(Flag.testLayer([], { overrides: "machines" })),
+          Flag.node.replace(Flag.testLayer([], { overrides: "devices" })),
         ]),
       ),
     ),

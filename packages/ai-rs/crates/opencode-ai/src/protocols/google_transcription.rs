@@ -23,6 +23,7 @@ use crate::transport::sse::{SseOptions, SseStream};
 
 /// Typed provider-native `generationConfig` options for Google Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleTranscriptionOptions {
     #[serde(
         rename = "audioTranscriptionConfig",
@@ -32,7 +33,18 @@ pub struct GoogleTranscriptionOptions {
     pub audio_transcription_config: Option<Value>,
 }
 
-impl GoogleTranscriptionOptions {}
+impl GoogleTranscriptionOptions {
+    /// Create a new `GoogleTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set audio transcription config.
+    pub fn audio_transcription_config(mut self, audio_transcription_config: Value) -> Self {
+        self.audio_transcription_config = Some(audio_transcription_config);
+        self
+    }
+}
 
 impl From<GoogleTranscriptionOptions> for NativeMap {
     fn from(options: GoogleTranscriptionOptions) -> Self {

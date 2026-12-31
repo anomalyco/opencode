@@ -19,6 +19,7 @@ pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 /// Coarse media category derived from a MIME type (mirrors `Media.kindOf` in TS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum MediaKind {
     /// Image variant.
     Image,
@@ -70,6 +71,7 @@ pub fn kind_of(media_type: &str) -> MediaKind {
 
 /// Container-independent facts about a media payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MediaInfo {
     /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]

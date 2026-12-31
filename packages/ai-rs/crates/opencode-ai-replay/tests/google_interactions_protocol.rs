@@ -41,15 +41,13 @@ fn updating_model() -> Model {
         .api_key("test")
         .model_with(
             "gemini-4-neon",
-            ModelDefinition::api("interactions").capabilities(Capabilities {
-                system_updates: Some(true),
-                tool_updates: Some(vec![
+            ModelDefinition::api("interactions").capabilities(
+                Capabilities::new().system_updates(true).tool_updates(vec![
                     ToolUpdateKind::Add,
                     ToolUpdateKind::Remove,
                     ToolUpdateKind::Replace,
                 ]),
-                ..Capabilities::default()
-            }),
+            ),
         )
         .unwrap()
 }
@@ -200,36 +198,36 @@ impl Transport for ScriptedTransport {
                 ScriptedResponse::HttpError { status, body } => {
                     let mut headers = BTreeMap::new();
                     headers.insert("content-type".into(), "application/json".into());
-                    Ok(HttpResponse {
+                    Ok(HttpResponse::new(
                         status,
                         headers,
-                        body: Box::pin(futures_util::stream::once(
+                        Box::pin(futures_util::stream::once(
                             async move { Ok(Bytes::from(body)) },
                         )),
-                    })
+                    ))
                 }
                 ScriptedResponse::Sse(text) => {
                     let mut headers = BTreeMap::new();
                     headers.insert("content-type".into(), "text/event-stream".into());
-                    Ok(HttpResponse {
-                        status: 200,
+                    Ok(HttpResponse::new(
+                        200,
                         headers,
-                        body: Box::pin(futures_util::stream::once(
+                        Box::pin(futures_util::stream::once(
                             async move { Ok(Bytes::from(text)) },
                         )),
-                    })
+                    ))
                 }
                 ScriptedResponse::Dropped { frames, message } => {
                     let mut headers = BTreeMap::new();
                     headers.insert("content-type".into(), "text/event-stream".into());
-                    Ok(HttpResponse {
-                        status: 200,
+                    Ok(HttpResponse::new(
+                        200,
                         headers,
-                        body: Box::pin(futures_util::stream::iter(vec![
+                        Box::pin(futures_util::stream::iter(vec![
                             Ok(Bytes::from(frames)),
                             Err(TransportError::new(message)),
                         ])),
-                    })
+                    ))
                 }
                 ScriptedResponse::HoldAfter { first, notify } => {
                     let mut headers = BTreeMap::new();
@@ -245,11 +243,7 @@ impl Transport for ScriptedTransport {
                             None
                         },
                     );
-                    Ok(HttpResponse {
-                        status: 200,
-                        headers,
-                        body: Box::pin(s),
-                    })
+                    Ok(HttpResponse::new(200, headers, Box::pin(s)))
                 }
             }
         })
@@ -812,14 +806,13 @@ fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
         .api_key("test")
         .model_with(
             "gemini-4-neon",
-            ModelDefinition::api("interactions").capabilities(Capabilities {
-                tool_updates: Some(vec![
+            ModelDefinition::api("interactions").capabilities(Capabilities::new().tool_updates(
+                vec![
                     ToolUpdateKind::Add,
                     ToolUpdateKind::Remove,
                     ToolUpdateKind::Replace,
-                ]),
-                ..Capabilities::default()
-            }),
+                ],
+            )),
         )
         .unwrap();
     let folded = offline_client()

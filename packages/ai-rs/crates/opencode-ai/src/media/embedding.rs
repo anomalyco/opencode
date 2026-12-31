@@ -27,6 +27,7 @@ const BATCH_CONCURRENCY: usize = 4;
 /// One value to embed: text, or a media asset for hosts with multimodal embedding APIs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum EmbeddingValue {
     /// Text variant.
     Text(String),
@@ -57,6 +58,7 @@ impl From<MediaAsset> for EmbeddingValue {
 /// Hosts without such a field embed both identically and ignore it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum EmbeddingInputType {
     /// Query variant.
     Query,
@@ -132,6 +134,7 @@ impl EmbeddingRequest {
 
 /// Embedding vectors returned in input value order, with optional token usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EmbeddingResponse {
     /// Generated embedding vectors in input order.
     pub embeddings: Vec<Vec<f64>>,

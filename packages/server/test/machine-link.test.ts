@@ -7,7 +7,7 @@ import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
-import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import { DEVICE_LINK_PATH } from "@opencode/protocol/groups/device"
 import { Global } from "@opencode/util/global"
 import {
   Cause,
@@ -62,16 +62,16 @@ const CLOSED = { code: 1008, reason: "" }
 const TOO_BIG = { code: 1009, reason: "" }
 const MAX_HANDSHAKES = 32
 /** A path no route has, next to the link's. */
-const OTHER = "/api/experimental/machine/other"
+const OTHER = "/api/experimental/device/other"
 /** A path that is another route's, though a URL parser reads it as the link's: that route's to guard. */
-const BORROWED = `/api/fs/read/../..${MACHINE_LINK_PATH.slice("/api".length)}`
+const BORROWED = `/api/fs/read/../..${DEVICE_LINK_PATH.slice("/api".length)}`
 
 const options = (directory: string, machines: boolean) => ({
   password: "secret",
   app: { version: "test-version" },
   database: { path: ":memory:" },
   models: { fetch: false },
-  config: { directory, project: false, content: JSON.stringify({ experimental: { machines } }) },
+  config: { directory, project: false, content: JSON.stringify({ experimental: { devices: machines } }) },
   fs: { filewatcher: false },
 })
 
@@ -157,7 +157,7 @@ const home = Effect.fnUntraced(function* (
 })
 
 const link = (base: string) => {
-  const url = new URL(MACHINE_LINK_PATH, base)
+  const url = new URL(DEVICE_LINK_PATH, base)
   url.protocol = "ws:"
   return url
 }
@@ -488,28 +488,28 @@ it.live("takes no server password for a GET WebSocket upgrade to exactly its pat
 
     const status = (path: string, headers: Record<string, string>) =>
       Effect.map(exchange(base, path, headers), (response) => response.split("\r\n")[0])
-    expect(yield* status(MACHINE_LINK_PATH, websocket)).toBe("HTTP/1.1 101 Switching Protocols")
+    expect(yield* status(DEVICE_LINK_PATH, websocket)).toBe("HTTP/1.1 101 Switching Protocols")
     // `upgrade` is one of the connection's tokens, in any case, and a query is no part of the path.
-    expect(yield* status(MACHINE_LINK_PATH, { ...websocket, Connection: "keep-alive, UPGRADE" })).toBe(
+    expect(yield* status(DEVICE_LINK_PATH, { ...websocket, Connection: "keep-alive, UPGRADE" })).toBe(
       "HTTP/1.1 101 Switching Protocols",
     )
-    expect(yield* status(`${MACHINE_LINK_PATH}?from=worker`, websocket)).toBe("HTTP/1.1 101 Switching Protocols")
+    expect(yield* status(`${DEVICE_LINK_PATH}?from=worker`, websocket)).toBe("HTTP/1.1 101 Switching Protocols")
     // The same request to its neighbours, and the path without the upgrade.
     expect(yield* status("/api/experimental/job", websocket)).toBe("HTTP/1.1 401 Unauthorized")
     expect(yield* status("/api/experimental/persistent-pty/pty_1/connect", websocket)).toBe("HTTP/1.1 401 Unauthorized")
-    expect(yield* status(MACHINE_LINK_PATH, {})).toBe("HTTP/1.1 401 Unauthorized")
-    expect(yield* status(`${MACHINE_LINK_PATH}/`, websocket)).toBe("HTTP/1.1 401 Unauthorized")
-    expect(yield* status(MACHINE_LINK_PATH, { authorization })).toBe("HTTP/1.1 404 Not Found")
+    expect(yield* status(DEVICE_LINK_PATH, {})).toBe("HTTP/1.1 401 Unauthorized")
+    expect(yield* status(`${DEVICE_LINK_PATH}/`, websocket)).toBe("HTTP/1.1 401 Unauthorized")
+    expect(yield* status(DEVICE_LINK_PATH, { authorization })).toBe("HTTP/1.1 404 Not Found")
     expect(yield* status(BORROWED, websocket)).toBe("HTTP/1.1 401 Unauthorized")
     // Turned away where an unknown route is, before the routes see it: the status, the challenge and the body.
-    expect(yield* exchange(base, MACHINE_LINK_PATH, {})).toBe(yield* exchange(base, OTHER, {}))
+    expect(yield* exchange(base, DEVICE_LINK_PATH, {})).toBe(yield* exchange(base, OTHER, {}))
     for (const request of impostors) {
       const unknown = yield* exchange(base, request.path(OTHER), request.headers, request.method)
       expect(unknown.split("\r\n").slice(0, 2)).toEqual([
         "HTTP/1.1 401 Unauthorized",
         'www-authenticate: Basic realm="Secure Area"',
       ])
-      expect(yield* exchange(base, request.path(MACHINE_LINK_PATH), request.headers, request.method)).toBe(unknown)
+      expect(yield* exchange(base, request.path(DEVICE_LINK_PATH), request.headers, request.method)).toBe(unknown)
     }
   }),
 )
@@ -519,7 +519,7 @@ it.live("makes the same exception, and no wider one, where the routes are served
     // As an embedding host serves them, with the server's password.
     const routes = yield* home()
     const routed = (headers: Record<string, string>) =>
-      Effect.map(exchange(routes.base, MACHINE_LINK_PATH, headers), (response) => response.split("\r\n")[0])
+      Effect.map(exchange(routes.base, DEVICE_LINK_PATH, headers), (response) => response.split("\r\n")[0])
     expect(yield* routed(websocket)).toBe("HTTP/1.1 101 Switching Protocols")
     expect(yield* routed({})).toBe("HTTP/1.1 401 Unauthorized")
     // The header alone asks for nothing, and is let past nothing.
@@ -529,23 +529,23 @@ it.live("makes the same exception, and no wider one, where the routes are served
     expect(yield* routed({ authorization })).toBe("HTTP/1.1 404 Not Found")
     // With the password, a request that is not the upgrade finds no route here.
     expect(yield* routed({ Upgrade: "websocket", authorization })).toBe("HTTP/1.1 404 Not Found")
-    expect(new URL(BORROWED, routes.base).pathname).toBe(MACHINE_LINK_PATH)
+    expect(new URL(BORROWED, routes.base).pathname).toBe(DEVICE_LINK_PATH)
     expect((yield* exchange(routes.base, BORROWED, websocket)).split("\r\n")[0]).toBe("HTTP/1.1 401 Unauthorized")
 
     // A server that upgrades nothing hands the upgrade over as any other request, and the endpoint leaves it one.
     const plain = yield* home({ upgrades: false })
-    const kept = yield* exchange(plain.base, MACHINE_LINK_PATH, { ...websocket, Connection: "Upgrade, close" })
+    const kept = yield* exchange(plain.base, DEVICE_LINK_PATH, { ...websocket, Connection: "Upgrade, close" })
     expect([kept.split("\r\n")[0], plain.made()]).toEqual(["HTTP/1.1 404 Not Found", 0])
 
     // Routes that ask for no password answer everything but the upgrade as they answer a path with no route.
     const open = yield* home({ password: false })
-    expect((yield* exchange(open.base, MACHINE_LINK_PATH, websocket)).split("\r\n")[0]).toBe(
+    expect((yield* exchange(open.base, DEVICE_LINK_PATH, websocket)).split("\r\n")[0]).toBe(
       "HTTP/1.1 101 Switching Protocols",
     )
     for (const request of [{ path: (route: string) => route, headers: {} }, ...impostors]) {
       const unknown = yield* exchange(open.base, request.path(OTHER), request.headers, request.method)
       expect(unknown.split("\r\n")[0]).toBe("HTTP/1.1 404 Not Found")
-      expect(yield* exchange(open.base, request.path(MACHINE_LINK_PATH), request.headers, request.method)).toBe(unknown)
+      expect(yield* exchange(open.base, request.path(DEVICE_LINK_PATH), request.headers, request.method)).toBe(unknown)
     }
   }),
 )
@@ -564,7 +564,7 @@ it.live("logs no response for a request that became a WebSocket, and still logs 
         Logger.layer([
           Logger.make((line) => {
             const annotations = line.fiber.getRef(References.CurrentLogAnnotations)
-            if (annotations["http.url"] === MACHINE_LINK_PATH) logged.push(annotations["http.status"])
+            if (annotations["http.url"] === DEVICE_LINK_PATH) logged.push(annotations["http.status"])
           }),
         ]),
       ),
@@ -579,7 +579,7 @@ it.live("logs no response for a request that became a WebSocket, and still logs 
     // Every place held by a peer that has only connected, and the request turned away for want of one.
     const holding = yield* Effect.forEach(Array.from({ length: MAX_HANDSHAKES }), () => dial(link(base)))
     expect(holding.every((peer) => peer.opened)).toBe(true)
-    expect((yield* exchange(base, MACHINE_LINK_PATH, websocket)).split("\r\n")[0]).toBe(
+    expect((yield* exchange(base, DEVICE_LINK_PATH, websocket)).split("\r\n")[0]).toBe(
       "HTTP/1.1 503 Service Unavailable",
     )
     yield* until(Effect.sync(() => logged.length > 0))
@@ -592,8 +592,8 @@ it.live("makes its WebSocket server for the first link, not with the routes", ()
     // The routes are also built where there is no Node and no such server to make, and where nothing is a link.
     const server = yield* home()
     expect(server.made()).toBe(0)
-    yield* exchange(server.base, MACHINE_LINK_PATH, { authorization })
-    yield* exchange(server.base, MACHINE_LINK_PATH, { Upgrade: "websocket", authorization })
+    yield* exchange(server.base, DEVICE_LINK_PATH, { authorization })
+    yield* exchange(server.base, DEVICE_LINK_PATH, { Upgrade: "websocket", authorization })
     expect(server.made()).toBe(0)
     const peers = yield* Effect.forEach([1, 2, 3], () => dial(server.url), { concurrency: "unbounded" })
     expect([peers.every((peer) => peer.opened), server.made(), server.sockets.clients.size]).toEqual([true, 1, 3])
@@ -604,11 +604,11 @@ it.live("answers as an unknown route does while machines are off, where the rout
   Effect.gen(function* () {
     // As an embedding host serves them, with a password and without one.
     const server = yield* home({ machines: false })
-    expect(yield* exchange(server.base, MACHINE_LINK_PATH, { ...websocket, authorization })).toBe(
+    expect(yield* exchange(server.base, DEVICE_LINK_PATH, { ...websocket, authorization })).toBe(
       yield* exchange(server.base, OTHER, { ...websocket, authorization }),
     )
     const open = yield* home({ machines: false, password: false })
-    expect(yield* exchange(open.base, MACHINE_LINK_PATH, websocket)).toBe(yield* exchange(open.base, OTHER, websocket))
+    expect(yield* exchange(open.base, DEVICE_LINK_PATH, websocket)).toBe(yield* exchange(open.base, OTHER, websocket))
     expect([server.made(), open.made()]).toEqual([0, 0])
   }),
 )
@@ -695,7 +695,7 @@ it.effect("makes no more strangers WebSockets than it has places for, and answer
     const admitted = strangers.filter((stranger) => stranger.opened)
     expect([admitted.length, server.sockets.clients.size]).toEqual([MAX_HANDSHAKES, MAX_HANDSHAKES])
     // One more is answered, with nothing in the body, and is never a WebSocket.
-    expect(yield* exchange(server.base, MACHINE_LINK_PATH, websocket)).toBe(
+    expect(yield* exchange(server.base, DEVICE_LINK_PATH, websocket)).toBe(
       "HTTP/1.1 503 Service Unavailable\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
     )
     expect(server.sockets.clients.size).toBe(MAX_HANDSHAKES)
@@ -801,7 +801,7 @@ it.live("leaves no socket and no handshake behind, whichever side ends a connect
     yield* gone
     yield* Effect.scoped(Effect.map(mute(server.url), (stranger) => stranger.destroy()))
     yield* gone
-    const refused = yield* exchange(server.base, MACHINE_LINK_PATH, { Connection: "Upgrade", Upgrade: "websocket" })
+    const refused = yield* exchange(server.base, DEVICE_LINK_PATH, { Connection: "Upgrade", Upgrade: "websocket" })
     expect(refused.split("\r\n")[0]).toBe("HTTP/1.1 400 Bad Request")
     // A place any of the three had kept would be missing here.
     yield* idle(server)

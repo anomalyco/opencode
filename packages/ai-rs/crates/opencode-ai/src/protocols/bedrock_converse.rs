@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use crate::protocols::stream_driver::{StreamMachine, drive_frames};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -90,6 +90,7 @@ use crate::protocols::shared::MistralIdNormalizer;
 /// Claude thinking configuration for Bedrock Converse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum BedrockThinking {
     /// Enabled variant.
     Enabled {
@@ -133,6 +134,7 @@ impl BedrockThinking {
 
 /// JSON schema structured output constraint for Bedrock Converse (`outputConfig.textFormat`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockOutputFormat {
     /// Format type.
     #[serde(rename = "type")]
@@ -173,6 +175,7 @@ impl BedrockOutputFormat {
 
 /// Guardrail configuration for Bedrock Converse (`guardrailConfig`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockGuardrail {
     /// Identifier.
     pub identifier: String,
@@ -328,7 +331,6 @@ impl LanguageProtocol for BedrockConverseProtocol {
     }
 
     fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
         let http = HttpContext {
             url: response.url.clone(),
             status: response.status,
@@ -336,76 +338,39 @@ impl LanguageProtocol for BedrockConverseProtocol {
         };
         let state = ParserState::new(request.model.metadata_key().to_owned(), http.clone());
         let event_stream = TypedAwsEventStream::new(response.body, ADAPTER, Some(http));
+        drive_frames(event_stream, state, request.include_raw, |_| {})
+    }
+}
 
-        let stream = futures_util::stream::unfold(
-            (
-                event_stream,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                DecodePhase::Reading,
-                include_raw,
-            ),
-            |(mut frames, mut state, mut pending, mut phase, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (frames, state, pending, phase, include_raw)));
-                    }
-                    if phase == DecodePhase::Done {
-                        return None;
-                    }
-                    match frames.next().await {
-                        Some(Ok(frame)) => {
-                            let raw_data = if include_raw {
-                                match frame.to_wrapped_json() {
-                                    Ok(data) => Some(data),
-                                    Err(err) => {
-                                        phase = DecodePhase::Done;
-                                        return Some((
-                                            Err(state.invalid_payload_err(&frame, &err.to_string())),
-                                            (frames, state, pending, phase, include_raw),
-                                        ));
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            match state.step_frame(&frame) {
-                                Ok(events) => {
-                                    if let Some(data) = raw_data {
-                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
-                                    }
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (frames, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            phase = DecodePhase::Done;
-                            return Some((Err(err), (frames, state, pending, phase, include_raw)));
-                        }
-                        None => {
-                            phase = DecodePhase::Done;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (frames, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        EventStream::new(stream)
+impl StreamMachine for ParserState {
+    type Frame = TypedEventStreamFrame;
+
+    fn step(
+        &mut self,
+        frame: TypedEventStreamFrame,
+        include_raw: bool,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Result<()> {
+        let raw_data = if include_raw {
+            Some(
+                frame
+                    .to_wrapped_json()
+                    .map_err(|err| self.invalid_payload_err(&frame, &err.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let events = self.step_frame(&frame)?;
+        if let Some(data) = raw_data {
+            out.push_back(StreamEvent::Raw(RawEvent { data }));
+        }
+        out.extend(events);
+        Ok(())
+    }
+
+    fn finish(&mut self, out: &mut VecDeque<StreamEvent>) -> Result<()> {
+        out.extend(self.finalize()?);
+        Ok(())
     }
 }
 
@@ -492,7 +457,7 @@ impl BedrockBreakpoints {
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
         let caps = request.model.capabilities();
         let declared_tools = matches!(
-            caps.explicit_cache(),
+            caps.effective_explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
@@ -1299,12 +1264,6 @@ fn lower_messages(
 // =============================================================================
 // Stream Parser State Machine
 // =============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
-}
 
 #[derive(Debug, Deserialize)]
 struct WireContentBlockStart {

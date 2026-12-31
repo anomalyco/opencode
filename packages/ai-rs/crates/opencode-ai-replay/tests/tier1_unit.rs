@@ -73,11 +73,11 @@ impl MockTransport {
                 let mut headers = BTreeMap::new();
                 headers.insert("content-type".into(), ct.clone());
                 let bytes = Bytes::from(body.clone());
-                HttpResponse {
+                HttpResponse::new(
                     status,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
-                }
+                    Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
+                )
             }),
             captured: cap_clone,
         };
@@ -339,13 +339,9 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
     let unsupported = provider
         .model_with(
             "llama-3.3-70b-versatile",
-            ModelDefinition::default().capabilities(Capabilities {
-                reasoning: Some(ReasoningCapabilities {
-                    supported: Some(false),
-                    ..ReasoningCapabilities::default()
-                }),
-                ..Capabilities::default()
-            }),
+            ModelDefinition::default().capabilities(
+                Capabilities::new().reasoning(ReasoningCapabilities::new().supported(false)),
+            ),
         )
         .unwrap();
     let compiled = compiler()
@@ -356,13 +352,9 @@ fn groq_omits_reasoning_format_for_non_reasoning_models() {
     let supported = provider
         .model_with(
             "allam-2-7b",
-            ModelDefinition::default().capabilities(Capabilities {
-                reasoning: Some(ReasoningCapabilities {
-                    supported: Some(true),
-                    ..ReasoningCapabilities::default()
-                }),
-                ..Capabilities::default()
-            }),
+            ModelDefinition::default().capabilities(
+                Capabilities::new().reasoning(ReasoningCapabilities::new().supported(true)),
+            ),
         )
         .unwrap();
     let compiled = compiler()
@@ -844,12 +836,12 @@ fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
                     SystemPart::new("Project instructions"),
                 ])
                 .tools([lookup_tool()])
-                .cache(CachePolicy::Custom(CacheOptions {
-                    tools: Some(true),
-                    system: Some(true),
-                    messages: Some(CacheMessagesPolicy::Tail(1)),
-                    ttl: None,
-                })),
+                .cache(CachePolicy::Custom(
+                    CacheOptions::new()
+                        .tools(true)
+                        .system(true)
+                        .messages(CacheMessagesPolicy::Tail(1)),
+                )),
         )
         .unwrap();
     assert_eq!(
@@ -1722,10 +1714,9 @@ async fn openrouter_replays_tool_call_details_with_a_scalar_reasoning_field() {
         .api_key("fixture")
         .model_with(
             "deepseek/deepseek-v4-pro",
-            ModelDefinition::default().compatibility(opencode_ai::Compatibility {
-                reasoning_field: Some("reasoning_content".into()),
-                ..Default::default()
-            }),
+            ModelDefinition::default().compatibility(
+                opencode_ai::Compatibility::new().reasoning_field("reasoning_content"),
+            ),
         )
         .unwrap();
     let details = json!([
@@ -2725,18 +2716,17 @@ async fn xai_responses_endpoint_compaction_parity() {
     let req = TextRequest::messages(
         model.clone(),
         [Message::assistant_parts([
-            AssistantContentPart::ToolResult(ToolResultPart {
-                id: "hosted_1".into(),
-                name: "x_search_call".into(),
-                namespace: None,
-                result: ToolResultValue::Json {
-                    value: hosted.clone(),
-                },
-                running: None,
-                provider_executed: Some(true),
-                cache: None,
-                native: Some(meta),
-            }),
+            AssistantContentPart::ToolResult(
+                ToolResultPart::new(
+                    "hosted_1",
+                    "x_search_call",
+                    ToolResultValue::Json {
+                        value: hosted.clone(),
+                    },
+                )
+                .provider_executed(true)
+                .native(meta),
+            ),
         ])],
     )
     .system("Keep the context")
@@ -2961,11 +2951,7 @@ fn openai_compatible_responses_baseline_namespaces_and_native_tool_rejection() {
     assert_eq!(comp.body["store"], json!(false));
     assert_eq!(comp.body["include"], json!(["reasoning.encrypted_content"]));
 
-    let ns = ToolNamespace {
-        name: "math".into(),
-        description: Some("Math tools".into()),
-        tools: vec![ToolEntry::from(lookup_tool())],
-    };
+    let ns = ToolNamespace::new("math", [lookup_tool()]).description("Math tools");
     let ns_comp = client
         .compile_request(
             &TextRequest::messages(
@@ -3172,11 +3158,9 @@ async fn tier1_headers_timeout_and_stream_drop() {
     let model = deepseek::DeepSeek::from_env()
         .api_key("k")
         .model("deepseek-chat");
-    let req =
-        TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutOptions {
-            headers: Some(Duration::from_millis(5).into()),
-            ..TimeoutOptions::default()
-        }));
+    let req = TextRequest::prompt(model, "Hi").http(
+        HttpOptions::default().timeout(TimeoutOptions::new().headers(Duration::from_millis(5))),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
     assert!(err.is_retryable());

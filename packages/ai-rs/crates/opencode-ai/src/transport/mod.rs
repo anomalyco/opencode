@@ -147,6 +147,7 @@ pub type BodyStream =
 /// Low-level transport failure before or during an HTTP exchange.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
+#[non_exhaustive]
 pub struct TransportError {
     /// Human-readable message.
     pub message: String,
@@ -360,6 +361,7 @@ impl std::fmt::Debug for HttpRequest {
 }
 
 /// Streaming HTTP response returned by a [`Transport`].
+#[non_exhaustive]
 pub struct HttpResponse {
     /// HTTP status code or job state.
     pub status: u16,
@@ -370,6 +372,15 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// Create a new `HttpResponse`.
+    pub fn new(status: u16, headers: BTreeMap<String, String>, body: BodyStream) -> Self {
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
     /// Return header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -1019,7 +1030,7 @@ mod tests {
             vec![],
         );
         let cases = [
-            TimeoutOptions::total(Duration::ZERO),
+            TimeoutOptions::new().total(Duration::ZERO),
             TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::ZERO)),
                 ..TimeoutOptions::default()

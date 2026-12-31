@@ -121,7 +121,7 @@ describe("machine paths", () => {
     expect(parseMachinePath(text)).toEqual({ machine: item.machine, path: item.path })
     expect(isMachinePath(text)).toBe(true)
     const url = new URL(machineFileURL("http://h", text)!)
-    expect(url.pathname).toBe("/api/experimental/machine/file/read")
+    expect(url.pathname).toBe("/api/experimental/device/file/read")
     expect(url.searchParams.get("path")).toBe(item.url)
   })
 
@@ -133,13 +133,13 @@ describe("machine paths", () => {
 
   test("builds read and list URLs with forward slashes for Windows paths", () => {
     expect(machineFileURL("http://127.0.0.1:4096/", "win:C:\\Users\\rootk\\with space\\a.txt")).toBe(
-      "http://127.0.0.1:4096/api/experimental/machine/file/read?path=win%3AC%3A%2FUsers%2Frootk%2Fwith+space%2Fa.txt",
+      "http://127.0.0.1:4096/api/experimental/device/file/read?path=win%3AC%3A%2FUsers%2Frootk%2Fwith+space%2Fa.txt",
     )
     expect(machineFileURL("http://h/base", "win:~\\files", "list")).toBe(
-      "http://h/base/api/experimental/machine/file/list?path=win%3A%7E%2Ffiles",
+      "http://h/base/api/experimental/device/file/list?path=win%3A%7E%2Ffiles",
     )
     expect(machineFileURL("http://h", "lnx:/tmp/a\\b#c.txt")).toBe(
-      "http://h/api/experimental/machine/file/read?path=lnx%3A%2Ftmp%2Fa%5Cb%23c.txt",
+      "http://h/api/experimental/device/file/read?path=lnx%3A%2Ftmp%2Fa%5Cb%23c.txt",
     )
     expect(machineFileURL("http://h", "/tmp/a.txt")).toBeUndefined()
   })

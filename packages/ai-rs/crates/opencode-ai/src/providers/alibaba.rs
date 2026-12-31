@@ -39,6 +39,7 @@ fn shared_host(region: &str) -> Option<&'static str> {
 
 /// Endpoint placement configuration for Alibaba Model Studio.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct AlibabaConfig {
     /// Region.
     pub region: Option<String>,

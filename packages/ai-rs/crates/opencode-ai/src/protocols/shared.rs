@@ -18,9 +18,9 @@ use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(test, any_language_protocol))]
-use crate::schema::messages::{SystemPart, ToolResultPart};
+use crate::schema::messages::ToolResultPart;
+use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(
     feature = "openai",
     feature = "azure",
@@ -1202,11 +1202,8 @@ pub fn openai_default_options(model_id: &str) -> NativeMap {
     openai_default_options_for(model_id, None)
 }
 
-/// Wrap chronological system update parts in `<system-update>` with XML-escaped body text.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn wrap_system_update(parts: &[SystemPart]) -> String {
-    crate::protocols::prepare::wrap_system_update(parts)
-}
+pub(crate) use crate::protocols::prepare::wrap_system_update;
 
 /// Join text parts with `"\n"` (matching TS `ProviderShared.joinText`).
 #[cfg(any(test, any_language_protocol))]
@@ -1488,7 +1485,7 @@ pub(crate) fn places_markers(request: &crate::schema::request::TextRequest) -> b
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
     };
-    let Some(explicit) = request.model.capabilities().explicit_cache() else {
+    let Some(explicit) = request.model.capabilities().effective_explicit_cache() else {
         return false;
     };
     let (mut tools, mut system, mut messages) = match &request.cache {
