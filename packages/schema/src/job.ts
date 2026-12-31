@@ -44,6 +44,9 @@ export const Progress = Schema.Struct({
   previews: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
     description: "Preview URLs or URIs produced while the job is running",
   }),
+  toolCalls: Schema.optionalKey(Schema.Array(Schema.Json)).annotate({
+    description: "Live nested tool-call rows for a background Code Mode script",
+  }),
 }).annotate({ identifier: "Job.Progress" })
 
 const Base = {
