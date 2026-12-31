@@ -1,19 +1,19 @@
-//! Edge-to-edge automation list and workbench, stacked in narrow panes.
+//! 60/40 split Automations screen: grouped list on the left, inspector on the right (stacked narrow).
 
 use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
-use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune::{Align, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 
 use super::detail;
-use super::source::{self, Entry};
+use super::source::{self, Entry, RowGroup};
 use super::{AutomationsHost, list, parts};
 
-const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
+const EMPTY_HEADER_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const EMPTY_DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
@@ -39,29 +39,63 @@ fn page_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, panel_sz: [f3
             .child(empty_state(s, ops, p, target.is_some()));
     }
 
+    let failing_count = proj
+        .entries
+        .iter()
+        .filter(|e| RowGroup::for_entry(s, e) == RowGroup::Failed)
+        .count();
+    let multi_server = s
+        .automations()
+        .servers
+        .values()
+        .filter(|srv| !srv.rows.is_empty())
+        .count()
+        > 1;
+
     let w = panel_sz[0];
     let beside = w >= 760.0;
-    let list_width = (w * 0.22).clamp(250.0, 390.0);
-    let detail_width = if beside { w - list_width } else { w };
-    let viewport = col().w_full().grow(1.0).shrink().min_h(0.0).scroll_fade(rune::ScrollFade::strength(16.0));
-    let sidebar = col()
+    let list_width = if beside {
+        (w * 0.60).clamp(380.0, (w - 340.0).max(380.0))
+    } else {
+        w
+    };
+    let detail_width = if beside { (w - list_width).max(0.0) } else { w };
+    let viewport = col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll_fade(rune::ScrollFade::strength(16.0));
+    let left = col()
         .key("automations-sidebar")
         .min_h(0.0)
-        .fill(p.bg_base.mix(p.bg_deep, 0.25))
-        .child(sidebar_header_inner(s, ops, p, target.is_some()))
-        .child(ops.list_pane(p, viewport, &filtered, selected));
+        .fill(p.bg_base)
+        .child(list_header_inner(s, ops, p, target.is_some(), failing_count, list_width))
+        .child(parts::rule(p))
+        .child(ops.list_pane(p, viewport, &filtered, selected, list_width, multi_server));
+
+    let right = match selected {
+        Some(entry) => ops.detail_inspector(p, entry, multi_server, detail_width),
+        None => col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .min_h(0.0)
+            .fill(p.bg_base.mix(p.bg_deep, 0.35)),
+    };
+
     let panel = if beside {
         row()
-            .child(sidebar.w(list_width).h_full())
+            .child(left.w(list_width).h_full())
             .child(el().w(0.5).h_full().fill(p.border).a11y_hidden())
+            .child(right.h_full())
     } else {
         col()
-            .child(sidebar.w_full().h_frac(0.4).min_h(166.0))
+            .child(left.w_full().h_frac(0.45).min_h(180.0))
             .child(parts::rule(p))
+            .child(right.w_full())
     };
-    panel.key("automations-panel").w_full().h_full().min_h(0.0).children(selected.map(|entry| {
-        ops.detail_inspector(p, entry, proj.multi_project, detail_width)
-    }))
+    panel.key("automations-panel").w_full().h_full().min_h(0.0)
 }
 
 fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
@@ -73,7 +107,7 @@ fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
         .gap(8.0)
         .center_y()
         .child(s.collapsed_sidebar_slot())
-        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate());
+        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(EMPTY_HEADER_TITLE).color(p.text).truncate());
     if s.header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
@@ -85,17 +119,29 @@ fn clear_search(s: &mut dyn AutomationsHost, tx: &mut Tx) {
 }
 
 trait ViewOps {
-    fn wire_new(&self, btn: IconButton) -> IconButton;
+    fn wire_new_icon(&self, btn: IconButton) -> IconButton;
+    fn wire_new_button(&self, btn: Button) -> Button;
     fn wire_search(&self, input: TextInput, has_query: bool) -> TextInput;
-    fn wire_empty_cta(&self, btn: Button) -> Button;
-    fn list_pane(&self, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El;
-    fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El;
+    fn list_pane(
+        &self,
+        p: &Pal,
+        viewport: El,
+        filtered: &[&Rc<Entry>],
+        selected: Option<&Rc<Entry>>,
+        list_width: f32,
+        multi_server: bool,
+    ) -> El;
+    fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_server: bool, width: f32) -> El;
 }
 
 const _: Option<&dyn ViewOps> = None;
 
 impl<H: AutomationsHost + 'static> ViewOps for H {
-    fn wire_new(&self, btn: IconButton) -> IconButton {
+    fn wire_new_icon(&self, btn: IconButton) -> IconButton {
+        btn.on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+    }
+
+    fn wire_new_button(&self, btn: Button) -> Button {
         btn.on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
     }
 
@@ -106,47 +152,82 @@ impl<H: AutomationsHost + 'static> ViewOps for H {
         input.on_edit(|s: &mut H| &mut s.automations_mut().query)
     }
 
-    fn wire_empty_cta(&self, btn: Button) -> Button {
-        btn.on_press(|s: &mut H, tx: &mut Tx| super::open_new_automation(s, None, tx))
+    fn list_pane(
+        &self,
+        p: &Pal,
+        viewport: El,
+        filtered: &[&Rc<Entry>],
+        selected: Option<&Rc<Entry>>,
+        list_width: f32,
+        multi_server: bool,
+    ) -> El {
+        list::pane(self, p, viewport, filtered, selected, list_width, multi_server)
     }
 
-    fn list_pane(&self, p: &Pal, viewport: El, filtered: &[&Rc<Entry>], selected: Option<&Rc<Entry>>) -> El {
-        list::pane(self, p, viewport, filtered, selected)
-    }
-
-    fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_project: bool, width: f32) -> El {
-        detail::inspector(self, p, entry, multi_project, width)
+    fn detail_inspector(&self, p: &Pal, entry: &Rc<Entry>, multi_server: bool, width: f32) -> El {
+        detail::inspector(self, p, entry, multi_server, width)
     }
 }
 
 #[inline(never)]
-fn sidebar_header_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: bool) -> El {
+fn list_header_inner(
+    s: &dyn AutomationsHost,
+    ops: &dyn ViewOps,
+    p: &Pal,
+    has_draft: bool,
+    failing_count: usize,
+    list_width: f32,
+) -> El {
     let st = s.automations();
     let k = &kit(p);
-    let mut title_row = row()
+    let has_query = !st.query.text.is_empty();
+    let search_w = if list_width >= 680.0 {
+        200.0
+    } else if list_width >= 580.0 {
+        170.0
+    } else {
+        130.0
+    };
+
+    let lead = row()
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(s.collapsed_sidebar_slot())
+        .child(
+            text(t!("automations.title"))
+                .key("automations-title")
+                .role("heading")
+                .level(1)
+                .font(parts::TITLE)
+                .color(p.text)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+
+    let mut bar = row()
         .key("automations-header")
         .w_full()
-        .h(64.0)
-        .pl(16.0)
-        .pr(10.0)
+        .h(52.0)
+        .px(20.0)
+        .gap(10.0)
         .center_y()
-        .child(s.collapsed_sidebar_slot())
-        .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
-        .child(spacer());
-    if s.header_window_drag() {
-        title_row = title_row.window_drag_thresholded();
-    }
-    if has_draft {
-        let new_btn = IconButton::new(&ic::PLUS)
-            .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
-            .label(t!("automations.new"));
-        let new_btn = ops.wire_new(new_btn)
-            .build(k)
-            .key("automations-new")
-            .help(t!("automations.new"))
-            .no_window_drag();
-        title_row = title_row.child(new_btn);
+        .child(lead);
+
+    if failing_count > 0 {
+        bar = bar.child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    text(opencode_i18n::integer(failing_count as i64))
+                        .font(parts::SUB_TNUM)
+                        .color(p.danger)
+                        .nowrap(),
+                )
+                .child(text(t!("automations.note.failed")).font(parts::SUB).color(p.danger).nowrap()),
+        );
     }
 
     // Only show the clear glyph when a query is present (packages/app/src/automations/route.tsx).
@@ -155,22 +236,47 @@ fn sidebar_header_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has
         .label(t!("automations.search"))
         .leading_icon(&ic::MAGNIFYING_GLASS)
         .spellcheck(false)
-        .width(None)
+        .width(Some(search_w))
         .height(28.0)
         .plain()
         .selection_style(p.field_selection);
-    let search = ops.wire_search(search, !st.query.text.is_empty())
+    let search = ops
+        .wire_search(search, has_query)
         .build(k)
         .key("automations-search")
         .radius(6.0)
-        .fill(if st.query.text.is_empty() { Color::TRANSPARENT } else { p.hover })
-        .hover(p.hover);
+        .border(0.5, p.border_muted)
+        .fill(if has_query { p.hover } else { p.bg_base.mix(p.bg_deep, 0.45) })
+        .hover(p.hover)
+        .no_window_drag();
 
-    col().w_full()
-        .child(title_row)
-        .child(parts::rule(p))
-        .child(col().w_full().px(10.0).py(7.0).child(search))
-        .child(parts::rule(p))
+    bar = bar.child(spacer()).child(search);
+
+    if has_draft {
+        let new_btn = if list_width < 520.0 {
+            let btn = IconButton::new(&ic::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Regular)
+                .label(t!("automations.new"));
+            ops.wire_new_icon(btn)
+                .build(k)
+                .key("automations-new")
+                .help(t!("automations.new"))
+                .no_window_drag()
+        } else {
+            let size = if list_width >= 600.0 { ControlSize::Regular } else { ControlSize::Small };
+            let btn = button(t!("automations.new"), ButtonVariant::Contrast)
+                .control_size(size)
+                .icon(&ic::PLUS);
+            ops.wire_new_button(btn)
+                .build(k)
+                .key("automations-new")
+                .no_window_drag()
+        };
+        bar = bar.child(new_btn);
+    }
+
+    if s.header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
 #[inline(never)]
@@ -209,7 +315,7 @@ fn empty_state(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: b
 
     if has_draft && !loading && !failed {
         let cta = ops
-            .wire_empty_cta(button(t!("automations.empty.cta"), ButtonVariant::Neutral).control_size(ControlSize::Small).icon(&ic::PLUS))
+            .wire_new_button(button(t!("automations.empty.cta"), ButtonVariant::Neutral).control_size(ControlSize::Small).icon(&ic::PLUS))
             .build(&kit(p))
             .key("automations-empty-cta");
         inner = inner.child(cta);

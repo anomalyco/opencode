@@ -5,7 +5,10 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationTarget, AutomationTrigger};
+use opencode_kit::model::{
+    AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget,
+    AutomationTrigger,
+};
 use opencode_kit::servers::ServerKey;
 use serde_json::{Map, Value};
 
@@ -511,9 +514,33 @@ pub(super) fn sync_selection(s: &mut dyn AutomationsHost, check_sessions: bool) 
         .flatten();
     let all = projection(s).entries;
     let filtered = filtered_entries(s, &all);
-    let want_sel = selected_entry(s, &filtered).map(|e| e.key.as_str());
+    let want = selected_entry(s, &filtered);
+    let want_sel = want.map(|e| e.key.as_str());
     if s.automations_untracked().selected.as_deref() != want_sel {
-        s.automations_mut().selected = want_sel.map(str::to_owned);
+        let group = want.map(|e| RowGroup::for_entry(s, e));
+        let st = s.automations_mut();
+        st.selected = want_sel.map(str::to_owned);
+        st.selected_run = None;
+        let was_pending = st.pending_reveal.take().is_some_and(|k| want_sel == Some(k.as_str()));
+        if (was_pending || st.query.text.trim().is_empty())
+            && let Some(group) = group
+        {
+            super::super::reveal_group(st, group);
+        }
+        return true;
+    }
+    let reveal = {
+        let st = s.automations_untracked();
+        st.pending_reveal
+            .as_deref()
+            .filter(|k| st.selected.as_deref() == Some(*k))
+            .and_then(|k| all.iter().find(|e| e.key == k))
+            .map(|e| RowGroup::for_entry(s, e))
+    };
+    if let Some(group) = reveal {
+        let st = s.automations_mut();
+        super::super::reveal_group(st, group);
+        st.pending_reveal = None;
         return true;
     }
     if prev.is_some_and(|old| {
@@ -544,13 +571,59 @@ pub fn filtered_entries<'a>(s: &dyn AutomationsHost, all: &'a [Rc<Entry>]) -> Ve
         .collect()
 }
 
+/// Visual group ordering shared by the list, failing badge, and default selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum RowGroup {
+    Failed,
+    Running,
+    Active,
+    Paused,
+    Done,
+}
+
+impl RowGroup {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::Failed,
+        Self::Running,
+        Self::Active,
+        Self::Paused,
+        Self::Done,
+    ];
+
+    pub(crate) fn of(
+        status: AutomationStatus,
+        last_outcome: Option<AutomationOutcome>,
+        running: bool,
+    ) -> Self {
+        if running {
+            return Self::Running;
+        }
+        if status != AutomationStatus::Done && last_outcome == Some(AutomationOutcome::Failed) {
+            return Self::Failed;
+        }
+        match status {
+            AutomationStatus::Active => Self::Active,
+            AutomationStatus::Paused => Self::Paused,
+            AutomationStatus::Done => Self::Done,
+        }
+    }
+
+    pub(crate) fn for_entry(s: &dyn AutomationsHost, entry: &Entry) -> Self {
+        Self::of(
+            entry.row.status,
+            entry.row.last_outcome,
+            super::is_running(s, entry),
+        )
+    }
+}
+
 pub fn selected_entry<'a>(
     s: &dyn AutomationsHost,
     filtered: &[&'a Rc<Entry>],
 ) -> Option<&'a Rc<Entry>> {
     let sel = s.automations().selected.as_deref();
     sel.and_then(|k| filtered.iter().copied().find(|e| e.key == k))
-        .or_else(|| filtered.first().copied())
+        .or_else(|| filtered.iter().copied().min_by_key(|e| RowGroup::for_entry(s, e)))
 }
 
 pub fn multi_project(all: &[Rc<Entry>]) -> bool {

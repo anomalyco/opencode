@@ -105,6 +105,10 @@ impl AutomationsHost for App {
             .collect()
     }
 
+    fn server_label(&self, server: &ServerKey) -> String {
+        opencode_kit::servers::redact_url_userinfo(&crate::servers::runtime::label(server)).into_owned()
+    }
+
     fn poll_waker(&self) -> Option<Waker> {
         self.launch
             .inbox_wake

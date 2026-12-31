@@ -1,13 +1,145 @@
 //! Applies completed background list, command-probe, mutation, and edit results.
 
+use std::collections::HashMap;
+
 use opencode_kit::client::AutomationEndpoint;
-use opencode_kit::model::AutomationStatus;
+use opencode_kit::model::{AutomationInfo, AutomationOutcome, AutomationStatus};
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
-use super::super::edit;
 use super::super::host::{AutomationsHost, ListedServer};
+use super::super::{DETAIL_STRIP_LEN, RunTick, edit};
 use super::state::{FetchEffect, FetchEvent, step_fetch};
-use super::{BgResult, CmdOffer, MutatePhase, Operation, endpoint_live};
+use super::{BgResult, CmdOffer, MutatePhase, Operation, drop_server_runs, endpoint_live, entry_key};
+
+const MAX_TICK_OUTPUT_BYTES: usize = 4 * 1024;
+const MAX_TICK_OUTPUTS: usize = 8;
+
+fn capped_output(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let end = trimmed.floor_char_boundary(MAX_TICK_OUTPUT_BYTES);
+    Some(trimmed[..end].to_owned())
+}
+
+fn trim_old_outputs(ticks: &mut [RunTick]) {
+    let clear_end = ticks.len().saturating_sub(MAX_TICK_OUTPUTS);
+    for tick in &mut ticks[..clear_end] {
+        tick.output = None;
+    }
+}
+
+pub(crate) fn tick_from_row(row: &AutomationInfo) -> Option<RunTick> {
+    let outcome = row.last_outcome?;
+    let at_ms = row.last_run_at.unwrap_or(row.time.updated);
+    Some(RunTick {
+        at_ms,
+        outcome,
+        quiet: false,
+        output: capped_output(row.last_output.as_deref()),
+    })
+}
+
+/// Appends a newly observed run when `(last_run_at, last_outcome, run_count)` changed (or a
+/// repeated `Skipped`/`Disabled`/`Failed` bumped `time.updated` without an edit), capped at
+/// [`DETAIL_STRIP_LEN`]. Returns how many oldest ticks were evicted so a pinned run index can shift.
+fn record_row_run(
+    key: &str,
+    prev: Option<&AutomationInfo>,
+    next: &AutomationInfo,
+    recent: &mut HashMap<String, Vec<RunTick>>,
+) -> usize {
+    let Some(outcome) = next.last_outcome else {
+        return 0;
+    };
+    let Some(ticks) = recent.get_mut(key) else {
+        if let Some(tick) = tick_from_row(next) {
+            recent.insert(key.to_owned(), vec![tick]);
+        }
+        return 0;
+    };
+    let Some(old) = prev else {
+        if ticks.is_empty()
+            && let Some(tick) = tick_from_row(next)
+        {
+            ticks.push(tick);
+        }
+        return 0;
+    };
+    let tuple_changed = (old.last_run_at, old.last_outcome, old.run_count)
+        != (next.last_run_at, next.last_outcome, next.run_count);
+    let repeated_non_run = !tuple_changed
+        && matches!(
+            outcome,
+            AutomationOutcome::Skipped | AutomationOutcome::Disabled | AutomationOutcome::Failed
+        )
+        && next.time.updated > old.time.updated
+        && old.name == next.name
+        && old.status == next.status
+        && old.trigger == next.trigger
+        && old.action == next.action
+        && old.expires == next.expires;
+    if !tuple_changed && !repeated_non_run {
+        if old.last_output != next.last_output
+            && let Some(last) = ticks.last_mut()
+        {
+            last.output = capped_output(next.last_output.as_deref());
+        }
+        return 0;
+    }
+    let mut at_ms = if repeated_non_run {
+        next.time.updated
+    } else {
+        next.last_run_at.unwrap_or(next.time.updated)
+    };
+    // On skipped or failed updates where `last_run_at` does not advance, `time.updated` carries
+    // the newer observation timestamp.
+    if !repeated_non_run
+        && ticks
+            .last()
+            .is_some_and(|last| next.last_run_at == Some(last.at_ms) || at_ms < last.at_ms)
+        && next.time.updated > at_ms
+    {
+        at_ms = next.time.updated;
+    }
+    ticks.push(RunTick {
+        at_ms,
+        outcome,
+        quiet: false,
+        output: capped_output(next.last_output.as_deref()),
+    });
+    let overflow = ticks.len().saturating_sub(DETAIL_STRIP_LEN);
+    if overflow > 0 {
+        ticks.drain(0..overflow);
+    }
+    trim_old_outputs(ticks);
+    overflow
+}
+
+fn shift_selected_run(
+    selected: Option<&str>,
+    selected_run: &mut Option<usize>,
+    key: &str,
+    drained: usize,
+) {
+    if drained > 0 && selected == Some(key) {
+        *selected_run = selected_run.and_then(|idx| idx.checked_sub(drained));
+    }
+}
+
+fn prune_removed_runs(
+    server: &ServerKey,
+    rows: &[AutomationInfo],
+    recent: &mut HashMap<String, Vec<RunTick>>,
+) {
+    let prefix = server.as_str();
+    recent.retain(|k, _| match k.split_once('\0') {
+        Some((srv, id)) if srv == prefix => rows.iter().any(|r| r.id == id),
+        _ => true,
+    });
+}
 
 pub(super) fn apply(
     s: &mut dyn AutomationsHost,
@@ -30,6 +162,9 @@ pub(super) fn apply(
                     });
                 if accept {
                     let st = s.automations_mut();
+                    let recent = &mut st.recent_runs;
+                    let selected = st.selected.as_deref();
+                    let selected_run = &mut st.selected_run;
                     if let Some(srv) = st.servers.get_mut(&server) {
                         let (event, next_rows) = match res {
                             Ok(AutomationEndpoint::Supported(rows)) => {
@@ -49,6 +184,13 @@ pub(super) fn apply(
                             FetchEffect::Changed => changed = true,
                             FetchEffect::ReplaceRows => {
                                 if let Some(rows) = next_rows {
+                                    for row in &rows {
+                                        let prev = srv.rows.iter().find(|r| r.id == row.id);
+                                        let key = entry_key(&server, &row.id);
+                                        let drained = record_row_run(&key, prev, row, recent);
+                                        shift_selected_run(selected, selected_run, &key, drained);
+                                    }
+                                    prune_removed_runs(&server, &rows, recent);
                                     srv.rows = rows;
                                 }
                                 st.rows_version = st.rows_version.wrapping_add(1);
@@ -56,6 +198,7 @@ pub(super) fn apply(
                             }
                             FetchEffect::ClearRows => {
                                 srv.rows.clear();
+                                drop_server_runs(recent, std::slice::from_ref(&server));
                                 st.rows_version = st.rows_version.wrapping_add(1);
                                 changed = true;
                             }
@@ -115,11 +258,21 @@ pub(super) fn apply(
                 st.mutate = MutatePhase::Idle;
                 match res {
                     Ok(updated) => {
+                        let recent = &mut st.recent_runs;
+                        let selected = st.selected.as_deref();
+                        let selected_run = &mut st.selected_run;
                         if let Some(srv) = st.servers.get_mut(&server) {
+                            let key = entry_key(&server, &id);
                             if op == Operation::Delete {
                                 srv.rows.retain(|r| r.id != id);
+                                recent.remove(&key);
+                                if selected == Some(key.as_str()) {
+                                    *selected_run = None;
+                                }
                             } else if let Some(slot) = srv.rows.iter_mut().find(|r| r.id == id) {
                                 if let Some(row) = updated {
+                                    let drained = record_row_run(&key, Some(slot), &row, recent);
+                                    shift_selected_run(selected, selected_run, &key, drained);
                                     *slot = *row;
                                 } else if matches!(op, Operation::Pause | Operation::Resume) {
                                     slot.status = if op == Operation::Pause {

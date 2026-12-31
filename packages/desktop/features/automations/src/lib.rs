@@ -18,11 +18,12 @@ pub mod samples;
 pub mod source;
 pub mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use opencode_kit::model::AutomationOutcome;
 use opencode_kit::servers::ServerKey;
 use rune::{Icon, TextEdit, Tx};
 
@@ -50,11 +51,27 @@ pub enum DeleteModal {
     },
 }
 
+/// Maximum number of recent run ticks retained per automation and shown in the detail strip.
+pub const DETAIL_STRIP_LEN: usize = 32;
+
+/// One observed (or story-seeded) run in an automation's recent sequence strip.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RunTick {
+    pub at_ms: i64,
+    pub outcome: AutomationOutcome,
+    pub quiet: bool,
+    pub output: Option<String>,
+}
+
 pub struct State {
     pub servers: BTreeMap<ServerKey, ServerState>,
     pub fixture_mode: bool,
     pub query: TextEdit,
     pub selected: Option<String>,
+    pub selected_run: Option<usize>,
+    pub(crate) pending_reveal: Option<String>,
+    pub recent_runs: HashMap<String, Vec<RunTick>>,
+    pub show_paused: bool,
     pub show_done: bool,
     /// The long prompts, code and outputs the reader opened in the inspector.
     pub folds: fold::Folds,
@@ -104,6 +121,10 @@ impl Default for State {
             fixture_mode: false,
             query: TextEdit::default(),
             selected: None,
+            selected_run: None,
+            pending_reveal: None,
+            recent_runs: HashMap::new(),
+            show_paused: false,
             show_done: false,
             folds: fold::Folds::default(),
             mutate: MutatePhase::Idle,
@@ -154,20 +175,51 @@ pub fn open(s: &mut dyn AutomationsHost, tx: &mut Tx) {
     tx.instant();
 }
 
+pub(crate) fn reveal_group(st: &mut State, group: source::RowGroup) {
+    match group {
+        source::RowGroup::Paused => st.show_paused = true,
+        source::RowGroup::Done => st.show_done = true,
+        source::RowGroup::Failed | source::RowGroup::Running | source::RowGroup::Active => {}
+    }
+}
+
+/// Selects automation `id` (the active server's first), clears any pinned run, and opens its
+/// collapsed group when targeting a paused or completed row.
+pub fn select_by_id(s: &mut dyn AutomationsHost, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let active = s.active_server().clone();
+    let state = s.automations_untracked();
+    let find_group = |srv: &ServerState| {
+        srv.rows
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| source::RowGroup::of(r.status, r.last_outcome, r.running))
+    };
+    let (server, group) = if let Some(group) = state.servers.get(&active).and_then(find_group) {
+        (active, Some(group))
+    } else if let Some((k, group)) = state.servers.iter().find_map(|(k, srv)| find_group(srv).map(|g| (k, g))) {
+        (k.clone(), Some(group))
+    } else {
+        (active, None)
+    };
+    let key = source::entry_key(&server, id);
+    let st = s.automations_mut();
+    st.selected = Some(key.clone());
+    st.selected_run = None;
+    if let Some(group) = group {
+        reveal_group(st, group);
+        st.pending_reveal = None;
+    } else {
+        st.pending_reveal = Some(key);
+    }
+}
+
 /// Opens /automations on automation `id` (Session details' Automations list), the active
 /// server's first; an empty `id` opens the page as it was.
 pub fn open_by_id(s: &mut dyn AutomationsHost, id: &str, tx: &mut Tx) {
-    if !id.is_empty() {
-        let active = s.active_server().clone();
-        let state = s.automations();
-        let has = |srv: &ServerState| srv.rows.iter().any(|r| r.id == id);
-        let server = if state.servers.get(&active).is_some_and(has) {
-            active
-        } else {
-            state.servers.iter().find(|(_, srv)| has(srv)).map_or(active, |(k, _)| k.clone())
-        };
-        s.automations_mut().selected = Some(source::entry_key(&server, id));
-    }
+    select_by_id(s, id);
     open(s, tx);
 }
 

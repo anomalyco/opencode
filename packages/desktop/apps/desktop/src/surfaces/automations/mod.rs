@@ -24,7 +24,7 @@ pub(crate) use adapter::AUTOMATIONS;
 pub use adapter::AutomationsFeature;
 pub use opencode_feature_automations::{CLOCK, DELETE_OVERLAY_ID};
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-use opencode_feature_automations::{ask_delete, detail, edit, fold, parts, samples};
+use opencode_feature_automations::{RunTick, ask_delete, detail, edit, fold, parts, samples};
 
 /// Split-aware Automations screen view facade.
 pub mod view {
@@ -123,7 +123,9 @@ pub mod source {
     use crate::App;
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-    pub(super) use opencode_feature_automations::source::{entries, entry_key, seed_fixture};
+    pub(super) use opencode_feature_automations::source::{
+        entries, entry_key, seed_fixture, seed_fixture_runs,
+    };
 
     /// Drops cached automations and open dialogs for `server` when the Automations chunk is loaded.
     pub fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {

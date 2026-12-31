@@ -16,10 +16,14 @@ mod mutate;
 mod state;
 use super::host::{AutomationsHost, ListedServer, PollInputs, SharedCommand};
 pub(super) use entries::EntriesCache;
+pub(crate) use entries::RowGroup;
 pub use entries::{
     Entry, Projection, draft_target, entries, entry_key, filtered_entries, multi_project,
     projection, selected_entry, session_title,
 };
+pub(crate) use landed::tick_from_row;
+#[cfg(feature = "stories")]
+pub use mutate::seed_fixture_runs;
 pub use mutate::{MutatePhase, Operation, apply_edit, fixture_edit, is_running, mutate, seed_fixture, send_edit};
 pub use state::{CmdOffer, FetchPhase, PollWake, ProbeToken};
 use state::{FetchEvent, WakeEffect, WakeEvent, fetch_would_change, step_fetch, step_wake};
@@ -90,6 +94,16 @@ fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
         && key.as_bytes().get(base.len()) == Some(&0)
         && key.starts_with(base)
         && key.ends_with(id)
+}
+
+pub(super) fn drop_server_runs(
+    recent: &mut HashMap<String, Vec<super::RunTick>>,
+    keys: &[ServerKey],
+) {
+    recent.retain(|k, _| {
+        !k.split_once('\0')
+            .is_some_and(|(srv, _)| keys.iter().any(|mk| mk.as_str() == srv))
+    });
 }
 
 pub(super) fn spawn_bg(
@@ -171,7 +185,7 @@ pub fn invalidate_commands(
 /// Drops cached automations, closes any open delete or edit dialog, and clears pending mutation
 /// state for `server` (or an aliased peer) on removal or connection replacement.
 pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent: bool) {
-    let (matching_keys, has_modal, has_mutate, has_edit) = {
+    let (matching_keys, has_modal, has_mutate, has_edit, has_pending_reveal) = {
         let Some(st) = s.try_automations_untracked() else {
             return;
         };
@@ -181,6 +195,13 @@ pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent:
             .filter(|k| s.same_peer_key(k, server))
             .cloned()
             .collect();
+        let pending_reveal = st
+            .pending_reveal
+            .as_deref()
+            .and_then(|k| k.split_once('\0'))
+            .is_some_and(|(srv, _)| {
+                srv == server.as_str() || keys.iter().any(|mk| mk.as_str() == srv)
+            });
         (
             keys,
             matches!(
@@ -192,10 +213,11 @@ pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent:
                 MutatePhase::Pending { server: cur, .. } if s.same_peer_key(cur, server)
             ),
             st.edit.server().is_some_and(|cur| s.same_peer_key(cur, server)),
+            pending_reveal,
         )
     };
     let has_server = !matching_keys.is_empty();
-    if !has_server && !has_modal && !has_mutate && !has_edit {
+    if !has_server && !has_modal && !has_mutate && !has_edit && !has_pending_reveal {
         return;
     }
     let st = s.automations_mut();
@@ -215,8 +237,12 @@ pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent:
                 }
             }
         }
+        drop_server_runs(&mut st.recent_runs, &matching_keys);
         st.note_rows_changed();
         st.clear_entries_cache();
+    }
+    if has_pending_reveal {
+        st.pending_reveal = None;
     }
     if has_mutate {
         st.mutate = MutatePhase::Idle;
@@ -551,6 +577,7 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
             for key in &unlisted_keys {
                 st.servers.remove(key);
             }
+            drop_server_runs(&mut st.recent_runs, &unlisted_keys);
             st.note_rows_changed();
             st.clear_entries_cache();
             changed = true;
@@ -579,6 +606,7 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
                 srv.phase = FetchPhase::Idle;
                 srv.rows.clear();
                 srv.commands.clear();
+                drop_server_runs(&mut st.recent_runs, std::slice::from_ref(&item.key));
                 st.rows_version = st.rows_version.wrapping_add(1);
                 changed = true;
             }
