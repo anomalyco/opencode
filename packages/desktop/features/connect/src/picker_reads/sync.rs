@@ -122,9 +122,41 @@ fn run_effects(host: &mut dyn ConnectHost, list: PickerList, effects: Effects<Ca
     changed
 }
 
+pub(super) fn clear_missing_recovery(reads: &mut PickerReads) {
+    if !reads.missing_recovery.is_empty() {
+        reads.missing_recovery.clear();
+        reads.missing_recovery.shrink_to_fit();
+        reads.rev = reads.rev.wrapping_add(1);
+    }
+}
+
+pub(super) fn is_catalog_settling(reads: &PickerReads, dir: &str) -> bool {
+    [PickerList::Providers, PickerList::Models].into_iter().any(|list| {
+        let cat = reads.catalog(list);
+        if let Some(slot) = cat.slots.get(dir) {
+            slot.is_in_flight()
+        } else if !dir.is_empty() {
+            cat.slots.get("").is_some_and(CatalogSlot::is_in_flight)
+        } else {
+            false
+        }
+    })
+}
+
+/// Syncs `PickerCatalog::catalog_settling` from link health and in-flight `Providers`/`Models`
+/// reads for the active directory.
+pub fn sync_settling(host: &mut dyn ConnectHost) {
+    let settling = !host.link_online() || {
+        let dir = projection_dir(host);
+        host.picker_reads().is_catalog_settling(dir.as_ref())
+    };
+    host.set_catalog_settling(settling);
+}
+
 fn step_and_run(host: &mut dyn ConnectHost, list: PickerList, event: CatalogEvent<'_>, fresh: Option<&Value>, tx: Option<&mut Tx>) {
     let effects = step_catalog(host.picker_reads_mut().catalog_mut(list), event);
     run_effects(host, list, effects, fresh, tx);
+    sync_settling(host);
 }
 
 /// Applies the launch read's `[providers, config, models, agents]` replies (staged off-UI tickets
@@ -272,6 +304,7 @@ pub fn on_updated(
     if changed {
         host.finish_picker_batch();
     }
+    sync_settling(host);
     armed
 }
 
@@ -366,6 +399,7 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
     if changed {
         finish_projection(host, Some(tx));
     }
+    sync_settling(host);
     changed
 }
 
@@ -441,6 +475,7 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     });
     let catalog_updated = landed && install_catalog_preparsed(host, list, slot, alias, catalog);
     let projected = run_effects(host, list, effects, fresh.as_ref(), Some(tx));
+    sync_settling(host);
     if catalog_updated {
         if !projected { tx.instant(); }
         let server = host.server_key();

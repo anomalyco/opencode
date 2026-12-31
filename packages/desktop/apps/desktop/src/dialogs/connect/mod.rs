@@ -178,6 +178,10 @@ impl ConnectHost for App {
     }
 
     fn server_connected(&self) -> bool { matches!(*self.source, crate::Source::Live { requests: Some(_), .. }) }
+    fn link_online(&self) -> bool { self.live() && !crate::reconnect::down(self) }
+    fn set_catalog_settling(&mut self, settling: bool) {
+        self.composer_ext.pickers.set_catalog_settling(settling);
+    }
     fn picker_scope(&self) -> String { crate::pickers::PickerHost::picker_scope(self) }
 
     fn auth_host(&self) -> AuthHost {

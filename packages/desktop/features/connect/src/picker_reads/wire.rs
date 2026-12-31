@@ -36,20 +36,23 @@ pub enum PickerRead {
     /// First directory read, while this location's plugins may still be registering.
     Initial,
     Fresh,
+    /// Re-checking an unexpected empty list after `CONFIRM_EMPTY_SECS * (step + 1)` while keeping
+    /// the prior list visible.
+    ConfirmEmpty(u8),
     Retry(u8),
 }
 
 impl PickerRead {
     pub(super) fn delay(self) -> Duration {
         match self {
-            Self::Initial | Self::Fresh => Duration::ZERO,
+            Self::Initial | Self::Fresh | Self::ConfirmEmpty(_) => Duration::ZERO,
             Self::Retry(n) => Duration::from_millis(FIRST_RETRY_MS.saturating_mul(1u64 << n.min(4)).min(MAX_RETRY_MS)),
         }
     }
 
     pub(super) fn failed(self) -> Self {
         match self {
-            Self::Initial | Self::Fresh => Self::Retry(0),
+            Self::Initial | Self::Fresh | Self::ConfirmEmpty(_) => Self::Retry(0),
             Self::Retry(n) => Self::Retry(n.saturating_add(1).min(4)),
         }
     }

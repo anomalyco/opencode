@@ -342,6 +342,55 @@ pub fn signed_out_status(p: &Pal, server: &ServerKey) -> El {
     row().key("connection-status").gap(6.0).center_y().child(label).child(link.on_press(move |s: &mut App, tx: &mut Tx| action.run(s, tx)))
 }
 
+/// The header's status pill when the active server's link is not live.
+pub(crate) fn link_status(p: &Pal, kind: runtime::LinkStatusKind, key: &ServerKey) -> El {
+    let kit = crate::palette::kit(p);
+    let pill = |words: &str, tip: &str, state: rune_kit::StateColors, spin: bool, retry: bool| {
+        let lead = if spin {
+            opencode_ui::widgets::loader().size(12.0).color(state.fg).build(&kit)
+        } else {
+            rune::el().size(6.0, 6.0).radius(3.0).fill(state.fg)
+        };
+        let inner = row()
+            .key("connection-status")
+            .role("status")
+            .label(words)
+            .help(tip.to_owned())
+            .h(22.0)
+            .px(8.0)
+            .gap(6.0)
+            .radius(6.0)
+            .shrink()
+            .min_w(0.0)
+            .max_w(280.0)
+            .center_y()
+            .fill(state.bg)
+            .border(0.5, state.border)
+            .child(lead)
+            .child(text(words.to_owned()).font(crate::view::UI_SMALL).color(state.fg).truncate().shrink().min_w(0.0));
+        if retry {
+            let retry_key = key.clone();
+            inner
+                .role("button")
+                .hover(state.bg.mix(state.fg, 0.08))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    opencode_kit::client::Server::wake_reconnects();
+                    crate::servers::health::nudge(s, &retry_key, tx);
+                })
+        } else {
+            inner
+        }
+    };
+    match kind {
+        runtime::LinkStatusKind::SignedOut => signed_out_status(p, key),
+        runtime::LinkStatusKind::Incompatible => pill(t!("session.error.incompatible"), t!("session.error.incompatible"), p.v2.danger, false, false),
+        runtime::LinkStatusKind::Intercepted => pill(t!("session.error.signedOut"), t!("rune.session.interceptedCopy"), p.v2.danger, false, true),
+        runtime::LinkStatusKind::Offline => pill(t!("session.error.unreachable"), t!("rune.session.offlineCopy"), p.v2.danger, false, true),
+        runtime::LinkStatusKind::Slow => pill(t!("rune.fork.slow"), t!("rune.session.slowCopy"), p.v2.warning, true, false),
+        runtime::LinkStatusKind::Reconnecting => pill(t!("rune.session.reconnecting"), t!("rune.home.noServer.retry"), p.v2.warning, true, true),
+    }
+}
+
 /// The `servers.json` address of server `key`, when it was added by address.
 fn saved_url(key: &ServerKey) -> Option<String> {
     crate::servers::list().into_iter().find(|x| opencode_servers::ServerConn::http_server(&x.url).is_some_and(|c| c.key() == *key)).map(|x| x.url)

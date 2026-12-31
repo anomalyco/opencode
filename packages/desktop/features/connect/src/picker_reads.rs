@@ -21,7 +21,7 @@ use rune::time::Instant;
 pub use sync::{
     ensure_active, ensure_active_agents, first, on_updated, poll, recover_missing_model, refresh,
     refresh_if_models_idle, refresh_if_stale, refresh_lists, set_server_directory, sync_active,
-    sync_active_stamped,
+    sync_active_stamped, sync_settling,
 };
 pub(crate) use sync::{apply, drop_evicted, invalidate_non_default, seed, seed_preparsed};
 pub use wire::{PickerRead, fetch_boot_staged};
@@ -35,8 +35,9 @@ use crate::list_intern::StoredList;
 /// Trailing debounce window for SSE `*.updated` bursts (seconds; matches official `settleMs` in
 /// `packages/client/src/solid/data.ts:346-356`).
 const SETTLE_SECS: f64 = 0.25;
-/// Only used if a new location answers empty and never announces a registration.
+/// Only used if a new location or reconnect answers empty before plugins register.
 const CONFIRM_EMPTY_SECS: f64 = 1.0;
+const MAX_CONFIRM_EMPTY: u8 = 2;
 /// Minimum interval between SSE-triggered refetches for the same catalog list (seconds).
 const MIN_GAP_SECS: f64 = 1.0;
 /// Maximum number of per-directory slots kept per catalog per server.
@@ -118,9 +119,9 @@ enum CatalogSlot {
     /// Not yet loaded for this location, or invalidated and waiting to be read.
     #[default]
     Idle,
-    /// Waiting for an SSE `*.updated` burst to settle before sending a GET; preserves the
-    /// last known list so the picker does not flicker empty while waiting.
-    Debouncing { due: f64, list: Option<StoredList>, rev: u64 },
+    /// Waiting for an SSE `*.updated` burst (or empty-list confirmation) to settle before sending
+    /// a GET; preserves the last known list so the picker does not flicker empty while waiting.
+    Debouncing { due: f64, list: Option<StoredList>, rev: u64, confirm_empty: Option<u8> },
     /// A GET is in flight for this location; preserves the last known list while reloading.
     /// `dirty_at` stores the latest SSE invalidation clock received while in flight so bursts
     /// coalesce into at most one trailing debounced refetch after the reply lands.
@@ -323,7 +324,7 @@ impl LocationCatalog {
             let min_at = self.last_sent.get(dir).map_or(0.0, |last| last + MIN_GAP_SECS);
             (now + SETTLE_SECS).max(min_at)
         };
-        self.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due, list, rev });
+        self.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due, list, rev, confirm_empty: None });
         Some(due)
     }
 
@@ -497,17 +498,18 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
             let mut due_keys = Vec::new();
             let mut next_due = None::<f64>;
             for (k, slot) in &state.slots {
-                if let CatalogSlot::Debouncing { due, .. } = slot {
+                if let CatalogSlot::Debouncing { due, confirm_empty, .. } = slot {
                     if *due <= now + 1e-9 {
-                        due_keys.push(k.clone());
+                        due_keys.push((k.clone(), *confirm_empty));
                     } else {
                         next_due = Some(next_due.map_or(*due, |best| best.min(*due)));
                     }
                 }
             }
-            for key in due_keys {
+            for (key, confirm_empty) in due_keys {
                 state.last_sent.insert(key.clone(), now);
-                effects.push(state.start_fetch(&key, PickerRead::Fresh));
+                let read = confirm_empty.map_or(PickerRead::Fresh, PickerRead::ConfirmEmpty);
+                effects.push(state.start_fetch(&key, read));
             }
             if let Some(due) = next_due {
                 effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - now).max(0.0))));
@@ -519,17 +521,32 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
                 _ => return effects,
             };
             if let Some((stored, canon)) = payload {
-                // Keep the server default visible until registration. If no update arrives,
-                // confirm once with a normal read so a legitimately empty list wins too.
-                if read == PickerRead::Initial && stored.is_empty() {
+                let prev_non_empty = match state.slots.get(dir).and_then(CatalogSlot::list) {
+                    Some((l, _)) if !l.is_empty() => true,
+                    _ => !dir.is_empty()
+                        && state.slots.get("").and_then(CatalogSlot::list).is_some_and(|(l, _)| !l.is_empty()),
+                };
+                let next_confirm = if state.kind.plugin_choices() && stored.is_empty() {
+                    match read {
+                        PickerRead::Initial | PickerRead::Fresh if prev_non_empty => Some(0),
+                        PickerRead::Initial => Some(MAX_CONFIRM_EMPTY),
+                        PickerRead::ConfirmEmpty(n) if prev_non_empty && n < MAX_CONFIRM_EMPTY => Some(n + 1),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if state.kind.plugin_choices() && stored.is_empty() && (dirty_at.is_some() || next_confirm.is_some()) {
+                    let (prev_list, prev_rev) = state.remove_slot(dir).map_or((None, 0), CatalogSlot::take_list);
                     if let Some(at) = dirty_at {
-                        state.set_slot(dir.to_owned(), CatalogSlot::Idle);
-                        if let Some(due) = state.schedule_slot(dir, at) {
-                            effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - clock).max(0.0))));
-                        }
-                    } else {
-                        state.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due: clock + CONFIRM_EMPTY_SECS, list: None, rev: 0 });
-                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(CONFIRM_EMPTY_SECS)));
+                        let min_at = state.last_sent.get(dir).map_or(0.0, |last| last + MIN_GAP_SECS);
+                        let due = (at + SETTLE_SECS).max(min_at);
+                        state.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due, list: prev_list, rev: prev_rev, confirm_empty: None });
+                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64((due - clock).max(0.0))));
+                    } else if let Some(step) = next_confirm {
+                        let wait = if prev_non_empty { CONFIRM_EMPTY_SECS * f64::from(step + 1) } else { CONFIRM_EMPTY_SECS };
+                        state.set_slot(dir.to_owned(), CatalogSlot::Debouncing { due: clock + wait, list: prev_list, rev: prev_rev, confirm_empty: Some(step) });
+                        effects.push(CatalogEffect::WakeAfter(Duration::from_secs_f64(wait)));
                     }
                     return effects;
                 }
@@ -742,6 +759,14 @@ impl PickerReads {
         }
         self.missing_recovery.insert((dir.to_owned(), model_key.to_owned()), now);
     }
+
+    /// Clears throttled missing-model recovery timestamps (e.g. on reconnect) so newly
+    /// restored servers recover immediately instead of waiting out an older cooldown.
+    pub fn clear_missing_recovery(&mut self) { sync::clear_missing_recovery(self); }
+
+    /// Whether `Providers` or `Models` for `dir` (or the server-default `""` fallback when `dir`
+    /// has no exact slot yet) is currently `Loading` or `Debouncing`.
+    pub fn is_catalog_settling(&self, dir: &str) -> bool { sync::is_catalog_settling(self, dir) }
 
     /// Trims non-default cached locations on a parked server down to [`MAX_PARKED_LOCATIONS`]
     /// most-recent slots per catalog while preserving the server-default (`""`) fallback, any
