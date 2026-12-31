@@ -28,3 +28,10 @@ test("keeps the session continuation after an update", () => {
     "  Continue  opencode -s ses_123",
   ])
 })
+
+test("prints nothing for a session without an id", () => {
+  expect(epilogue({ session: { title: "A session" } })).toBeUndefined()
+  expect(rows(epilogue({ session: { title: "" }, updatedVersion: "2.0.0" }))).toEqual([
+    "  Run opencode to use 2.0.0",
+  ])
+})
