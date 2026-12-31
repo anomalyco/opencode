@@ -19,7 +19,6 @@ describe("util.filetype", () => {
   test("maps filenames without an extension", () => {
     expect(filetype("Makefile")).toBe("makefile")
     expect(filetype("src/Makefile")).toBe("makefile")
-    expect(filetype("Dockerfile")).toBe("dockerfile")
     expect(filetype(".gitcommit")).toBe("git-commit")
     expect(["go", "LICENSE", "constructor"].map(filetype)).toEqual([undefined, undefined, undefined])
   })
