@@ -371,6 +371,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           // Only these fields are the hook's to change, as for OpenCode's own notifications.
           yield* pushSender.send({
             ...notification,
+            hooks,
             title: event.title,
             body: event.body,
             attention: event.attention,

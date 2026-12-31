@@ -30,8 +30,15 @@ export interface PushSend {
   skip: boolean
 }
 
+/** One outcome per registered phone. Accepted means the relay acknowledged the push. */
+export interface PushDelivery extends Pick<PushSend, "id" | "type" | "sessionID"> {
+  readonly deviceID: string
+  readonly status: "accepted" | "rejected" | "failed" | "skipped"
+}
+
 export interface PushHooks {
   readonly send: PushSend
+  readonly delivery: PushDelivery
 }
 
 /** A phone notification a plugin sends. */

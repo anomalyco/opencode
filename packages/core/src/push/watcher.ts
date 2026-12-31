@@ -83,7 +83,7 @@ const layer = Layer.effectDiscard(
       const hooks = Option.map(services, (services) => Context.get(services, PluginHooks.Service))
       if (Option.isNone(hooks) || !(yield* hooks.value.has("push", "send"))) {
         yield* Scope.close(borrow, Exit.void)
-        return yield* sender.send(notification)
+        return yield* sender.send({ ...notification, hooks: Option.getOrUndefined(hooks) })
       }
       const entry = { notification, cleared: false }
       hooking.add(entry)
@@ -95,6 +95,7 @@ const layer = Layer.effectDiscard(
             ? Effect.void
             : sender.send({
                 ...notification,
+                hooks: hooks.value,
                 title: event.title,
                 body: event.body,
                 attention: event.attention,

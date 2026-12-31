@@ -3,13 +3,16 @@ export * as PushSender from "./sender.js"
 import { Context, Effect, Layer, Option, Schema, Scope } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import type { Push } from "@opencode/schema/push"
+import type { PushDelivery } from "@opencode/plugin/effect/push"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { KV } from "../kv.js"
+import type { PluginHooks } from "../plugin/hooks.js"
 import { PushCrypto } from "./crypto.js"
 import { PushList } from "./list.js"
 
 export interface Notification {
+  readonly hooks?: PluginHooks.Interface
   /** What a later `clear` names: the permission request, the form, the session for a finished turn, or a plugin's id. */
   readonly id: string
   readonly type: "turn" | "form" | "permission" | "plugin"
@@ -188,13 +191,16 @@ const layer = Layer.effect(
       const box = PushCrypto.seal(device.secret, device.id, text)
       for (let attempt = 1; attempt <= attempts; attempt++) {
         const status = yield* post(device.callbackURL, box, silent)
-        if (status === 404 || status === 410) return yield* list.removeGone(device.id, device.callbackURL)
-        if (status !== undefined && status < 300) return
-        if (status !== undefined && status < 500)
-          return yield* Effect.logWarning("relay rejected a push notification", { deviceID: device.id, status })
+        if (status !== undefined && status < 300) return "accepted" as const
+        if (status !== undefined && status < 500) {
+          if (status === 404 || status === 410) yield* list.removeGone(device.id, device.callbackURL)
+          else yield* Effect.logWarning("relay rejected a push notification", { deviceID: device.id, status })
+          return "rejected" as const
+        }
         if (attempt < attempts) yield* Effect.sleep("1 second")
       }
       yield* Effect.logWarning("gave up sending a push notification", { deviceID: device.id, attempts })
+      return "failed" as const
     })
 
     const getSent = Effect.fn("PushSender.getSent")(function* (id: string) {
@@ -203,14 +209,23 @@ const layer = Layer.effect(
 
     const deliver = Effect.fn("PushSender.deliver")(function* (notification: Notification) {
       const targets = yield* list.targets()
-      if (targets.settings.paused) return
-      const devices = targets.devices.filter((device) => {
-        if (device.paused) return false
+      const { id, type, sessionID, hooks } = notification
+      const report = (deviceID: string, status: PushDelivery["status"]) =>
+        hooks?.trigger("push", "delivery", { id, type, sessionID, deviceID, status }) ?? Effect.void
+      const devices: PushList.Stored[] = []
+      for (const device of targets.devices) {
         const wanted = level(device, targets.sessions, notification.sessionID)
-        if (wanted === "none") return false
-        if (wanted === "attention" && !notification.attention) return false
-        return true
-      })
+        if (
+          targets.settings.paused ||
+          device.paused ||
+          wanted === "none" ||
+          (wanted === "attention" && !notification.attention)
+        ) {
+          yield* report(device.id, "skipped").pipe(Effect.forkIn(scope))
+          continue
+        }
+        devices.push(device)
+      }
       if (devices.length === 0) return
       const previous = yield* getSent(notification.id)
       // Recorded before pushing, so a clear that comes while the pushes are in flight still reaches these phones.
@@ -223,6 +238,7 @@ const layer = Layer.effect(
         devices,
         (device) =>
           push(device, text, false).pipe(
+            Effect.flatMap((status) => report(device.id, status)),
             Effect.ignoreCause({ log: "Warn", message: "Failed to send a push notification" }),
           ),
         { concurrency: "unbounded", discard: true },

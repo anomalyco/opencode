@@ -1,4 +1,5 @@
 import type { Push } from "@opencode/schema/push"
+import type { PushDelivery } from "../effect/push.js"
 import type { Hooks } from "./registration.js"
 
 /**
@@ -30,6 +31,7 @@ export interface PushSend {
 
 export interface PushHooks {
   readonly send: PushSend
+  readonly delivery: PushDelivery
 }
 
 /** A phone notification a plugin sends. */
