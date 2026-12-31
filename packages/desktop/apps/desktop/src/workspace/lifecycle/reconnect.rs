@@ -135,7 +135,7 @@ impl ActiveSync {
     pub fn mark_boot_synced(&mut self) { let _ = self.active.settle(); }
 
     pub fn absorb(&mut self, from: ActiveSync) {
-        if !self.synced() && from.synced() {
+        if !self.synced() && from.synced() && !matches!(self.active, FetchSync::InFlight { .. }) {
             let _ = self.active.settle();
         }
     }
@@ -160,7 +160,7 @@ impl ActiveSync {
     pub fn projects_landed(&mut self, epoch: u64) -> bool {
         if epoch < self.projects_floor { return false; }
         self.projects_floor = epoch;
-        self.projects.settle();
+        if !matches!(self.projects, FetchSync::InFlight { epoch: cur, .. } if cur > epoch) { self.projects.settle(); }
         true
     }
 
@@ -248,11 +248,11 @@ pub fn active_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, epoch
 /// Handles `Request::Sessions`/`Projects` failures for the matching in-flight `epoch` (`true` = handled).
 pub fn shared_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, epoch: u64, is_sessions: bool, tx: &mut Tx) -> bool {
     let sync = &rune::Tracked::untracked(&s.stops).active_sync;
-    let matched = if is_sessions { sync.sessions.matches_epoch(epoch) } else { sync.projects.matches_epoch(epoch) };
-    if !matched {
-        let ad_hoc = if is_sessions { epoch == 0 } else { epoch >= sync.projects_floor && !matches!(sync.projects, FetchSync::InFlight { .. }) };
-        if ad_hoc { call_failed(s, e, tx); }
-        return !ad_hoc;
+    let slot_ref = if is_sessions { &sync.sessions } else { &sync.projects };
+    if !slot_ref.matches_epoch(epoch) {
+        let ad_hoc = if is_sessions { epoch == 0 } else { epoch >= sync.projects_floor && !matches!(slot_ref, FetchSync::InFlight { epoch: cur, .. } if epoch < *cur) };
+        if !ad_hoc { return true; }
+        if matches!(slot_ref, FetchSync::InFlight { .. }) { call_failed(s, e, tx); return false; }
     }
     call_failed(s, e, tx);
     let (idx, slot) = if is_sessions { (1, &mut s.stops.active_sync.sessions) } else { (2, &mut s.stops.active_sync.projects) };
