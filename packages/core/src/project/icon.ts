@@ -7,6 +7,7 @@ import { and, asc, desc, eq, isNull, ne } from "drizzle-orm"
 import { FSUtil } from "@opencode/util/fs-util"
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
 import type { Photon } from "../image/photon.js"
+import { Protected } from "../filesystem/protected.js"
 import type { KV } from "../kv.js"
 import { ProjectTable, visibleProject } from "./sql.js"
 import { ProjectSchema } from "./schema.js"
@@ -338,6 +339,8 @@ const collectCandidates = Effect.fnUntraced(function* (
     readonly depth: number
     readonly entries?: ReadonlyArray<{ readonly name: string; readonly type: string }>
   }> = [{ dir: root, rel: "", depth: 0, entries: rootEntries }]
+  // Opening these in the home folder makes macOS ask for access to them.
+  const skipped = Protected.isHome(root) ? Protected.names() : undefined
   let dirsVisited = 0
   let entriesVisited = 0
   let head = 0
@@ -375,6 +378,7 @@ const collectCandidates = Effect.fnUntraced(function* (
           add(rel, "composer", 0, 1)
           continue
         }
+        if (current.depth === 0 && skipped?.has(entry.name)) continue
         if (childDepth < MAX_WALK_DEPTH && !SKIP_DIRS.has(entry.name)) {
           queue.push({ dir: path.join(current.dir, entry.name), rel, depth: childDepth })
         }
