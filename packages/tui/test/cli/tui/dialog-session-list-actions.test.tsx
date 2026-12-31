@@ -123,6 +123,7 @@ async function renderSessionList(
 
   return {
     app,
+    events,
     state: temporary.path,
     get local() {
       return local
@@ -216,6 +217,71 @@ test("rename after arming delete prefills the session title", async () => {
 
   setup.app.mockInput.pressEnter()
   expect(await renamed.promise).toMatchObject({ title: "Disposable session" })
+})
+
+function sessionNotFound(sessionID: string) {
+  return new Response(
+    JSON.stringify({ _tag: "SessionNotFoundError", sessionID, message: `Session not found: ${sessionID}` }),
+    { status: 404, headers: { "content-type": "application/json" } },
+  )
+}
+
+test("drops a listed session deleted by another client", async () => {
+  await using setup = await renderSessionList([
+    session("ses_gone", "Gone session", Date.now()),
+    session("ses_kept", "Kept session", Date.now()),
+  ])
+  await setup.app.waitForFrame((frame) => frame.includes("Gone session"))
+
+  setup.events.emit({
+    id: "evt_deleted",
+    created: 0,
+    type: "session.deleted",
+    durable: { aggregateID: "ses_gone", seq: 1, version: 2 },
+    data: { sessionID: "ses_gone" },
+  })
+  expect(await setup.app.waitForFrame((frame) => !frame.includes("Gone session"))).toContain("Kept session")
+})
+
+test("deleting a session that is already gone drops its row", async () => {
+  await using setup = await renderSessionList(
+    [session("ses_gone", "Gone session", Date.now()), session("ses_kept", "Kept session", Date.now())],
+    (url, request) =>
+      url.pathname === "/api/session/ses_gone" && request.method === "DELETE" ? sessionNotFound("ses_gone") : undefined,
+  )
+  await setup.app.waitForFrame((frame) => frame.includes("Gone session"))
+
+  setup.app.mockInput.pressKey("d", { ctrl: true })
+  await setup.app.waitForFrame((frame) => frame.includes("again to confirm"))
+  setup.app.mockInput.pressKey("d", { ctrl: true })
+  const frame = await setup.app.waitForFrame(
+    (frame) => !frame.includes("Gone session") && !frame.includes("again to confirm"),
+  )
+  expect(frame).toContain("Kept session")
+  expect(frame).not.toContain("Failed to delete session")
+})
+
+test("drops a pinned session deleted while disconnected", async () => {
+  const deleted = { current: false }
+  const pin = session("ses_pin", "Gone pin", Date.now())
+  await using setup = await renderSessionList(
+    [],
+    (url, request) => {
+      if (url.pathname !== "/api/session/ses_pin" || request.method !== "GET") return undefined
+      return deleted.current ? sessionNotFound("ses_pin") : json({ data: pin })
+    },
+    { pinned: ["ses_pin"] },
+  )
+  await setup.app.waitForFrame((frame) => frame.includes("Gone pin"))
+
+  deleted.current = true
+  setup.events.disconnect()
+  // The client waits its 1s reconnect delay before it reads the pin again.
+  const deadline = Date.now() + 10_000
+  while (setup.app.captureCharFrame().includes("Gone pin")) {
+    if (Date.now() > deadline) throw new Error("the deleted pin stayed listed")
+    await Bun.sleep(10)
+  }
 })
 
 test("a running current session keeps the current marker color on its spinner", async () => {
