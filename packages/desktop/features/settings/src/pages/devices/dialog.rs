@@ -97,56 +97,116 @@ fn tab_pill<H: SettingsHost + 'static>(p: &Pal, id: &'static str, label: &'stati
     })
 }
 
-fn app_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let reachable = data.urls.iter().find(|u| !is_loopback_url(u));
-    let loopback_only = !data.urls.is_empty() && reachable.is_none();
-    let preferred_link = reachable
-        .or_else(|| data.urls.first())
-        .map(|u| format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code));
+fn preferred_server_url(urls: &[String]) -> (Option<&str>, bool) {
+    let reachable = urls.iter().find(|u| !is_loopback_url(u)).map(String::as_str);
+    let loopback_only = !urls.is_empty() && reachable.is_none();
+    (reachable.or_else(|| urls.first().map(String::as_str)), loopback_only)
+}
 
+fn link_row<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData, link: String) -> El {
+    let link_copy = link.clone();
+    row()
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .radius(6.0)
+        .fill(p.layer2)
+        .gap(8.0)
+        .center_y()
+        .child(text(link).font(MONO_CMD).color(p.muted).truncate().grow(1.0).min_w(0.0))
+        .child(
+            widgets::button(
+                if data.copied == Some(CopiedField::Link) {
+                    t!("common.copied")
+                } else {
+                    t!("rune.settings.devices.copyLink")
+                },
+                ButtonVariant::Ghost,
+            )
+            .control_size(ControlSize::Regular)
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                super::dispatch(
+                    s,
+                    Event::CopyPairField { field: CopiedField::Link, text: link_copy.clone() },
+                    tx,
+                );
+            })
+            .build(&kit(p)),
+        )
+}
+
+fn mobile_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
+    let (base, loopback_only) = preferred_server_url(&data.urls);
     let mut out = col()
         .w_full()
         .gap(10.0)
-        .child(text(t!("rune.settings.devices.pair.appDesc")).font(META).color(p.muted).wrap());
-
-    if let Some(link) = preferred_link {
-        let link_copy = link.clone();
-        out = out.child(
-            row()
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .radius(6.0)
-                .fill(p.layer2)
-                .gap(8.0)
-                .center_y()
-                .child(text(link).font(MONO_CMD).color(p.muted).truncate().grow(1.0).min_w(0.0))
-                .child(
-                    widgets::button(
-                        if data.copied == Some(CopiedField::Link) {
-                            t!("common.copied")
-                        } else {
-                            t!("rune.settings.devices.copyLink")
-                        },
-                        ButtonVariant::Ghost,
-                    )
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut H, tx: &mut Tx| {
-                        super::dispatch(
-                            s,
-                            Event::CopyPairField { field: CopiedField::Link, text: link_copy.clone() },
-                            tx,
-                        );
-                    })
-                    .build(&kit(p)),
-                ),
-        );
+        .child(text(t!("rune.settings.devices.pair.mobileDesc")).font(META).color(p.muted).wrap());
+    if let Some(u) = base {
+        out = out.child(link_row::<H>(p, data, format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code)));
     }
-
     if loopback_only {
         out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
     }
+    out
+}
 
+fn desktop_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
+    let (base, loopback_only) = preferred_server_url(&data.urls);
+    let mut out = col()
+        .w_full()
+        .gap(10.0)
+        .child(text(t!("rune.settings.devices.pair.desktopDesc")).font(META).color(p.muted).wrap());
+    if let Some(u) = base {
+        out = out.child(link_row::<H>(p, data, format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code)));
+    }
+    if loopback_only {
+        out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
+    }
+    out
+}
+
+fn cli_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
+    let (base, loopback_only) = preferred_server_url(&data.urls);
+    let server_url = base.unwrap_or("http://127.0.0.1:4096").trim_end_matches('/');
+    let token_cmd = format!(
+        "curl -fsS -H \"Accept: application/json\" \"{server_url}/auth/connect/{}\"",
+        data.code
+    );
+    let connect_cmd = format!("OPENCODE_SERVER_PASSWORD=<token> opencode --server {server_url}");
+    let mut out = col()
+        .w_full()
+        .gap(10.0)
+        .child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(text(t!("rune.settings.devices.pair.cliStep1")).font(STEP_LABEL).color(p.text))
+                .child(copy_box::<H>(
+                    p,
+                    token_cmd,
+                    MONO_CMD,
+                    t!("rune.settings.devices.copyCommand"),
+                    data.copied == Some(CopiedField::CliToken),
+                    CopiedField::CliToken,
+                )),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(text(t!("rune.settings.devices.pair.cliStep2")).font(STEP_LABEL).color(p.text))
+                .child(copy_box::<H>(
+                    p,
+                    connect_cmd,
+                    MONO_CMD,
+                    t!("rune.settings.devices.copyCommand"),
+                    data.copied == Some(CopiedField::CliConnect),
+                    CopiedField::CliConnect,
+                )),
+        );
+    if loopback_only {
+        out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
+    }
     out
 }
 
@@ -358,7 +418,27 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                         .focus_group()
                         .w_full()
                         .gap(6.0)
-                        .child(tab_pill::<H>(p, "app", t!("rune.settings.devices.pair.tabApp"), PairTab::App, data.tab))
+                        .child(tab_pill::<H>(
+                            p,
+                            "mobile",
+                            t!("rune.settings.devices.pair.tabMobile"),
+                            PairTab::Mobile,
+                            data.tab,
+                        ))
+                        .child(tab_pill::<H>(
+                            p,
+                            "desktop",
+                            t!("rune.settings.devices.pair.tabDesktop"),
+                            PairTab::Desktop,
+                            data.tab,
+                        ))
+                        .child(tab_pill::<H>(
+                            p,
+                            "cli",
+                            t!("rune.settings.devices.pair.tabCli"),
+                            PairTab::Cli,
+                            data.tab,
+                        ))
                         .child(tab_pill::<H>(
                             p,
                             "worker",
@@ -368,7 +448,9 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                         )),
                 )
                 .child(match data.tab {
-                    PairTab::App => app_instructions::<H>(p, data),
+                    PairTab::Mobile => mobile_instructions::<H>(p, data),
+                    PairTab::Desktop => desktop_instructions::<H>(p, data),
+                    PairTab::Cli => cli_instructions::<H>(p, data),
                     PairTab::Worker => worker_instructions::<H>(p, data),
                 });
 

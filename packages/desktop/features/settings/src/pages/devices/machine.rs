@@ -15,7 +15,9 @@ pub const PAIR_POLL_INTERVAL_SECS: f64 = 2.0;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PairTab {
     #[default]
-    App,
+    Mobile,
+    Desktop,
+    Cli,
     Worker,
 }
 
@@ -23,6 +25,8 @@ pub enum PairTab {
 pub enum CopiedField {
     Words,
     Link,
+    CliToken,
+    CliConnect,
     Install,
     Join,
 }
@@ -251,7 +255,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         version: issued.version,
                         expires_in: issued.expires_in,
                         qr,
-                        tab: PairTab::App,
+                        tab: PairTab::Mobile,
                         copied: None,
                         poll,
                     }));
