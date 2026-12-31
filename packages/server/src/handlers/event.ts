@@ -9,14 +9,13 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
   Effect.gen(function* () {
     const feed = yield* EventFeed.Service
     return handlers.handleRaw("event.subscribe", (ctx) =>
-      Effect.gen(function* () {
-        const output = Stream.unwrap(
-          feed
-            .subscribe(ctx.query.types)
-            .pipe(
+      Effect.succeed(
+        HttpServerResponse.stream(
+          Stream.unwrap(
+            feed.subscribeBytes(ctx.query.types, { heartbeat: true }).pipe(
               Effect.map((subscription) =>
                 Stream.make(
-                  EventFeed.frame({
+                  EventFeed.frameBytes({
                     id: Event.ID.create(),
                     type: "server.connected",
                     data: { stream: subscription.id },
@@ -24,10 +23,7 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
                 ).pipe(Stream.concat(subscription.events)),
               ),
             ),
-        )
-        const heartbeat = Stream.tick("15 seconds").pipe(Stream.map(() => ": heartbeat\n\n"))
-        return HttpServerResponse.stream(
-          output.pipe(Stream.merge(heartbeat, { haltStrategy: "left" }), Stream.encodeText),
+          ),
           {
             contentType: "text/event-stream",
             headers: {
@@ -36,8 +32,8 @@ export const EventHandler = HttpApiBuilder.group(Api, "server.event", (handlers)
               "X-Content-Type-Options": "nosniff",
             },
           },
-        )
-      }),
+        ),
+      ),
     )
   }),
 )
