@@ -63,6 +63,7 @@
     "./providers/alibaba/images": "./src/providers/alibaba/images.ts",
     "./providers/alibaba/messages": "./src/providers/alibaba/messages.ts",
     "./providers/alibaba/responses": "./src/providers/alibaba/responses.ts",
+    "./providers/alibaba/videos": "./src/providers/alibaba/videos.ts",
     "./providers/amazon-bedrock": "./src/providers/amazon-bedrock.ts",
     "./providers/amazon-bedrock/mantle": "./src/providers/amazon-bedrock/mantle.ts",
     "./providers/amazon-bedrock/mantle/chat": "./src/providers/amazon-bedrock/mantle/chat.ts",

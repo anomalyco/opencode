@@ -59,6 +59,11 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
     if let Some(frag) = href.strip_prefix('#') {
         return Link::Heading(decode(frag));
     }
+    // `mailto:` is always a web/app address, even when the address starts with a digit or slash
+    // (`mailto:1/…`, `mailto:/…`), which `scheme()`/`machine()` would otherwise read as a path.
+    if href.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
+        return Link::Web(href.to_owned());
+    }
     if href.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("skill://")) {
         let raw = href.split_once('#').map_or(href, |(path, _)| path);
         let (raw, lines) = split_line_suffix(raw);

@@ -371,7 +371,13 @@ fn errors_notices_and_retries_follow_the_footer_rules() {
     let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("You've used today's free messages."), "{screen}");
     assert!(!words.contains("reset at"), "{screen}");
-    assert!(screen.contains("   Upgrade to OpenCode Go → /connect · Switch model → /models"), "{screen}");
+    assert!(screen.contains("   Upgrade to OpenCode Go → opencode.ai/go"), "{screen}");
+    assert!(screen.contains("   Sign in → /connect → OpenCode · Switch model → /models"), "{screen}");
+    let (x, y) = h.find("opencode.ai/go");
+    assert_eq!(
+        opencode_tui::features::links::link_at(h.app.app(), x, y).as_deref(),
+        Some("https://opencode.ai/go?utm_source=opencode-tui&utm_medium=app&utm_campaign=free-limit-notice"),
+    );
     // A usage limit is a bordered notice with the model-list key.
     assert!(screen.contains("  ┃ Usage limit reached"), "{screen}");
     assert!(screen.contains("  ┃ Resets "), "{screen}");
@@ -493,6 +499,48 @@ fn a_402_from_another_provider_stays_a_plain_error() {
     assert!(screen.contains("   Error: payment required"), "{screen}");
     assert!(!screen.contains("Your balance is empty"), "{screen}");
     assert!(!screen.contains("Add balance"), "{screen}");
+}
+
+#[test]
+fn console_402_and_go_limit_fallbacks_mention_balance() {
+    let failed = |id: &str, created: u64, error: Value| {
+        support::merge(
+            assistant(id, created, json!([])),
+            json!({ "model": { "providerID": "opencode", "id": "paid" }, "error": error, "time": { "created": created, "completed": created + 1 } }),
+        )
+    };
+    let go = failed(
+        "msg_2",
+        2,
+        json!({ "type": "provider.go-limit", "message": "limit", "status": 429, "response": { "body": r#"{"error":{"limitName":"5 hour"}}"# } }),
+    );
+    let pay = failed("msg_3", 4, json!({ "type": "provider.error", "message": "Payment required", "status": 402 }));
+    let ses =
+        support::merge(support::catalog_session(), json!({ "model": { "providerID": "opencode", "id": "paid" } }));
+    let limits = json!({ "workspace": { "id": "wrk_1", "name": "Acme", "usageURL": "https://opencode.ai/wrk_1/activity/overview" }, "budgets": [] });
+    let provider = json!([{ "id": "opencode", "integrationID": "opencode", "name": "OpenCode", "activation": "auto", "package": "opencode" }]);
+    let h = crate::prompt::Setup::serving(
+        crate::prompt::session_route(),
+        vec![
+            ("/api/session", json!({ "data": [ses.clone()], "cursor": {} })),
+            ("/api/session/ses_a", json!({ "data": ses })),
+            ("/api/session/ses_a/message", json!({ "data": [pay, go, user("msg_1", 1, "Go")], "cursor": {} })),
+            ("/api/provider", support::list("/project", provider)),
+            ("/api/model", support::list("/project", json!([support::model("opencode", "paid", "Paid")]))),
+            ("/api/experimental/usage/limits", support::list("/project", limits)),
+        ],
+        110,
+    );
+    h.app.resize(110, 40);
+    let screen = h.wait_for("Acme is out of balance");
+    let words = screen.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("OpenCode Go 5-hour usage limit reached"), "{screen}");
+    assert!(words.contains("Or turn on Use balance on your Go page to keep going now:"), "{screen}");
+    assert!(words.contains("adds balance in OpenCode Console. Switch to a free model with"), "{screen}");
+    assert!(words.contains("Add balance in OpenCode Console: https://opencode.ai/console"), "{screen}");
+    opencode_tui::dialogs::usage::show(&h.tui.local);
+    let usage = h.wait_for("No limits apply to your models");
+    assert!(usage.contains("runs out of balance."), "{usage}");
 }
 
 #[test]

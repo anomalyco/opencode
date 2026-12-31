@@ -242,13 +242,15 @@ const layer = Layer.effect(
       } satisfies Placed
     })
 
+    const workersEnabled = flags.enabled("devices")
+
     const locate = Effect.fn("FileAccess.locate")(function* (text: string, base?: Environment.Place) {
-      const enabled = yield* flags.enabled("machines")
+      const enabled = yield* workersEnabled
       return (yield* place(text, base, enabled, yield* currentWorkingDirectory)).place
     })
 
     const resolve = Effect.fn("FileAccess.resolve")(function* (input: ResolveInput) {
-      const enabled = yield* flags.enabled("machines")
+      const enabled = yield* workersEnabled
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
       // A machine path is another machine's absolute path: it is never internal to this Location and never this server's.

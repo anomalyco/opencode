@@ -1,6 +1,6 @@
 export * as ModelRetry from "./model-retry.js"
 
-import { AIError } from "@opencode/ai/effect"
+import { AIError, Retry } from "@opencode/ai/effect"
 import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 
 interface Input {
@@ -8,32 +8,10 @@ interface Input {
   readonly retry: boolean
 }
 
-/** Bound provider-requested delays so a hostile or buggy retry-after cannot stall a call for hours. */
-const RETRY_AFTER_MAX = Duration.toMillis("15 minutes")
-
-const retryAfter = (input: Input) => {
-  if (input.cause.reason._tag === "RateLimit" || input.cause.reason._tag === "Provider")
-    return input.cause.reason.retryAfterMs === undefined
-      ? undefined
-      : Math.min(input.cause.reason.retryAfterMs, RETRY_AFTER_MAX)
-  return undefined
-}
-
-// Exponential from 2s capped at 10s per gap, for 10 retries: 2, 4, 8, then 10 × 7, about 84s of
-// waiting when every attempt fails (67–101s with jitter). `min` takes the faster schedule, so the
-// cap applies per gap; `max` with `recurs` bounds the count.
-const schedule = Schedule.max([
-  Schedule.min([Schedule.exponential("2 seconds"), Schedule.spaced("10 seconds")]),
-  Schedule.recurs(10),
-]).pipe(
-  Schedule.jittered,
-  Schedule.setInputType<Input>(),
-  Schedule.modifyDelay(({ input, duration: delay }) => {
-    const minimum = retryAfter(input)
-    const duration = minimum === undefined ? delay : Duration.max(delay, Duration.millis(minimum))
-    return Effect.succeed(Duration.millis(Math.ceil(Duration.toMillis(duration))))
-  }),
-)
+// Exponential from 2s capped at 10s per gap, for 10 retries, honoring `retryAfterMs` up to 15 minutes.
+// `shouldRetry` stays open so `policy` still yields `{ retry: false }` to the `session.retry` plugin hook
+// for non-retryable errors and past the timeout cap.
+const schedule = Retry.schedule({ maxRetries: 10, maxDelay: "15 minutes", shouldRetry: () => true })
 
 // This machine has no network path to the provider: the host name didn't resolve, or there is no route or interface.
 // While that lasts every attempt fails before reaching the provider, and the outage behind it (a router restart, a
@@ -82,9 +60,9 @@ export const policy = Effect.gen(function* () {
       if (isCertificateFailure(input.cause.reason)) return undefined
       const now = yield* Clock.currentTimeMillis
       // Unreachable failures don't spend the general allowance, so a flaky link that also drops streams keeps it.
-      const next = yield* (input.retry && isUnreachable(input.cause) ? unreachable : step)(now, input).pipe(
-        Pull.catchDone(() => Effect.succeed(undefined)),
-      )
+      const next = yield* (
+        input.retry && isUnreachable(input.cause) ? unreachable(now, input) : step(now, input.cause)
+      ).pipe(Pull.catchDone(() => Effect.succeed(undefined)))
       if (!next) return undefined
       const [, duration] = next
       attempt++

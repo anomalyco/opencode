@@ -146,7 +146,7 @@ const exists = (target: string) =>
       () => false,
     ),
   )
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 const withTempTool = <A, E, R>(body: (directory: string, registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
   withTempDir((tmp) => {
     reset()
@@ -165,7 +165,7 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              const definitions = yield* toolDefinitions(registry)
+              const definitions = yield* toolDefinitions(registry, undefined, { tools: { direct: new Set(["patch"]) } })
               expect(definitions.map((tool) => tool.name)).toEqual(["patch", "execute"])
               expect(definitions[0]?.outputSchema).toEqual({ type: "object", additionalProperties: false })
               expect(definitions[0]?.freeform).toEqual({

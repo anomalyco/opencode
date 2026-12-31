@@ -97,10 +97,10 @@ export interface TransferPolicy {
 
 /**
  * Throughput and concurrency policy for chunked transfers routed through this home:
- * - Direct Iroh and WebSocket links stay unthrottled at 4 MiB chunks.
+ * - Direct blood-p2p and WebSocket links stay unthrottled at 4 MiB chunks.
  * - Default n0 public relays (~95 KB/s) use 64 KiB chunks (64 KiB * 4/3 base64 ≈ 85 KB ≈ 0.9s, saturating 95 KB/s
  *   up to ~690ms RTT while keeping control messages interleavable) and 1 home-global bulk permit per direction.
- * - Custom Iroh relays use 256 KiB chunks and 4 home-global bulk permits per direction.
+ * - Custom blood-p2p relays use 256 KiB chunks and 4 home-global bulk permits per direction.
  */
 export const relayPolicy = (relayed: boolean, mode: RelayMode): RelayPolicy => {
   if (!relayed) return { chunkBytes: 4 * 1024 * 1024, permits: undefined }
@@ -131,7 +131,9 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
-  /** Records whether this home's Iroh endpoint uses n0's public relays or custom relay servers. */
+  /** Number of currently running processes tracked on worker `id`, or 0 when offline/unknown. */
+  readonly runningProcesses: (id: Environment.ID) => number
+  /** Records whether this home's P2P endpoint uses public relays or custom relay servers. */
   readonly configureRelays: (mode: RelayMode) => void
   /**
    * Chunk sizing and home-global bulk write gating for a transfer involving `source` and/or `target`.
@@ -288,7 +290,7 @@ const layer = Layer.effect(
       const current = instances.get(id)?.status()
       return (
         current?._tag === "Connected" &&
-        current.connection?.type === "iroh" &&
+        current.connection?.type === "blood-p2p" &&
         current.connection.route?.path === "relayed"
       )
     }
@@ -369,7 +371,7 @@ const layer = Layer.effect(
         return Effect.all(
           live.map((item) =>
             item.machine.peer({ type: "peer-close", link: item.link }).pipe(
-              // Any worker reply is final (including `ok: false` from a worker built without Iroh); keep the link
+              // Any worker reply is final (including `ok: false` from a worker without P2P); keep the link
               // queued for reconnect only when the worker never answered (`NotSent`, `Unknown`, or timeout).
               Effect.catchTag("Machine.PeerFailed", () => Effect.void),
               Effect.tap(() => Effect.sync(() => forgetEndedLink(item.machine, item.link))),
@@ -533,6 +535,7 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
+      runningProcesses: (id) => instances.get(id)?.runningProcesses() ?? 0,
       configureRelays: (mode) => {
         relayMode = mode
       },

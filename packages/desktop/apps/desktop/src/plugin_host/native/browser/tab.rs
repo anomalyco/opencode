@@ -304,18 +304,9 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         method(ctx, obj, name, move |ctx, _| {
             let cap = scope::TabScope::capture(ctx);
             later(ctx, id, "BrowserTab", move |s, id, _| {
-                let is_agent = matches!(cap.driver(s), Some(browser_pane::TabDriver::Agent));
-                let before_takeovers = if is_agent && name != "Stop" {
-                    crate::surfaces::browser::rpc::tab_user_takeovers(s, id)
-                } else {
-                    0
-                };
                 if name == "Reload" {
                     let agent_driven = !cap.is_builtin_browser || cap.is_builtin_mcp();
                     reload_tab(s, id, false, agent_driven);
-                    if is_agent {
-                        crate::surfaces::browser::rpc::note_agent_nav(s, id, before_takeovers);
-                    }
                     return;
                 }
                 let host = &mut s.workspace_panes.browser.host;
@@ -326,9 +317,6 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
                     "Back" => host.back(id),
                     "Forward" => host.forward(id),
                     _ => host.stop(id),
-                }
-                if is_agent && name != "Stop" {
-                    crate::surfaces::browser::rpc::note_agent_nav(s, id, before_takeovers);
                 }
             })?;
             Ok(Val::UNDEFINED)

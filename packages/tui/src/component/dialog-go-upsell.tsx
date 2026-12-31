@@ -18,6 +18,7 @@ import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
 import { credentialConnections } from "./dialog-integration"
+import { DialogModel } from "./dialog-model"
 import "./go-upsell-art"
 
 export const GO_URL = "https://opencode.ai/go"
@@ -157,7 +158,13 @@ export function DialogGoUpsell(props: {
           />
         </box>
       </Show>
-      <box zIndex={1} paddingLeft={inset()} paddingRight={inset()} paddingBottom={short() ? 0 : 1} gap={short() ? 0 : 1}>
+      <box
+        zIndex={1}
+        paddingLeft={inset()}
+        paddingRight={inset()}
+        paddingBottom={short() ? 0 : 1}
+        gap={short() ? 0 : 1}
+      >
         <box flexDirection="row" justifyContent="space-between" flexShrink={0}>
           <text attributes={TextAttributes.BOLD} fg={theme.text.base} bg={textBg()}>
             Free limit reached
@@ -242,9 +249,12 @@ export function DialogGoUpsellConnect(props: {
   const integrations = createMemo(() => data.location.integration.list(location))
   const integration = createMemo(() => integrations()?.find((item) => item.id === "opencode"))
   const method = createMemo(() =>
-    integration()?.methods.find((item): item is IntegrationOAuthMethod => item.type === "oauth" && item.id === "device"),
+    integration()?.methods.find(
+      (item): item is IntegrationOAuthMethod => item.type === "oauth" && item.id === "device",
+    ),
   )
   const code = createMemo(() => attempt()?.instructions.match(OAUTH_CODE)?.[0])
+  const subscribed = createMemo(() => Boolean(data.location.usage.limits(location)?.go))
   const goModel = createMemo(() =>
     firstAllowedGoModel(data.location.model.list(location) ?? [], (item) => ({
       providerID: item.providerID,
@@ -403,7 +413,10 @@ export function DialogGoUpsellConnect(props: {
             if (ok === null && !closed) dialog.clear()
             return
           }
-          fail(status.status === "failed" ? status.message : "Authorization expired. Retry to get a new code.", "request")
+          fail(
+            status.status === "failed" ? status.message : "Authorization expired. Retry to get a new code.",
+            "request",
+          )
         } catch (cause) {
           if (closed) return
           settled = true
@@ -544,7 +557,10 @@ export function DialogGoUpsellConnect(props: {
       .catch(toast.error)
   }
 
-  const openGo = () => openGoUrl(toast)
+  const open = () => {
+    if (!subscribed()) return openGoUrl(toast)
+    dialog.replace(() => <DialogModel />)
+  }
 
   const checkAgain = () => {
     if (closed || syncing) return
@@ -595,7 +611,7 @@ export function DialogGoUpsellConnect(props: {
     mode: "modal",
     enabled: () => phase() === "waiting",
     commands: [
-      { bind: "return", title: "Open OpenCode Go", group: "Dialog", run: openGo },
+      { bind: "return", title: subscribed() ? "Browse models" : "Open OpenCode Go", group: "Dialog", run: open },
       { bind: "r", title: "Check Go subscription", group: "Dialog", run: checkAgain },
     ],
   }))
@@ -607,9 +623,17 @@ export function DialogGoUpsellConnect(props: {
   }))
 
   const title = () => {
-    if (phase() === "waiting") return "Waiting for OpenCode Go"
+    if (phase() === "waiting") return subscribed() ? "OpenCode Go is active" : "Waiting for OpenCode Go"
     if (phase() === "error") return method()?.label ?? "Connect OpenCode Console"
     return method()?.label ?? "Connect an integration"
+  }
+
+  const status = () => {
+    if (pollingPaused()) return "Automatic checks paused. Press r to check again."
+    if (subscribed()) return checking() ? "Checking for Go models…" : "We'll keep checking for Go models."
+    if (checking()) return "Checking subscription…"
+    if (checkedOnce()) return "No active Go subscription found yet. Checking automatically…"
+    return "Checking automatically…"
   }
 
   const footerActions = (): DialogFooterActions => {
@@ -624,7 +648,7 @@ export function DialogGoUpsellConnect(props: {
     if (phase() === "waiting") {
       return {
         secondary: [{ title: "check again", key: "r", onTrigger: checkAgain, disabled: checking() }],
-        primary: [{ title: "open link", key: "enter", onTrigger: openGo }],
+        primary: [{ title: subscribed() ? "browse models" : "open link", key: "enter", onTrigger: open }],
       }
     }
     if (phase() === "error") {
@@ -652,22 +676,20 @@ export function DialogGoUpsellConnect(props: {
         <Match when={phase() === "waiting"}>
           <box gap={1}>
             <text fg={theme.text.muted} wrapMode="word">
-              Finish subscribing to OpenCode Go in your browser, then check again.
+              {subscribed()
+                ? "No Go model can be selected automatically yet."
+                : "Finish subscribing to OpenCode Go in your browser, then check again."}
             </text>
-            <Link href={GO_UPSELL_URL} fg={theme.markdown.link}>
-              {GO_URL}
-            </Link>
+            <Show when={!subscribed()}>
+              <Link href={GO_UPSELL_URL} fg={theme.markdown.link}>
+                {GO_URL}
+              </Link>
+            </Show>
             <Show
               when={checkError()}
               fallback={
                 <text fg={theme.text.muted} wrapMode="word">
-                  {checking()
-                    ? "Checking subscription…"
-                    : pollingPaused()
-                      ? "Automatic checks paused. Press r to check again."
-                      : checkedOnce()
-                        ? "No active Go subscription found yet. Checking automatically…"
-                        : "Checking automatically…"}
+                  {status()}
                 </text>
               }
             >

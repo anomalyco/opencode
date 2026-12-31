@@ -155,18 +155,13 @@ export const replay = (input: History) => {
 export const baseTranscript = (
   input: History & {
     readonly agent: Agent.Info
-    readonly tools: Tool.Snapshot
     readonly initial: ReadonlyArray<Instructions.Rendered>
   },
 ) => {
   return {
     ...replay(input),
     system: [
-      SystemPart.make(
-        input.agent.system
-          ? input.agent.system
-          : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
-      ),
+      SystemPart.make(input.agent.system ? input.agent.system : SessionSystemPrompt.BASE_PROMPT),
       {
         ...SystemPart.make(Instructions.join(input.initial)),
         metadata: { experimental: { instructions: input.initial } },
@@ -187,9 +182,9 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 // Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
 // APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-// "ai-sdk" covers every AI SDK package: the adapter sends audio as a file part, and the package encodes it.
+// "ai-sdk" covers every AI SDK package: the adapter sends both as file parts, and the package encodes them.
 const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "ai-sdk"])
-const VIDEO_APIS = new Set(["generate-content", "interactions"])
+const VIDEO_APIS = new Set(["generate-content", "interactions", "ai-sdk"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -595,7 +590,14 @@ export const layer = Layer.effect(
               persist: kind === "primary",
             })
           : undefined
-      const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
+      const fullCodeMode =
+        flags !== undefined &&
+        (yield* flags.fullCodeMode({
+          providerID: model.ref.providerID,
+          id: model.ref.id,
+          modelID: model.model.id,
+          family: model.family,
+        }))
       // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
       const hasExecute = tracked
         ? tracked.tools.some((t) => t.name === "execute")
@@ -622,7 +624,14 @@ export const layer = Layer.effect(
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
-        cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
+        // Title prompts are one-shot, so skip explicit cache-write markers (and their surcharge)
+        // without passing "none", which also disables free implicit caching and prompt_cache_key.
+        cache:
+          kind === "title"
+            ? { tools: false, system: false, messages: false }
+            : model.cache?.ttl === undefined
+              ? undefined
+              : { ttl: model.cache.ttl },
         system,
         messages: tracked ? tracked.messages : preparedMessages,
         tools: tracked ? tracked.tools : offered,

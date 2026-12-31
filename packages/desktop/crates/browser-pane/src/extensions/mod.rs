@@ -212,8 +212,9 @@ pub(crate) fn is_http_url(url: &str) -> bool {
 }
 
 impl BrowserHost {
-    /// Whether the running engine was started with extensions (`--extension`): it then keeps its
-    /// pages' `Page.*` DevTools events to itself (the engine's `cdp_ledger`).
+    /// Whether the running engine was started with extensions (`--extension`): the engine then
+    /// restricts forwarded `Page.*` DevTools events to its non-extension allowlist and refuses
+    /// agent profiling (the engine's `cdp_ledger`).
     pub fn extensions_active(&self) -> bool {
         !self.extensions.launched_ext_ids.is_empty()
     }

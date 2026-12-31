@@ -26,7 +26,6 @@ pub(super) trait ViewerOps: 'static {
     fn active_session_id(&self) -> Option<&str>;
     fn reply_index(&self, session: &str) -> Option<&ReplyIndex>;
     fn session_directory(&self, session: &str) -> Option<&str>;
-    fn full_codemode(&self, session: &str) -> bool;
     fn transcript_media(&self) -> bool;
     fn timeline_detail(&self) -> Detail;
     fn line_hold(&self) -> &Hold;
@@ -58,9 +57,6 @@ impl<S: TimelineHost> ViewerOps for S {
     }
     fn session_directory(&self, session: &str) -> Option<&str> {
         <S as TimelineHost>::session_directory(self, session)
-    }
-    fn full_codemode(&self, session: &str) -> bool {
-        <S as TimelineHost>::full_codemode(self, session)
     }
     fn transcript_media(&self) -> bool {
         <S as TimelineHost>::transcript_media(self)
@@ -139,7 +135,6 @@ pub(super) fn reply_strip(s: &dyn ViewerOps, target_id: &str) -> Option<GalleryS
     let ctx = inner::ReplyStripCtx {
         index: s.reply_index(session),
         directory: s.session_directory(session),
-        script_diffs: s.full_codemode(session),
         transcript_media: s.transcript_media(),
         knobs: s.knobs(),
         detail: s.timeline_detail(),

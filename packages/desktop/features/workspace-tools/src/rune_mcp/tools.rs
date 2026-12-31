@@ -1,5 +1,5 @@
-//! The `rune` client MCP tools (`tools.rune.*` in Code Mode): the plugins' own. The browser
-//! plugin brings `browser_*`, the file plugin `open_file`, the terminal plugin `open_terminal`
+//! The `rune` client MCP tools (`tools.rune.*` in Code Mode): the plugins' own. The file
+//! plugin brings `open_file`, the terminal plugin `open_terminal`
 //! and the review plugin `open_diff` (`plugin_host::mcp_tools`).
 
 use std::sync::{Arc, OnceLock};
@@ -84,13 +84,6 @@ impl LazyCatalog {
 /// Routes `call` to the host or plugin whose tool it names, in this window.
 pub(super) fn execute(host: &mut dyn RuneMcpHost, sid: &str, call: McpCall, tx: &mut Tx) {
     let name = call.name.clone();
-    let caller = call.session_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(sid);
-    if super::is_browser_tool(&name)
-        && let Some(reason) = host.browser_mcp_refusal(caller)
-    {
-        call.respond(McpResult::error(reason));
-        return;
-    }
     if super::is_host_control_tool(&name)
         && let Some(reason) = host.host_control_mcp_refusal()
     {

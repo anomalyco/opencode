@@ -54,7 +54,7 @@ pub(super) fn trigger<H: SwitcherPalette>(s: &H, p: &Pal) -> Option<El> {
     };
     let project = scope::chosen(host, filter);
     let name = scope::name(host, &filter.server, project, &filter.id);
-    let lead = host.session_avatar(p, project, &name, false, false);
+    let lead = host.session_avatar(p, project, &name, false, None);
     let switch_label = format!("{}: {name}", t!("sidebar.view.filter.project"));
     let clear_label = format!("{}: {name}", t!("ui.list.clearFilter"));
     Some(

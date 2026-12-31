@@ -55,7 +55,7 @@ pub(crate) fn cache_bytes() -> usize {
 }
 
 #[derive(Clone, Copy)]
-struct QuoteCtx<'a> { frame: Option<&'static str>, session: &'a str, id: &'a str, pending: bool }
+struct QuoteCtx<'a> { frame: Option<&'static str>, primary: bool, session: &'a str, id: &'a str, pending: bool }
 
 fn f32_bits(v: f32) -> u32 {
     if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() }
@@ -107,6 +107,7 @@ mod ops {
     pub(super) trait QuotesOps: 'static {
         fn host_type(&self) -> std::any::TypeId;
         fn timeline_frame(&self) -> Option<&'static str>;
+        fn is_primary_session(&self, session: &str) -> bool;
         fn is_settled_software(&self) -> bool;
         fn quotes_disclosure_stamp(&self, id: &str) -> u64;
         fn is_shutting(&self, key: &str) -> bool;
@@ -119,6 +120,7 @@ mod ops {
     impl<S: TimelineHost> QuotesOps for S {
         fn host_type(&self) -> std::any::TypeId { std::any::TypeId::of::<S>() }
         fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
+        fn is_primary_session(&self, session: &str) -> bool { crate::genui::is_primary_session(self, Some(session)) }
         fn is_settled_software(&self) -> bool { <S as TimelineHost>::is_settled_software(self) }
         fn quotes_disclosure_stamp(&self, id: &str) -> u64 { <S as TimelineHost>::expanded(self).stamp_parts("quote-open:", id, ":") }
         fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
@@ -175,6 +177,10 @@ fn quote_tier(ctx: &QuoteCtx<'_>, quoted: &str, icon: bool, font: rune::TextStyl
         let vp = r[2].clamp(0.0, def);
         if clamp_hi.is_some_and(|hi| vp < hi) { 2 } else if single_hi.is_some_and(|hi| vp < hi) { 1 } else { t_def }
     };
+    if !ctx.primary {
+        return with_prefixed_key("scroll-", ctx.session, |key| rune::memo::layout_with(key, pred))
+            .unwrap_or(t_def);
+    }
     rune::memo::layout_with("timeline-area", pred)
         .or_else(|| match ctx.frame {
             Some(frame) => rune::memo::layout_with(frame, pred),
@@ -230,7 +236,8 @@ fn view_inner(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, pending:
     if comments.is_empty() {
         return None;
     }
-    let ctx = QuoteCtx { frame: s.timeline_frame(), session, id, pending };
+    let primary = s.is_primary_session(session);
+    let ctx = QuoteCtx { frame: primary.then(|| s.timeline_frame()).flatten(), primary, session, id, pending };
     let Some(stamp) = rune::text::metrics_stamp() else {
         return Some(with_prefixed_key("quotes-", id, |k| build_quotes(s, p, &ctx, &comments).key(k)));
     };

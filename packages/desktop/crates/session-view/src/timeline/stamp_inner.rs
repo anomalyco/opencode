@@ -24,7 +24,6 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) tiles: bool,
     pub(super) source_id: u64,
     pub(super) detail: crate::detail::Detail,
-    pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
     pub(super) wrap_code: bool,
     pub(super) fold_user: bool,
@@ -90,7 +89,6 @@ pub(super) fn build_row_ctx(
     };
     let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);
     let turn_flags = [
-        inp.script_diffs,
         inp.flatten_cm,
         inp.wrap_code,
         inp.reduced_motion,
@@ -118,7 +116,6 @@ pub(super) fn build_row_ctx(
         fold,
         fold_bounce_bits,
         [
-            inp.script_diffs,
             inp.flatten_cm,
             inp.wrap_code,
             inp.reduced_motion,
@@ -146,7 +143,6 @@ pub(super) fn build_row_ctx(
         look,
         geom,
         detail: inp.detail,
-        script_diffs: inp.script_diffs,
         flatten_cm: inp.flatten_cm,
         fold,
         fold_bounce_bits,

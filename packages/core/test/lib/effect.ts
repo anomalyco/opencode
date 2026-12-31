@@ -2,6 +2,7 @@ import { test, type TestOptions } from "bun:test"
 import { Cause, Effect, Exit, Layer, type Scope } from "effect"
 import { TestClock, TestConsole } from "effect/testing"
 import { FetchHttpClient } from "effect/http"
+import { P2p } from "../../src/machine/p2p.js"
 
 type Body<A, E, R> = Effect.Effect<A, E, R> | (() => Effect.Effect<A, E, R>)
 
@@ -35,6 +36,7 @@ const run = <A, E, R, E2>(value: Body<A, E, R | Scope.Scope>, layer: Layer.Layer
       Effect.scoped,
       Effect.provide(layer),
       Effect.provideService(FetchHttpClient.Fetch, refuseNetwork(violations)),
+      Effect.provideService(P2p.Testing, { offline: true, load: async () => undefined, watch: () => {} }),
       Effect.exit,
     )
     if (Exit.isFailure(exit)) {

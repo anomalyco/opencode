@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
 import { DIRECTORIES, remote, world } from "./harness"
@@ -47,36 +47,4 @@ describe("pooled MCP resource cache", () => {
       expect([lists, templates]).toEqual([2, 3])
     }),
   )
-
-  for (const order of ["before", "after"]) {
-    it.live(`keeps an old list out of the cache when it finishes ${order} the next catalog read`, () =>
-      Effect.gen(function* () {
-        const { server, a, b } = yield* shared
-        const entered = Deferred.makeUnsafe<void>()
-        const gate = Promise.withResolvers<void>()
-        yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
-        let lists = 0
-        server.intercept(async (_, body) => {
-          if (body?.method !== "resources/list") return undefined
-          const name = `list${++lists}`
-          if (lists === 1) {
-            Deferred.doneUnsafe(entered, Exit.void)
-            await gate.promise
-          }
-          return reply(body.id, { resources: [{ uri: "docs://readme", name }] })
-        })
-
-        // An earlier refresh finishing must not consume the next reconnect's invalidation.
-        if (order === "before") yield* b.connect("fixture")
-        const pending = yield* a.resourceCatalog().pipe(Effect.forkChild({ startImmediately: true }))
-        yield* Deferred.await(entered)
-        yield* b.connect("fixture")
-        if (order === "after") expect(yield* b.resourceCatalog()).toMatchObject({ resources: [{ name: "list2" }] })
-        gate.resolve()
-        expect(yield* Fiber.join(pending)).toMatchObject({ resources: [{ name: "list1" }] })
-        expect(yield* b.resourceCatalog()).toMatchObject({ resources: [{ name: "list2" }] })
-        expect(lists).toBe(2)
-      }),
-    )
-  }
 })

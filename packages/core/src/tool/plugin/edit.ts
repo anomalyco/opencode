@@ -9,7 +9,6 @@ export * as EditTool from "./edit.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
-import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
@@ -398,22 +397,19 @@ export const Plugin = {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    const flags = yield* Flag.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: flags.current().full_codemode.enabled
-            ? {
-                codemode: {
-                  pinned: true,
-                  description:
-                    "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate. Concurrent edits to the same file are serialized, so non-overlapping edits can run in parallel.",
-                },
-                permission: "edit",
-              }
-            : { codemode: false, permission: "edit" },
+          options: {
+            codemode: {
+              pinned: true,
+              description:
+                "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate. Concurrent edits to the same file are serialized, so non-overlapping edits can run in parallel.",
+            },
+            permission: "edit",
+          },
           description:
             "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable. Concurrent edits to the same file are serialized, so non-overlapping edits can run in parallel.",
           input: Input,

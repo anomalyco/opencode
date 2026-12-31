@@ -204,7 +204,7 @@ fn is_safe_download_route(route: &str) -> bool {
     if has_unsafe_segments(&decode_percent_ascii(path_part)) {
         return false;
     }
-    if path_part == "/api/experimental/machine/file/read" {
+    if path_part == "/api/experimental/device/file/read" {
         for pair in query.split('&') {
             if let Some(val) = pair.strip_prefix("path=")
                 && has_unsafe_segments(&decode_percent_ascii(val))

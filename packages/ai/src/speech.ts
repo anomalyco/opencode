@@ -14,6 +14,7 @@ import {
   type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
+import type { RetryOptions } from "./retry.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -139,17 +140,23 @@ const requestEffect = (input: SpeechRequestInput) => parseRequest(() => request(
 
 export function generate<const M extends Model<"speech">>(
   input: SpeechRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<SpeechResponse, AIError, AIService>
-export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.speech.generate(request))))
+export function generate(input: SpeechRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AIService.use((ai) => ai.speech.generate(request, options))),
+  )
 }
 
 export function stream<const M extends Model<"speech">>(
   input: SpeechRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
 ): Stream.Stream<SpeechEvent, AIError, AIService>
-export function stream(input: SpeechRequestInput) {
+export function stream(input: SpeechRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
   return Stream.unwrap(
-    requestEffect(input).pipe(Effect.flatMap((request) => AIService.useSync((ai) => ai.speech.stream(request)))),
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AIService.useSync((ai) => ai.speech.stream(request, options))),
+    ),
   )
 }
 

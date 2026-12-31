@@ -946,19 +946,33 @@ const defaultSource = "https://models.opencode.ai"
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
+// Memoized per snapshot and flag pair so cross-Location WeakMap caches keep reference identity.
+const views = new WeakMap<readonly Snapshot[], Map<number, readonly Snapshot[]>>()
+
 /**
  * One cached catalog serves every view: with `speeds`, a provider's models are the list that offers its service tiers
  * as speeds of a model; without `promotions`, no model says it is on offer.
  */
-export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] =>
-  snapshots.map(({ speeds: models, ...snapshot }) => {
+export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] => {
+  const key = (speeds ? 1 : 0) | (promotions ? 2 : 0)
+  const entries = views.get(snapshots) ?? new Map<number, readonly Snapshot[]>()
+  const cached = entries.get(key)
+  if (cached) return cached
+  const result = snapshots.map(({ speeds: models, ...snapshot }) => {
     const listed = speeds && models ? models : snapshot.models
 
     return {
       ...snapshot,
-      models: promotions ? listed : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
+      models:
+        promotions || !listed.some((model) => model.experimental?.promotion)
+          ? listed
+          : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
     }
   })
+  entries.set(key, result)
+  views.set(snapshots, entries)
+  return result
+}
 
 const unpromoted = (model: Model.Info): Model.Info => {
   const experimental = promoted(model.experimental, undefined)

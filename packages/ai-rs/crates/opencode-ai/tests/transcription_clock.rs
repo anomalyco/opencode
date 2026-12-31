@@ -25,13 +25,13 @@ async fn transcription_read_retry_uses_the_injected_clock() {
                 } else {
                     (200, r#"{"id":"t1","status":"processing"}"#.to_owned())
                 };
-                Ok(HttpResponse {
+                Ok(HttpResponse::new(
                     status,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(futures_util::stream::once(
+                    BTreeMap::new(),
+                    Box::pin(futures_util::stream::once(
                         async move { Ok(Bytes::from(body)) },
                     )),
-                })
+                ))
             })
         }
     }
@@ -81,13 +81,13 @@ async fn transcription_queued_poll_uses_the_injected_clock() {
                 } else {
                     r#"{"id":"t1","status":"completed","text":"hello"}"#.to_owned()
                 };
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(futures_util::stream::once(
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::new(),
+                    Box::pin(futures_util::stream::once(
                         async move { Ok(Bytes::from(body)) },
                     )),
-                })
+                ))
             })
         }
     }

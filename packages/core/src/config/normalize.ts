@@ -299,7 +299,7 @@ function normalizeMcp(input: Record<string, unknown>, encoded: Record<string, un
         }
         if (name === "servers" && !isDirectLegacyMcp(value)) {
           Object.entries(
-            decodeMap(expandServerTimeouts(value), ConfigMCP.Server, path, diagnostics, decodeEncoded),
+            decodeMap(expandServerTimeouts(value), ConfigMCP.Entry, path, diagnostics, decodeMcpEntry),
           ).forEach(([key, server]) => setOwn(nativeServers, key, server))
           return
         }
@@ -350,6 +350,15 @@ function camelCaseLegacyOAuth(value: unknown) {
       }),
     ),
   }
+}
+
+// Only a bare `{ disabled: true }` matches ConfigMCP.Disabled so malformed full entries with `disabled: true`
+// are not swallowed by `onExcessProperty: "ignore"`.
+function decodeMcpEntry(_schema: typeof ConfigMCP.Entry, value: unknown, path: string[], diagnostics: Diagnostic[]) {
+  if (isRecord(value) && Object.keys(value).length === 1 && own(value, "disabled") && value.disabled === true) {
+    return decodeEncoded(ConfigMCP.Disabled, value, path, diagnostics)
+  }
+  return decodeEncoded(ConfigMCP.Server, value, path, diagnostics)
 }
 
 // Native servers accept the V1 bare-number timeout so one V1-shaped field does not drop the whole server.

@@ -71,22 +71,22 @@ fn json_resp(status: u16, value: Value) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
     let bytes = Bytes::from(serde_json::to_vec(&value).unwrap());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 fn bytes_resp(status: u16, content_type: &str, data: &[u8]) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
     let bytes = Bytes::copy_from_slice(data);
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -119,15 +119,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "A transparent studio sticker of a red panda")
                 .aspect("4:5")
                 .resolution("2k")
-                .native(opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                    previous_interaction_id: Some("v1_prev".into()),
-                    store: Some(true),
-                    response_format: Some(json!({ "mime_type": "image/png", "background": "transparent", "delivery": "inline" })),
-                    generation_config: Some(json!({ "thinking_level": "high", "seed": 7 })),
-                    service_tier: Some("flex".into()),
-                    tools: Some(vec![json!({ "type": "google_search" })]),
-                    ..Default::default()
-                })
+                .native(opencode_ai::providers::google::GoogleInteractionsImageOptions::new().previous_interaction_id("v1_prev").store(true).response_format(json!({ "mime_type": "image/png", "background": "transparent", "delivery": "inline" })).generation_config(json!({ "thinking_level": "high", "seed": 7 })).service_tier("flex").tools(vec![json!({ "type": "google_search" })]))
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
@@ -152,10 +144,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "An illustrated story")
                 .aspect("16:9")
                 .resolution("2K")
-                .native(opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                    response_format: Some(json!([{ "type": "text" }, { "type": "image", "mime_type": "image/jpeg", "image_size": "4K" }])),
-                    ..Default::default()
-                }),
+                .native(opencode_ai::providers::google::GoogleInteractionsImageOptions::new().response_format(json!([{ "type": "text" }, { "type": "image", "mime_type": "image/jpeg", "image_size": "4K" }]))),
         )
         .await
         .unwrap();
@@ -174,10 +163,8 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
                 .image(img.clone())
                 .image(style)
                 .native(
-                    opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                        mask: Some(img.clone()),
-                        ..Default::default()
-                    },
+                    opencode_ai::providers::google::GoogleInteractionsImageOptions::new()
+                        .mask(img.clone()),
                 ),
         )
         .await
@@ -191,19 +178,13 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
                 .image(img.clone())
                 .image(img.clone())
                 .native(
-                    opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                        mask: Some(img.clone()),
-                        image_annotations: Some(vec![
+                    opencode_ai::providers::google::GoogleInteractionsImageOptions::new().mask(img.clone()).image_annotations(vec![
                             None,
                             Some(vec![
-                                opencode_ai::providers::google::GoogleInteractionsImageAnnotation {
-                                    annotation_type: "image_metadata".into(),
-                                    reference_type: Some("base_image".into()),
-                                },
+                                opencode_ai::providers::google::GoogleInteractionsImageAnnotation::new("image_metadata")
+                                    .reference_type("base_image"),
                             ]),
                         ]),
-                        ..Default::default()
-                    },
                 ),
         )
         .await
@@ -212,13 +193,13 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
     // Empty prompt for chained upscale omits input
     client
         .image()
-        .start(ImageRequest::new(model.clone(), "").native(
-            opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                previous_interaction_id: Some("v1_turn1".into()),
-                generation_config: Some(json!({ "image_config": { "task": "upscale" } })),
-                ..Default::default()
-            },
-        ))
+        .start(
+            ImageRequest::new(model.clone(), "").native(
+                opencode_ai::providers::google::GoogleInteractionsImageOptions::new()
+                    .previous_interaction_id("v1_turn1")
+                    .generation_config(json!({ "image_config": { "task": "upscale" } })),
+            ),
+        )
         .await
         .unwrap();
 
@@ -294,10 +275,7 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
     let e_mask = client
         .image()
         .start(ImageRequest::new(model, "x").native(
-            opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                mask: Some(img),
-                ..Default::default()
-            },
+            opencode_ai::providers::google::GoogleInteractionsImageOptions::new().mask(img),
         ))
         .await
         .unwrap_err();

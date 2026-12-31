@@ -18,13 +18,12 @@ use tungstenite::{Error as WsError, HandshakeError, WebSocket};
 
 use super::super::stream_wire::MAX_WS_FRAME_BYTES;
 use super::super::types::{
-    BROWSER_TUNNEL_PATH, LocationRef, STREAM_PROTOCOL_VERSION, TunnelTicket, TunnelUpgradeError,
+    BROWSER_TUNNEL_PATH, STREAM_PROTOCOL_VERSION, TunnelTicket, TunnelUpgradeError,
     TunnelUpgradeFailureKind,
 };
-use crate::client::{Server, encode_component};
+use crate::client::Server;
 
 pub const TUNNEL_TICKET_HEADER: &str = "x-opencode-browser-ticket";
-pub const TUNNEL_SESSION_HEADER: &str = "x-opencode-browser-session";
 pub const TUNNEL_CONNECTION_HEADER: &str = "x-opencode-browser-connection";
 pub const TUNNEL_PROTOCOL_HEADER: &str = "x-opencode-browser-protocol";
 pub const PREWARM_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -44,7 +43,6 @@ fn unsupported_scheme(scheme_raw: &str) -> TunnelUpgradeError {
 /// (`packages/gui-plugins/src/browser/tunnel-client.ts:41-86`).
 pub fn resolve_browser_tunnel_url(
     server_url: &str,
-    location: &LocationRef,
     reply_path: Option<&str>,
 ) -> Result<String, TunnelUpgradeError> {
     if let Some(p) = reply_path
@@ -97,21 +95,15 @@ pub fn resolve_browser_tunnel_url(
             "Derived browser tunnel upgrade URL did not match configured server authority.",
         ));
     }
-    // `packages/protocol/src/groups/location.ts:6-15`: `location` query carries only `directory`.
-    Ok(format!(
-        "{ws_scheme}://{authority}{prefix}{BROWSER_TUNNEL_PATH}?location%5Bdirectory%5D={}",
-        encode_component(&location.directory),
-    ))
+    Ok(format!("{ws_scheme}://{authority}{prefix}{BROWSER_TUNNEL_PATH}"))
 }
 
-/// Opens one authenticated binary WebSocket using a single-use ticket in
-/// `x-opencode-browser-ticket`. Disables `perMessageDeflate` and redirects, enforces verified
-/// TLS, and returns explicit non-downgrading [`TunnelUpgradeError`]s on failure
-/// (`packages/gui-plugins/src/browser/tunnel-client.ts:92-194`).
+/// Opens one authenticated per-server binary WebSocket using a single-use ticket in
+/// `x-opencode-browser-ticket` (never in query params). Disables `perMessageDeflate` and
+/// redirects, enforces verified TLS, and returns explicit non-downgrading
+/// [`TunnelUpgradeError`]s on failure.
 pub fn open_authenticated_websocket(
     server: &Server,
-    location: &LocationRef,
-    session_id: &str,
     connection_id: &str,
     ticket: &TunnelTicket,
 ) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, TunnelUpgradeError> {
@@ -121,7 +113,7 @@ pub fn open_authenticated_websocket(
             format!("Unsupported browser stream tunnel protocol: {}.", ticket.protocol),
         ));
     }
-    let ws_url = resolve_browser_tunnel_url(&server.base, location, Some(&ticket.path))?;
+    let ws_url = resolve_browser_tunnel_url(&server.base, Some(&ticket.path))?;
     let mut req = ws_url.as_str().into_client_request().map_err(|e| {
         TunnelUpgradeError::new(
             TunnelUpgradeFailureKind::Protocol,
@@ -136,7 +128,6 @@ pub fn open_authenticated_websocket(
         req.headers_mut().insert("Authorization", val);
     }
     insert_header(req.headers_mut(), TUNNEL_TICKET_HEADER, &ticket.ticket)?;
-    insert_header(req.headers_mut(), TUNNEL_SESSION_HEADER, session_id)?;
     insert_header(req.headers_mut(), TUNNEL_CONNECTION_HEADER, connection_id)?;
     insert_header(
         req.headers_mut(),

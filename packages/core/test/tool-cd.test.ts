@@ -102,7 +102,7 @@ const buildLayer = (options: {
           tmp: options.dataDirectory ?? options.directory,
         }),
       ),
-      Flag.node.replace(Flag.testLayer([], { overrides: options.machinesFlag === false ? "-machines" : "machines" })),
+      Flag.node.replace(Flag.testLayer([], { overrides: options.machinesFlag === false ? "-devices" : "devices" })),
       Permission.node.replace(
         Layer.mock(Permission.Service, {
           assert: (input) => {

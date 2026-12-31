@@ -293,6 +293,42 @@ describe("CodeModeSnapshotFile", () => {
     ),
   )
 
+  it.live("evaluates keep only for snapshots whose age leaves them undecided", () =>
+    withStore((store, root) =>
+      Effect.gen(function* () {
+        const now = Date.now()
+        const expired = new Date(now - Duration.toMillis(Duration.days(8)))
+        const aged = new Date(now - Duration.toMillis(Duration.hours(2)))
+        const partial = path.join(root, "run_partial.tmp")
+        yield* store.write("run_fresh", header("run_fresh"), Uint8Array.of(1))
+        yield* store.write("run_expired", header("run_expired"), Uint8Array.of(1))
+        yield* Effect.promise(() => writeFile(partial, "partial"))
+        yield* Effect.promise(() => utimes(snapshot(root, "run_expired"), expired, expired))
+        yield* Effect.promise(() => utimes(partial, aged, aged))
+
+        yield* store.sweep({ keep: Effect.die("keep should not run") })
+        expect(yield* Effect.promise(() => readdir(root))).toEqual(["run_fresh.snapshot"])
+
+        yield* store.write("run_a", header("run_a"), Uint8Array.of(1))
+        yield* store.write("run_b", header("run_b"), Uint8Array.of(1))
+        yield* Effect.promise(() => utimes(snapshot(root, "run_a"), aged, aged))
+        yield* Effect.promise(() => utimes(snapshot(root, "run_b"), aged, aged))
+        let lookups = 0
+        yield* store.sweep({
+          keep: Effect.sync(() => {
+            lookups++
+            return new Set(["run_a"])
+          }),
+        })
+        expect(lookups).toBe(1)
+        expect((yield* Effect.promise(() => readdir(root))).toSorted()).toEqual([
+          "run_a.snapshot",
+          "run_fresh.snapshot",
+        ])
+      }),
+    ),
+  )
+
   it.live("sweeps before the directory exists", () =>
     withStore((store, root) =>
       Effect.gen(function* () {

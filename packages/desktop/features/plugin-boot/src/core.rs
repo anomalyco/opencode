@@ -311,8 +311,6 @@ pub fn finish_start_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
     refresh_records(host);
     settle_later(host, None);
     #[cfg(not(target_arch = "wasm32"))]
-    host.run(BootAction::OnBrowserPluginChanged);
-    #[cfg(not(target_arch = "wasm32"))]
     if !is_headless_sync(host) {
         enqueue_start_later_slices(host);
         return;

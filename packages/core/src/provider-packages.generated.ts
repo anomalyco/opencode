@@ -55,6 +55,13 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     kind: "language",
     auth: "api-key",
   },
+  "@opencode/ai/providers/alibaba/videos": {
+    load: () => import("@opencode/ai/providers/alibaba/videos"),
+    provider: "alibaba",
+    api: "alibaba-video",
+    kind: "video",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/amazon-bedrock": {
     load: () => import("@opencode/ai/providers/amazon-bedrock"),
     provider: "amazon-bedrock",

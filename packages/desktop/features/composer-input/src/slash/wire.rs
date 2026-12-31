@@ -9,7 +9,6 @@
 
 use std::borrow::Borrow;
 use std::hash::{Hash, Hasher};
-use std::time::Duration;
 
 use opencode_kit::json::__serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use opencode_kit::json::lenient::{
@@ -21,9 +20,6 @@ use serde_json::Value;
 
 use super::{Command, Item};
 use crate::suggestions::popover::data_list;
-
-/// Matches `Server::get`'s default 15-second read timeout (`opencode-kit/src/client.rs`).
-pub(super) const COMMANDS_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `/api/command`'s `{ data: [{ name, description }] }`, or the fixture's list.
 pub fn commands(v: &Value) -> Vec<Command> {

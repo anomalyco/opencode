@@ -348,6 +348,7 @@ export const dict = {
   "site.action.installMethod": "Install method",
   "site.action.viewSource": "View source",
   "site.action.addToChrome": "Add to Chrome",
+  "site.action.addToFirefox": "Add to Firefox",
   "site.action.learnMoreAbout": "Learn more about {{name}}",
   "site.nav.product": "Product",
   "site.breadcrumb": "Breadcrumb",

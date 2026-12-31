@@ -18,9 +18,9 @@ use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(test, any_language_protocol))]
-use crate::schema::messages::{SystemPart, ToolResultPart};
+use crate::schema::messages::ToolResultPart;
+use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(
     feature = "openai",
     feature = "azure",
@@ -846,6 +846,112 @@ pub fn join_url(base_url: &str, path: &str, query: &BTreeMap<String, String>) ->
     Ok(parsed.to_string())
 }
 
+/// Merge `model.query()` with `merged_http.query` and join onto `base_url` + `path`.
+pub(crate) fn build_request_url(
+    base_url: &str,
+    path: &str,
+    model: &crate::provider::Model,
+    merged_http: &crate::schema::options::HttpOptions,
+) -> Result<String> {
+    let mut query = model.query().clone();
+    query.extend(
+        merged_http
+            .query
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    join_url(base_url, path, &query)
+}
+
+/// Apply standard outbound header precedence:
+/// `fixed_headers` -> API `request_headers` hook (when `text_request` is provided)
+/// -> `model.headers()` -> `auth_headers` -> `merged_http.headers`.
+pub(crate) fn apply_request_headers(
+    req: &mut crate::transport::HttpRequest,
+    model: &crate::provider::Model,
+    fixed_headers: &[(&str, &str)],
+    text_request: Option<&crate::schema::request::TextRequest>,
+    auth_headers: impl IntoIterator<Item = (String, String)>,
+    merged_http: &crate::schema::options::HttpOptions,
+) {
+    for (k, v) in fixed_headers {
+        req.set_header(*k, *v);
+    }
+    if let Some(text_req) = text_request
+        && let Some(resolve_headers) = &model.api().overrides.request_headers
+    {
+        for (k, v) in resolve_headers(text_req) {
+            req.set_header(k, v);
+        }
+    }
+    for (k, v) in model.headers() {
+        req.set_header(k.clone(), v.clone());
+    }
+    for (k, v) in auth_headers {
+        req.set_header(k, v);
+    }
+    for (k, v) in &merged_http.headers {
+        req.set_header(k.clone(), v.clone());
+    }
+}
+
+/// Inputs for [`build_json_request`].
+#[cfg(any(
+    feature = "openai-responses",
+    feature = "xai",
+    feature = "decision",
+    feature = "embedding",
+    feature = "experimental",
+))]
+pub(crate) struct JsonRequestSpec<'a> {
+    pub model: &'a crate::provider::Model,
+    pub base_url: &'a str,
+    pub path: &'a str,
+    pub merged_http: &'a crate::schema::options::HttpOptions,
+    pub api_key: Option<&'a crate::secret::Secret>,
+    pub fixed_headers: &'a [(&'a str, &'a str)],
+    pub text_request: Option<&'a crate::schema::request::TextRequest>,
+    pub body: &'a Map<String, Value>,
+    pub body_label: &'a str,
+}
+
+/// Build an outbound JSON `POST` request with standard URL/query merging, header precedence,
+/// async auth resolution, content encoding, and `apply_custom` signing.
+#[cfg(any(
+    feature = "openai-responses",
+    feature = "xai",
+    feature = "decision",
+    feature = "embedding",
+    feature = "experimental",
+))]
+pub(crate) async fn build_json_request(
+    spec: JsonRequestSpec<'_>,
+) -> Result<crate::transport::HttpRequest> {
+    let url = build_request_url(spec.base_url, spec.path, spec.model, spec.merged_http)?;
+    let bytes = serde_json::to_vec(spec.body).map_err(|err| {
+        AiError::invalid_request(format!("Failed to serialize {}: {err}", spec.body_label))
+    })?;
+    let auth_headers = spec
+        .model
+        .auth()
+        .resolve_async(spec.model.provider(), spec.api_key)
+        .await?;
+    let mut req = crate::transport::HttpRequest::new("POST", url);
+    req.set_header("content-type", "application/json");
+    apply_request_headers(
+        &mut req,
+        spec.model,
+        spec.fixed_headers,
+        spec.text_request,
+        auth_headers,
+        spec.merged_http,
+    );
+    req.body = Some(bytes::Bytes::from(bytes));
+    req.apply_encoding(spec.merged_http.encoding)?;
+    spec.model.auth().apply_custom(&mut req, spec.api_key)?;
+    Ok(req)
+}
+
 /// Parse a tool call's accumulated JSON argument string into either `ToolCall` or `ToolInputError`.
 ///
 /// Empty text decodes as `{}` (matching `StreamEvent.toolCallText` in TS).
@@ -913,85 +1019,103 @@ pub fn total_tokens(input: Option<u64>, output: Option<u64>, reported: Option<u6
     reported.or_else(|| sum_tokens(input, output))
 }
 
-/// Per-modality token count reported by Google/Gemini APIs.
-#[derive(Debug, Clone)]
-#[cfg(any(feature = "decision", feature = "embedding"))]
-pub struct ModalityTokens {
-    pub modality: String,
-    pub tokens: Option<u64>,
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
+fn token_flow<M>(
+    input: Option<u64>,
+    output: Option<u64>,
+    make: fn(u64) -> M,
+) -> Option<crate::schema::events::UsageFlow<M>> {
+    let input = input.filter(|v| *v > 0).map(make);
+    let output = output.filter(|v| *v > 0).map(make);
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    Some(crate::schema::events::UsageFlow { input, output })
+}
+
+/// Build an image token flow when either input or output count is positive.
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
+pub fn image_token_flow(
+    input: Option<u64>,
+    output: Option<u64>,
+) -> Option<crate::schema::events::UsageFlow<crate::schema::events::ImageMeter>> {
+    token_flow(input, output, |tokens| crate::schema::events::ImageMeter {
+        tokens: Some(tokens),
+        ..Default::default()
+    })
+}
+
+/// Build a video token flow when either input or output count is positive.
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
+pub fn video_token_flow(
+    input: Option<u64>,
+    output: Option<u64>,
+) -> Option<crate::schema::events::UsageFlow<crate::schema::events::VideoMeter>> {
+    token_flow(input, output, |tokens| crate::schema::events::VideoMeter {
+        tokens: Some(tokens),
+        ..Default::default()
+    })
 }
 
 /// Per-modality token flows (image, audio, video) derived from provider modality breakdowns.
 #[derive(Debug, Clone, Default)]
-#[cfg(any(feature = "decision", feature = "embedding"))]
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
 pub struct ModalityUsage {
     pub image: Option<crate::schema::events::UsageFlow<crate::schema::events::ImageMeter>>,
     pub audio: Option<crate::schema::events::UsageFlow<crate::schema::events::AudioMeter>>,
     pub video: Option<crate::schema::events::UsageFlow<crate::schema::events::VideoMeter>>,
 }
 
-/// Derive image, audio, and video input/output token meters from modality breakdowns.
-#[cfg(any(feature = "decision", feature = "embedding"))]
+/// Derive image, audio, and video input/output token meters from modality breakdowns using
+/// saturating addition.
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
 pub fn modality_usage(
-    input: Option<&[ModalityTokens]>,
-    output: Option<&[ModalityTokens]>,
+    input: &[(String, Option<u64>)],
+    output: &[(String, Option<u64>)],
 ) -> ModalityUsage {
-    let count = |counts: Option<&[ModalityTokens]>, target: &str| -> u64 {
-        counts
-            .unwrap_or(&[])
+    let sum = |items: &[(String, Option<u64>)], target: &str| -> Option<u64> {
+        let total = items
             .iter()
-            .filter(|item| item.modality.eq_ignore_ascii_case(target))
-            .map(|item| item.tokens.unwrap_or(0))
-            .sum()
+            .filter(|(m, _)| m.eq_ignore_ascii_case(target))
+            .filter_map(|(_, t)| *t)
+            .fold(0u64, u64::saturating_add);
+        (total > 0).then_some(total)
     };
-    let image_in = count(input, "image");
-    let image_out = count(output, "image");
-    let audio_in = count(input, "audio");
-    let audio_out = count(output, "audio");
-    let video_in = count(input, "video");
-    let video_out = count(output, "video");
-
     ModalityUsage {
-        image: (image_in > 0 || image_out > 0).then(|| crate::schema::events::UsageFlow {
-            input: (image_in > 0).then_some(crate::schema::events::ImageMeter {
-                tokens: Some(image_in),
+        image: image_token_flow(sum(input, "image"), sum(output, "image")),
+        audio: token_flow(sum(input, "audio"), sum(output, "audio"), |tokens| {
+            crate::schema::events::AudioMeter {
+                tokens: Some(tokens),
                 ..Default::default()
-            }),
-            output: (image_out > 0).then_some(crate::schema::events::ImageMeter {
-                tokens: Some(image_out),
-                ..Default::default()
-            }),
+            }
         }),
-        audio: (audio_in > 0 || audio_out > 0).then(|| crate::schema::events::UsageFlow {
-            input: (audio_in > 0).then_some(crate::schema::events::AudioMeter {
-                tokens: Some(audio_in),
-                ..Default::default()
-            }),
-            output: (audio_out > 0).then_some(crate::schema::events::AudioMeter {
-                tokens: Some(audio_out),
-                ..Default::default()
-            }),
-        }),
-        video: (video_in > 0 || video_out > 0).then(|| crate::schema::events::UsageFlow {
-            input: (video_in > 0).then_some(crate::schema::events::VideoMeter {
-                tokens: Some(video_in),
-                ..Default::default()
-            }),
-            output: (video_out > 0).then_some(crate::schema::events::VideoMeter {
-                tokens: Some(video_out),
-                ..Default::default()
-            }),
-        }),
+        video: video_token_flow(sum(input, "video"), sum(output, "video")),
     }
-}
-
-/// Inline base64 + data URL extracted from a `MediaAsset`.
-#[derive(Debug, Clone)]
-#[cfg(any(feature = "decision", feature = "embedding"))]
-pub struct InlineMedia {
-    pub media_type: String,
-    pub base64: String,
-    pub data_url: String,
 }
 
 /// Require an inline (`Bytes` or `Base64`) media asset; fail with `InvalidRequest` for URL/Ref sources.
@@ -999,14 +1123,9 @@ pub struct InlineMedia {
 pub fn require_inline_media(
     route: &str,
     asset: &crate::schema::media::MediaAsset,
-) -> Result<InlineMedia> {
-    if let Some(base64) = asset.inline_base64() {
-        let data_url = format!("data:{};base64,{base64}", asset.media_type);
-        return Ok(InlineMedia {
-            media_type: asset.media_type.clone(),
-            base64,
-            data_url,
-        });
+) -> Result<crate::schema::media::InlineMedia> {
+    if let Some(inline) = asset.inline() {
+        return Ok(inline);
     }
     let kind = match &asset.source {
         crate::schema::media::MediaSource::Url { .. } => "url",
@@ -1078,32 +1197,50 @@ pub(crate) const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/vnd.oasis.opendocument.spreadsheet",
 ];
 
-/// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
-#[cfg(feature = "decision")]
+/// Resolved media reference for JSON provider payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(feature = "decision", feature = "image", feature = "video"))]
+pub enum MediaReference {
+    DataUrl(String),
+    Url(String),
+    Ref(String),
+}
+
+#[cfg(any(feature = "decision", feature = "image", feature = "video"))]
+impl MediaReference {
+    pub fn value(&self) -> &str {
+        match self {
+            Self::DataUrl(s) | Self::Url(s) | Self::Ref(s) => s,
+        }
+    }
+}
+
+/// Resolve an asset into a data URL, http(s) URL, or same-provider ref ID.
+///
+/// Foreign provider refs are always rejected with `InvalidRequest`.
+#[cfg(any(feature = "decision", feature = "image", feature = "video"))]
 pub fn media_reference(
     asset: &crate::schema::media::MediaAsset,
     provider: Option<&str>,
     label: &str,
-) -> Result<String> {
+) -> Result<MediaReference> {
     if let Some(data_url) = asset.inline_data_url() {
-        return Ok(data_url);
+        return Ok(MediaReference::DataUrl(data_url));
     }
     let got = match &asset.source {
         crate::schema::media::MediaSource::Url { url } if !url.is_empty() => {
-            return Ok(url.clone());
+            return Ok(MediaReference::Url(url.clone()));
         }
-        crate::schema::media::MediaSource::Url { .. } => String::new(),
         crate::schema::media::MediaSource::Ref {
             provider: ref_provider,
             id,
         } => {
-            if provider.is_some_and(|expected| expected == ref_provider) {
-                return Ok(id.clone());
+            if provider == Some(ref_provider.as_str()) {
+                return Ok(MediaReference::Ref(id.clone()));
             }
             format!("; got {ref_provider}:{id}")
         }
-        crate::schema::media::MediaSource::Bytes { .. }
-        | crate::schema::media::MediaSource::Base64 { .. } => unreachable!(),
+        _ => String::new(),
     };
     let accepted = match provider {
         Some(p) => format!(", and {p} references"),
@@ -1202,11 +1339,8 @@ pub fn openai_default_options(model_id: &str) -> NativeMap {
     openai_default_options_for(model_id, None)
 }
 
-/// Wrap chronological system update parts in `<system-update>` with XML-escaped body text.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn wrap_system_update(parts: &[SystemPart]) -> String {
-    crate::protocols::prepare::wrap_system_update(parts)
-}
+pub(crate) use crate::protocols::prepare::wrap_system_update;
 
 /// Join text parts with `"\n"` (matching TS `ProviderShared.joinText`).
 #[cfg(any(test, any_language_protocol))]
@@ -1312,7 +1446,7 @@ pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str)
 }
 
 /// Finish reasons for which Gemini / Interactions stop output on safety or policy grounds.
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", any_media_modality))]
 pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
     matches!(
         reason,
@@ -1488,7 +1622,7 @@ pub(crate) fn places_markers(request: &crate::schema::request::TextRequest) -> b
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
     };
-    let Some(explicit) = request.model.capabilities().explicit_cache() else {
+    let Some(explicit) = request.model.capabilities().effective_explicit_cache() else {
         return false;
     };
     let (mut tools, mut system, mut messages) = match &request.cache {

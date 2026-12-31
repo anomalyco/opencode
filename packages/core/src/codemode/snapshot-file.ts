@@ -107,19 +107,27 @@ const layer = Layer.effect(
     const sweep = Effect.fn("CodeModeSnapshotFile.sweep")(function* (options: CodeModeSnapshots.SweepOptions) {
       const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => [] as Array<string>))
       const targets = names.filter((name) => name.endsWith(EXTENSION) || name.endsWith(TEMPORARY))
-      // A keep lookup can be a database query; don't pay for it when there is nothing to remove.
-      if (targets.length === 0) return
-      const keep = yield* options.keep
+      // A keep lookup can be a database query; pay for it once, and only when a file's fate depends on it.
+      const keep = yield* Effect.cached(options.keep)
       const now = yield* Clock.currentTimeMillis
       const cutoff = now - Duration.toMillis(options.maxAge ?? RETENTION)
       const graceCutoff = now - Duration.toMillis(GRACE)
       yield* Effect.forEach(
         targets,
-        (name) => {
+        Effect.fnUntraced(function* (name) {
           const target = path.join(directory, name)
-          const kept = name.endsWith(EXTENSION) && keep.has(name.slice(0, -EXTENSION.length))
-          return removeIfOlder(target, kept ? cutoff : graceCutoff)
-        },
+          if (name.endsWith(TEMPORARY)) return yield* removeIfOlder(target, graceCutoff)
+          const info = yield* fs.stat(target).pipe(Effect.orElseSucceed(() => undefined))
+          const mtime = info && Option.getOrUndefined(info.mtime)?.getTime()
+          if (mtime === undefined) return
+          // Fresh and expired files get the same answer whether kept or not.
+          if (mtime < cutoff === mtime < graceCutoff) {
+            if (mtime < graceCutoff) yield* removeIfOlder(target, graceCutoff)
+            return
+          }
+          const kept = (yield* keep).has(name.slice(0, -EXTENSION.length))
+          yield* removeIfOlder(target, kept ? cutoff : graceCutoff)
+        }),
         { concurrency: 8, discard: true },
       )
     })

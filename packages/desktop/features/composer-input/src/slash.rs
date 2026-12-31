@@ -781,7 +781,7 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
     slash.step_gate(FetchGateEvent::Armed);
     slash.fetch.request(active_dir, move |directory| async move {
         let path = format!("/api/command{}", location_query((!directory.is_empty()).then_some(directory.as_str())));
-        let result = server.get_json_within_with(&path, wire::COMMANDS_TIMEOUT, wire::parse_commands_bytes).await.ok();
+        let result = server.get_ready_json_with(&path, wire::parse_commands_bytes).await.ok();
         (active_server, directory, attempt, result)
     });
     changed

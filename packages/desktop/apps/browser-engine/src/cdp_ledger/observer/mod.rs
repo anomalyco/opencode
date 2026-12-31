@@ -701,6 +701,24 @@ impl TabCdpObserver {
         if is_tracing_start && (!ok || checked.is_err()) {
             self.release_trace_start(browser, ok);
         }
+        if matches!(&typed, Some((Post::RestoreViewport, _)))
+            && let Some(b) = browser
+        {
+            use cef::{ImplBrowser as _, ImplBrowserHost as _};
+            if let Some(host) = b.host() {
+                let _ = crate::cef_runtime::post_ui_task(move || {
+                    host.notify_screen_info_changed();
+                    host.was_resized();
+                });
+            }
+        }
+        if ok
+            && checked.is_ok()
+            && matches!(&typed, Some((Post::Tree, _)))
+            && let Some(grant) = &self.preview
+        {
+            super::scanner::scrub_preview_urls(grant, &mut val);
+        }
         let (ok, result) = match checked {
             Ok(()) => (ok, val),
             Err(message) => (false, json!({ "message": message })),

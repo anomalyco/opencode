@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -26,11 +25,11 @@ use crate::protocols::shared::{
     can_finalize_tools, fit_thinking_budget, flatten_tools, is_http_url, json_number_f64,
     reported_billing, sum_tokens,
 };
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent,
-    ToolResultEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
@@ -46,7 +45,7 @@ use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
 };
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
 pub const ADAPTER: &str = "anthropic-messages";
@@ -84,15 +83,30 @@ const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 
 /// Thinking block binding.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ThinkingBlockBinding {
     /// Prefix mismatch behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix_mismatch_behavior: Option<String>,
 }
 
+impl ThinkingBlockBinding {
+    /// Create a new `ThinkingBlockBinding`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set prefix mismatch behavior.
+    pub fn prefix_mismatch_behavior(mut self, prefix_mismatch_behavior: impl Into<String>) -> Self {
+        self.prefix_mismatch_behavior = Some(prefix_mismatch_behavior.into());
+        self
+    }
+}
+
 /// Anthropic thinking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AnthropicThinking {
     /// Enabled variant.
     Enabled {
@@ -188,6 +202,7 @@ impl AnthropicThinking {
 
 /// JSON output format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct JsonOutputFormat {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -208,6 +223,7 @@ impl JsonOutputFormat {
 
 /// Output config.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OutputConfig {
     /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -217,17 +233,51 @@ pub struct OutputConfig {
     pub format: Option<JsonOutputFormat>,
 }
 
+impl OutputConfig {
+    /// Create a new `OutputConfig`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set effort.
+    pub fn effort(mut self, effort: impl Into<String>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Set format.
+    pub fn format(mut self, format: JsonOutputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+}
+
 /// Anthropic metadata.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicMetadata {
     /// User ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
+impl AnthropicMetadata {
+    /// Create a new `AnthropicMetadata`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set user id.
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+}
+
 /// Anthropic container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum AnthropicContainer {
     /// ID variant.
     Id(String),
@@ -244,6 +294,7 @@ pub enum AnthropicContainer {
 
 /// Context management trigger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementTrigger {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -264,6 +315,7 @@ impl ContextManagementTrigger {
 
 /// Context management edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementEdit {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -292,17 +344,52 @@ impl ContextManagementEdit {
             instructions: None,
         }
     }
+
+    /// Set the trigger threshold.
+    pub fn trigger(mut self, trigger: ContextManagementTrigger) -> Self {
+        self.trigger = Some(trigger);
+        self
+    }
+
+    /// Set whether to pause after compaction.
+    pub fn pause_after_compaction(mut self, pause_after_compaction: bool) -> Self {
+        self.pause_after_compaction = Some(pause_after_compaction);
+        self
+    }
+
+    /// Set compaction instructions.
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
 }
 
 /// Context management.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagement {
     /// Edits.
     pub edits: Vec<ContextManagementEdit>,
 }
 
+impl ContextManagement {
+    /// Create a new `ContextManagement` with the given edits.
+    pub fn new(edits: impl IntoIterator<Item = ContextManagementEdit>) -> Self {
+        Self {
+            edits: edits.into_iter().collect(),
+        }
+    }
+
+    /// Append a context management edit.
+    pub fn edit(mut self, edit: ContextManagementEdit) -> Self {
+        self.edits.push(edit);
+        self
+    }
+}
+
 /// Anthropic cache control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicCacheControl {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -523,7 +610,11 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
 }
 
 pub fn supports_thinking_block_binding(request: &TextRequest) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
+    if let Some(override_val) = request
+        .model
+        .capabilities()
+        .effective_reasoning_block_binding()
+    {
         return override_val;
     }
     claude_version(request.model.id())
@@ -592,14 +683,24 @@ pub fn api() -> Api {
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
 /// used by compatible hosts (Moonshot, MiniMax, Vercel AI Gateway).
 #[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
     feature = "minimax",
     feature = "moonshot",
-    feature = "vercel-ai-gateway"
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
-    #[cfg_attr(not(feature = "minimax"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "alibaba", feature = "minimax", feature = "zai-coding-plan")),
+        allow(dead_code)
+    )]
     Send,
+    #[cfg_attr(
+        not(any(feature = "meta", feature = "moonshot", feature = "vercel-ai-gateway")),
+        allow(dead_code)
+    )]
     Omit,
 }
 
@@ -615,18 +716,24 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
 }
 
 #[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
     feature = "minimax",
     feature = "moonshot",
-    feature = "vercel-ai-gateway"
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
 ))]
 pub(crate) struct PlainAnthropicMessagesProtocol {
     pub(crate) version_header: VersionHeader,
 }
 
 #[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
     feature = "minimax",
     feature = "moonshot",
-    feature = "vercel-ai-gateway"
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
 ))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
@@ -729,7 +836,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         if is_thinking_off_value(request.native_raw.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates() {
+        if let Some(override_val) = request.model.capabilities().effective_reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
@@ -2310,12 +2417,6 @@ fn lower_messages(
 // Streaming SSE Parser State Machine
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
-}
-
 fn deserialize_non_null_cow<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Cow<'de, str>>, D::Error>
@@ -2443,12 +2544,53 @@ struct WireAnthropicEvent<'a> {
     error: Option<WireStreamError<'a>>,
 }
 
+struct AnthropicStreamMachine {
+    state: ParserState,
+    observer: Option<ThreadObserver>,
+}
+
+impl JsonStreamMachine for AnthropicStreamMachine {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        if self.observer.is_some() {
+            return None;
+        }
+        Some(
+            self.state
+                .step_str(raw_str)
+                .map(|events| out.extend(events)),
+        )
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        if let Some(obs) = self.observer.as_mut() {
+            obs.observe(raw);
+        }
+        self.state.step_value(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, _err: serde_json::Error) -> AiError {
+        self.state.invalid_event_raw(&raw_str)
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        if self.state.saw_message_stop
+            && let Some(obs) = self.observer.as_ref()
+        {
+            obs.complete();
+        }
+        Ok(Vec::new())
+    }
+}
+
 fn decode_anthropic_stream(
     request: &TextRequest,
     response: ExecutedResponse,
     observer: Option<ThreadObserver>,
 ) -> EventStream {
-    let include_raw = request.include_raw;
     let http_ctx = HttpContext {
         url: response.url,
         status: response.status,
@@ -2459,84 +2601,15 @@ fn decode_anthropic_stream(
         request.model.metadata_key().to_owned(),
         http_ctx,
     );
-    let sse = SseStream::new(
+    drive_json_sse(
         response.body,
         SseOptions {
             include_done: false,
             allowed_events: Some(SSE_EVENTS.to_vec()),
         },
-    );
-
-    let stream = futures_util::stream::unfold(
-        (
-            sse,
-            state,
-            observer,
-            VecDeque::<StreamEvent>::new(),
-            DecodePhase::Reading,
-            include_raw,
-        ),
-        |(mut sse, mut state, mut observer, mut pending, mut phase, include_raw)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, observer, pending, phase, include_raw)));
-                }
-                if phase == DecodePhase::Done {
-                    return None;
-                }
-                match sse.next().await {
-                    Some(Ok(frame)) => {
-                        let step_result = if include_raw || observer.is_some() {
-                            match serde_json::from_str::<Value>(&frame.data) {
-                                Ok(raw_json) => {
-                                    if let Some(obs) = observer.as_mut() {
-                                        obs.observe(&raw_json);
-                                    }
-                                    let res = state.step_value(&raw_json, &frame.data);
-                                    if include_raw && res.is_ok() {
-                                        pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json,
-                                        }));
-                                    }
-                                    res
-                                }
-                                Err(_) => Err(state.invalid_event_raw(&frame.data)),
-                            }
-                        } else {
-                            state.step_str(&frame.data)
-                        };
-                        match step_result {
-                            Ok(events) => pending.extend(events),
-                            Err(err) => {
-                                phase = DecodePhase::Done;
-                                return Some((
-                                    Err(err),
-                                    (sse, state, observer, pending, phase, include_raw),
-                                ));
-                            }
-                        }
-                    }
-                    Some(Err(err)) => {
-                        phase = DecodePhase::Done;
-                        return Some((
-                            Err(err),
-                            (sse, state, observer, pending, phase, include_raw),
-                        ));
-                    }
-                    None => {
-                        if state.saw_message_stop
-                            && let Some(obs) = observer.as_ref()
-                        {
-                            obs.complete();
-                        }
-                        return None;
-                    }
-                }
-            }
-        },
-    );
-
-    EventStream::new(stream)
+        AnthropicStreamMachine { state, observer },
+        request.include_raw,
+    )
 }
 
 #[derive(Debug, Clone)]
