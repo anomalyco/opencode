@@ -82,13 +82,13 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
             inventory.map((plugin) => {
               if (plugin.source.type !== "package" || !checks.has(plugin.source.target)) return plugin
               const outdated = checks.get(plugin.source.target)
+              if (outdated === undefined)
+                return {
+                  ...plugin,
+                  source: { ...plugin.source, checkError: "Could not check the package source for updates" },
+                }
               return {
                 ...plugin,
-                // Report a failed check only in this response, preserving any existing load failure.
-                state:
-                  outdated === undefined && plugin.state.status === "active"
-                    ? { status: "failed" as const, error: "Could not check the package source for updates" }
-                    : plugin.state,
                 source: {
                   type: "package" as const,
                   target: plugin.source.target,

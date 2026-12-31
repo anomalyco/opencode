@@ -10,16 +10,17 @@ import { Config } from "../src/config"
 import { OPENCODE_VERSION } from "../src/version"
 import { tmpdir } from "./fixture/tmpdir"
 
-test("reports a TUI plugin without an install directory as outdated without checking it", async () => {
+const target = "@fixture/missing"
+
+async function inventory(checked: readonly unknown[] = []) {
   await using root = await tmpdir()
-  const target = "@fixture/missing"
   const unused = () => Effect.die(new Error("unexpected call"))
   await using server = Bun.serve({
     port: 0,
     fetch: (request) =>
       new URL(request.url).pathname === "/api/info"
         ? Response.json({ version: OPENCODE_VERSION, pid: process.pid, urls: [] })
-        : Response.json({ location: { directory: root.path }, data: [] }),
+        : Response.json({ location: { directory: root.path }, data: request.method === "POST" ? checked : [] }),
   })
 
   const result = await Effect.runPromise(
@@ -47,5 +48,26 @@ test("reports a TUI plugin without an install directory as outdated without chec
     ),
   )
 
-  expect(result.items).toEqual([{ runtime: "TUI", target, name: target, outdated: true }])
+  return result.items
+}
+
+test("reports a TUI plugin without an install directory as outdated without checking it", async () => {
+  expect(await inventory()).toEqual([{ runtime: "TUI", target, name: target, outdated: true }])
+})
+
+test("reports failed server checks without selecting a cached update", async () => {
+  const items = await inventory([
+    {
+      source: { type: "package", target: "example", outdated: true, checkError: "offline" },
+      state: { status: "active" },
+      features: { server: true },
+    },
+  ])
+  expect(items).toContainEqual({
+    runtime: "Server",
+    target: "example",
+    name: "example",
+    outdated: false,
+    error: "offline",
+  })
 })

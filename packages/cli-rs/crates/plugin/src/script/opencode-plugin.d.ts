@@ -3012,6 +3012,7 @@ declare module "opencode:plugin" {
     target: string
     version?: string
     outdated?: true
+    checkError?: string
     updating?: true
   } | {
     type: "local"

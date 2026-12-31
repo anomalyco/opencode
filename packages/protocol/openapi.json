@@ -28487,6 +28487,9 @@
                 "type": "boolean",
                 "enum": [true]
               },
+              "checkError": {
+                "type": "string"
+              },
               "updating": {
                 "type": "boolean",
                 "enum": [true]

@@ -14,6 +14,8 @@ export const Source = Schema.Union([
     target: Schema.String,
     version: Schema.String.pipe(optional),
     outdated: Schema.Literal(true).pipe(optional),
+    /** Only present in a plugin.check response when this package could not be checked. */
+    checkError: Schema.String.pipe(optional),
     updating: Schema.Literal(true).pipe(optional),
   }),
   Schema.Struct({ type: Schema.Literal("local"), path: Schema.String }),
