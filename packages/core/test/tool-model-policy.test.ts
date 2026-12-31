@@ -148,8 +148,6 @@ const setupContext = Effect.gen(function* () {
   const websearch = yield* WebSearch.Service
   const sessions = yield* Session.Service
   const context = yield* SessionContext.Service
-  const flags = yield* Flag.Service
-  const fullCodeMode = yield* flags.enabled("full_codemode")
 
   yield* Effect.all([
     registerToolPlugin(EditTool.Plugin),
@@ -189,11 +187,9 @@ const setupContext = Effect.gen(function* () {
         input: Schema.Struct({}),
         output: Schema.String,
         options: variant
-          ? fullCodeMode
-            ? { codemode: { pinned: true, description: `Code Mode ${name}` } }
-            : { codemode: false }
+          ? { codemode: { pinned: true, description: `Code Mode ${name}` } }
           : name === "websearch"
-            ? { codemode: fullCodeMode }
+            ? { codemode: { pinned: true, idempotent: true } }
             : { codemode: false },
         execute: () => Effect.succeed({ output: name }),
       })
@@ -243,9 +239,10 @@ describe("SessionContext.select model tool policy", () => {
   offIt.effect("keeps built-in tools direct when full_codemode is off", () =>
     Effect.gen(function* () {
       const { select } = yield* setupContext
-      expect(names(yield* select("openai", "gpt-5")).join(",")).toBe(
-        "glob,grep,patch,read,shell,websearch,execute",
-      )
+      const gpt = yield* select("openai", "gpt-5")
+      expect(names(gpt).join(",")).toBe("glob,grep,patch,read,shell,websearch,execute")
+      expect(gpt.tools.definitions.find((tool) => tool.name === "read")?.description).toBe("Direct read")
+      expect(paths(gpt)).toEqual(["alpha.search", "opencode.session_move"])
     }),
   )
 

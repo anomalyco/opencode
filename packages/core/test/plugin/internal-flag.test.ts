@@ -165,7 +165,8 @@ describe("Flag-driven tool reloads", () => {
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_artifact_create")
       // A top-level tool even with full_codemode.
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain(CancelTool.name)
-      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
+      // Always registered with Code Mode metadata; model policy keeps it direct when full_codemode is off.
+      expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).not.toContain("websearch")
 
       yield* config.setEntries([])
       yield* bus.publish(Event.Updated, {})

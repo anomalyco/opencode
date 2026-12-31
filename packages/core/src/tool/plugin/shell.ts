@@ -901,20 +901,17 @@ export const Plugin = {
       .transform((editor) => {
         // Named in both the direct and the Code Mode description, so a model knows the shell either way.
         const shellName = ShellSelect.name(runSync(compatibleShell))
-        const state = flags.current()
         editor.add({
           name,
-          // With full_codemode, shell is allowed in Code Mode and pinned so the catalog always lists it.
-          options: state.full_codemode.enabled
-            ? {
-                codemode: {
-                  pinned: true,
-                  description: description(shellName, true),
-                  input: CodeModePersistentInput,
-                  output: StructuredOutput,
-                },
-              }
-            : { codemode: false },
+          // Pinned so the Code Mode catalog always lists shell when model policy puts it in Code Mode.
+          options: {
+            codemode: {
+              pinned: true,
+              description: description(shellName, true),
+              input: CodeModePersistentInput,
+              output: StructuredOutput,
+            },
+          },
           description: description(shellName),
           input: PersistentInput,
           output: StructuredOutput,

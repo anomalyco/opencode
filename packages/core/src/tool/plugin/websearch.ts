@@ -4,7 +4,6 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
-import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
 import { WebSearch } from "../../websearch.js"
@@ -42,16 +41,13 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const forms = yield* Form.Service
     const websearch = yield* WebSearch.Service
-    const flags = yield* Flag.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
           // Pinned so quick questions call it without searching the catalog first.
-          options: flags.current().full_codemode.enabled
-            ? { codemode: { pinned: true, idempotent: true } }
-            : { codemode: false },
+          options: { codemode: { pinned: true, idempotent: true } },
           description,
           input: Input,
           output: Output,
