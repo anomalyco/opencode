@@ -613,8 +613,12 @@ pub(crate) fn sync_seen(s: &mut App) {
 
 /// Moves `from`'s section membership in place to `to` (draft promotion or rollback).
 pub(crate) fn rekey(s: &mut App, from: &str, to: &str) {
-    if from != to && s.kernel.slots.untracked(&SECTIONS).doc.section_of(from).is_some() {
-        update(s, |d| { d.rekey(from, to); });
+    if from != to {
+        if s.kernel.slots.untracked(&SECTIONS).doc.section_of(from).is_some() {
+            update(s, |d| { d.rekey(from, to); });
+        }
+        state_mut(s).history.rekey(from, to, |d| { d.rekey(from, to); });
+        crate::undo::rekey_sections(s, from, to);
     }
     sync_seen(s);
 }

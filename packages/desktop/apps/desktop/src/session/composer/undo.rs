@@ -449,6 +449,21 @@ fn prune_comments_for_server_impl(s: &mut App, server: &ServerKey) {
     });
 }
 
+/// Rekeys member `from` to `to` in any pending [`Undoable::Sections`] toast offer.
+pub(crate) fn rekey_sections(s: &mut App, from: &str, to: &str) { split_call!(rekey_sections_impl, rekey_sections, s, from, to); }
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn rekey_sections_impl(s: &mut App, from: &str, to: &str) {
+    if !rune::Tracked::untracked(&s.composer_ext.undos)
+        .any_offer(|what| matches!(what, Undoable::Sections(doc) if doc.section_of(from).is_some()))
+    {
+        return;
+    }
+    let _ = s.composer_ext.undos.retain_offers_mut(|what| {
+        if let Undoable::Sections(doc) = what { doc.rekey(from, to); }
+        true
+    });
+}
+
 /// The app quits: everything still waiting on its toast is done now.
 pub(crate) fn commit_all(s: &mut App) { split_call!(commit_all_impl, commit_all, s); }
 #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
