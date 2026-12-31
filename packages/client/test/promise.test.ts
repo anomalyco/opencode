@@ -71,6 +71,7 @@ test("exposes every standard HTTP API group", () => {
     "pair",
     "job",
     "push",
+    "sessionView",
     "space",
     "migration",
     "usage",
@@ -98,6 +99,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
+  expect(Object.keys(client.experimental.sessionView)).toEqual(["message", "part"])
   expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
   expect(Object.keys(client.experimental.browser.tunnel)).toEqual(["token", "grant"])
   expect(Object.keys(client.experimental.automation)).toEqual([
