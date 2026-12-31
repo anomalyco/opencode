@@ -65,7 +65,7 @@ fn custom_on_change_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize) {
     if empty {
         d.custom.remove(&k);
     } else {
-        mark_custom_active(d, &k, multi);
+        mark_custom_active(d, &f.id, &k, multi);
     }
 }
 
@@ -96,7 +96,7 @@ fn custom_mark_press_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest) {
     if d.custom_on(&k) {
         d.custom.remove(&k);
     } else {
-        mark_custom_active(d, &k, multi);
+        mark_custom_active(d, &f.id, &k, multi);
     }
 }
 
@@ -355,6 +355,7 @@ fn key_with_ops(
         } else {
             step(
                 &mut ensure_dock_mut(s.dock_mut(), &f).state,
+                &f.id,
                 Event::Modality(InputModality::Keyboard),
             );
             ops::question_dismiss(s, &f, tx);
@@ -415,8 +416,8 @@ fn key_with_ops(
         OptionKeyAction::TypeIntoCustom => {
             let (k, multi) = (f.key(tab), f.multi(tab));
             let d = ensure_dock_mut(s.dock_mut(), &f);
-            step(&mut d.state, Event::Modality(InputModality::Keyboard));
-            mark_custom_active(d, &k, multi);
+            step(&mut d.state, &f.id, Event::Modality(InputModality::Keyboard));
+            mark_custom_active(d, &f.id, &k, multi);
             let edit = focus_field_end_ops(s, &f, tab);
             edit.key(ev, None);
             edit.mark_edited();
@@ -435,9 +436,10 @@ fn key_with_ops(
             s.dock().note_interacted(&f.id);
             ops::question_select(s, &f, tab, i);
             let d = ensure_dock_mut(s.dock_mut(), &f);
-            d.focus = i;
+            step(&mut d.state, &f.id, Event::Focus(i));
             step(
                 &mut d.state,
+                &f.id,
                 Event::Highlight {
                     option: i,
                     modality: InputModality::Keyboard,
@@ -477,9 +479,10 @@ fn highlight_option_ops(
         tx.instant();
     }
     let d = ensure_dock_mut(s.dock_mut(), f);
-    d.focus = i;
+    step(&mut d.state, &f.id, Event::Focus(i));
     step(
         &mut d.state,
+        &f.id,
         Event::Highlight {
             option: i,
             modality: InputModality::Keyboard,
@@ -552,7 +555,7 @@ pub(super) fn land_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut 
     if has_custom(&f.fields[tab])
         && (n == 0 || (s.dock().custom_on(&f.key(tab)) && has_typed_text_dock(s.dock(), f, tab, false)))
     {
-        step(&mut ensure_dock_mut(s.dock_mut(), f).state, Event::ActiveOption(None));
+        step(&mut ensure_dock_mut(s.dock_mut(), f).state, &f.id, Event::ActiveOption(None));
         ops::question_enter_field(s, f, tab);
         tx.focus_when_shown("q-input", false);
     } else if n > 0 {

@@ -453,9 +453,9 @@ pub(super) fn question_activate_kept_draft(s: &mut dyn DockOps, f: &Form, tab: u
         f.multi(tab),
     );
     let d = question::ensure_dock_mut(s.dock_mut(), f);
-    question::step(&mut d.state, Event::ActiveOption(None));
+    question::step(&mut d.state, &f.id, Event::ActiveOption(None));
     if has_text {
-        question::mark_custom_active(d, &k, multi);
+        question::mark_custom_active(d, &f.id, &k, multi);
     }
 }
 
@@ -478,10 +478,7 @@ pub(super) fn question_step_back_or_advance(
 ) -> bool {
     if question::back(ev, tx) {
         s.dock().note_interacted(&f.id);
-        question::step(
-            &mut question::ensure_dock_mut(s.dock_mut(), f).state,
-            Event::Modality(InputModality::Keyboard),
-        );
+        s.set_question_modality(f, InputModality::Keyboard);
         question_cancel_confirm(s, tx);
         if tab > 0 {
             question_jump(s, f, tab - 1, tx);
@@ -490,10 +487,7 @@ pub(super) fn question_step_back_or_advance(
     }
     if question::advance(ev) {
         if s.dock().allow_submit_key(&f.id, s.clock()) {
-            question::step(
-                &mut question::ensure_dock_mut(s.dock_mut(), f).state,
-                Event::Modality(InputModality::Keyboard),
-            );
+            s.set_question_modality(f, InputModality::Keyboard);
             on_advance(s, bound, f, tab, tx);
         }
         return true;
@@ -504,10 +498,7 @@ pub(super) fn question_step_back_or_advance(
 #[inline(never)]
 pub(super) fn question_begin_submit_key(s: &mut dyn DockOps, f: &Form, tx: &Tx) -> bool {
     if s.dock().allow_submit_key(&f.id, s.clock()) && !tx.key_repeat() {
-        question::step(
-            &mut question::ensure_dock_mut(s.dock_mut(), f).state,
-            Event::Modality(InputModality::Keyboard),
-        );
+        s.set_question_modality(f, InputModality::Keyboard);
         true
     } else {
         false
@@ -557,7 +548,7 @@ pub(super) fn question_go_last(s: &mut dyn DockOps) {
     let last = f.fields.len() - 1;
     let focus = question::pick_focus_dock(s.dock(), &f, last);
     let d = question::ensure_dock_mut(s.dock_mut(), &f);
-    (d.tab, d.focus) = (last, focus);
+    question::step(&mut d.state, &f.id, Event::Place { tab: last, focus });
 }
 
 #[inline(never)]
@@ -581,6 +572,7 @@ fn focus_active_dock(s: &mut dyn DockOps, blur_when_busy: bool, tx: &mut Tx) {
             if target == "q-input" {
                 question::step(
                     &mut question::ensure_dock_mut(s.dock_mut(), &f).state,
+                    &f.id,
                     Event::ActiveOption(None),
                 );
                 question_enter_field(s, &f, tab);
@@ -610,8 +602,8 @@ pub(super) fn question_land_composer_resting(
 ) -> usize {
     let rest = question::resting_option_dock(s.dock(), f, tab).min(n - 1);
     let d = question::ensure_dock_mut(s.dock_mut(), f);
-    d.focus = rest;
-    question::step(&mut d.state, Event::ActiveOption(Some(rest)));
+    question::step(&mut d.state, &f.id, Event::Focus(rest));
+    question::step(&mut d.state, &f.id, Event::ActiveOption(Some(rest)));
     rest
 }
 
@@ -626,7 +618,11 @@ pub(super) fn question_leave_field(s: &mut dyn DockOps) {
     if n > 0 {
         question_land_composer_resting(s, &f, tab, n);
     } else {
-        question::ensure_dock_mut(s.dock_mut(), &f).focus = n;
+        question::step(
+            &mut question::ensure_dock_mut(s.dock_mut(), &f).state,
+            &f.id,
+            Event::Focus(n),
+        );
     }
 }
 
@@ -645,9 +641,10 @@ pub(super) fn question_select(s: &mut dyn DockOps, f: &Form, tab: usize, i: usiz
 fn question_start_typing(s: &mut dyn DockOps, f: &Form, tab: usize) {
     if !s.dock_busy(&f.id) {
         let k = f.key(tab);
+        let focus = question::row_count(&f.fields[tab]);
         let d = question::ensure_dock_mut(s.dock_mut(), f);
-        d.focus = question::row_count(&f.fields[tab]);
-        question::mark_custom_active(d, &k, f.multi(tab));
+        question::step(&mut d.state, &f.id, Event::Focus(focus));
+        question::mark_custom_active(d, &f.id, &k, f.multi(tab));
         question_enter_field(s, f, tab);
     }
 }
@@ -753,8 +750,8 @@ pub(super) fn question_jump(s: &mut dyn DockOps, f: &Form, tab: usize, tx: &mut 
         s.dock().is_minimized(&f.id),
     );
     let d = question::ensure_dock_mut(s.dock_mut(), f);
-    (d.tab, d.focus) = (tab, focus);
-    question::step(&mut d.state, Event::ActiveOption(Some(focus)));
+    question::step(&mut d.state, &f.id, Event::Place { tab, focus });
+    question::step(&mut d.state, &f.id, Event::ActiveOption(Some(focus)));
     tx.animated();
     tx.motion_curve(knobs::morph(s.knobs()));
     tx.follow_edge();
