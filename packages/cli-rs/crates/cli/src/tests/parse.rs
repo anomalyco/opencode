@@ -164,7 +164,7 @@ fn machine_commands_take_server_anywhere() {
     assert_eq!(server(&["machine", "update", "gpu", "--to", "0.3.0", "--force", "--wait"]).server, None);
 }
 
-/// login-alias.test.ts: the hidden `login` parses into the same input as `auth login`.
+/// login-alias.test.ts: `login` parses into the same input as `auth login`.
 #[test]
 fn login_parses_like_auth_login() {
     let args = ["openai", "--method", "api", "--answer", "key=value", "--server", "http://127.0.0.1:4096"];

@@ -83,6 +83,7 @@ impl MockTransport {
         };
         let client = Client::builder()
             .transport(Arc::new(transport))
+            .no_retry()
             .build()
             .unwrap();
         (client, captured)
@@ -2618,6 +2619,7 @@ async fn xai_responses_websocket_handshake_hosted_tool_and_untyped_error() {
     let client = Client::builder()
         .transport(Arc::new(FailHttp))
         .websocket_connector(ws.clone())
+        .no_retry()
         .build()
         .unwrap();
     let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
@@ -3164,6 +3166,7 @@ async fn tier1_headers_timeout_and_stream_drop() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingTransport))
+        .no_retry()
         .build()
         .unwrap();
     let model = deepseek::DeepSeek::from_env()

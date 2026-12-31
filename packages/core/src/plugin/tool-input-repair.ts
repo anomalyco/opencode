@@ -53,7 +53,9 @@ export const Plugin = define({
           if (!tool) return
           const called = event.tool
           if (aliased) event.tool = aliased.id
-          const schema = definition(tool, event.codemode).inputSchema
+          // An unknown top-level name gets event.codemode = true before alias resolution, even when its target is direct.
+          const direct = event.codemode && target ? yield* CodeModeTool.DirectOffers : undefined
+          const schema = definition(tool, event.codemode && !(target && direct?.(target.id))).inputSchema
           if (event.tool === "shell") event.input = renameCwd(event.input)
           if (schema.type === "object") event.input = repair(event.input, schema, schema, 0)
           if (!target || !isRecord(event.input)) return

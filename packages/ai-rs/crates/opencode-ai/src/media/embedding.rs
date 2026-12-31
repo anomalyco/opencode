@@ -147,6 +147,8 @@ pub struct EmbeddingResponse {
 /// the API's `max_values` batch limit.
 pub(crate) async fn execute_embedding(
     executor: &RequestExecutor,
+    retry: &crate::retry::RetryOptions,
+    clock: &std::sync::Arc<dyn crate::media::job::Clock>,
     request: EmbeddingRequest,
     options: RunOptions,
 ) -> Result<EmbeddingResponse> {
@@ -209,7 +211,17 @@ pub(crate) async fn execute_embedding(
             let mut stream = futures_util::stream::iter(chunks.into_iter().map(|part| {
                 let protocol = protocol.clone();
                 let options = options.clone();
-                async move { execute_single(executor, protocol.as_ref(), part, &options).await }
+                let retry = retry.clone();
+                let clock = clock.clone();
+                async move {
+                    crate::retry::retry_future(
+                        &retry,
+                        crate::retry::RetryKind::Standard,
+                        clock.as_ref(),
+                        || execute_single(executor, protocol.as_ref(), part.clone(), &options),
+                    )
+                    .await
+                }
             }))
             .buffered(BATCH_CONCURRENCY);
 
@@ -218,7 +230,15 @@ pub(crate) async fn execute_embedding(
             }
             merge_responses(part_responses)
         }
-        _ => execute_single(executor, protocol.as_ref(), request, &options).await?,
+        _ => {
+            crate::retry::retry_future(
+                retry,
+                crate::retry::RetryKind::Standard,
+                clock.as_ref(),
+                || execute_single(executor, protocol.as_ref(), request.clone(), &options),
+            )
+            .await?
+        }
     };
 
     if response.embeddings.len() != expected_len {

@@ -124,6 +124,59 @@ fn always_shows_the_saved_patterns_and_replies_always() {
 }
 
 #[test]
+fn always_shows_many_saved_patterns_in_a_short_terminal() {
+    let save = ["echo *"; 10];
+    let fixture =
+        Fixture { root: vec![request("per_1", "ses_root", "shell", &["echo 1; echo 2"], &save)], ..Fixture::default() };
+    let deps =
+        Deps { route: support::session_route("ses_root"), ..support::deps(Arc::new(fake(fixture, Arc::default()))) };
+    let harness = support::mount(90, 24, deps);
+    harness.wait_for("Always allow");
+    harness.app.press("right");
+    // The prompt is capped at 15 rows, so the patterns scroll instead of collapsing to blank rows.
+    let screen = harness.wait_for("This will always allow the following patterns");
+    assert!(screen.contains("- echo *"), "{screen}");
+}
+
+#[test]
+fn always_shows_a_wrapping_saved_pattern_whole_beside_the_sidebar() {
+    let save = [
+        "git commit -m \"first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth lastword\" *",
+    ];
+    let fixture =
+        Fixture { root: vec![request("per_1", "ses_root", "shell", &["git commit"], &save)], ..Fixture::default() };
+    let deps =
+        Deps { route: support::session_route("ses_root"), ..support::deps(Arc::new(fake(fixture, Arc::default()))) };
+    let harness = support::mount(130, 40, deps);
+    harness.wait_for("Always allow");
+    harness.app.press("right");
+    // The pattern wraps in the session column beside the docked sidebar; both of its rows stay visible.
+    let screen = harness.wait_for("This will always allow the following patterns");
+    assert!(screen.contains("lastword\" *"), "{screen}");
+}
+
+#[test]
+fn always_keeps_a_single_saved_pattern_compact() {
+    let fixture = Fixture {
+        root: vec![request("per_1", "ses_root", "shell", &["git status"], &["git *"])],
+        ..Fixture::default()
+    };
+    let deps =
+        Deps { route: support::session_route("ses_root"), ..support::deps(Arc::new(fake(fixture, Arc::default()))) };
+    let harness = support::mount(130, 40, deps);
+    harness.wait_for("Always allow");
+    harness.app.press("right");
+    harness.wait_for("This will always allow the following patterns");
+    // The patterns box is as tall as its content, not the prompt's 15-row cap: the prompt's bottom padding and the
+    // action bar's top padding are the only rows between the pattern and the choices.
+    harness.wait("the action bar sits 3 rows below the pattern", || {
+        let screen = harness.app.text();
+        let row = |needle: &str| screen.lines().position(|line| line.contains(needle));
+        matches!((row("- git *"), row("Allow once")), (Some(pattern), Some(actions)) if actions == pattern + 3)
+    });
+}
+
+#[test]
 fn a_newer_root_permission_does_not_replace_the_shown_subagent_permission() {
     use opencode_api::memory::{Memory, Route as MemoryRoute};
     let root = session("ses_permission_root", None);

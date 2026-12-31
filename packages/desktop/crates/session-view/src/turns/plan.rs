@@ -101,7 +101,6 @@ mod ops {
     use crate::TimelineHost;
 
     pub(super) trait PlanOps: 'static {
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn step_foot(
             &self,
@@ -120,7 +119,6 @@ mod ops {
     const _: Option<&dyn PlanOps> = None;
 
     impl<S: TimelineHost> PlanOps for S {
-        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
         fn step_foot(
             &self,
@@ -149,9 +147,8 @@ impl GroupPlan {
         s: &dyn ops::PlanOps, session: &str, steps: &[Step<'_>], at: Rc<GroupLocs>, live: bool,
         extra: &HashSet<&str>, prefix: &[(usize, usize)],
     ) -> Self {
-        let scripts = s.full_codemode(session);
-        let heading = Heading::new(steps, activity::activity_with(steps, scripts));
-        let mut placement = super::script_output_for_steps(steps, scripts && !s.flatten_code_mode());
+        let heading = Heading::new(steps, activity::activity(steps));
+        let mut placement = super::script_output_for_steps(steps, !s.flatten_code_mode());
         placement.after_changes.extend(extra.iter().copied());
         let runs = plan(steps, prefix).into_boxed_slice();
         let keys = runs.iter().map(|&(i, _)| item_key(steps, &at, i)).collect();

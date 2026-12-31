@@ -110,12 +110,10 @@ Her model kendi API'siyle listelenir. Console istekleri uygun biçime dönüşt�
 | MiniMax M2.5                | minimax-m2.5                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3 Flash               | glm-5.3-flash               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3                     | glm-5.3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| GLM 5.3 Fast                | glm-5.3-fast                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.5                   | kimi-k2.5                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.6                   | kimi-k2.6                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3                     | kimi-k3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3.1 Pro               | kimi-k3.1-pro               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
@@ -141,6 +139,7 @@ Her model kendi API'siyle listelenir. Console istekleri uygun biçime dönüşt�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -310,6 +309,7 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 | Model                               | Girdi           | Çıktı             | Önbellek okuma     | Önbellek yazma |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
+| Crux-Alpha Free                     | Ücretsiz            | Ücretsiz              | Ücretsiz               | -            |
 | Tidepool Alpha Free                 | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | Iceman Free                         | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
 | DeepSeek V4.1 Flash 1214 Free            | Ücretsiz        | Ücretsiz          | Ücretsiz           | -            |
@@ -332,9 +332,7 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 | MiniMax M2.5                        | $0.30           | $1.20             | $0.06              | -            |
 | GLM 5.3 Flash                       | $0.15           | $0.50             | $0.03              | -            |
 | GLM 5.3 (60% off)                   | ~~$1.40~~ $0.56 | ~~$4.40~~ $1.76   | ~~$0.26~~ $0.104   | -            |
-| GLM 5.3 Fast                        | $2.80           | $8.80             | $0.52              | -            |
 | Kimi K3.1 Pro                       | $2.00           | $10.00            | $0.20              | $2.00        |
-| Kimi K3.1 Pro Fast                  | $4.00           | $20.00            | $0.40              | $4.00        |
 | Kimi K3                             | $3.00           | $15.00            | $0.30              | $3.00        |
 | Kimi K2.6                           | $0.95           | $4.00             | $0.16              | -            |
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
@@ -434,10 +432,6 @@ belirtildiği yerde görsel başına fiyatlandırılır.
 
 **DeepSeek V4.1 Flash 1214 Fast:** Bu hızlı sürüm geçicidir ve yalnızca sınırlı bir süre için kullanılabilir.
 
-**GLM 5.3 Fast:** Bu hızlı sürüm geçicidir ve yalnızca sınırlı bir süre için kullanılabilir.
-
-**Kimi K3.1 Pro Fast:** Bu hızlı sürüm geçicidir ve yalnızca sınırlı bir süre için kullanılabilir.
-
 Kullanım geçmişinizde Haiku, Nano veya Flash gibi [düşük maliyetli modeller](/models) görebilirsiniz. OpenCode bu
 modelleri oturum başlıkları oluşturmak için kullanır.
 
@@ -478,6 +472,7 @@ Gömme modelleri yalnızca girdi token'ları için ücretlendirir. Fiyatlar **1M
 - MiMo-V2.6-Flash Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak için kullanıyor.
 - Nemotron 3.5 Lightning Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Nemotron 3.5 Super VL Free, OpenCode'da sınırlı bir süre kullanılabilir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
+- Crux-Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor ve verileriniz eğitim için kullanılabilir.
 - Big Pickle, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Tidepool Alpha Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
 - Iceman Free, OpenCode'da sınırlı bir süre ücretsiz olan bir gizli modeldir. Ekip bu süreyi geri bildirim toplamak ve modeli iyileştirmek için kullanıyor.
@@ -499,6 +494,8 @@ OpenCode'da ücretsiz modelleri gizlemek için `OPENCODE_DISABLE_FREE_MODELS=1` 
 
 | Model                   | Kullanımdan kaldırma tarihi |
 | ----------------------- | ----------------- |
+| Kimi K3.1 Pro Fast        | 30 Aralık 2026 |
+| GLM 5.3 Fast              | 30 Aralık 2026 |
 | Claude Sonnet 4.5       | 7 Aralık 2026 |
 | Kimi K2.7 Code          | 1 Aralık 2026 |
 | LongCat-2.0             | 22 Kasım 2026 |
@@ -528,8 +525,9 @@ OpenCode'da ücretsiz modelleri gizlemek için `OPENCODE_DISABLE_FREE_MODELS=1` 
 
 ## Gizlilik
 
-Tüm modellerimiz ABD ve AB'de barındırılır. Aşağıdaki istisnalar dışında sağlayıcılarımız verilerinizi saklamaz veya model eğitiminde kullanmaz:
+Tüm modellerimiz, aşağıda belirtilenler dışında ABD ve AB'de barındırılır. Aşağıdaki istisnalar dışında sağlayıcılarımız verilerinizi saklamaz veya model eğitiminde kullanmaz:
 
+- Crux-Alpha Free: Yalnızca deneme amaçlı — kişisel veya gizli veri göndermeyin. Ücretsiz döneminde toplanan veriler saklanabilir ve modeli iyileştirmek için kullanılabilir. ABD ve AB dışında barındırılır; ABD'de kullanılamaz.
 - Big Pickle: Ücretsiz döneminde toplanan veriler modeli iyileştirmek için kullanılabilir.
 - Tidepool Alpha Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.
 - Iceman Free: Ücretsiz döneminde toplanan veriler saklanır ve modeli iyileştirmek için kullanılır.

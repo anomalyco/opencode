@@ -1,5 +1,6 @@
 export * as SessionSide from "./side.js"
 
+import { TextBoundary } from "@opencode/util/text-boundary"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 
@@ -59,7 +60,7 @@ export const refusal =
 /** The thread's title: its first question on one line. */
 export const title = (question: string) => {
   const line = question.replace(/\s+/g, " ").trim()
-  return line.length > 80 ? `${line.slice(0, 79)}…` : line
+  return line.length > 80 ? `${TextBoundary.head(line, 79)}…` : line
 }
 
 /**

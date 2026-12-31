@@ -8,7 +8,7 @@ use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::caps as keymap_caps;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI, activity_ring};
+use opencode_ui::style::{Dot, UI, activity_ring};
 use rune::{El, Tx, row, text};
 
 use super::{META, width_in};
@@ -76,8 +76,16 @@ pub(super) fn session_parts(s: &dyn SwitcherHost, p: &Pal, e: &Entry, id: &str, 
     };
     // The open session reads itself, so only a request waiting in it marks it. Another server's
     // session is unread as its server last said.
-    let unread = !marks.busy && (marks.attention || (marks.unread && !open));
-    let avatar = s.session_avatar(p, project, &e.description, false, unread);
+    let dot = if marks.busy {
+        None
+    } else if marks.attention {
+        Some(Dot::Attention)
+    } else if marks.unread && !open {
+        Some(Dot::Unread)
+    } else {
+        None
+    };
+    let avatar = s.session_avatar(p, project, &e.description, false, dot);
     if marks.busy {
         let ring = row().key("meta").size(14.0, 16.0).center().child(activity_ring(p));
         return (Some(avatar), Some((ring, 14.0)));

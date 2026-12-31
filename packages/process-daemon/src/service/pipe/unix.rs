@@ -28,12 +28,20 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use super::{DRAIN_AFTER_EXIT, Exit, OutputSink, exit_message, start_pipe};
 use crate::service::{CreatePipe, ProcessSignal, TerminalHandle, TerminalId};
 
-/// Serializes pipe creation against `spawn`. macOS has no `pipe2`, so std
-/// creates a pipe and then marks it close-on-exec; a fork in between would
-/// leak the pipe into another child, where it could hold output or cancel
-/// pipes open. Pipes are created under the read lock, children spawned under
-/// the write lock.
+/// Serializes descriptor creation against `spawn`. macOS has no `pipe2`, so
+/// std creates a pipe and then marks it close-on-exec, and portable-pty's
+/// `openpty` marks both ends close-on-exec only after opening them; a fork in
+/// between would leak the descriptor into another child, where it could hold
+/// output or cancel pipes, or a terminal, open. Descriptors are created under
+/// the read lock, children spawned under the write lock.
 static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+/// Runs `create` while no pipe child is being spawned, so descriptors it opens
+/// before marking them close-on-exec cannot leak into that child.
+pub(in crate::service) fn without_spawn<T>(create: impl FnOnce() -> T) -> T {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    create()
+}
 
 struct Pipes {
     output: PipeReader,

@@ -112,12 +112,10 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | MiniMax M2.5 | minimax-m2.5 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | GLM 5.3 Flash | glm-5.3-flash | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | GLM 5.3 | glm-5.3 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
-| GLM 5.3 Fast | glm-5.3-fast | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Kimi K2.5 | kimi-k2.5 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Kimi K2.6 | kimi-k2.6 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Kimi K3 | kimi-k3 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Kimi K3.1 Pro | kimi-k3.1-pro | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
-| Kimi K3.1 Pro Fast | kimi-k3.1-pro-fast | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Mistral Large 4 | mistral-large-4 | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL | nemotron-3.5-super-vl | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
@@ -143,6 +141,7 @@ API 金鑰，即可在 OpenCode 或其他編碼 agent 中使用它們。
 | Qwen3 Embedding 8B | qwen3-embedding-8b | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | BGE M3 | bge-m3 | `https://opencode.ai/inference/openai/v1/embeddings` | `@ai-sdk/openai-compatible` |
 | Big Pickle | big-pickle | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free | tidepool-alpha-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | Iceman Free | iceman-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free | deepseek-v4.1-flash-free | `https://opencode.ai/inference/openai/v1/chat/completions` | `@ai-sdk/openai-compatible` |
@@ -307,6 +306,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型 | 輸入 | 輸出 | 快取讀取 | 快取寫入 |
 | --- | --- | --- | --- | --- |
 | Big Pickle | 免費 | 免費 | 免費 | - |
+| Crux-Alpha Free                     | 免費            | 免費              | 免費               | -            |
 | Tidepool Alpha Free | 免費 | 免費 | 免費 | - |
 | Iceman Free | 免費 | 免費 | 免費 | - |
 | DeepSeek V4.1 Flash 1214 Free | 免費 | 免費 | 免費 | - |
@@ -329,9 +329,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | MiniMax M2.5 | $0.30 | $1.20 | $0.06 | - |
 | GLM 5.3 Flash | $0.15 | $0.50 | $0.03 | - |
 | GLM 5.3（60% 折扣） | ~~$1.40~~ $0.56 | ~~$4.40~~ $1.76 | ~~$0.26~~ $0.104 | - |
-| GLM 5.3 Fast | $2.80 | $8.80 | $0.52 | - |
 | Kimi K3.1 Pro | $2.00 | $10.00 | $0.20 | $2.00 |
-| Kimi K3.1 Pro Fast | $4.00 | $20.00 | $0.40 | $4.00 |
 | Kimi K3 | $3.00 | $15.00 | $0.30 | $3.00 |
 | Kimi K2.6 | $0.95 | $4.00 | $0.16 | - |
 | Kimi K2.5 | $0.60 | $3.00 | $0.10 | - |
@@ -431,10 +429,6 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 **DeepSeek V4.1 Flash 1214 Fast：** 此快速版本為暫時提供，僅限時可用。
 
-**GLM 5.3 Fast：** 此快速版本為暫時提供，僅限時可用。
-
-**Kimi K3.1 Pro Fast：** 此快速版本為暫時提供，僅限時可用。
-
 你可能會在用量記錄中看到[低成本模型](/models)，例如 Haiku、Nano 或 Flash。OpenCode 會使用這些
 模型產生工作階段標題。
 
@@ -475,6 +469,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - MiMo-V2.6-Flash Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋。
 - Nemotron 3.5 Lightning Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
 - Nemotron 3.5 Super VL Free 在 OpenCode 上限時提供。團隊正利用這段時間收集意見回饋並改進模型。
+- Crux-Alpha Free 是隱藏模型，在 OpenCode 上限時免費提供。團隊正利用這段時間收集意見回饋並改進模型，你的資料可能會用於訓練。
 - Big Pickle 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Tidepool Alpha Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
 - Iceman Free 是隱藏模型，在 OpenCode 上限時免費。團隊正利用這段時間收集意見回饋並改進模型。
@@ -496,6 +491,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 | 模型 | 棄用日期 |
 | --- | --- |
+| Kimi K3.1 Pro Fast | 2026 年 12 月 30 日 |
+| GLM 5.3 Fast | 2026 年 12 月 30 日 |
 | Claude Sonnet 4.5 | 2026 年 12 月 7 日 |
 | Kimi K2.7 Code | 2026 年 12 月 1 日 |
 | LongCat-2.0 | 2026 年 11 月 22 日 |
@@ -525,8 +522,9 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 ## 隱私
 
-我們所有的模型都託管在美國與歐盟。我們的供應商遵循零保留政策，不會將你的資料用於模型訓練，但下列例外：
+除非下文另有說明，我們所有的模型都託管在美國與歐盟。我們的供應商遵循零保留政策，不會將你的資料用於模型訓練，但下列例外：
 
+- Crux-Alpha Free：僅供試用 — 請勿提交個人或機密資料。在免費期間，收集的資料可能會保留並用於改進模型。託管於美國與歐盟以外地區；不適用於美國。
 - Big Pickle：在免費期間，收集的資料可能用於改進模型。
 - Tidepool Alpha Free：在免費期間，收集的資料會保留並用於改進模型。
 - Iceman Free：在免費期間，收集的資料會保留並用於改進模型。

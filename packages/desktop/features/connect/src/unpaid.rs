@@ -22,6 +22,8 @@ use crate::{ConnectHost, Modal, ModalEvent};
 /// Header title (`dialog.tsx` / `unpaid.tsx:87`): `15px`, `530`, `-0.13px`.
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(16.0).tracking(-0.13);
 
+const CONSOLE_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=unpaid-picker";
+
 /// Featured provider order (`unpaid.tsx:19`): OpenCode, then top providers. Go connects through
 /// the OpenCode connection, so it is not featured (`#65466`).
 const FEATURED: [(&str, &str); 5] = [
@@ -102,6 +104,20 @@ fn featured_providers(host: &dyn ConnectHost) -> Vec<(String, String)> {
         out.push((id.to_owned(), name));
     }
     out
+}
+
+/// True when `opencode` already has a healthy connection (for example, an unfunded Console
+/// workspace with no paid models yet), so the card links to Console instead of looking signed out.
+fn opencode_connected(host: &dyn ConnectHost) -> bool {
+    let dir = host.active_directory();
+    let dir = (!dir.is_empty()).then_some(dir.as_str());
+    catalog::integrations(host, dir)
+        .and_then(|list| list.iter().find(|i| i.id == "opencode"))
+        .is_some_and(|i| {
+            !i.connections.is_empty()
+                && i.status.is_none()
+                && i.connections.first().is_none_or(|c| c.status.is_none())
+        })
 }
 
 fn free_models(host: &dyn ConnectHost) -> Vec<Model> {
@@ -217,6 +233,9 @@ fn key_inner(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> KeyOutco
                 host.select_free_model(&provider, &id, tx);
                 close(host, tx);
             }
+            Target::Provider(id) if id == "opencode" && opencode_connected(host) => {
+                let _ = host.open_external(CONSOLE_URL, tx);
+            }
             Target::Provider(id) => return KeyOutcome::OpenConnect(Some(id)),
             Target::AllProviders => return KeyOutcome::OpenConnect(None),
         }
@@ -280,7 +299,7 @@ pub fn layer_with<H: ConnectHost + 'static>(
 struct DialogHooks<'a> {
     close_btn: &'a dyn Fn(El) -> El,
     model_row: &'a dyn Fn(El, String, String) -> El,
-    provider_card: &'a dyn Fn(El, String) -> El,
+    provider_card: &'a dyn Fn(El, String, bool) -> El,
     more_btn: &'a dyn Fn(El) -> El,
     scroll: &'a dyn Fn(El, El) -> El,
     modal: &'a dyn Fn(El) -> El,
@@ -390,18 +409,31 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
 
     // `unpaid.tsx:138-190` (`#64927`): light uses `layer2` container + elevated `bg_base` cards;
     // dark uses `layer1` container + `bg_base` cards with `inset 0 0 0 0.5px border-strong`.
+    let console_connected = opencode_connected(s);
     let card_index_base = models.len();
     let provider_card = |idx: usize, id: String, name: String| -> El {
         let is_active = active == Some(card_index_base + idx);
-        let note = (id == "opencode").then(|| t!("dialog.provider.opencode.note"));
+        let is_opencode = id == "opencode";
+        let open_console = is_opencode && console_connected;
+        let note = is_opencode.then(|| {
+            if open_console {
+                t!("rune.connect.unpaid.opencode.connectedNote")
+            } else {
+                t!("dialog.provider.opencode.note")
+            }
+        });
         let pick_id = id.clone();
-        let mut label_col = col()
-            .grow(1.0)
-            .shrink()
+        let mut title_row = row()
+            .gap(6.0)
+            .center_y()
             .min_w(0.0)
             .child(text(name.clone()).font(BODY_MED).color(p.text).truncate());
+        if open_console {
+            title_row = title_row.child(ui::badge(p, t!("dialog.provider.connected")));
+        }
+        let mut label_col = col().grow(1.0).shrink().min_w(0.0).child(title_row);
         if let Some(tagline) = note {
-            label_col = label_col.child(text(tagline).font(BODY).color(p.muted).truncate());
+            label_col = label_col.child(text(tagline).font(BODY).color(p.muted).wrap());
         }
         let card = (hooks.provider_card)(
             row()
@@ -419,6 +451,7 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
                 .press(p.pressed)
                 .focus_inset(p),
             pick_id,
+            open_console,
         )
         .child(el().mt(2.0).child(ui::provider_mark(&id, p.icon)))
         .child(label_col);
@@ -436,11 +469,20 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
 
     let mut grid = col().w_full().gap(6.0);
     if two_col {
-        for (row_idx, pair) in providers.chunks(2).enumerate() {
+        // Feature OpenCode full-width on top so its subtitle reads without clipping and the
+        // remaining four providers form a balanced 2x2 grid below.
+        let (rest, offset) = match providers.split_first() {
+            Some(((id, name), tail)) if id == "opencode" => {
+                grid = grid.child(provider_card(0, id.clone(), name.clone()));
+                (tail, 1)
+            }
+            _ => (providers.as_slice(), 0),
+        };
+        for (row_idx, pair) in rest.chunks(2).enumerate() {
             let mut r = row().w_full().gap(8.0);
             for (col_idx, (id, name)) in pair.iter().enumerate() {
                 r = r.child(col().grow(1.0).shrink().min_w(0.0).child(provider_card(
-                    row_idx * 2 + col_idx,
+                    offset + row_idx * 2 + col_idx,
                     id.clone(),
                     name.clone(),
                 )));
@@ -488,29 +530,30 @@ fn dialog_inner(s: &dyn ConnectHost, p: &Pal, win: [f32; 2], hooks: &DialogHooks
         more_btn
     };
 
+    let divider = (!models.is_empty())
+        .then(|| rune::hairline(p.border).key("unpaid-add-more-rule").mx(-8.0));
+
     let add_more = col()
         .key("unpaid-add-more")
         .w_full()
-        .radius(8.0)
-        .fill(if p.dark { p.layer1 } else { p.layer2 })
-        .box_shadow(Pal::ring_in(p.border_muted))
-        .px(10.0)
-        .pt(8.0)
-        .pb(10.0)
+        .pt(if models.is_empty() { 4.0 } else { 12.0 })
+        .pb(4.0)
         .child(
-            row().w_full().h(32.0).px(2.0).pb(8.0).center_y().child(
+            row().w_full().h(32.0).px(12.0).pb(8.0).center_y().child(
                 text(t!("dialog.model.unpaid.addMore.title"))
                     .font(BODY.features("\"tnum\""))
                     .color(p.muted),
             ),
         )
-        .child(grid.child(more_btn));
+        .child(grid.px(12.0))
+        .child(more_btn.mt(6.0));
 
     let body_content = col()
         .w_full()
         .px(8.0)
         .pb(8.0)
         .children(free_section)
+        .children(divider)
         .child(add_more);
     let body = (hooks.scroll)(col().w_full().shrink().min_h(0.0), body_content);
 
@@ -557,8 +600,14 @@ pub fn dialog_with<H: ConnectHost + 'static>(
             close(s, tx);
         })
     };
-    let provider_card = |card: El, pick_id: String| {
-        card.on_press(move |s: &mut H, tx: &mut Tx| open_connect(s, Some(&pick_id), tx))
+    let provider_card = |card: El, pick_id: String, open_console: bool| {
+        card.on_press(move |s: &mut H, tx: &mut Tx| {
+            if open_console {
+                let _ = s.open_external(CONSOLE_URL, tx);
+            } else {
+                open_connect(s, Some(&pick_id), tx);
+            }
+        })
     };
     let more_btn = |btn: El| btn.on_press(move |s: &mut H, tx: &mut Tx| open_connect(s, None, tx));
     let scroll = |outer: El, inner: El| {

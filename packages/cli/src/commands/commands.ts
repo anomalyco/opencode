@@ -187,11 +187,11 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("auth", {
-      description: "manage integrations and credentials",
+      description: "Manage integrations and credentials",
       globalFlags: ServerFlags,
       commands: [
         Spec.make("list", {
-          description: "list integrations and credentials",
+          description: "List integrations and credentials",
           params: {
             format: Flag.Literals("format", ["default", "json"]).pipe(
               Flag.withDescription("Output format"),
@@ -200,11 +200,11 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("login", {
-          description: "connect an integration",
+          description: "Connect an integration",
           params: LoginParams,
         }),
         Spec.make("logout", {
-          description: "log out of a saved account",
+          description: "Log out of a saved account",
           params: {
             target: Argument.String("target").pipe(
               Argument.withDescription("Integration ID or name"),
@@ -217,7 +217,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("export", {
-          description: "print stored credentials, including secrets, as JSON",
+          description: "Print stored credentials, including secrets, as JSON",
           params: {
             target: Argument.String("target").pipe(
               Argument.withDescription("Integration ID or name (exports every integration when omitted)"),
@@ -226,7 +226,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("import", {
-          description: "import credentials exported by auth export",
+          description: "Import credentials exported by auth export",
           params: {
             file: Argument.String("file").pipe(
               Argument.withDescription("JSON file to import (reads stdin when omitted)"),
@@ -235,7 +235,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("switch", {
-          description: "switch the active account for an integration",
+          description: "Switch the active account for an integration",
           params: {
             target: Argument.String("target").pipe(
               Argument.withDescription("Integration ID or name"),
@@ -251,7 +251,6 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
     }),
     Spec.make("login", {
       description: "Connect an integration (alias for auth login)",
-      hidden: true,
       globalFlags: ServerFlags,
       params: LoginParams,
     }),

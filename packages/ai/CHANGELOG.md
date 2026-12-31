@@ -8,18 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Default-on retries:** added automatic retries (`maxRetries: 2`, jittered 2s–10s backoff, `retryAfterMs` honored, `maxDelay` 60s, timeout cap of 3, pre-first-event only for streams/loops, unexecuted-only for billed one-shot calls) via `retry?: boolean | RetryOptions` on `AI.make` and per-call options in both `@opencode/ai` and `@opencode/ai/effect`, plus `Retry.schedule(options?)`, `RetryOptions`, and `RetryEvent`; marked permanent TLS certificate failures as non-retryable on `AIError.Network`.
 - **Gemini (Google provider):** mapped `cache: "none"` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
 - **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `content-filter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 
 ### Changed
 
+- **Portable `reasoning`:** enabling `reasoning` now also requests visible reasoning summaries (`thinking: { type: "adaptive", display: "summarized" }` on Anthropic Messages and Bedrock Converse Claude 4.6+/compatible models, `thinkingSummaries: "auto"` on Google Interactions, and `reasoningSummary: "auto"` with `include: ["reasoning.encrypted_content"]` on OpenAI, Open, OpenRouter, xAI, Meta, and Vercel AI Gateway Responses); `request.native` still overrides them.
 - **Standalone package:** removed the `@opencode/schema` runtime dependency by defining the shared schema helpers and types locally, leaving `@opencode/ai` with no `@opencode/*` runtime dependencies (matching `opencode-ai`).
 - **Speech examples:** use Deepgram instead of OpenAI's `gpt-4o-mini-tts`, which OpenAI shuts down on January 6, 2027.
 
 ### Fixed
 
 - **Auth header errors and redaction:** validate credential header values with Fetch `Headers` before sending so malformed values fail with a sanitized `Authentication` error (`Invalid header value for "<name>"`) without echoing the raw value or `TypeError` cause, and include `api-key` and `x-goog-api-key` in Effect's `Headers.CurrentRedactedNames` during request execution.
+- **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
 - **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
 - **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, decode 88 base64 characters (66 bytes) when sniffing so the full 64-byte EBML `matroska` scan is covered, ignore dotless and leading-dot filenames, and guard extension/alias lookups with `Object.hasOwn`.

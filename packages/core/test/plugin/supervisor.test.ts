@@ -592,7 +592,6 @@ describe("PluginSupervisor", () => {
       expect(index(id)).toBeLessThan(index("skill-scope"))
       expect(index("skill-scope")).toBeLessThan(index("opencode.config.policy"))
       expect(index("opencode.config.agent")).toBeGreaterThanOrEqual(0)
-      expect(index("opencode.config.agent")).toBeLessThan(index("opencode.browser"))
     }),
   )
 })

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Result } from "effect"
+import { parseProgram } from "psychoscript/effect"
 import { CodeMode } from "../src/index.js"
 
 describe("CodeMode.scanTools", () => {
@@ -106,5 +107,30 @@ describe("CodeMode.scanTools", () => {
       }),
     )
     expect(shadowed).toMatchObject({ ok: true, value: { wake: true, state: 9 } })
+  })
+})
+
+describe("CodeMode.scanProgram", () => {
+  const scanFile = (code: string) => {
+    const parsed = parseProgram(code, { typescript: true })
+    if (!parsed.ok) throw new Error(parsed.error.message)
+    const scanned = CodeMode.scanProgram(parsed.program, ["file"], ["slice"])
+    if (Result.isFailure(scanned)) throw new Error(scanned.failure.message)
+    return (scanned.success.globals.get("file") ?? []).map((use) => ({
+      member: use.member,
+      resultMembers: [...use.resultMembers],
+    }))
+  }
+
+  test("tracks result members on direct calls to a global and ignores shadowed bindings", () => {
+    expect(scanFile('await file("a").text()')).toEqual([{ member: undefined, resultMembers: ["text"] }])
+    expect(scanFile('await file("a").slice(0, 5).bytes()')).toEqual([{ member: undefined, resultMembers: ["bytes"] }])
+    expect(scanFile('const f = file("a"); await f.delete()')).toEqual([
+      { member: undefined, resultMembers: ["delete"] },
+    ])
+    expect(scanFile('const f = file("a"); return f')).toEqual([{ member: undefined, resultMembers: [undefined] }])
+    expect(scanFile("const fn = file; return fn")).toEqual([{ member: undefined, resultMembers: [undefined] }])
+    expect(scanFile('await file.call(null, "a").text()')).toEqual([{ member: "call", resultMembers: ["text"] }])
+    expect(scanFile('const file = { text: () => "hi" }; return file.text()')).toEqual([])
   })
 })

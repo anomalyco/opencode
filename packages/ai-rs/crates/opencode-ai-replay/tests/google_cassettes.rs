@@ -155,7 +155,7 @@ async fn replays_google_interactions_streams_text_and_reports_usage() {
 
     let req = TextRequest::prompt(model, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let mut stream = client.stream(req).await.unwrap();
     let mut events = Vec::new();
@@ -340,8 +340,11 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
         .tools([weather_tool()])
         .tool_choice(ToolChoice::required())
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low)
-        .native(opencode_ai::providers::google::GoogleInteractionsOptions::default().store(true));
+        .native(
+            google::GoogleInteractionsOptions::default()
+                .thinking_level("low")
+                .store(true),
+        );
 
     let stream = client.stream(first_req).await.unwrap();
     let (first, first_events) = opencode_ai_replay::collect_stream_events(stream)
@@ -373,9 +376,9 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     .tools([weather_tool()])
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
-    .reasoning(opencode_ai::ReasoningEffort::Low)
     .native(
-        opencode_ai::providers::google::GoogleInteractionsOptions::default()
+        google::GoogleInteractionsOptions::default()
+            .thinking_level("low")
             .previous_interaction_id(interaction_id.clone())
             .store(false),
     );
@@ -425,7 +428,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let first = client.generate(first_req).await.unwrap();
     let call = first.message.tool_calls()[0].clone();
@@ -448,7 +451,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let compiled = client.compile_request(&loop_req).unwrap();
     let top_tools: Vec<&str> = compiled.body["tools"]
@@ -478,7 +481,7 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let third = client.generate(third_req).await.unwrap();
     let third_calls: Vec<&str> = third

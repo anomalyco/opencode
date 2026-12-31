@@ -489,7 +489,7 @@ mod native {
                 }
                 let pending = admit_open(app, vm_id, &driver)?;
                 let server_key = crate::servers::runtime::active(app).clone();
-                let handle = opencode_kit::browser_rpc::new_tab_id().replacen("tab_", "btab_", 1);
+                let handle = format!("btab_{}", opencode_kit::browser_rpc::uuid_v4());
                 OWNED_TABS.with_borrow_mut(|tabs| {
                     tabs.insert(
                         handle.clone(),

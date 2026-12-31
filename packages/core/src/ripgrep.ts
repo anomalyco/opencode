@@ -82,6 +82,11 @@ export class InvalidPatternError extends Schema.TaggedError<InvalidPatternError>
   message: Schema.String,
 }) {}
 
+/** The searched directory or file itself could not be read, so an empty result would not mean "no matches". */
+export class UnreadableError extends Schema.TaggedError<UnreadableError>()("Ripgrep.UnreadableError", {
+  message: Schema.String,
+}) {}
+
 export interface FindInput {
   readonly environment: Environment.Interface
   readonly cwd: string
@@ -118,8 +123,10 @@ export interface GrepInput {
 
 export interface Interface {
   readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
-  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
-  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidGlobError | InvalidPatternError>
+  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError | UnreadableError>
+  readonly grep: (
+    input: GrepInput,
+  ) => Effect.Effect<readonly Match[], Error | InvalidGlobError | InvalidPatternError | UnreadableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Ripgrep") {}
@@ -150,6 +157,14 @@ const isInvalidPattern = (stderr: string) =>
   stderr.includes("is not allowed in a regex") ||
   stderr.includes("exceeds size limit")
 
+// rg reports a path it cannot read as `rg: <path>: <reason> (os error <code>)`; rg 13 omits the program name.
+const unreadableReason = (stderr: string, target: string) =>
+  stderr
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/^rg: /u, ""))
+    .find((line) => line.startsWith(`${target}: `) && /\(os error \d+\)$/u.test(line))
+    ?.slice(target.length + 2)
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -163,6 +178,8 @@ const layer = Layer.effect(
       readonly signal?: AbortSignal
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
       readonly pattern?: string
+      /** The path given to rg. When set, failing to read it is an error instead of an empty result. */
+      readonly target?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
     }) => {
       const program = Effect.scoped(
@@ -207,6 +224,11 @@ const layer = Layer.effect(
           if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
             return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
           }
+          // Exit code 2 also covers unreadable paths below the target, which only leave the results partial.
+          if (input.target && code === 2 && rows.length === 0) {
+            const reason = unreadableReason(stderr, input.target)
+            if (reason) return yield* new UnreadableError({ message: reason })
+          }
           if (code !== 0 && code !== 1 && code !== 2) {
             return yield* failure(stderr.trim() || `ripgrep failed with code ${code}`)
           }
@@ -216,7 +238,10 @@ const layer = Layer.effect(
       const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
       return abortable.pipe(
         Effect.mapError((cause) =>
-          cause instanceof Error || cause instanceof InvalidGlobError || cause instanceof InvalidPatternError
+          cause instanceof Error ||
+          cause instanceof InvalidGlobError ||
+          cause instanceof InvalidPatternError ||
+          cause instanceof UnreadableError
             ? cause
             : failure("ripgrep execution failed", cause),
         ),
@@ -228,6 +253,7 @@ const layer = Layer.effect(
         run<string>({
           environment: input.environment,
           cwd: input.cwd,
+          target: ".",
           limit: input.limit,
           signal: input.signal,
           args: [
@@ -283,11 +309,12 @@ const layer = Layer.effect(
       grep: (input) =>
         run({
           ...input,
+          target: input.file ?? ".",
           args: [
             "--no-config",
             "--json",
             "--hidden",
-            "--no-messages",
+            "--no-ignore-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
             ...(input.include ? [`--glob=${relativeGlob(input.include)}`] : []),

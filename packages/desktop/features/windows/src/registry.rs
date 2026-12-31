@@ -718,6 +718,25 @@ pub(super) fn close_settings_window() {
     }
 }
 
+/// Snapshot of the window that last held OS focus: whether Settings covers it, and the session
+/// its route shows.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct FocusedWindow {
+    pub settings_open: bool,
+    pub active_session: Option<(opencode_kit::servers::ServerKey, String)>,
+}
+
+/// The window that last held OS focus (including a popped-out Settings window, which has no
+/// active session and reports Settings open).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn focused_window() -> Option<FocusedWindow> {
+    OPEN.with(|o| {
+        let o = o.borrow();
+        let w = o.iter().filter(|w| w.life != life::Life::Kept).max_by_key(|w| w.focused)?;
+        Some(FocusedWindow { settings_open: w.settings_open, active_session: w.active_session.clone() })
+    })
+}
+
 /// The most recently focused open main window (`Life::Open`): its id and native handle.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn focused_main() -> Option<(String, WindowHandle)> {
