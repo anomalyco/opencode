@@ -1,0 +1,567 @@
+/// Wire v3 / v4 JSON message types (`packages/core/src/machine/wire.ts`).
+namespace worker_proto
+
+pub const WIRE_PROTOCOL_V3: u32 = 3u32
+pub const WIRE_PROTOCOL_V4: u32 = 4u32
+
+@derive(std.Eq, std.Show, Copy)
+pub enum WireError {
+    BadJson,
+    UnknownType,
+    MissingField,
+    BadField,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ProcessState {
+    Running,
+    Exited,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Signal {
+    Term,
+    Kill,
+    Int,
+}
+
+pub fn Signal.from_str(s: str) -> Option<Signal> {
+    if s == "SIGTERM" { return .Some(.Term) }
+    if s == "SIGKILL" { return .Some(.Kill) }
+    if s == "SIGINT" { return .Some(.Int) }
+    .None
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum FailedRequest {
+    Start,
+    Attach,
+    Kill,
+}
+
+pub fn FailedRequest.to_str(r: FailedRequest) -> str {
+    match r { .Start => "start", .Attach => "attach", .Kill => "kill" }
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+pub fn OutputStream.to_str(s: OutputStream) -> str {
+    match s { .Stdout => "stdout", .Stderr => "stderr" }
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum FileType {
+    File,
+    Directory,
+    Symlink,
+    Other,
+}
+
+pub fn FileType.to_str(ft: FileType) -> str {
+    match ft {
+        .File => "file",
+        .Directory => "directory",
+        .Symlink => "symlink",
+        .Other => "other",
+    }
+}
+
+pub fn FileType.from_str(s: str) -> Option<FileType> {
+    if s == "file" { return .Some(.File) }
+    if s == "directory" { return .Some(.Directory) }
+    if s == "symlink" { return .Some(.Symlink) }
+    if s == "other" { return .Some(.Other) }
+    .None
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct FileInfo {
+    pub kind: FileType,
+    pub size: u64,
+    pub mtime_ms: i64,
+}
+
+@derive(std.Eq, std.Show)
+pub struct DirEntry {
+    pub name: str,
+    pub kind: FileType,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum FsErrorKind {
+    NotFound,
+    WrongKind,
+    Failed,
+}
+
+pub fn FsErrorKind.to_str(k: FsErrorKind) -> str {
+    match k {
+        .NotFound => "not_found",
+        .WrongKind => "wrong_kind",
+        .Failed => "failed",
+    }
+}
+
+pub fn FsErrorKind.from_str(s: str) -> Option<FsErrorKind> {
+    if s == "not_found" { return .Some(.NotFound) }
+    if s == "wrong_kind" { return .Some(.WrongKind) }
+    if s == "failed" { return .Some(.Failed) }
+    .None
+}
+
+@derive(std.Eq, std.Show)
+pub struct FsError {
+    pub kind: FsErrorKind,
+    pub message: str,
+    pub actual: Option<FileType>,
+}
+
+pub fn push_file_info_json(mut out: std.bytes.Bytes, fi: FileInfo) {
+    out.push_str("{\"type\":")
+    json_push_escaped(mut out, fi.kind.to_str())
+    out.push_str(",\"size\":")
+    out.push_u64(fi.size)
+    out.push_str(",\"mtimeMs\":")
+    out.push_i64(fi.mtime_ms)
+    out.push_byte(125u8)
+}
+
+pub fn push_fs_error_json(mut out: std.bytes.Bytes, fe: FsError) {
+    out.push_str("{\"kind\":")
+    json_push_escaped(mut out, fe.kind.to_str())
+    out.push_str(",\"message\":")
+    json_push_escaped(mut out, fe.message)
+    if fe.actual is .Some(a) {
+        out.push_str(",\"actual\":")
+        json_push_escaped(mut out, a.to_str())
+    }
+    out.push_byte(125u8)
+}
+
+@derive(std.Eq, std.Show)
+pub enum FsResult {
+    Null,
+    Stat { info: FileInfo },
+    List { entries: Vec<DirEntry> },
+    Read { info: FileInfo, bytes: Vec<u8> },
+}
+
+@derive(std.Eq, std.Show)
+pub struct HelloProcess {
+    pub id: str,
+    pub pid: u32,
+    pub state: ProcessState,
+    pub bytes: u64,
+    pub has_code: bool,
+    pub code: Option<i32>,
+    pub signal: Option<str>,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Hello {
+    pub protocol: u32,
+    pub os: str,
+    pub arch: str,
+    pub home: str,
+    pub shell: Option<str>,
+    pub instance: str,
+    pub processes: Vec<HelloProcess>,
+    pub links: Vec<str>,
+    pub version: Option<str>,
+    pub capabilities: Vec<str>,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct ReadRange {
+    pub offset: i64,
+    pub length: i64,
+}
+
+@derive(std.Eq, std.Show)
+pub enum FileCall {
+    Stat { path: str },
+    List { path: str },
+    Remove { path: str },
+    Mkdir { path: str },
+    Read { path: str, range: Option<ReadRange> },
+    Write { path: str, bytes: Vec<u8> },
+    Append { path: str, bytes: Vec<u8> },
+    Move { from: str, to: str },
+}
+
+@derive(std.Eq, std.Show)
+pub struct EnvEntry {
+    pub key: str,
+    pub value: str,
+}
+
+@derive(std.Eq, std.Show)
+pub enum ToWorker {
+    Start {
+        id: str,
+        argv: Vec<str>,
+        cwd: str,
+        env: Vec<EnvEntry>,
+        stdin: bool,
+        output_file: Option<str>,
+    },
+    Stdin {
+        id: str,
+        req: u64,
+        data: Option<Vec<u8>>,
+    },
+    Attach {
+        id: str,
+        from: u64,
+    },
+    Kill {
+        id: str,
+        signal: Signal,
+    },
+    Release {
+        id: str,
+    },
+    Fs {
+        req: u64,
+        call: FileCall,
+    },
+    PeerAccept { req: u64, link: str, key: str },
+    PeerConnect { req: u64, link: str, key: str },
+    PeerClose { req: u64, link: str },
+    PeerReceive { req: u64, link: str, token: str, path: str },
+    PeerSend { req: u64, link: str, token: str, path: str },
+    PeerAllow { req: u64, link: str, token: str, port: u16 },
+    PeerForward { req: u64, link: str, token: str, port: u16 },
+    PeerRevoke { req: u64, token: str },
+    Update { req: u64, version: str, force: bool },
+    HelloRefused { reason: str, recommended_version: Option<str> },
+}
+
+@derive(std.Eq, std.Show)
+pub enum FromWorker {
+    Hello { hello: Hello },
+    Started { id: str, pid: u32 },
+    Failed { id: str, request: FailedRequest, message: str },
+    Output { id: str, offset: u64, stream: OutputStream, data: Vec<u8> },
+    Exit { id: str, bytes: u64, code: Option<i32>, signal: Option<str>, lines: Option<u64>, output_error: Option<str> },
+    Stdin { id: str, req: u64, ok: bool, message: Option<str> },
+    FsOk { req: u64, result: FsResult },
+    FsErr { req: u64, error: FsError },
+    Peer { req: u64, ok: bool, message: Option<str> },
+    PeerClosed { link: str },
+}
+
+priv fn w_str(v: std.json.Value, key: str) -> str fails { WireError } {
+    let .Some(fv) = v.get_view(key) else { fail WireError.MissingField }
+    let .Some(s) = fv.as_str() else { fail WireError.BadField }
+    s.clone()
+}
+
+priv fn w_u64(v: std.json.Value, key: str) -> u64 fails { WireError } {
+    let .Some(fv) = v.get_view(key) else { fail WireError.MissingField }
+    let .Some(n) = fv.as_u64() else { fail WireError.BadField }
+    n
+}
+
+priv fn w_bool(v: std.json.Value, key: str) -> bool fails { WireError } {
+    let .Some(fv) = v.get_view(key) else { fail WireError.MissingField }
+    let .Some(b) = fv.as_bool() else { fail WireError.BadField }
+    b
+}
+
+priv fn w_b64_decode(s: str) -> Vec<u8> fails { WireError } {
+    let b = std.bytes.of_str(s)
+    try { std.enc.base64_decode_vec(b.view_of(), std.enc.Base64.Standard)? }
+    catch { _ => { fail WireError.BadField } }
+}
+
+pub fn decode_to_worker(json_text: str) -> ToWorker fails { WireError } {
+    let doc = try { std.json.decode<std.json.Value>(json_text)? } catch { _ => { fail WireError.BadJson } }
+    let ty = w_str(doc, "type")?
+    if ty == "start" {
+        let id = w_str(doc, "id")?
+        let cwd = w_str(doc, "cwd")?
+        let stdin = w_bool(doc, "stdin")?
+        let .Some(argv_v) = doc.get_view("argv") else { fail WireError.MissingField }
+        let argv = Vec.new<str>()
+        for i: u64 in 0u64..argv_v.len() {
+            let .Some(it) = argv_v.at_view(i) else { fail WireError.BadField }
+            let .Some(s) = it.as_str() else { fail WireError.BadField }
+            argv.push(s.clone())
+        }
+        let env = Vec.new<EnvEntry>()
+        if doc.get_view("env") is .Some(ev) {
+            if ev is .Object { keys, values } {
+                for i: u64 in 0u64..keys.len() {
+                    let .Some(vs) = values[i].as_str() else { fail WireError.BadField }
+                    env.push(EnvEntry { key: keys[i].clone(), value: vs.clone() })
+                }
+            }
+        }
+        let output_file: Option<str> = if doc.get_view("outputFile") is .Some(ofv) {
+            if ofv.as_str() is .Some(s) { .Some(s.clone()) } else { .None }
+        } else {
+            .None
+        }
+        return ToWorker.Start { id, argv, cwd, env, stdin, output_file }
+    }
+    if ty == "stdin" {
+        let id = w_str(doc, "id")?
+        let req = w_u64(doc, "req")?
+        let .Some(dv) = doc.get_view("data") else { fail WireError.MissingField }
+        let data: Option<Vec<u8>> = if dv is .Null {
+            .None
+        } else {
+            let .Some(s) = dv.as_str() else { fail WireError.BadField }
+            .Some(w_b64_decode(s)?)
+        }
+        return ToWorker.Stdin { id, req, data }
+    }
+    if ty == "attach" {
+        return ToWorker.Attach { id: w_str(doc, "id")?, from: w_u64(doc, "from")? }
+    }
+    if ty == "kill" {
+        let id = w_str(doc, "id")?
+        let sig_s = w_str(doc, "signal")?
+        let .Some(signal) = Signal.from_str(sig_s) else { fail WireError.BadField }
+        return ToWorker.Kill { id, signal }
+    }
+    if ty == "release" {
+        return ToWorker.Release { id: w_str(doc, "id")? }
+    }
+    if ty == "fs" {
+        let req = w_u64(doc, "req")?
+        let call_name = w_str(doc, "call")?
+        if call_name == "stat" { return ToWorker.Fs { req, call: FileCall.Stat { path: w_str(doc, "path")? } } }
+        if call_name == "list" { return ToWorker.Fs { req, call: FileCall.List { path: w_str(doc, "path")? } } }
+        if call_name == "remove" { return ToWorker.Fs { req, call: FileCall.Remove { path: w_str(doc, "path")? } } }
+        if call_name == "mkdir" { return ToWorker.Fs { req, call: FileCall.Mkdir { path: w_str(doc, "path")? } } }
+        if call_name == "read" {
+            let range: Option<ReadRange> = if doc.get_view("range") is .Some(rv) {
+                let .Some(off_v) = rv.get_view("offset") else { fail WireError.BadField }
+                let .Some(len_v) = rv.get_view("length") else { fail WireError.BadField }
+                let .Some(off) = off_v.as_i64() else { fail WireError.BadField }
+                let .Some(len) = len_v.as_i64() else { fail WireError.BadField }
+                .Some(ReadRange { offset: off, length: len })
+            } else {
+                .None
+            }
+            return ToWorker.Fs { req, call: FileCall.Read { path: w_str(doc, "path")?, range } }
+        }
+        if call_name == "write" {
+            return ToWorker.Fs { req, call: FileCall.Write { path: w_str(doc, "path")?, bytes: w_b64_decode(w_str(doc, "bytes")?)? } }
+        }
+        if call_name == "append" {
+            return ToWorker.Fs { req, call: FileCall.Append { path: w_str(doc, "path")?, bytes: w_b64_decode(w_str(doc, "bytes")?)? } }
+        }
+        if call_name == "move" {
+            return ToWorker.Fs { req, call: FileCall.Move { from: w_str(doc, "from")?, to: w_str(doc, "to")? } }
+        }
+        fail WireError.BadField
+    }
+    if ty == "peer-accept" { return ToWorker.PeerAccept { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, key: w_str(doc, "key")? } }
+    if ty == "peer-connect" { return ToWorker.PeerConnect { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, key: w_str(doc, "key")? } }
+    if ty == "peer-close" { return ToWorker.PeerClose { req: w_u64(doc, "req")?, link: w_str(doc, "link")? } }
+    if ty == "peer-receive" { return ToWorker.PeerReceive { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, path: w_str(doc, "path")? } }
+    if ty == "peer-send" { return ToWorker.PeerSend { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, path: w_str(doc, "path")? } }
+    if ty == "peer-allow" { return ToWorker.PeerAllow { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, port: w_u64(doc, "port")?.to_u16() } }
+    if ty == "peer-forward" { return ToWorker.PeerForward { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, port: w_u64(doc, "port")?.to_u16() } }
+    if ty == "peer-revoke" { return ToWorker.PeerRevoke { req: w_u64(doc, "req")?, token: w_str(doc, "token")? } }
+    if ty == "update" {
+        let mode_force = if doc.get_view("mode") is .Some(mv) { mv.as_str() == .Some("force") } else { false }
+        return ToWorker.Update { req: w_u64(doc, "req")?, version: w_str(doc, "version")?, force: mode_force }
+    }
+    if ty == "hello-refused" {
+        let rec: Option<str> = if doc.get_view("recommendedVersion") is .Some(rv) {
+            if rv.as_str() is .Some(s) { .Some(s.clone()) } else { .None }
+        } else { .None }
+        return ToWorker.HelloRefused { reason: w_str(doc, "reason")?, recommended_version: rec }
+    }
+    fail WireError.UnknownType
+}
+
+pub fn encode_from_worker(msg: FromWorker) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(256)
+    match msg {
+        .Hello { hello } => {
+            out.push_str("{\"type\":\"hello\",\"protocol\":")
+            out.push_u64(hello.protocol.to_u64())
+            out.push_str(",\"os\":")
+            json_push_escaped(mut out, hello.os)
+            out.push_str(",\"arch\":")
+            json_push_escaped(mut out, hello.arch)
+            out.push_str(",\"home\":")
+            json_push_escaped(mut out, hello.home)
+            if hello.shell is .Some(sh) {
+                out.push_str(",\"shell\":")
+                json_push_escaped(mut out, sh)
+            }
+            out.push_str(",\"instance\":")
+            json_push_escaped(mut out, hello.instance)
+            out.push_str(",\"processes\":[")
+            for i: u64 in 0u64..hello.processes.len() {
+                if i > 0u64 { out.push_byte(44u8) }
+                let p = hello.processes[i]
+                out.push_str("{\"id\":")
+                json_push_escaped(mut out, p.id)
+                out.push_str(",\"pid\":")
+                out.push_u64(p.pid.to_u64())
+                out.push_str(",\"state\":")
+                json_push_escaped(mut out, match p.state { .Running => "running", .Exited => "exited" })
+                out.push_str(",\"bytes\":")
+                out.push_u64(p.bytes)
+                if p.has_code {
+                    out.push_str(",\"code\":")
+                    if p.code is .Some(c) { out.push_i64(c.to_i64()) } else { out.push_str("null") }
+                }
+                if p.signal is .Some(sg) {
+                    out.push_str(",\"signal\":")
+                    json_push_escaped(mut out, sg)
+                }
+                out.push_byte(125u8)
+            }
+            out.push_byte(93u8) // ]
+            if !hello.links.is_empty() {
+                out.push_str(",\"links\":[")
+                for i: u64 in 0u64..hello.links.len() {
+                    if i > 0u64 { out.push_byte(44u8) }
+                    json_push_escaped(mut out, hello.links[i])
+                }
+                out.push_byte(93u8)
+            }
+            if hello.version is .Some(ver) {
+                out.push_str(",\"version\":")
+                json_push_escaped(mut out, ver)
+            }
+            if !hello.capabilities.is_empty() {
+                out.push_str(",\"capabilities\":[")
+                for i: u64 in 0u64..hello.capabilities.len() {
+                    if i > 0u64 { out.push_byte(44u8) }
+                    json_push_escaped(mut out, hello.capabilities[i])
+                }
+                out.push_byte(93u8)
+            }
+            out.push_byte(125u8)
+        }
+        .Started { id, pid } => {
+            out.push_str("{\"type\":\"started\",\"id\":")
+            json_push_escaped(mut out, id)
+            out.push_str(",\"pid\":")
+            out.push_u64(pid.to_u64())
+            out.push_byte(125u8)
+        }
+        .Failed { id, request, message } => {
+            out.push_str("{\"type\":\"failed\",\"id\":")
+            json_push_escaped(mut out, id)
+            out.push_str(",\"request\":")
+            json_push_escaped(mut out, request.to_str())
+            out.push_str(",\"message\":")
+            json_push_escaped(mut out, message)
+            out.push_byte(125u8)
+        }
+        .Output { id, offset, stream, data } => {
+            out.push_str("{\"type\":\"output\",\"id\":")
+            json_push_escaped(mut out, id)
+            out.push_str(",\"offset\":")
+            out.push_u64(offset)
+            out.push_str(",\"stream\":")
+            json_push_escaped(mut out, stream.to_str())
+            out.push_str(",\"data\":")
+            let b64 = std.enc.base64_str(data.view_of(), std.enc.Base64.Standard)
+            json_push_escaped(mut out, b64)
+            out.push_byte(125u8)
+        }
+        .Exit { id, bytes, code, signal, lines, output_error } => {
+            out.push_str("{\"type\":\"exit\",\"id\":")
+            json_push_escaped(mut out, id)
+            out.push_str(",\"bytes\":")
+            out.push_u64(bytes)
+            out.push_str(",\"code\":")
+            if code is .Some(c) { out.push_i64(c.to_i64()) } else { out.push_str("null") }
+            if signal is .Some(sg) {
+                out.push_str(",\"signal\":")
+                json_push_escaped(mut out, sg)
+            }
+            if lines is .Some(l) {
+                out.push_str(",\"lines\":")
+                out.push_u64(l)
+            }
+            if output_error is .Some(oe) {
+                out.push_str(",\"outputError\":")
+                json_push_escaped(mut out, oe)
+            }
+            out.push_byte(125u8)
+        }
+        .Stdin { id, req, ok, message } => {
+            out.push_str("{\"type\":\"stdin\",\"id\":")
+            json_push_escaped(mut out, id)
+            out.push_str(",\"req\":")
+            out.push_u64(req)
+            out.push_str(",\"ok\":")
+            out.push_str(if ok { "true" } else { "false" })
+            if message is .Some(m) {
+                out.push_str(",\"message\":")
+                json_push_escaped(mut out, m)
+            }
+            out.push_byte(125u8)
+        }
+        .FsOk { req, result } => {
+            out.push_str("{\"type\":\"fs\",\"req\":")
+            out.push_u64(req)
+            out.push_str(",\"ok\":true,\"result\":")
+            match result {
+                .Null => out.push_str("null"),
+                .Stat { info } => push_file_info_json(mut out, info),
+                .List { entries } => {
+                    out.push_byte(91u8)
+                    for i: u64 in 0u64..entries.len() {
+                        if i > 0u64 { out.push_byte(44u8) }
+                        out.push_str("{\"name\":")
+                        json_push_escaped(mut out, entries[i].name)
+                        out.push_str(",\"type\":")
+                        json_push_escaped(mut out, entries[i].kind.to_str())
+                        out.push_byte(125u8)
+                    }
+                    out.push_byte(93u8)
+                }
+                .Read { info, bytes } => {
+                    out.push_str("{\"info\":")
+                    push_file_info_json(mut out, info)
+                    out.push_str(",\"bytes\":")
+                    let b64 = std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+                    json_push_escaped(mut out, b64)
+                    out.push_byte(125u8)
+                }
+            }
+            out.push_byte(125u8)
+        }
+        .FsErr { req, error } => {
+            out.push_str("{\"type\":\"fs\",\"req\":")
+            out.push_u64(req)
+            out.push_str(",\"ok\":false,\"error\":")
+            push_fs_error_json(mut out, error)
+            out.push_byte(125u8)
+        }
+        .Peer { req, ok, message } => {
+            out.push_str("{\"type\":\"peer\",\"req\":")
+            out.push_u64(req)
+            out.push_str(",\"ok\":")
+            out.push_str(if ok { "true" } else { "false" })
+            if message is .Some(m) {
+                out.push_str(",\"message\":")
+                json_push_escaped(mut out, m)
+            }
+            out.push_byte(125u8)
+        }
+        .PeerClosed { link } => {
+            out.push_str("{\"type\":\"peer-closed\",\"link\":")
+            json_push_escaped(mut out, link)
+            out.push_byte(125u8)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -25,7 +25,7 @@ const Output = Schema.Struct({
 export const Plugin = {
   id: "opencode.tool.cd",
   effect: Effect.fn("CdTool.Plugin")(function* (ctx: Context) {
-    if (!(yield* Flag.enabled("machines"))) return
+    if (!(yield* Flag.enabled("devices"))) return
     const access = yield* FileAccess.Service
     const environment = yield* Environment.Service
     const sessions = yield* Session.Service

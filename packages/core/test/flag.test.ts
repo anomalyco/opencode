@@ -205,10 +205,10 @@ describe("Flag.resolve", () => {
   )
 
   test("config overrides the default and OPENCODE_FLAGS overrides config", () => {
-    const entries = [document({ full_codemode: true, machines: false })]
+    const entries = [document({ full_codemode: true, devices: false })]
     const flags = Flag.resolve({ entries, channel: "dev", overrides: " media_blob , -full_codemode,unknown_flag" })
     expect(
-      [flags.full_codemode, flags.machines, flags.media_blob, flags.artifacts].map((flag) => [
+      [flags.full_codemode, flags.devices, flags.media_blob, flags.artifacts].map((flag) => [
         flag.enabled,
         flag.source,
       ]),
@@ -223,7 +223,7 @@ describe("Flag.resolve", () => {
   test("reads each experimental flag from the highest-priority document that sets that key", () => {
     const flags = Flag.resolve({
       entries: [
-        document({ full_codemode: true, machines: false, artifacts: true }),
+        document({ full_codemode: true, devices: false, artifacts: true }),
         document({ subagent_depth: 2, todo: true, artifacts: false }),
         document({}),
         document(),
@@ -231,16 +231,16 @@ describe("Flag.resolve", () => {
       channel: "latest",
     })
     expect(flags.full_codemode).toEqual({ enabled: true, source: "config" })
-    expect(flags.machines).toEqual({ enabled: false, source: "config" })
+    expect(flags.devices).toEqual({ enabled: false, source: "config" })
     expect(flags.todo).toEqual({ enabled: true, source: "config" })
     expect(flags.artifacts).toEqual({ enabled: false, source: "config" })
     expect(flags.media_blob).toEqual({ enabled: false, source: "default" })
 
     const dev = Flag.resolve({
-      entries: [document({ machines: false }), document({ todo: true })],
+      entries: [document({ devices: false }), document({ todo: true })],
       channel: "dev",
     })
-    expect(dev.machines).toEqual({ enabled: false, source: "config" })
+    expect(dev.devices).toEqual({ enabled: false, source: "config" })
     expect(dev.todo).toEqual({ enabled: true, source: "config" })
   })
 
@@ -310,17 +310,17 @@ describe("Flag.enabled", () => {
         Effect.forkScoped({ startImmediately: true }),
       )
       expect(flags.current().artifacts.enabled).toBe(true)
-      yield* config.setEntries([document({ artifacts: true, machines: false, subagent_depth: 2 })])
+      yield* config.setEntries([document({ artifacts: true, devices: false, subagent_depth: 2 })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toEqual([])
-      expect(flags.current().machines).toEqual({ enabled: false, source: "config" })
+      expect(flags.current().devices).toEqual({ enabled: false, source: "config" })
 
-      yield* config.setEntries([document({ artifacts: false, machines: true })])
+      yield* config.setEntries([document({ artifacts: false, devices: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(changes).toEqual([new Set(["artifacts", "machines"])])
-      expect(flags.current().machines.enabled).toBe(true)
+      expect(changes).toEqual([new Set(["artifacts", "devices"])])
+      expect(flags.current().devices.enabled).toBe(true)
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toHaveLength(1)
@@ -333,14 +333,14 @@ describe("Flag.enabled", () => {
       const bus = yield* Bus.Service
       expect(yield* Flag.enabled("artifacts")).toBe(true)
       expect(yield* Flag.enabled("media_blob")).toBe(true)
-      expect(yield* Flag.enabled("machines")).toBe(false)
+      expect(yield* Flag.enabled("devices")).toBe(false)
       expect((yield* Flag.all).media_blob).toEqual({ enabled: true, source: "env" })
 
-      yield* config.setEntries([document({ artifacts: false, machines: true })])
+      yield* config.setEntries([document({ artifacts: false, devices: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(yield* Flag.enabled("artifacts")).toBe(false)
-      expect(yield* Flag.enabled("machines")).toBe(true)
+      expect(yield* Flag.enabled("devices")).toBe(true)
     }),
   )
 })

@@ -152,13 +152,13 @@ const setup = (providerID = "test") =>
     return { session, run, notice, directory: location.directory }
   })
 
-const configure = (image_generate: ConfigExperimental.Info["image_generate"], machines?: boolean) =>
+const configure = (image_generate: ConfigExperimental.Info["image_generate"], devices?: boolean) =>
   Effect.gen(function* () {
     const config = yield* Config.Test
     yield* config.setEntries([
       new Document({
         type: "document",
-        info: new Info({ experimental: new ConfigExperimental.Info({ image_generate, machines }) }),
+        info: new Info({ experimental: new ConfigExperimental.Info({ image_generate, devices }) }),
       }),
     ])
     const bus = yield* Bus.Service

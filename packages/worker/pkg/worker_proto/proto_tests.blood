@@ -1,0 +1,852 @@
+namespace worker_proto
+
+priv fn hex_to_32(s: str) -> [u8; 32] fails { std.Malformed } {
+    let out: [u8; 32] = [0u8; 32]
+    let n = std.enc.hex_decode(s, mut out)?
+    assert n == 32u64
+    out
+}
+
+priv fn jstr(v: std.json.Value, key: str) -> str {
+    let .Some(fv) = v.get_view(key) else { assert false; return "" }
+    let .Some(s) = fv.as_str() else { assert false; return "" }
+    s.clone()
+}
+
+test "noise-xx official vectors" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("../core/test/fixture/noise-xx-vectors.json")?
+        let doc = std.json.decode<std.json.Value>(raw)?
+        let .Some(items_v) = doc.get_view("cacophony.txt") else { assert false; return () }
+        let n = items_v.len()
+        assert n >= 1u64
+        let count: u64 = 0u64
+        for i: u64 in 0u64..n {
+            let .Some(v) = items_v.at_view(i) else { continue }
+            assert jstr(v, "protocol_name") == NOISE_PROTOCOL_NAME
+            let prologue = std.enc.hex_decode_vec(jstr(v, "init_prologue"))?
+            let init_s = NoiseKeyPair.from_private(hex_to_32(jstr(v, "init_static"))?)
+            let init_e = NoiseKeyPair.from_private(hex_to_32(jstr(v, "init_ephemeral"))?)
+            let resp_s = NoiseKeyPair.from_private(hex_to_32(jstr(v, "resp_static"))?)
+            let resp_e = NoiseKeyPair.from_private(hex_to_32(jstr(v, "resp_ephemeral"))?)
+            let want_hh = std.enc.hex_decode_vec(jstr(v, "handshake_hash"))?
+
+            let i_hs = NoiseHandshake.new(true, prologue.view_of(), init_s, init_e)
+            let r_hs = NoiseHandshake.new(false, prologue.view_of(), resp_s, resp_e)
+
+            let .Some(msgs_v) = v.get_view("messages") else { assert false; continue }
+            let mcount = msgs_v.len()
+            assert mcount >= 3u64
+
+            for m: u64 in 0u64..3u64 {
+                let .Some(mv) = msgs_v.at_view(m) else { continue }
+                let pt = std.enc.hex_decode_vec(jstr(mv, "payload"))?
+                let want_ct = std.enc.hex_decode_vec(jstr(mv, "ciphertext"))?
+                if m == 0u64 || m == 2u64 {
+                    let ct = i_hs.write_message(pt.view_of())?
+                    assert ct == want_ct
+                    let got_pt = r_hs.read_message(ct.view_of())?
+                    assert got_pt == pt
+                } else {
+                    let ct = r_hs.write_message(pt.view_of())?
+                    assert ct == want_ct
+                    let got_pt = i_hs.read_message(ct.view_of())?
+                    assert got_pt == pt
+                }
+            }
+            assert i_hs.h.to_vec() == want_hh
+            assert r_hs.h.to_vec() == want_hh
+
+            let i_tr = i_hs.split()?
+            let r_tr = r_hs.split()?
+            for m: u64 in 3u64..mcount {
+                let .Some(mv) = msgs_v.at_view(m) else { continue }
+                let pt = std.enc.hex_decode_vec(jstr(mv, "payload"))?
+                let want_ct = std.enc.hex_decode_vec(jstr(mv, "ciphertext"))?
+                if (m % 2u64) == 1u64 {
+                    let ct = r_tr.encrypt(pt.view_of())?
+                    assert ct == want_ct
+                    let got = i_tr.decrypt(ct.view_of())?
+                    assert got == pt
+                } else {
+                    let ct = i_tr.encrypt(pt.view_of())?
+                    assert ct == want_ct
+                    let got = r_tr.decrypt(ct.view_of())?
+                    assert got == pt
+                }
+            }
+            count += 1u64
+        }
+        assert count >= 1u64
+    }
+}
+
+test "link-v1-transcript golden fixture" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("../core/test/fixture/link-v1-transcript.json")?
+        let doc = std.json.decode<std.json.Value>(raw)?
+        let .Some(inp) = doc.get_view("inputs") else { assert false; return () }
+        let .Some(outp) = doc.get_view("outputs") else { assert false; return () }
+
+        let home_seed = hex_to_32(jstr(inp, "home_seed"))?
+        let worker_seed = hex_to_32(jstr(inp, "worker_seed"))?
+        let worker_static = hex_to_32(jstr(inp, "worker_static"))?
+        let worker_ephem = hex_to_32(jstr(inp, "worker_ephemeral"))?
+        let secret = hex_to_32(jstr(inp, "secret"))?
+
+        let home_pub = std.crypto.ed25519_public(home_seed)
+        let worker_pub = std.crypto.ed25519_public(worker_seed)
+        assert std.enc.hex_32(home_pub) == jstr(outp, "home_identity")
+        assert std.enc.hex_32(worker_pub) == jstr(outp, "worker_identity")
+
+        let (dial, msg1) = link_dial_start(
+            home_pub,
+            worker_seed,
+            .Some(secret),
+            worker_static,
+            worker_ephem,
+            FRAME_REKEY_INTERVAL,
+            FRAME_MAX_PIECE,
+        )?
+        assert std.enc.hex_str(msg1.view_of()) == jstr(outp, "message_1")
+
+        let msg2 = std.enc.hex_decode_vec(jstr(outp, "message_2"))?
+        let (aw, msg3) = link_dial_read_msg2(move dial, msg2.view_of())?
+        assert std.enc.hex_str(msg3.view_of()) == jstr(outp, "message_3")
+
+        let welcome = std.enc.hex_decode_vec(jstr(outp, "welcome"))?
+        let sess = link_read_welcome(move aw, welcome.view_of())?
+        assert sess.machine == jstr(inp, "machine")
+
+        let hello_bytes = std.bytes.of_str(jstr(inp, "hello"))
+        let hello_frames = sess.encode(hello_bytes.view_of())?
+        assert hello_frames.len() == 1u64
+        assert std.enc.hex_str(hello_frames[0].view_of()) == jstr(outp, "hello")
+
+        let to_worker_ct = std.enc.hex_decode_vec(jstr(outp, "to_worker"))?
+        let .Some(got_to_worker) = sess.push(to_worker_ct.view_of())? else { assert false; return () }
+        assert std.text.from_utf8(got_to_worker)? == jstr(inp, "to_worker")
+
+        let to_home_bytes = std.bytes.of_str(jstr(inp, "to_home"))
+        let to_home_frames = sess.encode(to_home_bytes.view_of())?
+        assert to_home_frames.len() == 1u64
+        assert std.enc.hex_str(to_home_frames[0].view_of()) == jstr(outp, "to_home")
+    }
+}
+test "mux-v1-vectors golden fixture (12 valid + 15 invalid)" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("../core/test/fixture/mux-v1-vectors.json")?
+        let doc = std.json.decode<std.json.Value>(raw)?
+        let .Some(valid) = doc.get_view("valid") else { assert false; return () }
+        assert valid.len() == 12u64
+        for i: u64 in 0u64..valid.len() {
+            let .Some(item) = valid.at_view(i) else { continue }
+            let hex = jstr(item, "hex")
+            let bytes = std.enc.hex_decode_vec(hex)?
+            let frame = mux_decode(bytes.view_of())?
+            let reenc = mux_encode(frame)?
+            assert std.enc.hex_str(reenc.view_of()) == hex
+        }
+        let .Some(invalid) = doc.get_view("invalid") else { assert false; return () }
+        assert invalid.len() == 15u64
+        for i: u64 in 0u64..invalid.len() {
+            let .Some(item) = invalid.at_view(i) else { continue }
+            let hex = jstr(item, "hex")
+            let bytes = std.enc.hex_decode_vec(hex)?
+            let bad = try {
+                let _ = mux_decode(bytes.view_of())?
+                false
+            } catch {
+                MuxError.BadFrame | MuxError.TooLong | MuxError.FlowControl | MuxError.GoingAway => true
+            }
+            assert bad
+        }
+    }
+}
+
+test "machine-v3 golden fixture (to_worker + from_worker)" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("../core/test/fixture/machine-v3.json")?
+        let doc = std.json.decode<std.json.Value>(raw)?
+        let .Some(to_w) = doc.get_view("to_worker") else { assert false; return () }
+        assert to_w.len() == 13u64
+        for i: u64 in 0u64..to_w.len() {
+            let .Some(item) = to_w.at_view(i) else { continue }
+            let s = std.json.encode(item)
+            let _ = decode_to_worker(s)?
+        }
+        // Check round-trip of Hello and Output FromWorker encodings
+        let h_bytes = encode_from_worker(FromWorker.Hello {
+            hello: Hello {
+                protocol: WIRE_PROTOCOL_V3,
+                os: "linux",
+                arch: "x64",
+                home: "/home/worker",
+                shell: .None,
+                instance: "i1",
+                processes: [],
+                links: ["l1"],
+                version: .None,
+                capabilities: [],
+            }
+        })
+        let h_str = std.text.from_utf8(h_bytes)?
+        assert h_str == "{\"type\":\"hello\",\"protocol\":3,\"os\":\"linux\",\"arch\":\"x64\",\"home\":\"/home/worker\",\"instance\":\"i1\",\"processes\":[],\"links\":[\"l1\"]}"
+    }
+}
+
+test "four-word pairing via p2p_pair" {
+    let a = parse_join_input("http://192.168.1.20:4096/auth/connect/Violin-Garden-Tiger-Lamp?foo=1#bar")?
+    assert a == JoinInput.Words { canonical: "violin-garden-tiger-lamp" }
+    let b = parse_join_input("violin garden tiger lamp")?
+    assert b == JoinInput.Words { canonical: "violin-garden-tiger-lamp" }
+    let c = parse_join_input("ocjoin_abc123")?
+    assert c == JoinInput.LegacyOcJoin
+}
+test "link-v1-transcript responder (serve) golden fixture" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("../core/test/fixture/link-v1-transcript.json")?
+        let doc = std.json.decode<std.json.Value>(raw)?
+        let .Some(inp) = doc.get_view("inputs") else { assert false; return () }
+        let .Some(outp) = doc.get_view("outputs") else { assert false; return () }
+
+        let home_seed = hex_to_32(jstr(inp, "home_seed"))?
+        let home_static = hex_to_32(jstr(inp, "home_static"))?
+        let home_ephem = hex_to_32(jstr(inp, "home_ephemeral"))?
+        let worker_seed = hex_to_32(jstr(inp, "worker_seed"))?
+        let secret = hex_to_32(jstr(inp, "secret"))?
+        let worker_pub = std.crypto.ed25519_public(worker_seed)
+
+        let msg1 = std.enc.hex_decode_vec(jstr(outp, "message_1"))?
+        let (st, msg2) = link_serve_accept_msg1(
+            home_seed,
+            msg1.view_of(),
+            home_static,
+            home_ephem,
+            FRAME_REKEY_INTERVAL,
+            FRAME_MAX_PIECE,
+        )?
+        assert std.enc.hex_str(msg2.view_of()) == jstr(outp, "message_2")
+
+        let msg3 = std.enc.hex_decode_vec(jstr(outp, "message_3"))?
+        let sv = link_serve_read_msg3(move st, msg3.view_of(), .Some(worker_pub))?
+        assert sv.worker_pub == worker_pub
+        assert sv.secret == .Some(secret)
+
+        let (home_sess, welcome) = link_serve_send_welcome(move sv, jstr(inp, "machine"))?
+        assert std.enc.hex_str(welcome.view_of()) == jstr(outp, "welcome")
+        assert home_sess.machine == jstr(inp, "machine")
+        assert home_sess.sent == 1u64
+        assert home_sess.received == 0u64
+
+        let hello_ct = std.enc.hex_decode_vec(jstr(outp, "hello"))?
+        let .Some(got_hello) = home_sess.push(hello_ct.view_of())? else { assert false; return () }
+        assert std.text.from_utf8(got_hello)? == jstr(inp, "hello")
+
+        let to_worker_bytes = std.bytes.of_str(jstr(inp, "to_worker"))
+        let to_worker_frames = home_sess.encode(to_worker_bytes.view_of())?
+        assert to_worker_frames.len() == 1u64
+        assert std.enc.hex_str(to_worker_frames[0].view_of()) == jstr(outp, "to_worker")
+
+        let to_home_ct = std.enc.hex_decode_vec(jstr(outp, "to_home"))?
+        let .Some(got_to_home) = home_sess.push(to_home_ct.view_of())? else { assert false; return () }
+        assert std.text.from_utf8(got_to_home)? == jstr(inp, "to_home")
+    }
+}
+
+test "link-v1 serve/dial reconnect, rekey=1, and tamper/key rejections" {
+    let home_seed: [u8; 32] = [0x11u8; 32]
+    let home_static: [u8; 32] = [0x12u8; 32]
+    let home_ephem: [u8; 32] = [0x13u8; 32]
+    let worker_seed: [u8; 32] = [0x21u8; 32]
+    let worker_static: [u8; 32] = [0x22u8; 32]
+    let worker_ephem: [u8; 32] = [0x23u8; 32]
+    let home_pub = std.crypto.ed25519_public(home_seed)
+    let worker_pub = std.crypto.ed25519_public(worker_seed)
+
+    // 1. Reconnect (no secret) + rekey every single transport message (rekey_interval = 1)
+    let (dial, msg1) = link_dial_start(home_pub, worker_seed, .None, worker_static, worker_ephem, 1u64, FRAME_MAX_PIECE)?
+    let (st, msg2) = link_serve_accept_msg1(home_seed, msg1.view_of(), home_static, home_ephem, 1u64, FRAME_MAX_PIECE)?
+    let (aw, msg3) = link_dial_read_msg2(move dial, msg2.view_of())?
+    let sv = link_serve_read_msg3(move st, msg3.view_of(), .None)?
+    assert sv.worker_pub == worker_pub
+    assert sv.secret == .None
+    let (home_s, welcome) = link_serve_send_welcome(move sv, "dev-box")?
+    let worker_s = link_read_welcome(move aw, welcome.view_of())?
+    assert worker_s.machine == "dev-box"
+
+    let m_a = std.bytes.of_str("ping-1")
+    let f_a = worker_s.encode(m_a.view_of())?
+    let .Some(got_a) = home_s.push(f_a[0].view_of())? else { assert false; return () }
+    assert std.text.from_utf8(got_a)? == "ping-1"
+
+    let m_b = std.bytes.of_str("pong-1")
+    let f_b = home_s.encode(m_b.view_of())?
+    let .Some(got_b) = worker_s.push(f_b[0].view_of())? else { assert false; return () }
+    assert std.text.from_utf8(got_b)? == "pong-1"
+
+    // 2. Wrong pinned home key rejected by dial
+    let wrong_home_pub = std.crypto.ed25519_public([0x99u8; 32])
+    let (dial2, msg1_2) = link_dial_start(wrong_home_pub, worker_seed, .None, worker_static, worker_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (_, msg2_2) = link_serve_accept_msg1(home_seed, msg1_2.view_of(), home_static, home_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let err_home = try {
+        let _ = link_dial_read_msg2(move dial2, msg2_2.view_of())?
+        HandshakeError.NoiseInit
+    } catch {
+        e => e
+    }
+    assert err_home == HandshakeError.HomeKeyMismatch
+
+    // 3. Wrong expected worker key rejected by serve
+    let (dial3, msg1_3) = link_dial_start(home_pub, worker_seed, .None, worker_static, worker_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (st3, msg2_3) = link_serve_accept_msg1(home_seed, msg1_3.view_of(), home_static, home_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (_, msg3_3) = link_dial_read_msg2(move dial3, msg2_3.view_of())?
+    let other_worker_pub = std.crypto.ed25519_public([0x88u8; 32])
+    let err_wk = try {
+        let _ = link_serve_read_msg3(move st3, msg3_3.view_of(), .Some(other_worker_pub))?
+        HandshakeError.NoiseInit
+    } catch {
+        e => e
+    }
+    assert err_wk == HandshakeError.WorkerKeyMismatch
+
+    // 4. Forged worker signature inside valid Noise msg3 rejected with InvalidWorkerSignature
+    let (dial4, msg1_4) = link_dial_start(home_pub, worker_seed, .None, worker_static, worker_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (st4, msg2_4) = link_serve_accept_msg1(home_seed, msg1_4.view_of(), home_static, home_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let _ = dial4.hs.read_message(msg2_4.view_of())?
+    let bad_payload: [u8; 129] = [0u8; 129]
+    for i: u64 in 0u64..32u64 { bad_payload[i] = worker_pub[i] }
+    bad_payload[32] = 0xffu8 // bogus signature
+    let forged_msg3 = dial4.hs.write_message(bad_payload)?
+    let err_sig = try {
+        let _ = link_serve_read_msg3(move st4, forged_msg3.view_of(), .Some(worker_pub))?
+        HandshakeError.NoiseInit
+    } catch {
+        e => e
+    }
+    assert err_sig == HandshakeError.InvalidWorkerSignature
+
+    // 5. Forged home signature inside valid Noise msg2 rejected with InvalidHomeSignature
+    let (dial5, msg1_5) = link_dial_start(home_pub, worker_seed, .None, worker_static, worker_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let pro = std.bytes.of_str(LINK_PROLOGUE)
+    let r_hs = NoiseHandshake.new(false, pro.view_of(), NoiseKeyPair.from_private(home_static), NoiseKeyPair.from_private(home_ephem))
+    let _ = r_hs.read_message(msg1_5.view_of())?
+    let bad_msg2_payload: [u8; 96] = [0u8; 96]
+    for i: u64 in 0u64..32u64 { bad_msg2_payload[i] = home_pub[i] }
+    bad_msg2_payload[32] = 0xaau8 // bogus home signature
+    let forged_msg2 = r_hs.write_message(bad_msg2_payload)?
+    let err_hsig = try {
+        let _ = link_dial_read_msg2(move dial5, forged_msg2.view_of())?
+        HandshakeError.NoiseInit
+    } catch {
+        e => e
+    }
+    assert err_hsig == HandshakeError.InvalidHomeSignature
+
+    // 6. Invalid flag=0 with non-zero secret bytes rejected with BadSecretFlag
+    let (dial6, msg1_6) = link_dial_start(home_pub, worker_seed, .None, worker_static, worker_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (st6, msg2_6) = link_serve_accept_msg1(home_seed, msg1_6.view_of(), home_static, home_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let _ = dial6.hs.read_message(msg2_6.view_of())?
+    let h2_6 = dial6.hs.h
+    let signed_w6 = build_signed_msg(LINK_MACHINE_LABEL, dial6.local_static_pub, h2_6)
+    let wsig6 = std.crypto.ed25519_sign_bytes(worker_seed, signed_w6.view_of())
+    let bad_flag_payload: [u8; 129] = [0u8; 129]
+    for i: u64 in 0u64..32u64 { bad_flag_payload[i] = worker_pub[i] }
+    for i: u64 in 0u64..64u64 { bad_flag_payload[32u64 + i] = wsig6[i] }
+    bad_flag_payload[96] = 0u8
+    bad_flag_payload[97] = 1u8 // non-zero secret with flag=0
+    let bad_flag_msg3 = dial6.hs.write_message(bad_flag_payload)?
+    let err_flag = try {
+        let _ = link_serve_read_msg3(move st6, bad_flag_msg3.view_of(), .None)?
+        HandshakeError.NoiseInit
+    } catch {
+        e => e
+    }
+    assert err_flag == HandshakeError.BadSecretFlag
+
+    // 7. Invalid welcome machine name rejected
+    let (dial7, msg1_7) = link_dial_start(home_pub, worker_seed, .None, worker_static, worker_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (st7, msg2_7) = link_serve_accept_msg1(home_seed, msg1_7.view_of(), home_static, home_ephem, FRAME_REKEY_INTERVAL, FRAME_MAX_PIECE)?
+    let (_, msg3_7) = link_dial_read_msg2(move dial7, msg2_7.view_of())?
+    let sv7 = link_serve_read_msg3(move st7, msg3_7.view_of(), .None)?
+    let err_name = try {
+        let _ = link_serve_send_welcome(move sv7, "local")?
+        HandshakeError.NoiseInit
+    } catch {
+        e => e
+    }
+    assert err_name == HandshakeError.InvalidMachineName
+}
+
+priv fn make_pattern_vec(len: u64, seed: u8) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(len)
+    for i: u64 in 0u64..len {
+        out.push(((i & 0xffu64).to_u8() ^ seed))
+    }
+    out
+}
+
+test "mux-v1 session SETTINGS handshake & blood-p2p 65,476 B cap" {
+    let home = MuxSession.new(MuxConfig.default_home(MuxLinkKind.DirectP2p))
+    let worker = MuxSession.new(MuxConfig.default_worker(MuxLinkKind.DirectP2p))
+
+    assert home.transport_max_payload == MUX_MAX_PAYLOAD_P2P
+    assert MUX_MAX_PAYLOAD_P2P == 65476u64
+    assert MUX_MAX_PAYLOAD == 65514u64
+    assert home.ch1_send_credit == MUX_INITIAL_CONTROL_CREDIT
+
+    // Exchange initial SETTINGS
+    let .Some(h_set_pt) = home.poll_out_plaintext()? else { assert false; return () }
+    let .Some(w_set_pt) = worker.poll_out_plaintext()? else { assert false; return () }
+
+    let w_evs = worker.on_plaintext(h_set_pt.view_of())?
+    assert w_evs.len() == 1u64
+    if w_evs[0] is .PeerSettings { settings } {
+        assert settings.control_credit == MUX_DEFAULT_CONTROL_CREDIT
+        assert settings.max_bulk_payload == .Some(65476u32)
+    } else {
+        assert false
+    }
+    assert worker.ch1_send_credit == MUX_DEFAULT_CONTROL_CREDIT
+    assert worker.effective_max_bulk_payload() == MUX_MAX_PAYLOAD_P2P
+
+    // Even if peer advertises 65,514 B over blood-p2p, session caps outbound bulk payload at 65,476 B
+    let big_peer_settings = MuxFrame.Settings {
+        settings: MuxSettings {
+            version: 1u32,
+            control_credit: MUX_DEFAULT_CONTROL_CREDIT,
+            max_bulk_payload: .Some(MUX_MAX_PAYLOAD.to_u32()),
+            channels: [],
+        },
+    }
+    let _ = home.on_frame(big_peer_settings)?
+    assert home.effective_max_bulk_payload() == MUX_MAX_PAYLOAD_P2P
+    assert home.ch1_send_credit == MUX_DEFAULT_CONTROL_CREDIT
+
+    // Fragment a 150 KiB control message over blood-p2p and verify every chunk <= 65,476 B
+    let big_msg = make_pattern_vec(150000u64, 0x3cu8)
+    home.send_control(big_msg)?
+    let out_frames = home.drain_out_frames()
+    assert out_frames.len() == 3u64
+    let total: u64 = 0u64
+    for i: u64 in 0u64..out_frames.len() {
+        let encoded = mux_encode(out_frames[i].clone())?
+        assert encoded.len() <= P2P_MAX_CARRIER - NOISE_TAGLEN
+        if out_frames[i] is .Data { channel_id, fin, msg_end, payload } {
+            assert channel_id == MUX_CONTROL_CHANNEL
+            assert !fin
+            assert payload.len() <= MUX_MAX_PAYLOAD_P2P
+            assert msg_end == (i == out_frames.len() - 1u64)
+            total += payload.len()
+        } else {
+            assert false
+        }
+    }
+    assert total == 150000u64
+
+    // Verify non-p2p session uses full 65,514 B cap
+    let ws_home = MuxSession.new(MuxConfig.default_home(MuxLinkKind.DirectWs))
+    assert ws_home.transport_max_payload == MUX_MAX_PAYLOAD
+    assert ws_home.effective_max_bulk_payload() == MUX_MAX_PAYLOAD
+    let _ = ws_home.on_plaintext(w_set_pt.view_of())?
+    // Peer advertised 65,476 so effective is 65,476
+    assert ws_home.effective_max_bulk_payload() == MUX_MAX_PAYLOAD_P2P
+}
+
+test "mux-v1 control channel multi-chunk reassembly & automatic WINDOW_UPDATE" {
+    let home = MuxSession.new(MuxConfig.default_home(MuxLinkKind.DirectWs))
+    let worker = MuxSession.new(MuxConfig.default_worker(MuxLinkKind.DirectWs))
+
+    // Handshake SETTINGS
+    let .Some(hs) = home.poll_out_frame() else { assert false; return () }
+    let .Some(ws) = worker.poll_out_frame() else { assert false; return () }
+    let _ = worker.on_frame(hs)?
+    let _ = home.on_frame(ws)?
+    assert home.ch1_send_credit == MUX_DEFAULT_CONTROL_CREDIT
+    assert worker.ch1_recv_credit == MUX_DEFAULT_CONTROL_CREDIT
+
+    // Send a 300 KiB control message (> 256 KiB half-window threshold -> triggers WINDOW_UPDATE)
+    let want = make_pattern_vec(300u64 * 1024u64, 0x5au8)
+    home.send_control(want)?
+    let frames = home.drain_out_frames()
+    assert frames.len() == 5u64
+    assert home.ch1_send_credit == MUX_DEFAULT_CONTROL_CREDIT - (300u32 * 1024u32)
+
+    let delivered = Vec.new<Vec<u8>>()
+    for i: u64 in 0u64..frames.len() {
+        let evs = worker.on_frame(frames[i].clone())?
+        for j: u64 in 0u64..evs.len() {
+            if evs[j] is .ControlMessage { data } {
+                delivered.push(data.clone())
+            }
+        }
+    }
+    assert delivered.len() == 1u64
+    assert delivered[0] == want
+
+    // Worker must have automatically emitted WINDOW_UPDATE on ch 1 and conserved window
+    let wu_frames = worker.drain_out_frames()
+    assert wu_frames.len() >= 1u64
+    let credited: u32 = 0u32
+    for i: u64 in 0u64..wu_frames.len() {
+        if wu_frames[i] is .WindowUpdate { channel_id, increment } {
+            assert channel_id == MUX_CONTROL_CHANNEL
+            credited += increment
+        } else {
+            assert false
+        }
+        let _ = home.on_frame(wu_frames[i].clone())?
+    }
+    assert credited >= MUX_DEFAULT_CONTROL_CREDIT / 2u32
+    assert worker.ch1_recv_credit + worker.ch1_consumed == MUX_DEFAULT_CONTROL_CREDIT
+    assert home.ch1_send_credit == MUX_DEFAULT_CONTROL_CREDIT - worker.ch1_consumed
+
+    // WINDOW_UPDATE overflow on ch 1 fails FlowControl
+    let ov_err = try {
+        let _ = home.on_frame(MuxFrame.WindowUpdate { channel_id: MUX_CONTROL_CHANNEL, increment: std.u32.MAX })?
+        MuxError.BadFrame
+    } catch {
+        e => e
+    }
+    assert ov_err == MuxError.FlowControl
+}
+
+test "mux-v1 bulk-read & bulk-write credit flow control and outcome codec" {
+    let h_cfg = MuxConfig {
+        role: MuxRole.Home,
+        over_p2p: true,
+        relayed: false,
+        control_window: MUX_DEFAULT_CONTROL_CREDIT,
+        bulk_budget: 256u32 * 1024u32,
+        per_channel_bulk_window: 128u32 * 1024u32,
+    }
+    let w_cfg = MuxConfig {
+        role: MuxRole.Worker,
+        over_p2p: true,
+        relayed: false,
+        control_window: MUX_DEFAULT_CONTROL_CREDIT,
+        bulk_budget: 256u32 * 1024u32,
+        per_channel_bulk_window: 128u32 * 1024u32,
+    }
+    let home = MuxSession.new(h_cfg)
+    let worker = MuxSession.new(w_cfg)
+    let .Some(hs) = home.poll_out_frame() else { assert false; return () }
+    let .Some(ws) = worker.poll_out_frame() else { assert false; return () }
+    let _ = worker.on_frame(hs)?
+    let _ = home.on_frame(ws)?
+
+    // --- 1. bulk-read (Home initiates odd channel 3, Worker streams 200 KiB > 128 KiB window) ---
+    let br_id = home.open_bulk_read("/tmp/big.bin", .None, 128u32 * 1024u32)?
+    assert br_id == 3u32
+    assert home.bulk_budget_available == 128u32 * 1024u32
+
+    let .Some(open_f) = home.poll_out_frame() else { assert false; return () }
+    let w_open_evs = worker.on_frame(open_f)?
+    assert w_open_evs.len() == 1u64
+    if w_open_evs[0] is .OpenBulkRead { channel_id, path, initial_credit, .. } {
+        assert channel_id == 3u32
+        assert path == "/tmp/big.bin"
+        assert initial_credit == 128u32 * 1024u32
+    } else {
+        assert false
+    }
+
+    let fi = FileInfo { kind: FileType.File, size: 200u64 * 1024u64, mtime_ms: 1700000000i64 }
+    worker.accept_bulk_read(3u32, .Some(fi))?
+    let file_bytes = make_pattern_vec(200u64 * 1024u64, 0x77u8)
+    worker.send_bulk_data(3u32, file_bytes, BULK_FLAGS_FIN)?
+
+    // First batch from worker: OPEN_ACK + up to 128 KiB of DATA (pauses when send_credit hits 0)
+    let batch1 = worker.drain_out_frames()
+    assert batch1.len() >= 3u64
+    assert worker.channel_send_credit(3u32) == .Some(0u32)
+
+    let received = std.bytes.Bytes.new()
+    let got_ack = false
+    let got_fin = false
+    for i: u64 in 0u64..batch1.len() {
+        let evs = home.on_frame(batch1[i].clone())?
+        for j: u64 in 0u64..evs.len() {
+            match evs[j] {
+                .OpenAck { channel_id, ack } => {
+                    assert channel_id == 3u32
+                    if ack is .Ok { initial_credit, info } {
+                        assert initial_credit == 0u32
+                        assert info == .Some(fi)
+                        got_ack = true
+                    } else {
+                        assert false
+                    }
+                }
+                .BulkData { channel_id, data, fin, .. } => {
+                    assert channel_id == 3u32
+                    assert data.len() <= MUX_MAX_PAYLOAD_P2P
+                    received.push_bytes(data.view_of())
+                    home.consume_bulk(3u32, data.len().to_u32())?
+                    if fin { got_fin = true }
+                }
+                _ => { assert false }
+            }
+        }
+    }
+    assert got_ack
+    assert !got_fin
+    assert received.len() == 128u64 * 1024u64
+
+    // Home emitted WINDOW_UPDATE after consuming -> deliver to Worker so remaining 72 KiB + FIN stream
+    let home_wus = home.drain_out_frames()
+    assert home_wus.len() >= 1u64
+    for i: u64 in 0u64..home_wus.len() {
+        let _ = worker.on_frame(home_wus[i].clone())?
+    }
+    let batch2 = worker.drain_out_frames()
+    assert batch2.len() >= 2u64
+    for i: u64 in 0u64..batch2.len() {
+        let evs = home.on_frame(batch2[i].clone())?
+        for j: u64 in 0u64..evs.len() {
+            if evs[j] is .BulkData { channel_id, data, fin, .. } {
+                assert channel_id == 3u32
+                received.push_bytes(data.view_of())
+                if fin { got_fin = true }
+            }
+        }
+    }
+    assert got_fin
+    assert std.bytes.Bytes.into_vec(move received) == file_bytes
+    assert home.active_channel_count() == 0u64
+    assert worker.active_channel_count() == 0u64
+    assert home.bulk_budget_available == 256u32 * 1024u32
+
+    // --- 2. bulk-write (Home initiates channel 5, sends payload + FIN, Worker sends outcome JSON) ---
+    let bw_id = home.open_bulk_write("/tmp/out.bin", BulkWriteMode.Write, 64u32 * 1024u32)?
+    assert bw_id == 5u32
+    let .Some(bw_open) = home.poll_out_frame() else { assert false; return () }
+    let w_bw_evs = worker.on_frame(bw_open)?
+    assert w_bw_evs.len() == 1u64
+    if w_bw_evs[0] is .OpenBulkWrite { channel_id, path, mode, initial_credit } {
+        assert channel_id == 5u32
+        assert path == "/tmp/out.bin"
+        assert mode == BulkWriteMode.Write
+        assert initial_credit == 64u32 * 1024u32
+    } else {
+        assert false
+    }
+
+    let granted = worker.accept_bulk_write(5u32, 128u32 * 1024u32)?
+    assert granted == 128u32 * 1024u32
+    assert worker.bulk_budget_available == 128u32 * 1024u32
+
+    let .Some(bw_ack) = worker.poll_out_frame() else { assert false; return () }
+    let _ = home.on_frame(bw_ack)?
+
+    let write_payload = make_pattern_vec(40000u64, 0x22u8)
+    home.send_bulk_data(5u32, write_payload, BULK_FLAGS_FIN)?
+    let h_bw_frames = home.drain_out_frames()
+    assert h_bw_frames.len() == 1u64
+    let w_data_evs = worker.on_frame(h_bw_frames[0].clone())?
+    assert w_data_evs.len() == 1u64
+    if w_data_evs[0] is .BulkData { channel_id, data, fin, .. } {
+        assert channel_id == 5u32
+        assert fin
+        assert data == write_payload
+    } else {
+        assert false
+    }
+    // Worker's bulk pool budget returned immediately on remote FIN
+    assert worker.bulk_budget_available == 256u32 * 1024u32
+
+    // Worker sends outcome JSON (`ok: true`) with msg_end=true, fin=true
+    let ok_outcome = encode_bulk_write_outcome(true, .None)
+    assert std.text.from_utf8_slice(ok_outcome.view_of())? == "{\"ok\":true}"
+    worker.send_bulk_data(5u32, ok_outcome, BULK_FLAGS_OUTCOME)?
+    let w_out_frames = worker.drain_out_frames()
+    assert w_out_frames.len() == 1u64
+    let h_out_evs = home.on_frame(w_out_frames[0].clone())?
+    assert h_out_evs.len() == 1u64
+    if h_out_evs[0] is .BulkData { channel_id, data, fin, msg_end } {
+        assert channel_id == 5u32
+        assert fin
+        assert msg_end
+        let (ok, ferr) = decode_bulk_write_outcome(data.view_of())?
+        assert ok
+        assert ferr == .None
+    } else {
+        assert false
+    }
+    assert home.active_channel_count() == 0u64
+    assert worker.active_channel_count() == 0u64
+    assert home.bulk_budget_available == 256u32 * 1024u32
+
+    // Test error outcome encoding/decoding
+    let ferr_in = FsError { kind: FsErrorKind.NotFound, message: "no such file", actual: .None }
+    let err_outcome = encode_bulk_write_outcome(false, .Some(ferr_in.clone()))
+    let (ok2, ferr_out) = decode_bulk_write_outcome(err_outcome.view_of())?
+    assert !ok2
+    assert ferr_out == .Some(ferr_in)
+
+    // Test dynamic channel WINDOW_UPDATE u32 overflow -> FlowControl
+    let ch7 = home.open_bulk_write("/tmp/x", BulkWriteMode.Append, 64u32 * 1024u32)?
+    assert ch7 == 7u32
+    let .Some(f7) = home.poll_out_frame() else { assert false; return () }
+    let _ = worker.on_frame(f7)?
+    let _ = worker.accept_bulk_write(7u32, 64u32 * 1024u32)?
+    let .Some(a7) = worker.poll_out_frame() else { assert false; return () }
+    let _ = home.on_frame(a7)?
+    let wu_ov = try {
+        let _ = home.on_frame(MuxFrame.WindowUpdate { channel_id: 7u32, increment: std.u32.MAX })?
+        MuxError.BadFrame
+    } catch {
+        e => e
+    }
+    assert wu_ov == MuxError.FlowControl
+
+    // Test wrong parity OPEN rejected on Worker (even channel_id from remote is invalid for Worker)
+    let bad_parity = try {
+        let _ = worker.on_frame(MuxFrame.Open {
+            channel_id: 2u32,
+            open: OpenPayload.BulkRead { path: "/etc/hosts", range: .None, initial_credit: 65536u32 },
+        })?
+        MuxError.FlowControl
+    } catch {
+        e => e
+    }
+    assert bad_parity == MuxError.BadFrame
+}
+
+test "mux-v1 RESET bounded tombstones (512 cap) & GOAWAY draining" {
+    let worker = MuxSession.new(MuxConfig.default_worker(MuxLinkKind.DirectWs))
+    let _ = worker.drain_out_frames()
+
+    // Open channel 3, accept bulk-write, then RESET it
+    let _ = worker.on_frame(MuxFrame.Open {
+        channel_id: 3u32,
+        open: OpenPayload.BulkWrite { path: "/tmp/a", mode: BulkWriteMode.Write, initial_credit: 65536u32 },
+    })?
+    let _ = worker.accept_bulk_write(3u32, 65536u32)?
+    let _ = worker.drain_out_frames()
+    let reset_evs = worker.on_frame(MuxFrame.Reset {
+        channel_id: 3u32,
+        code: ResetCode.Cancel,
+        reason: .Some("aborted"),
+    })?
+    assert reset_evs.len() == 1u64
+    assert reset_evs[0] == MuxEvent.ChannelReset { channel_id: 3u32, code: ResetCode.Cancel, reason: .Some("aborted") }
+    assert worker.is_tombstoned(3u32)
+    assert worker.active_channel_count() == 0u64
+    assert worker.bulk_budget_available == MUX_DEFAULT_BULK_CREDIT
+
+    // Late frames on tombstoned channel 3 are absorbed cleanly
+    let late1 = worker.on_frame(MuxFrame.Data { channel_id: 3u32, fin: false, msg_end: false, payload: [1u8, 2u8, 3u8] })?
+    assert late1.is_empty()
+    let late2 = worker.on_frame(MuxFrame.WindowUpdate { channel_id: 3u32, increment: 1024u32 })?
+    assert late2.is_empty()
+    let late3 = worker.on_frame(MuxFrame.Reset { channel_id: 3u32, code: ResetCode.Cancel, reason: .None })?
+    assert late3.is_empty()
+
+    // Bounded tombstone cap: reset 514 more channels (total 515) -> cap stays at 512, oldest evicted
+    for k: u32 in 2u32..516u32 {
+        let cid = k * 2u32 + 1u32 // 5, 7, 9, ...
+        let _ = worker.on_frame(MuxFrame.Open {
+            channel_id: cid,
+            open: OpenPayload.BulkRead { path: "/tmp/x", range: .None, initial_credit: 65536u32 },
+        })?
+        let _ = worker.on_frame(MuxFrame.Reset { channel_id: cid, code: ResetCode.Cancel, reason: .None })?
+    }
+    assert worker.tombstone_count() == MUX_RESET_TOMBSTONE_CAP
+    assert !worker.is_tombstoned(3u32)
+    assert !worker.is_tombstoned(5u32)
+    assert !worker.is_tombstoned(7u32)
+    assert worker.is_tombstoned(9u32)
+    assert worker.is_tombstoned(515u32 * 2u32 + 1u32)
+
+    // GOAWAY: keep active channel draining while rejecting new OPENs
+    let active_id = 516u32 * 2u32 + 1u32
+    let _ = worker.on_frame(MuxFrame.Open {
+        channel_id: active_id,
+        open: OpenPayload.BulkWrite { path: "/tmp/drain", mode: BulkWriteMode.Write, initial_credit: 65536u32 },
+    })?
+    let _ = worker.accept_bulk_write(active_id, 65536u32)?
+    let _ = worker.drain_out_frames()
+
+    worker.send_goaway(ResetCode.Superseded, .Some("updating"))
+    let .Some(ga_frame) = worker.poll_out_frame() else { assert false; return () }
+    assert ga_frame == MuxFrame.GoAway {
+        last_channel_id: active_id,
+        code: ResetCode.Superseded,
+        reason: .Some("updating"),
+    }
+
+    // New incoming OPEN after GOAWAY is rejected with OpenAck(Err(Superseded)) and emits no event
+    let new_id = active_id + 2u32
+    let post_ga_evs = worker.on_frame(MuxFrame.Open {
+        channel_id: new_id,
+        open: OpenPayload.BulkRead { path: "/tmp/new", range: .None, initial_credit: 65536u32 },
+    })?
+    assert post_ga_evs.is_empty()
+    let .Some(rej_frame) = worker.poll_out_frame() else { assert false; return () }
+    if rej_frame is .OpenAck { channel_id, ack } {
+        assert channel_id == new_id
+        if ack is .Err { code, .. } {
+            assert code == ResetCode.Superseded.to_u8()
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+
+    // Active channel opened before GOAWAY still drains cleanly
+    let drain_evs = worker.on_frame(MuxFrame.Data {
+        channel_id: active_id,
+        fin: true,
+        msg_end: false,
+        payload: [0x41u8, 0x42u8],
+    })?
+    assert drain_evs.len() == 1u64
+    assert drain_evs[0] == MuxEvent.BulkData {
+        channel_id: active_id,
+        data: [0x41u8, 0x42u8],
+        fin: true,
+        msg_end: false,
+    }
+    worker.send_bulk_data(active_id, encode_bulk_write_outcome(true, .None), BULK_FLAGS_OUTCOME)?
+    let drain_out = worker.drain_out_frames()
+    assert drain_out.len() == 1u64
+    assert worker.active_channel_count() == 0u64
+
+    // Local open after GOAWAY fails GoingAway
+    let local_ga_err = try {
+        let _ = worker.open_bulk_read("/tmp/x", .None, 65536u32)?
+        MuxError.BadFrame
+    } catch {
+        e => e
+    }
+    assert local_ga_err == MuxError.GoingAway
+
+    // Peer receiving GOAWAY aborts locally-initiated channels > last_channel_id, keeps <= last_channel_id
+    let home = MuxSession.new(MuxConfig.default_home(MuxLinkKind.DirectWs))
+    let _ = home.drain_out_frames()
+    let c3 = home.open_bulk_read("/a", .None, 65536u32)?
+    let c5 = home.open_bulk_read("/b", .None, 65536u32)?
+    assert c3 == 3u32 && c5 == 5u32
+    let _ = home.drain_out_frames()
+    let ga_in_evs = home.on_frame(MuxFrame.GoAway {
+        last_channel_id: 3u32,
+        code: ResetCode.Superseded,
+        reason: .Some("bye"),
+    })?
+    assert ga_in_evs.len() == 2u64
+    assert ga_in_evs[0] == MuxEvent.ChannelReset { channel_id: 5u32, code: ResetCode.Superseded, reason: .Some("bye") }
+    assert ga_in_evs[1] == MuxEvent.GoAway { last_channel_id: 3u32, code: ResetCode.Superseded, reason: .Some("bye") }
+    assert home.active_channel_count() == 1u64
+    assert home.is_tombstoned(5u32)
+    assert !home.is_tombstoned(3u32)
+
+    // Verify mux_truncate_reason respects UTF-8 char boundaries at 512 bytes
+    let long_utf8 = std.bytes.Bytes.new()
+    for _: u64 in 0u64..200u64 { long_utf8.push_str("é€") } // 5 bytes per iter = 1000 bytes
+    let long_str = std.text.from_utf8(std.bytes.Bytes.into_vec(move long_utf8))?
+    let trunc = mux_truncate_reason(long_str)
+    assert trunc.len() <= MUX_MAX_REASON_BYTES
+    assert trunc.len() >= MUX_MAX_REASON_BYTES - 4u64
+}

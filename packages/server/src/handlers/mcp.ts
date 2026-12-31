@@ -1,3 +1,4 @@
+import { Devices } from "@opencode/core/device"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Mcp } from "@opencode/core/mcp/index"
@@ -5,14 +6,15 @@ import { PtyTicket } from "@opencode/core/pty/ticket"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { ForbiddenError, McpServerNotFoundError } from "@opencode/protocol/errors"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
-import { Effect, Queue } from "effect"
+import { Effect, Option, Queue } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { authorizedRequest } from "../middleware/authorization"
+import { isPrincipalRevoked, principalKey, resolvePrincipal } from "../middleware/authorization"
+import { DeviceStreamTracker } from "../stream-tracker"
 import { locationErrors, requestRef, response } from "../location"
 import { holdLocation, type Outbound, runPtySocket } from "./pty-socket"
 import { missingSession } from "./session-error"
@@ -28,6 +30,8 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
     const cors = yield* CorsConfig
     const tickets = yield* PtyTicket.Service
     const auth = yield* ServerAuth.Config
+    const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
+    const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
 
     return handlers
       .handle(
@@ -125,11 +129,13 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
           )
             return yield* new ForbiddenError({ message: "Invalid client MCP connect token request" })
           const location = yield* Location.Service
+          const principal = ServerAuth.required(auth) ? yield* resolvePrincipal(ctx.request, auth, devices) : undefined
           return yield* response(
             tickets.issue({
               mcpClient: ctx.query.name,
               directory: location.directory,
               workspaceID: location.workspaceID,
+              ...(principal ? { principalId: principalKey(principal) } : {}),
             }),
           )
         }),
@@ -142,18 +148,23 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
 
           const name = ctx.query.name
           const ref = LocationServiceMap.canonical(requestRef(ctx.request))
-          if (
-            ctx.query.ticket &&
-            !(yield* tickets.consume({
+          let trackedPrincipal: string | undefined
+          if (ctx.query.ticket) {
+            const consumed = yield* tickets.consumePrincipal({
               ticket: ctx.query.ticket,
               mcpClient: name,
               directory: ref.directory,
               workspaceID: ref.workspaceID,
-            }))
-          )
-            return HttpServerResponse.empty({ status: 403 })
-          if (!ctx.query.ticket && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
-            return HttpServerResponse.empty({ status: 401 })
+            })
+            if (!consumed.ok) return HttpServerResponse.empty({ status: 403 })
+            if (consumed.principalId !== undefined && isPrincipalRevoked(consumed.principalId, devices))
+              return HttpServerResponse.empty({ status: 401 })
+            trackedPrincipal = consumed.principalId
+          } else if (ServerAuth.required(auth)) {
+            const principal = yield* resolvePrincipal(ctx.request, auth, devices)
+            if (!principal) return HttpServerResponse.empty({ status: 401 })
+            trackedPrincipal = principalKey(principal)
+          }
 
           return yield* Effect.gen(function* () {
             const mcp = yield* Mcp.Service
@@ -189,6 +200,13 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
               ),
               Effect.forkScoped,
             )
+            if (streamTracker && trackedPrincipal !== undefined) {
+              yield* streamTracker.track(trackedPrincipal, {
+                close: () => {
+                  Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                },
+              })
+            }
             yield* runPtySocket({
               socket,
               outbox,

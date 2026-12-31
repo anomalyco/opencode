@@ -577,6 +577,17 @@ jobs:
       engine_digest_linux_x64: ${{ needs.build-engines.outputs.digest_linux_x64 }}
       engine_digest_linux_arm64: ${{ needs.build-engines.outputs.digest_linux_arm64 }}
 
+  # Builds the 4 pure-Blood opencode-worker binaries (dev and latest), version-synced with OpenCode.
+  build-worker:
+    needs: [plan, plan-engines, tag]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/_build-worker.yml
+    with:
+      sha: ${{ needs.tag.outputs.sha || github.sha }}
+      version: ${{ needs.plan.outputs.version }}
+
   # ---- Sign: release environment; only .github/release/ is checked out ----------------------------------------
   # Dry-runs run sign and publish jobs without an environment, so steps that need a secret skip or dry-run.
 
@@ -1236,8 +1247,8 @@ jobs:
 
   # Pushes the OCI image to GHCR before downstream publishes run (packages: write only; no OIDC/AWS).
   publish-docker:
-    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
+    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, build-worker, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && needs.build-cli.result == 'success' && needs.build-worker.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -1260,8 +1271,8 @@ jobs:
   # Attests build provenance and publishes npm packages strictly before minting AWS/Cloudflare credentials for R2,
   # so R2 tokens never exist during npm publish and long npm polling never holds an update-feed concurrency lock.
   publish-cli:
-    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas, publish-docker]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
+    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, build-worker, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas, publish-docker]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-cli.result == 'success' && needs.build-worker.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -1405,6 +1416,40 @@ jobs:
           OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
         run: bash .github/release/publish-desktop.sh --publish "$RUNNER_TEMP/in"
 
+  publish-worker:
+    needs: [plan, build-worker, publish-cli]
+    if: ${{ !cancelled() && !failure() && needs.build-worker.result == 'success' && needs.publish-cli.result == 'success' }}
+    concurrency:
+      group: release-worker-${{ needs.plan.outputs.dry_run == 'true' && format('dry-run-{0}', github.run_id) || needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env: *env
+    steps:
+      - *checkout-release
+      - name: Download verified worker binaries
+        uses: ./.github/release/download
+        with:
+          pattern: opencode-worker-binaries
+          digests: opencode-worker-binaries=${{ needs.build-worker.outputs.digest }}
+          require-digests: "true"
+      - name: Attest build provenance
+        if: needs.plan.outputs.dry_run != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/in/opencode-worker-binaries/opencode-worker-*
+      - *configure-release-role
+      - *cloudflare-token
+      - name: Publish worker binaries to R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
+        run: bash .github/release/publish-worker.sh "$RUNNER_TEMP/in/opencode-worker-binaries"
+
   publish-homebrew:
     needs: [plan, build-cli, sign-macos, publish-cli]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-cli.result == 'success' }}
@@ -1473,8 +1518,8 @@ jobs:
           path: ${{ runner.temp }}/out
 
   publish-github-release:
-    needs: [plan, build-cli, sign-macos, sign-windows, build-desktop-linux, sign-desktop-macos, sign-desktop-windows, publish-desktop]
-    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-desktop.result == 'success' }}
+    needs: [plan, build-cli, sign-macos, sign-windows, build-desktop-linux, sign-desktop-macos, sign-desktop-windows, build-worker, publish-worker, publish-desktop]
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-worker.result == 'success' && needs.publish-desktop.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -1484,7 +1529,7 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*}"
+          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*,opencode-worker-binaries}"
           digests: >-
             build-archives=${{ needs.build-cli.outputs.archives_digest }}
             sign-macos=${{ needs.sign-macos.outputs.digest }}
@@ -1494,6 +1539,7 @@ jobs:
             sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
             build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
+            opencode-worker-binaries=${{ needs.build-worker.outputs.digest }}
           require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-github-release.sh "$RUNNER_TEMP"/in/*
