@@ -160,6 +160,61 @@ pub struct ImageFinishEvent {
     pub warnings: Option<Vec<String>>,
 }
 
+impl ImageResponse {
+    /// Create a new `ImageResponse`.
+    pub fn new(images: impl IntoIterator<Item = MediaAsset>) -> Self {
+        Self {
+            images: images.into_iter().collect(),
+            usage: None,
+            native: None,
+            warnings: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+
+    /// Set response warnings.
+    pub fn warnings(mut self, warnings: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.warnings = Some(warnings.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+impl ImageFinishEvent {
+    /// Create a new `ImageFinishEvent`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+
+    /// Set response warnings.
+    pub fn warnings(mut self, warnings: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.warnings = Some(warnings.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
 /// Provider-neutral image stream event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]

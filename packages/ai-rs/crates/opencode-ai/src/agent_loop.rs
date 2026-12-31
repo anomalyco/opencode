@@ -34,6 +34,13 @@ pub struct LoopState<'a> {
     pub steps: &'a [TextResponse],
 }
 
+impl<'a> LoopState<'a> {
+    /// Create a new `LoopState` from completed step responses.
+    pub fn new(steps: &'a [TextResponse]) -> Self {
+        Self { steps }
+    }
+}
+
 type UntilPredicate = Arc<dyn Fn(&LoopState<'_>) -> bool + Send + Sync>;
 
 /// Options controlling [`Client::agent_loop`].

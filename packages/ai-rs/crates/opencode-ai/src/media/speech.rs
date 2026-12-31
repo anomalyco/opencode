@@ -108,6 +108,17 @@ pub struct SpeechTimestamp {
     pub end_seconds: f64,
 }
 
+impl SpeechTimestamp {
+    /// Create a new `SpeechTimestamp`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+        }
+    }
+}
+
 /// Strictly positive, finite speech playback speed (`> 0.0` and finite), mirroring
 /// `Schema.Finite.check(Schema.isGreaterThan(0))` in `packages/ai/src/speech.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
@@ -265,6 +276,36 @@ pub struct SpeechResponse {
     pub native: Option<NativeMetadata>,
 }
 
+impl SpeechResponse {
+    /// Create a new `SpeechResponse`.
+    pub fn new(audio: MediaAsset) -> Self {
+        Self {
+            audio,
+            timestamps: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set alignment timestamps.
+    pub fn timestamps(mut self, timestamps: impl IntoIterator<Item = SpeechTimestamp>) -> Self {
+        self.timestamps = Some(timestamps.into_iter().collect());
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
 /// Terminal speech stream event carrying the assembled audio clip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -277,6 +318,29 @@ pub struct SpeechFinishEvent {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl SpeechFinishEvent {
+    /// Create a new `SpeechFinishEvent`.
+    pub fn new(audio: MediaAsset) -> Self {
+        Self {
+            audio,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral speech streaming event.

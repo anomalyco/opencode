@@ -87,6 +87,49 @@ pub struct TranscriptionWord {
     pub confidence: Option<f64>,
 }
 
+impl TranscriptionSegment {
+    /// Create a new `TranscriptionSegment`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+            speaker: None,
+        }
+    }
+
+    /// Set the speaker label.
+    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
+        self.speaker = Some(speaker.into());
+        self
+    }
+}
+
+impl TranscriptionWord {
+    /// Create a new `TranscriptionWord`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+            speaker: None,
+            confidence: None,
+        }
+    }
+
+    /// Set the speaker label.
+    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
+        self.speaker = Some(speaker.into());
+        self
+    }
+
+    /// Set the confidence score.
+    pub fn confidence(mut self, confidence: f64) -> Self {
+        self.confidence = Some(confidence);
+        self
+    }
+}
+
 /// Strictly positive speaker count (`>= 1`), mirroring `Schema.Int.check(Schema.isGreaterThan(0))`
 /// in `packages/ai/src/transcription.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -278,6 +321,108 @@ pub struct TranscriptionFinishEvent {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl TranscriptionResponse {
+    /// Create a new `TranscriptionResponse`.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            segments: None,
+            words: None,
+            language: None,
+            duration_seconds: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set transcript segments.
+    pub fn segments(mut self, segments: impl IntoIterator<Item = TranscriptionSegment>) -> Self {
+        self.segments = Some(segments.into_iter().collect());
+        self
+    }
+
+    /// Set word-level timestamps.
+    pub fn words(mut self, words: impl IntoIterator<Item = TranscriptionWord>) -> Self {
+        self.words = Some(words.into_iter().collect());
+        self
+    }
+
+    /// Set the detected or requested language identifier.
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+
+    /// Set the audio duration in seconds.
+    pub fn duration_seconds(mut self, duration_seconds: f64) -> Self {
+        self.duration_seconds = Some(duration_seconds);
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl TranscriptionFinishEvent {
+    /// Create a new `TranscriptionFinishEvent`.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            segments: None,
+            words: None,
+            language: None,
+            duration_seconds: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set transcript segments.
+    pub fn segments(mut self, segments: impl IntoIterator<Item = TranscriptionSegment>) -> Self {
+        self.segments = Some(segments.into_iter().collect());
+        self
+    }
+
+    /// Set word-level timestamps.
+    pub fn words(mut self, words: impl IntoIterator<Item = TranscriptionWord>) -> Self {
+        self.words = Some(words.into_iter().collect());
+        self
+    }
+
+    /// Set the detected or requested language identifier.
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+
+    /// Set the audio duration in seconds.
+    pub fn duration_seconds(mut self, duration_seconds: f64) -> Self {
+        self.duration_seconds = Some(duration_seconds);
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral transcription streaming event.

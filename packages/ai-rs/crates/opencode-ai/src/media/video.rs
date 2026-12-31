@@ -172,6 +172,48 @@ pub struct VideoFinishEvent {
     pub native: Option<NativeMetadata>,
 }
 
+impl VideoResponse {
+    /// Create a new `VideoResponse`.
+    pub fn new(videos: impl IntoIterator<Item = MediaAsset>) -> Self {
+        Self {
+            videos: videos.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl VideoFinishEvent {
+    /// Create a new `VideoFinishEvent`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
 /// Provider-neutral video stream event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]

@@ -120,6 +120,23 @@ pub struct WebSocketEvent {
     pub attributes: BTreeMap<String, String>,
 }
 
+impl WebSocketEvent {
+    /// Create a new `WebSocketEvent`.
+    pub fn new(event_type: WebSocketEventType, session: impl Into<String>) -> Self {
+        Self {
+            event_type,
+            session: session.into(),
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// Set event attributes.
+    pub fn attributes(mut self, attributes: BTreeMap<String, String>) -> Self {
+        self.attributes = attributes;
+        self
+    }
+}
+
 /// Context passed to pool hooks (`on_handshake`, `on_send`, `on_receive`).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -128,6 +145,22 @@ pub struct WebSocketHookContext {
     pub session: String,
     /// Request.
     pub request: Option<TextRequest>,
+}
+
+impl WebSocketHookContext {
+    /// Create a new `WebSocketHookContext`.
+    pub fn new(session: impl Into<String>) -> Self {
+        Self {
+            session: session.into(),
+            request: None,
+        }
+    }
+
+    /// Attach the associated request.
+    pub fn request(mut self, request: TextRequest) -> Self {
+        self.request = Some(request);
+        self
+    }
 }
 
 pub type HandshakeHook = Arc<
