@@ -51,3 +51,7 @@ LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLI
 # that dyld applied before `main`). That is 19 M instructions less before `main`, which run on
 # efficiency cores when the Dock starts the app.
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+# Seed AWS-LC from the OS RNG (plus CPU hardware RNG when present), matching ring, instead of
+# CPU timing jitter entropy. Avoids the ~10-50 ms first-use init cost and abort() on jitter
+# health-check failures (e.g. coarse/virtualized timers).
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

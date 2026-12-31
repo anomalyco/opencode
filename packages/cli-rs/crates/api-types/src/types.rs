@@ -548,14 +548,6 @@ pub struct PluginListOutput {
 pub struct PluginGuiInput {
     pub location: Option<LocationQueryInput>,
     pub id: PluginID,
-    pub include: Option<String>,
-    pub revision: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PluginGuiFile {
-    pub path: String,
-    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -564,10 +556,6 @@ pub struct PluginGuiBundle {
     pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<Vec<PluginGuiFile>>,
-    #[serde(rename = "filesError", default, skip_serializing_if = "Option::is_none")]
-    pub files_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -594,6 +582,13 @@ pub struct PluginCheckOutput {
 pub struct PluginUpdateInput {
     pub location: Option<LocationQueryInput>,
     pub targets: Vec<String>,
+}
+
+/// Input of `Client::experimental_plugin_gui_bundle`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPluginGuiBundleInput {
+    pub plugin_id: PluginID,
+    pub location: Option<LocationQueryInput>,
 }
 
 literal_enum! {
@@ -12002,8 +11997,39 @@ pub struct ExperimentalBlobRemoveInput {
     pub blob_id: BlobID,
 }
 
-/// Output of `Client::experimental_browser_tunnel`.
-pub type ExperimentalBrowserTunnelOutput = bool;
+/// Input of `Client::experimental_browser_tunnel_token`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalBrowserTunnelTokenInput {
+    pub x_opencode_ticket: Option<String>,
+    pub connection_id: String,
+    pub protocol: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BrowserTunnelToken {
+    pub ticket: String,
+    #[serde(rename = "expiresIn")]
+    pub expires_in: i64,
+    pub protocol: i64,
+    pub path: String,
+}
+
+/// Output of `Client::experimental_browser_tunnel_token`.
+pub type ExperimentalBrowserTunnelTokenOutput = BrowserTunnelToken;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct BrowserTunnelTarget {
+    pub host: String,
+    pub port: i64,
+}
+
+/// Input of `Client::experimental_browser_tunnel_grant`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalBrowserTunnelGrantInput {
+    pub connection_id: String,
+    pub target: BrowserTunnelTarget,
+    pub ports: Option<Vec<i64>>,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AutomationTriggerAt {
@@ -14779,6 +14805,33 @@ impl ConfigEntryDocumentInfoIdentitiesValue {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalFullCodemode {
+    Bool(bool),
+    Object(IndexMap<String, bool>),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalFullCodemode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalFullCodemode {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoExperimentalVideoGenerateObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14926,10 +14979,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_speeds: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_updates: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_codemode: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_repl: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_agents: Option<bool>,
@@ -14946,8 +14995,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bifrost: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub browser_stream_tunnel: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
@@ -14955,6 +15002,10 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_threads: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_gui_plugins: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_codemode: Option<ConfigEntryDocumentInfoExperimentalFullCodemode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -15113,6 +15164,8 @@ pub struct ExperimentalConfigUpdateInputAgentsValue {
 pub struct ExperimentalConfigUpdateInputExperimental {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub remote_gui_plugins: Option<Option<bool>>,
 }
 
 /// Input of `Client::experimental_config_update`.

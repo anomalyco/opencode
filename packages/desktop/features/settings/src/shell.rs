@@ -66,46 +66,42 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 }
 
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
-pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
-    let client = vec![Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts];
-    let mut server = vec![Page::Providers, Page::Models];
-    if is_builtin_page_visible(s, &Page::Roles) {
-        server.push(Page::Roles);
-    }
-    server.extend([Page::Extensions, Page::Projects, Page::Worktrees, Page::Servers]);
-    let mut plugins = Vec::new();
+pub(crate) fn groups_with(_s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
+    let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts];
+    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers];
+    let mut tools = vec![Page::Terminal];
     let mut last = Vec::new();
     for p in plugin_pages {
         if p.in_about_group {
             last.push(Page::Plugin(p.id.clone()));
         } else if p.in_server_group {
-            server.push(Page::Plugin(p.id.clone()));
+            workspace.push(Page::Plugin(p.id.clone()));
         } else {
-            plugins.push(Page::Plugin(p.id.clone()));
+            tools.push(Page::Plugin(p.id.clone()));
         }
     }
     last.extend([Page::Experimental, Page::About]);
-    [client, server, plugins, last].into_iter().filter(|group| !group.is_empty()).collect()
+    [app, workspace, tools, last].into_iter().filter(|group| !group.is_empty()).collect()
 }
 
 /// Whether a built-in Settings page is included in [`groups_with`].
-fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
-    match page {
+fn is_builtin_page_visible(_s: &dyn SettingsHost, page: &Page) -> bool {
+    matches!(
+        page,
         Page::General
-        | Page::Appearance
-        | Page::Notifications
-        | Page::Shortcuts
-        | Page::Providers
-        | Page::Models
-        | Page::Extensions
-        | Page::Projects
-        | Page::Worktrees
-        | Page::Servers
-        | Page::Experimental
-        | Page::About => true,
-        Page::Roles => s.settings().model_roles(),
-        Page::Plugin(..) | Page::Project(..) => false,
-    }
+            | Page::Appearance
+            | Page::Chat
+            | Page::Notifications
+            | Page::Shortcuts
+            | Page::Providers
+            | Page::Models
+            | Page::Extensions
+            | Page::Projects
+            | Page::Servers
+            | Page::Terminal
+            | Page::Experimental
+            | Page::About
+    )
 }
 
 fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageMeta]) -> bool {
@@ -255,12 +251,13 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ShellViewOps, p: &Pal, (width, hei
         .ml(margin.0)
         .mr(margin.1);
     if tabpanel_visible(s) {
+        let rail_page = resolved.rail_page();
         let has_tab = matches!(resolved, Page::Project(..))
-            || page_in_groups(s, &resolved, frame.plugin_pages(s));
+            || page_in_groups(s, rail_page, frame.plugin_pages(s));
         if has_tab {
             page = page
                 .role("tabpanel")
-                .labelled_by(format!("settings-nav-{}", resolved.id()));
+                .labelled_by(format!("settings-nav-{}", rail_page.id()));
         }
     }
     let page = page.child(content);
@@ -328,9 +325,23 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
         Page::Appearance => (
             opencode_ui::themes::generation(),
             opencode_ui::scroller::gutter("settings-theme-picker-scroll") > 0.0,
+            s.narrow(),
             s.active_renderer(),
             s.is_settled_software(),
             s.hardware_gpu(),
+        )
+            .hash(&mut h),
+        Page::Chat => (
+            s.narrow(),
+            s.is_settled_software(),
+            s.server_directory(),
+            opencode_ui::keymap::overrides::version(),
+        )
+            .hash(&mut h),
+        Page::Terminal => (
+            opencode_ui::keymap::overrides::version(),
+            rune::text::font_epoch(),
+            &s.settings_pages().server.key,
         )
             .hash(&mut h),
         Page::Shortcuts => (
@@ -446,9 +457,9 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
     let room = room(16.0);
     let groups = groups_with(s, frame.plugin_pages(s));
     let content_h: f32 = groups.iter().map(|g| g.len() as f32 * 28.0 + g.len().saturating_sub(1) as f32 * 4.0).sum::<f32>()
-        + groups.len().saturating_sub(1) as f32 * 16.0;
+        + groups.len().saturating_sub(1) as f32 * 18.0;
     let gutter = if content_h > room + 0.5 { 8.0 } else { 0.0 };
-    let mut list = col().key("settings-nav-list").role("tablist").label_static(t!("command.category.settings")).focus_group().w_full().pr(gutter).gap(16.0);
+    let mut list = col().key("settings-nav-list").role("tablist").label_static(t!("command.category.settings")).focus_group().w_full().pr(gutter).gap(18.0);
     for (g, group) in groups.into_iter().enumerate() {
         let items = group.iter().fold(col().key(format!("settings-nav-group-{g}")).w_full().gap(4.0), |c, page| c.child(nav_item(s, p, page, frame)));
         list = list.child(items);
@@ -482,7 +493,7 @@ fn tabpanel_visible(s: &dyn SettingsHost) -> bool {
 }
 
 fn nav_item<H: SettingsHost + 'static>(s: &H, p: &Pal, page: &Page, frame: &FrameData) -> El {
-    let on = &pages::resolved_page(s) == page;
+    let on = pages::resolved_page(s).rail_page() == page;
     let controls_panel = on && tabpanel_visible(s);
     let ink = if on { p.text } else { p.muted };
     let label = label_with(s, page, frame);

@@ -751,7 +751,7 @@ fn apply_migration_effects(app: &mut dyn BrowserSurfaceHost, effects: Vec<Effect
                 if let Some(code) = os_status { payload["os_status"] = serde_json::json!(code); }
                 if let Some(stage) = stage { payload["stage"] = serde_json::json!(stage); }
                 app.storage_set_and_commit(MARKER_NAMESPACE, MARKER_KEY, payload.to_string());
-                super::rpc::diag_log::log_page_event(
+                super::diag_log::log_page_event(
                     app.persists(),
                     "info",
                     "electron browser cookie migration settled",
@@ -763,7 +763,7 @@ fn apply_migration_effects(app: &mut dyn BrowserSurfaceHost, effects: Vec<Effect
                 app.storage_release_claim(MARKER_NAMESPACE, MARKER_KEY, &claim);
             }
             Effect::LogDeferred(reason) => {
-                super::rpc::diag_log::log_page_event(
+                super::diag_log::log_page_event(
                     app.persists(),
                     "info",
                     "electron browser cookie migration deferred",

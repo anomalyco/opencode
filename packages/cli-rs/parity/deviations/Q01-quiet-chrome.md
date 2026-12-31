@@ -10,7 +10,7 @@ which fills the screen in TypeScript too, so a route lays out as TypeScript's do
 they leave out the footer's row, which differs by design, and the row under it (`crates/tui/tests/all/app.rs`,
 `footer_masked`). A few recordings that row does not fit run without it or allow the cells it moves (`fit`): the
 terminal, whose PTY gets the whole height and whose session leaves out its prompt's rows of the session column, a
-plugin's line under the home footer, and the fullscreen diff viewer. What those rows no longer compare in a session: the
+narrow home screen (under 44 columns, where TypeScript hides the home footer and its blank row too), a plugin's line under the home footer, and the fullscreen diff viewer. What those rows no longer compare in a session: the
 footer's hints, usage, live items, goal and its slot plugins. The model picker and slash list differ too:
 E16-model-picker and X03-automations-dialog.
 

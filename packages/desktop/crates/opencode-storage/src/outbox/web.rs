@@ -23,7 +23,8 @@ use super::{OutboxEntry, OutboxOp, OutboxPut, Written};
 use crate::cache::OutboxCache;
 use crate::machine::draft_gc::{KeyStr, StrictSkip, strict_map};
 use crate::web::idb::{
-    TxErrTrack, blob_meta_key, bytes, classify_js_error, store, transaction, wire_req, wire_tx,
+    TxErrTrack, blob_meta_key, bytes, classify_js_error, note_connection_error, store, transaction,
+    wire_req, wire_tx,
 };
 use crate::web::{Web, lock_cache, now_ms};
 use crate::{Done, Loaded, OutboxAttachment, OutboxRow, StorageError};
@@ -216,10 +217,17 @@ fn detach_watched(reqs: Vec<IdbRequest>) {
     }
 }
 
-fn fail_write(tx: &IdbTransaction, watched: Vec<IdbRequest>, err: &JsValue, done: Option<Done>) {
+fn fail_write(
+    web: &Rc<RefCell<Web>>,
+    tx: &IdbTransaction,
+    watched: Vec<IdbRequest>,
+    err: &JsValue,
+    done: Option<Done>,
+) {
     detach_watched(watched);
     let (msg, is_quota) = classify_js_error(err);
     let _ = tx.abort();
+    note_connection_error(web, &tx.db(), &msg, is_quota);
     crate::note_write(Some((msg.clone(), is_quota)));
     fail_done(done, msg);
 }
@@ -267,7 +275,7 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
                 track.watch_req(&req, "IndexedDB draft clear failed");
                 watched.push(req);
             }
-            Err(e) => return fail_write(&tx, watched, &e, done),
+            Err(e) => return fail_write(web, &tx, watched, &e, done),
         }
     }
     let now = now_ms();
@@ -280,7 +288,7 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
                 track.watch_req(&req, "IndexedDB outbox blob write failed");
                 watched.push(req);
             }
-            Err(e) => return fail_write(&tx, watched, &e, done),
+            Err(e) => return fail_write(web, &tx, watched, &e, done),
         }
         match blobs.put_with_key(
             &JsValue::from_f64(now as f64),
@@ -290,7 +298,7 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
                 track.watch_req(&req, "IndexedDB outbox blob metadata write failed");
                 watched.push(req);
             }
-            Err(e) => return fail_write(&tx, watched, &e, done),
+            Err(e) => return fail_write(web, &tx, watched, &e, done),
         }
         web.borrow_mut().touched.insert(id.clone(), now);
     }
@@ -336,7 +344,7 @@ pub(crate) fn handle_put(web: &Rc<RefCell<Web>>, put: OutboxPut, done: Option<Do
                 track.watch_req(&req, "IndexedDB outbox put failed");
                 watched.push(req);
             }
-            Err(e) => return fail_write(&tx, watched, &e, done),
+            Err(e) => return fail_write(web, &tx, watched, &e, done),
         }
     }
     settle(web, &tx, track, Written::Put(put.row), claim_server, done);
@@ -449,7 +457,7 @@ fn settle(
         note_claim_started(srv);
     }
     let cache = web.borrow().cache.clone();
-    wire_tx(tx, track, "IndexedDB outbox write failed", move |res| {
+    wire_tx(web, tx, track, "IndexedDB outbox write failed", move |res| {
         if let Some(ref srv) = claim_server {
             note_claim_finished(srv);
         }
@@ -537,8 +545,8 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
         },
         move |err| err_read.set_if_empty(err),
     );
-    let web = web.clone();
-    wire_tx(&tx, track, "IndexedDB outbox read failed", move |result| {
+    let done_web = web.clone();
+    wire_tx(web, &tx, track, "IndexedDB outbox read failed", move |result| {
         if let Err((msg, is_quota)) = result {
             if is_quota {
                 crate::note_write(Some((msg.clone(), true)));
@@ -547,7 +555,7 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
         }
         let mut rows = std::mem::take(&mut *found.borrow_mut());
         rows.sort_unstable_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.id.cmp(&b.id)));
-        with_blobs(&web, rows, done);
+        with_blobs(&done_web, rows, done);
     });
 }
 
@@ -636,6 +644,7 @@ fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxR
         );
     }
     wire_tx(
+        web,
         &tx,
         track,
         "IndexedDB outbox blob read failed",

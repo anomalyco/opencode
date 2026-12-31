@@ -14,7 +14,6 @@ import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
-import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Machine } from "../../machine/index.js"
@@ -53,11 +52,11 @@ const OS =
 const description = (shell?: string, codeMode = false) =>
   [
     "Execute a shell command and return its output.",
+    ...(codeMode ? ["Each call runs in its own process; calls started together in `Promise.allSettled` run concurrently."] : []),
     ...(shell ? [`Commands run on ${OS} using ${shell}.`] : []),
     "Quote file paths containing spaces or special characters.",
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
-    "Rely on automatic truncation unless filtering the output is more useful.",
     // Code Mode has no background parameter.
     ...(codeMode
       ? ["A command still running after its timeout is stopped and the call throws."]
@@ -403,7 +402,6 @@ export const Plugin = {
     const shellSelect = yield* ShellSelect.Service
     const compatibleShell = shellSelect.resolve({ priority: "compat" })
     const permission = yield* Permission.Service
-    const flags = yield* Flag.Service
     const ripgrep = yield* RipgrepBinary.Service
 
     const isPairedMachine = (target: FileAccess.Target) =>
@@ -541,7 +539,6 @@ export const Plugin = {
 
     // Spawns the command: everything decided once for the call is in the data it returns.
     const start = (input: StartInput, context: Tool.Context) => {
-      const state = flags.current()
       if (context.automation !== undefined && ShellPersistent.isMarked(input))
         return Effect.fail(new ToolFailure({ message: "Persistent shells cannot be started inside automations." }))
       const persistent = ShellPersistent.isMarked(input)
@@ -621,7 +618,7 @@ export const Plugin = {
                 },
                 waited: timeoutBackgrounds,
                 // Keep the finished shell until the call settles (across a restart or for a Code Mode re-read).
-                ...(state.full_codemode.enabled || context.codemode === true ? { retain: true } : {}),
+                ...(context.codemode === true ? { retain: true } : {}),
                 toolCall: {
                   sessionID: context.sessionID,
                   assistantMessageID: context.messageID,
@@ -901,20 +898,17 @@ export const Plugin = {
       .transform((editor) => {
         // Named in both the direct and the Code Mode description, so a model knows the shell either way.
         const shellName = ShellSelect.name(runSync(compatibleShell))
-        const state = flags.current()
         editor.add({
           name,
-          // With full_codemode, shell is allowed in Code Mode and pinned so the catalog always lists it.
-          options: state.full_codemode.enabled
-            ? {
-                codemode: {
-                  pinned: true,
-                  description: description(shellName, true),
-                  input: CodeModePersistentInput,
-                  output: StructuredOutput,
-                },
-              }
-            : { codemode: false },
+          // Pinned so the Code Mode catalog always lists shell when model policy puts it in Code Mode.
+          options: {
+            codemode: {
+              pinned: true,
+              description: description(shellName, true),
+              input: CodeModePersistentInput,
+              output: StructuredOutput,
+            },
+          },
           description: description(shellName),
           input: PersistentInput,
           output: StructuredOutput,

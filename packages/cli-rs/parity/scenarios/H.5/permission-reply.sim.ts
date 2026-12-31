@@ -1,6 +1,6 @@
 // MS1 end to end: a new session from home, one prompt, a streamed reply with one shell call that asks for
 // permission, the permission allowed with a click, and the final reply.
-import { HOME_PLACEHOLDER } from "../../lib/app"
+import { HOME_PLACEHOLDER_CONNECTED } from "../../lib/app"
 import { defineSim, started } from "../../sim/scenario"
 
 export default defineSim({
@@ -28,7 +28,7 @@ export default defineSim({
     {
       checkpoint: "home",
       until: "Simulated Model",
-      masks: [HOME_PLACEHOLDER],
+      masks: [HOME_PLACEHOLDER_CONNECTED],
     },
     { type: "Say hello" },
     { until: "Say hello" },

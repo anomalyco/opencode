@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schedule } from "effect"
-import { Media, ai, type VideoStatus } from "../../src/effect.js"
+import { Media, ai, type JobStatus } from "../../src/effect.js"
 import { OpenRouter } from "../../src/providers/openrouter.js"
 import { recordedTests } from "../recorded-test.js"
 import { queuedPoll } from "./queued-recording.js"
@@ -28,7 +28,7 @@ describe("OpenRouter Video recorded", () => {
           resolution: "480p",
           duration: 1,
         })
-        const observed: Array<VideoStatus> = []
+        const observed: Array<JobStatus> = []
         yield* ai.video.status(model, job.id).pipe(
           Effect.tap((status) => Effect.sync(() => observed.push(status))),
           Effect.repeat({
@@ -46,7 +46,7 @@ describe("OpenRouter Video recorded", () => {
         expect(response.videos[0].expiresAt).toBeGreaterThan(Date.parse("2026-01-01"))
         expect(response.usage).toEqual({ cost: { usd: 0.02, source: "provider" } })
         // The content URL only downloads with the API key, which the result attaches to the asset.
-        const bytes = yield* ai.bytes(response.videos[0])
+        const bytes = yield* ai.media.bytes(response.videos[0])
         expect(Media.detectMediaType(bytes)).toBe("video/mp4")
       }),
     { timeout: 15 * 60 * 1000 },

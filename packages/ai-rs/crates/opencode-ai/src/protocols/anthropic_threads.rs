@@ -14,8 +14,8 @@ use crate::api::CompiledRequest;
 use crate::client::RunOptions;
 use crate::error::{AiError, Result};
 use crate::protocols::prepare::canonical_json;
-use crate::schema::options::TimeoutConfig;
-use crate::schema::request::Request;
+use crate::schema::options::TimeoutOptions;
+use crate::schema::request::TextRequest;
 use crate::transport::{ChannelCheckpoint, ContinuationAttempt, ExecutedResponse, RequestExecutor};
 
 pub const BETA: &str = "message-threads-2026-08-12";
@@ -44,7 +44,7 @@ struct CheckpointValue {
 }
 
 /// Whether Anthropic message threads should be active for `request` targeting `url`.
-pub fn is_enabled(request: &Request, url: &str) -> bool {
+pub fn is_enabled(request: &TextRequest, url: &str) -> bool {
     if let Some(explicit) = request.model.capabilities().message_threads {
         return explicit;
     }
@@ -72,10 +72,10 @@ pub fn is_body_eligible(body: &Map<String, Value>) -> bool {
 /// Execute `compiled` using Anthropic message threads when eligible, falling back and recovering
 /// automatically on server thread rejections.
 pub async fn execute(
-    request: &Request,
+    request: &TextRequest,
     compiled: CompiledRequest,
     executor: &RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     options: &RunOptions,
 ) -> Result<(ExecutedResponse, Option<ThreadObserver>)> {
     let Some(continuation) = options.continuation.as_ref() else {

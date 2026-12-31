@@ -116,12 +116,10 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | MiniMax M2.5                | minimax-m2.5                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3 Flash               | glm-5.3-flash               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3                     | glm-5.3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| GLM 5.3 Fast                | glm-5.3-fast                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.5                   | kimi-k2.5                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.6                   | kimi-k2.6                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3                     | kimi-k3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3.1 Pro               | kimi-k3.1-pro               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Amazon Ergo 1.0             | amazon-ergo-1.0             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -170,6 +168,7 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Muse Ember 1.1 Free         | muse-ember-1.1-free         | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -410,6 +409,7 @@ token where noted.
 | Model                               | Input           | Output            | Cached Read        | Cached Write |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Free            | Free              | Free               | -            |
+| Crux-Alpha Free                     | Free            | Free              | Free               | -            |
 | Muse Ember 1.1 Free                 | Free            | Free              | Free               | -            |
 | Tidepool Alpha Free                 | Free            | Free              | Free               | -            |
 | Iceman Free                         | Free            | Free              | Free               | -            |
@@ -433,9 +433,7 @@ token where noted.
 | MiniMax M2.5                        | $0.30           | $1.20             | $0.06              | -            |
 | GLM 5.3 Flash                       | $0.15           | $0.50             | $0.03              | -            |
 | GLM 5.3 (60% off)                   | ~~$1.40~~ $0.56 | ~~$4.40~~ $1.76   | ~~$0.26~~ $0.104   | -            |
-| GLM 5.3 Fast                        | $2.80           | $8.80             | $0.52              | -            |
 | Kimi K3.1 Pro                       | $2.00           | $10.00            | $0.20              | $2.00        |
-| Kimi K3.1 Pro Fast                  | $4.00           | $20.00            | $0.40              | $4.00        |
 | Kimi K3                             | $3.00           | $15.00            | $0.30              | $3.00        |
 | Kimi K2.6                           | $0.95           | $4.00             | $0.16              | -            |
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
@@ -543,10 +541,6 @@ token where noted.
 
 **DeepSeek V4.1 Flash 1214 Fast:** This fast version is temporary and only available for a limited time.
 
-**GLM 5.3 Fast:** This fast version is temporary and only available for a limited time.
-
-**Kimi K3.1 Pro Fast:** This fast version is temporary and only available for a limited time.
-
 You may notice [low-cost models](/models), such as Haiku, Nano, or Flash, in your usage history. OpenCode uses these
 models to generate session titles.
 
@@ -653,6 +647,7 @@ Embedding models charge for input tokens only. Prices are **per 1M tokens**.
 
 ### Free models
 
+- Crux-Alpha Free is a stealth model that’s free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model, and your data may be used for training.
 - DeepSeek V4.1 Flash 1214 Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.
 - MiMo-V2.6-Flash Free is available on OpenCode for a limited time. The team is using this time to collect feedback.
 - Nemotron 3.5 Lightning Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
@@ -678,6 +673,8 @@ To hide free models in OpenCode, set `OPENCODE_DISABLE_FREE_MODELS=1`. See [free
 
 | Model                   | Deprecation date  |
 | ----------------------- | ----------------- |
+| Kimi K3.1 Pro Fast        | December 30, 2026 |
+| GLM 5.3 Fast              | December 30, 2026 |
 | Claude Sonnet 4.5       | December 7, 2026  |
 | Kimi K2.7 Code          | December 1, 2026  |
 | LongCat-2.0             | November 22, 2026 |
@@ -707,8 +704,9 @@ To hide free models in OpenCode, set `OPENCODE_DISABLE_FREE_MODELS=1`. See [free
 
 ## Privacy
 
-All our models are hosted in the US and EU. Our providers follow a zero-retention policy and do not use your data for model training, with the following exceptions:
+All our models are hosted in the US and EU, except as noted below. Our providers follow a zero-retention policy and do not use your data for model training, with the following exceptions:
 
+- Crux-Alpha Free: Trial use only — do not submit personal or confidential data. During its free period, collected data may be retained and used to improve the model. Hosted outside the US and EU; not available in the US.
 - Big Pickle: During its free period, collected data may be used to improve the model.
 - Muse Ember 1.1: Not used for model training. Data is retained for 30 days.
 - Muse Ember 1.1 Free: Not used for model training. Data is retained for 30 days.

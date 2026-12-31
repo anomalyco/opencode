@@ -39,6 +39,7 @@ use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::keymap::Bind;
 use opencode_kit::async_task::AsyncLatest;
 use opencode_ui::palette::Pal;
+use opencode_ui::style::Dot;
 use rune::machine::Seq;
 use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, WakeKey, Waker};
 
@@ -288,7 +289,7 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
         ids.iter().map(|id| self.session_marks(id)).collect()
     }
-    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El;
+    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, dot: Option<Dot>) -> El;
     /// Memo invalidation token for session avatars (icon finish, icon cache version, projects version).
     fn avatar_memo_version(&self) -> u64 { 0 }
 }

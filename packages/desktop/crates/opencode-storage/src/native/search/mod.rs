@@ -2,7 +2,9 @@
 //! rolls back without taking the authoritative stores offline.
 mod tokenizer;
 pub(crate) mod index;
+pub mod meta;
 pub(crate) mod query;
+pub use meta::SessionMeta;
 pub use query::{Coverage, Hit, Scope, SearchSurface};
 
 #[derive(Default)]

@@ -461,6 +461,10 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
                 if !focused {
                     popup::dismiss_rune_fallback(s, tx);
                 }
+                if rune::Tracked::untracked(&s.window).focused != focused {
+                    s.window.focused = focused;
+                    if focused { tx.request_poll(); }
+                }
                 incoming::on_focus(s, focused, tx);
             })
             .on_open_url(deep_links::open)

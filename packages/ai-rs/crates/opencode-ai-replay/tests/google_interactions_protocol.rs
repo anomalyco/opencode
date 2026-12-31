@@ -7,12 +7,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::google::{self, GoogleInteractionsOptions, SafetySetting};
+use opencode_ai::schema::options::ToolUpdateKind;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Capabilities, Client, FinishDetails,
-    FinishReason, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, Model,
-    ModelDefinition, ProviderProblem, Request, StreamEvent, ToolCallPart, ToolChanges,
-    ToolDefinition, ToolResultPart, ToolResultValue, ToolUpdateKind, Transport, TransportError,
+    FinishReason, MediaAsset, MediaPart, Message, Model, ProviderProblem, StreamEvent, TextRequest,
+    ToolCallPart, ToolChanges, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
     UserContentPart,
 };
 use serde_json::{Map, Value, json};
@@ -136,8 +138,8 @@ fn continue_with(tok: &str) -> String {
     )])
 }
 
-fn continuation_request() -> Request {
-    Request::prompt(interactions_model(), "Count.")
+fn continuation_request() -> TextRequest {
+    TextRequest::prompt(interactions_model(), "Count.")
         .max_tokens(66000)
         .tools([define_tool("lookup", "Lookup")])
 }
@@ -255,7 +257,11 @@ impl Transport for ScriptedTransport {
 }
 
 fn client_with(transport: Arc<dyn Transport>) -> Client {
-    Client::builder().transport(transport).build().unwrap()
+    Client::builder()
+        .transport(transport)
+        .no_retry()
+        .build()
+        .unwrap()
 }
 
 fn offline_client() -> Client {
@@ -276,8 +282,8 @@ async fn sends_safety_settings_and_unknown_native_passthrough() {
 
     client_with(transport.clone())
         .generate(
-            Request::prompt(model, "Hi")
-                .provider_options(GoogleInteractionsOptions::default().safety_settings([
+            TextRequest::prompt(model, "Hi")
+                .native(GoogleInteractionsOptions::default().safety_settings([
                     SafetySetting::new("HARM_CATEGORY_HARASSMENT", "BLOCK_LOW_AND_ABOVE"),
                     SafetySetting::new("HARM_CATEGORY_HATE_SPEECH", "BLOCK_ONLY_HIGH"),
                 ]))
@@ -305,7 +311,7 @@ fn lowers_docx_and_rejects_undocumented_office_mime() {
     let docm = "application/vnd.ms-word.document.macroenabled.12";
 
     let compiled = client
-        .compile_request(&Request::prompt_parts(
+        .compile_request(&TextRequest::prompt_parts(
             model.clone(),
             [UserContentPart::Media(MediaPart::new(
                 MediaAsset::from_base64("UEsDBA==", docx),
@@ -318,7 +324,7 @@ fn lowers_docx_and_rejects_undocumented_office_mime() {
     );
 
     let err = client
-        .compile_request(&Request::prompt_parts(
+        .compile_request(&TextRequest::prompt_parts(
             model,
             [UserContentPart::Media(MediaPart::new(
                 MediaAsset::from_base64("UEsDBA==", docm),
@@ -335,7 +341,7 @@ fn lowers_docx_and_rejects_undocumented_office_mime() {
 #[test]
 fn rejects_unsupported_sampling_parameters() {
     let err = offline_client()
-        .compile_request(&Request::prompt(interactions_model(), "Hi").top_k(5))
+        .compile_request(&TextRequest::prompt(interactions_model(), "Hi").top_k(5))
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 }
@@ -348,7 +354,7 @@ async fn classifies_premature_eof_as_retryable_incomplete_stream() {
         text_delta(0, "Partial"),
     ]);
     let err = client_with(ScriptedTransport::fixed_sse(eof))
-        .generate(Request::prompt(interactions_model(), "Hi"))
+        .generate(TextRequest::prompt(interactions_model(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -371,7 +377,7 @@ async fn normalizes_completed_interaction_with_function_call_to_tool_calls() {
         completed(json!({ "id": "int_1" })),
     ]);
     let res = client_with(ScriptedTransport::fixed_sse(with_tool))
-        .generate(Request::prompt(interactions_model(), "Hi"))
+        .generate(TextRequest::prompt(interactions_model(), "Hi"))
         .await
         .unwrap();
     assert_eq!(
@@ -393,7 +399,7 @@ async fn discards_unclosed_tool_calls_at_interaction_completed() {
     ]);
     let client = client_with(ScriptedTransport::fixed_sse(body));
     let mut stream = client
-        .stream(Request::prompt(interactions_model(), "Hi"))
+        .stream(TextRequest::prompt(interactions_model(), "Hi"))
         .await
         .unwrap();
     let mut events = Vec::new();
@@ -430,7 +436,7 @@ async fn marks_malformed_and_unexpected_tool_failures_as_retryable_incomplete_st
             json!({ "event_type": "step.stop", "index": 0 }),
             completed_ev,
         ])))
-        .generate(Request::prompt(interactions_model(), "Hi"))
+        .generate(TextRequest::prompt(interactions_model(), "Hi"))
         .await
         .unwrap_err();
         assert!(matches!(
@@ -457,7 +463,7 @@ async fn keeps_deterministic_tool_and_image_rejections_non_retryable() {
             "interaction": { "status": "failed", "errors": [{ "code": code, "message": format!("Rejected: {code}") }] }
         });
         let err = client_with(ScriptedTransport::fixed_sse(sse_events(&[ev])))
-            .generate(Request::prompt(interactions_model(), "Hi"))
+            .generate(TextRequest::prompt(interactions_model(), "Hi"))
             .await
             .unwrap_err();
         assert!(matches!(
@@ -474,7 +480,7 @@ async fn classifies_plain_string_and_bare_stream_errors() {
         "event_type": "error",
         "error": "Rate limit exceeded, too many requests"
     })])))
-    .generate(Request::prompt(interactions_model(), "Hi"))
+    .generate(TextRequest::prompt(interactions_model(), "Hi"))
     .await
     .unwrap_err();
     assert!(matches!(rl.reason(), AiErrorReason::RateLimit { .. }));
@@ -483,7 +489,7 @@ async fn classifies_plain_string_and_bare_stream_errors() {
         "event_type": "error",
         "error": "prompt is too long"
     })])))
-    .generate(Request::prompt(interactions_model(), "Hi"))
+    .generate(TextRequest::prompt(interactions_model(), "Hi"))
     .await
     .unwrap_err();
     assert!(ov.is_context_overflow());
@@ -491,7 +497,7 @@ async fn classifies_plain_string_and_bare_stream_errors() {
     let bare = client_with(ScriptedTransport::fixed_sse(sse_events(&[json!({
         "event_type": "error"
     })])))
-    .generate(Request::prompt(interactions_model(), "Hi"))
+    .generate(TextRequest::prompt(interactions_model(), "Hi"))
     .await
     .unwrap_err();
     assert!(matches!(bare.reason(), AiErrorReason::Provider { .. }));
@@ -516,7 +522,7 @@ async fn classifies_blocked_generations_as_non_retryable_content_filter() {
             "interaction": { "status": "failed", "errors": [{ "code": code, "message": format!("Blocked: {code}") }] }
         });
         let err = client_with(ScriptedTransport::fixed_sse(sse_events(&[ev])))
-            .generate(Request::prompt(interactions_model(), "Hi"))
+            .generate(TextRequest::prompt(interactions_model(), "Hi"))
             .await
             .unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
@@ -535,7 +541,7 @@ async fn ignores_text_annotation_delta_and_rejects_unknown_delta_modalities() {
         completed(json!({ "id": "int_ann" })),
     ]);
     let res = client_with(ScriptedTransport::fixed_sse(ann))
-        .generate(Request::prompt(interactions_model(), "Hi"))
+        .generate(TextRequest::prompt(interactions_model(), "Hi"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello world.");
@@ -545,7 +551,7 @@ async fn ignores_text_annotation_delta_and_rejects_unknown_delta_modalities() {
         json!({ "event_type": "step.delta", "index": 0, "delta": { "type": "image", "mime_type": "image/png", "data": "AA==" } }),
     ]);
     let err = client_with(ScriptedTransport::fixed_sse(unknown_delta))
-        .generate(Request::prompt(interactions_model(), "Hi"))
+        .generate(TextRequest::prompt(interactions_model(), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -561,7 +567,7 @@ fn sends_system_update_before_next_user_turn_as_system_input() {
     let client = offline_client();
     let before = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("One."),
@@ -575,7 +581,7 @@ fn sends_system_update_before_next_user_turn_as_system_input() {
         .unwrap();
     let after = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("One."),
@@ -607,7 +613,7 @@ fn wraps_system_updates_and_folds_tools_without_capability() {
     let write = define_tool("write", "write tool");
     let body = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 interactions_model(),
                 [
                     Message::user("One."),
@@ -644,7 +650,7 @@ fn continues_tool_loop_after_placeholder_model_step_and_replays_identically() {
     ];
     let first = offline_client()
         .compile_request(
-            &Request::messages(updating_model(), history.clone()).tools([read.clone()]),
+            &TextRequest::messages(updating_model(), history.clone()).tools([read.clone()]),
         )
         .unwrap()
         .body;
@@ -655,7 +661,7 @@ fn continues_tool_loop_after_placeholder_model_step_and_replays_identically() {
     let mut next_history = history;
     next_history.push(Message::assistant_text("Fini."));
     let replay = offline_client()
-        .compile_request(&Request::messages(updating_model(), next_history).tools([read]))
+        .compile_request(&TextRequest::messages(updating_model(), next_history).tools([read]))
         .unwrap()
         .body;
     expected.push(mo("Fini."));
@@ -667,7 +673,7 @@ fn defers_update_between_tool_call_and_result_until_after_result() {
     let read = define_tool("read", "read tool");
     let body = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("Read a.txt."),
@@ -693,7 +699,7 @@ fn merges_text_and_tool_updates_of_one_boundary_into_one_step() {
     let write = define_tool("write", "write tool");
     let body = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("One."),
@@ -729,7 +735,7 @@ fn adds_removes_and_redefines_function_tools_while_top_level_tools_stay_frozen()
     let write = define_tool("write", "write tool");
     let body = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("One."),
@@ -775,7 +781,7 @@ fn readds_removed_tool_without_removing_it_again() {
     let edit = define_tool("edit", "edit tool");
     let body = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("One."),
@@ -818,7 +824,7 @@ fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
         .unwrap();
     let folded = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 tools_only,
                 [
                     Message::user("One."),
@@ -841,7 +847,7 @@ fn folds_tool_updates_without_system_updates_and_rejects_hosted_tools() {
     );
     let err = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [
                     Message::user("One."),
@@ -865,14 +871,12 @@ fn starts_previous_interaction_id_continuation_with_system_update() {
     let read = define_tool("read", "read tool");
     let body = offline_client()
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 updating_model(),
                 [read_result_msg(), Message::system("Reply in French.")],
             )
             .tools([read])
-            .provider_options(
-                GoogleInteractionsOptions::default().previous_interaction_id("int_1"),
-            ),
+            .native(GoogleInteractionsOptions::default().previous_interaction_id("int_1")),
         )
         .unwrap()
         .body;
@@ -1025,10 +1029,7 @@ async fn continues_from_stored_interaction_status_update() {
         ScriptedResponse::Sse(sse_events(&[completed(json!({}))])),
     ]);
     client_with(transport.clone())
-        .generate(
-            continuation_request()
-                .provider_options(GoogleInteractionsOptions::default().store(true)),
-        )
+        .generate(continuation_request().native(GoogleInteractionsOptions::default().store(true)))
         .await
         .unwrap();
     let bodies = transport.bodies().await;

@@ -9,7 +9,6 @@ pub const FLAGS: &[&str] = &[
     "console_watches",
     "model_promotions",
     "model_speeds",
-    "tool_updates",
     "full_codemode",
     "codemode_repl",
     "codemode_agents",
@@ -19,17 +18,23 @@ pub const FLAGS: &[&str] = &[
     "sqlite_fts",
     "portkey",
     "bifrost",
-    "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
     "sidebar_multi_select",
     "side_threads",
+    "remote_gui_plugins",
+];
+
+/// Flags that default to on in every build, including releases.
+pub const DEFAULT_ON: &[&str] = &[
+    "full_codemode",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "model_speeds",
+    "remote_gui_plugins",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

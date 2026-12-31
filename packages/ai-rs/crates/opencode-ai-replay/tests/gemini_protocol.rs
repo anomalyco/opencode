@@ -10,14 +10,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::google::{self, GeminiOptions, GeminiThinkingConfig, SafetySetting};
 use opencode_ai::providers::google_vertex;
+use opencode_ai::schema::events::{UsageCost, UsageCostSource};
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, Client, FinishDetails, FinishReason,
-    HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, Model, ModelDefinition,
-    ProviderProblem, ReasoningPart, Request, StreamEvent, TextPart, Timeout, TimeoutConfig,
-    ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
-    ToolResultValue, Transport, TransportError, Usage, UsageCost, UsageCostSource, UserContentPart,
+    HttpOptions, MediaAsset, MediaPart, Message, Model, ProviderProblem, ReasoningPart,
+    StreamEvent, TextPart, TextRequest, Timeout, TimeoutOptions, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, Usage,
+    UserContentPart,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify};
@@ -155,7 +158,11 @@ impl Transport for ScriptedTransport {
 }
 
 fn client_with(transport: Arc<dyn Transport>) -> Client {
-    Client::builder().transport(transport).build().unwrap()
+    Client::builder()
+        .transport(transport)
+        .no_retry()
+        .build()
+        .unwrap()
 }
 
 fn offline_client() -> Client {
@@ -164,7 +171,7 @@ fn offline_client() -> Client {
 
 async fn collect_events_and_response(
     client: &Client,
-    request: Request,
+    request: TextRequest,
 ) -> (Vec<StreamEvent>, opencode_ai::TextResponse) {
     let stream = client.stream(request).await.unwrap();
     let (res, events) = opencode_ai_replay::collect_stream_events(stream)
@@ -181,8 +188,8 @@ fn lookup_tool() -> ToolDefinition {
     )
 }
 
-fn continued_request() -> Request {
-    Request::prompt(gemini_model("gemini-test"), "Count.").tools([lookup_tool()])
+fn continued_request() -> TextRequest {
+    TextRequest::prompt(gemini_model("gemini-test"), "Count.").tools([lookup_tool()])
 }
 
 // =============================================================================
@@ -195,7 +202,7 @@ fn prepares_gemini_target_and_unknown_native_passthrough() {
     let model = gemini_model("gemini-2.5-flash");
     let compiled = client
         .compile_request(
-            &Request::prompt(model.clone(), "Say hello.")
+            &TextRequest::prompt(model.clone(), "Say hello.")
                 .system("You are concise.")
                 .max_tokens(20)
                 .temperature(0.0),
@@ -224,8 +231,8 @@ fn prepares_gemini_target_and_unknown_native_passthrough() {
 
     let passthrough = client
         .compile_request(
-            &Request::prompt(model, "Hi")
-                .provider_options(GeminiOptions::default().service_tier("priority"))
+            &TextRequest::prompt(model, "Hi")
+                .native(GeminiOptions::default().service_tier("priority"))
                 .http(HttpOptions::default().body(json!({
                     "generationConfig": { "futureKnob": { "enabled": true } }
                 }))),
@@ -246,9 +253,9 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
 
     let prepared = client
         .compile_request(
-            &Request::prompt(model.clone(), "Say hello.")
+            &TextRequest::prompt(model.clone(), "Say hello.")
                 .max_tokens(20)
-                .provider_options(
+                .native(
                     GeminiOptions::default()
                         .cached_content("cachedContents/example")
                         .safety_settings([SafetySetting::new(
@@ -273,7 +280,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
     assert_eq!(prepared.body["serviceTier"], "priority");
 
     let defaulted = client
-        .compile_request(&Request::prompt(model.clone(), "Hi").provider_options(
+        .compile_request(&TextRequest::prompt(model.clone(), "Hi").native(
             GeminiOptions::default().thinking_config(GeminiThinkingConfig::default().level("high")),
         ))
         .unwrap();
@@ -285,9 +292,9 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
     let fit = |budget: i64, max_tokens: u64| {
         client
             .compile_request(
-                &Request::prompt(model.clone(), "Hi")
+                &TextRequest::prompt(model.clone(), "Hi")
                     .max_tokens(max_tokens)
-                    .provider_options(
+                    .native(
                         GeminiOptions::default()
                             .thinking_config(GeminiThinkingConfig::default().budget(budget)),
                     ),
@@ -307,7 +314,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
 fn forwards_standard_generation_options() {
     let prepared = offline_client()
         .compile_request(
-            &Request::prompt(gemini_model("gemini-2.5-flash"), "Say hello.")
+            &TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Say hello.")
                 .max_tokens(40)
                 .temperature(0.2)
                 .top_p(0.8)
@@ -339,7 +346,7 @@ fn lowers_system_updates_merging_into_user_but_not_function_responses() {
     let model = gemini_model("gemini-2.5-flash");
 
     let merged = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             [
                 Message::user("Before."),
@@ -354,7 +361,7 @@ fn lowers_system_updates_merging_into_user_but_not_function_responses() {
     );
 
     let sep = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
@@ -411,7 +418,7 @@ fn merges_parallel_tool_results_and_gates_call_ids_by_model_generation() {
     ];
 
     let g25 = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             gemini_model("gemini-2.5-flash"),
             msgs.clone(),
         ))
@@ -428,7 +435,7 @@ fn merges_parallel_tool_results_and_gates_call_ids_by_model_generation() {
     );
 
     let g3 = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             gemini_model("gemini-3-flash-preview"),
             msgs.clone(),
         ))
@@ -443,7 +450,7 @@ fn merges_parallel_tool_results_and_gates_call_ids_by_model_generation() {
     );
 
     let gemma = client
-        .compile_request(&Request::messages(gemini_model("gemma-3-27b-it"), msgs))
+        .compile_request(&TextRequest::messages(gemini_model("gemma-3-27b-it"), msgs))
         .unwrap();
     assert_eq!(
         gemma.body["contents"][0]["parts"][0]["functionCall"]["id"],
@@ -478,7 +485,7 @@ fn routes_tool_result_media_by_model_generation() {
     ];
 
     let g25 = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             gemini_model("gemini-2.5-flash"),
             msgs.clone(),
         ))
@@ -495,7 +502,7 @@ fn routes_tool_result_media_by_model_generation() {
     );
 
     let g3 = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             gemini_model("gemini-3-flash-preview"),
             msgs,
         ))
@@ -533,7 +540,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     ];
 
     let vid = client
-        .compile_request(&Request::messages(model_3.clone(), video_msgs.clone()))
+        .compile_request(&TextRequest::messages(model_3.clone(), video_msgs.clone()))
         .unwrap();
     assert_eq!(
         vid.body["contents"][0]["parts"][0],
@@ -545,7 +552,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     );
 
     let inter_vid = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             google::Google::from_env()
                 .api_key("test")
                 .model_with(
@@ -562,7 +569,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     );
 
     let img_err = client
-        .compile_request(&Request::prompt_parts(
+        .compile_request(&TextRequest::prompt_parts(
             model_3,
             [UserContentPart::Media(MediaPart::new(
                 MediaAsset::from_url("https://example.test/image.png").media_type("image/png"),
@@ -581,7 +588,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     let media_part =
         MediaPart::new(MediaAsset::from_base64("AAECAw==", "image/png")).native(sig_meta);
     let replay = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             gemini_model("gemini-2.5-flash"),
             [
                 Message::user("Draw a cat"),
@@ -603,7 +610,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
 fn keeps_tools_with_tool_choice_none() {
     let compiled = offline_client()
         .compile_request(
-            &Request::prompt(gemini_model("gemini-2.5-flash"), "Say hello.")
+            &TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Say hello.")
                 .tools([lookup_tool()])
                 .tool_choice(ToolChoice::none()),
         )
@@ -645,7 +652,7 @@ fn normalizes_gemini_json_schema_and_preserves_standard_shapes() {
         })),
     );
     let schema = &client
-        .compile_request(&Request::prompt(model, "Use the tool.").tools([tricky]))
+        .compile_request(&TextRequest::prompt(model, "Use the tool.").tools([tricky]))
         .unwrap()
         .body["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"];
     assert_eq!(schema["required"], json!(["ttl", "items", "parent"]));
@@ -679,7 +686,7 @@ fn replays_signed_and_unsigned_parallel_tool_calls() {
     let sibling_2 = ToolCallPart::new("tool_2", "lookup", json!({ "query": "sports" }));
 
     let compiled = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model.clone(),
             [Message::assistant(AssistantMessage::new(vec![
                 AssistantContentPart::ToolCall(signed),
@@ -699,7 +706,7 @@ fn replays_signed_and_unsigned_parallel_tool_calls() {
     );
 
     let unsigned = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [Message::assistant(AssistantMessage::new(vec![
                 AssistantContentPart::ToolCall(sibling_1),
@@ -730,7 +737,7 @@ async fn strict_response_role_rejects_unexpected_roles() {
         }]
     })]);
     let err = client_with(ScriptedTransport::fixed_sse(bad_role))
-        .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+        .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -743,7 +750,7 @@ async fn strict_response_role_rejects_unexpected_roles() {
             }]
         })]);
         let res = client_with(ScriptedTransport::fixed_sse(ok))
-            .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+            .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
             .await
             .unwrap();
         assert_eq!(res.message.text(), "OK");
@@ -760,7 +767,7 @@ async fn parses_text_reasoning_usage_and_cost() {
     ]);
     let (_, res) = collect_events_and_response(
         &client_with(ScriptedTransport::fixed_sse(body)),
-        Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
+        TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
     )
     .await;
     assert_eq!(res.message.text(), "Hello!");
@@ -797,7 +804,7 @@ async fn counts_cumulative_tool_use_prompts_once_and_assigns_unique_block_ids() 
     ]);
     let (events, res) = collect_events_and_response(
         &client_with(ScriptedTransport::fixed_sse(body)),
-        Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
+        TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
     )
     .await;
     let r_ids: Vec<&str> = events
@@ -829,7 +836,7 @@ async fn ignores_unknown_parts_and_rejects_malformed_parts_and_json() {
         }]
     })]);
     let res = client_with(ScriptedTransport::fixed_sse(unknown_ok))
-        .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+        .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello world");
@@ -838,7 +845,7 @@ async fn ignores_unknown_parts_and_rejects_malformed_parts_and_json() {
         "candidates": [{ "content": { "role": "model", "parts": [{ "text": 42 }] } }]
     })]);
     let err = client_with(ScriptedTransport::fixed_sse(bad_part))
-        .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+        .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -848,7 +855,7 @@ async fn ignores_unknown_parts_and_rejects_malformed_parts_and_json() {
     );
 
     let bad_json = client_with(ScriptedTransport::fixed_sse("data: {not json}\n\n".into()))
-        .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+        .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -868,7 +875,7 @@ async fn survives_explicit_null_fields_and_partial_usage() {
     ]);
     let (events, res) = collect_events_and_response(
         &client_with(ScriptedTransport::fixed_sse(nulls)),
-        Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
+        TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
     )
     .await;
     assert_eq!(res.message.text(), "Visible");
@@ -881,7 +888,7 @@ async fn survives_explicit_null_fields_and_partial_usage() {
 
     let only_thoughts = sse_events(&[json!({ "usageMetadata": { "thoughtsTokenCount": 1 } })]);
     let res = client_with(ScriptedTransport::fixed_sse(only_thoughts))
-        .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+        .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
         .await
         .unwrap();
     assert_eq!(res.usage.as_ref().unwrap().reasoning_tokens, Some(1));
@@ -898,7 +905,7 @@ async fn flushes_trailing_signed_text_and_handles_duplicate_tool_ids() {
     })]);
     let (events, _) = collect_events_and_response(
         &client_with(ScriptedTransport::fixed_sse(tail_sig)),
-        Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
+        TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
     )
     .await;
     let end = events
@@ -929,7 +936,7 @@ async fn flushes_trailing_signed_text_and_handles_duplicate_tool_ids() {
     })]);
     let (_, res) = collect_events_and_response(
         &client_with(ScriptedTransport::fixed_sse(multi)),
-        Request::prompt(gemini_model("gemini-2.5-flash"), "Hi").tools([lookup_tool()]),
+        TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi").tools([lookup_tool()]),
     )
     .await;
     let calls = res.message.tool_calls();
@@ -949,7 +956,7 @@ async fn preserves_candidate_less_prompt_blocks_and_maps_finish_and_error_reason
     })]);
     let (events, res) = collect_events_and_response(
         &client_with(ScriptedTransport::fixed_sse(blocked)),
-        Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
+        TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"),
     )
     .await;
     assert_eq!(
@@ -978,7 +985,7 @@ async fn preserves_candidate_less_prompt_blocks_and_maps_finish_and_error_reason
     ] {
         let ev = json!({ "candidates": [{ "finishReason": raw }], "responseId": "failure" });
         let err = client_with(ScriptedTransport::fixed_sse(sse_events(&[ev])))
-            .generate(Request::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
+            .generate(TextRequest::prompt(gemini_model("gemini-2.5-flash"), "Hi"))
             .await
             .unwrap_err();
         assert_eq!(err.is_retryable(), recoverable);
@@ -1398,7 +1405,7 @@ async fn does_not_resume_response_cut_off_by_its_own_timeout() {
     }]);
     let client = client_with(transport.clone());
 
-    let req = continued_request().http(HttpOptions::default().timeout(TimeoutConfig {
+    let req = continued_request().http(HttpOptions::default().timeout(TimeoutOptions {
         total: Some(Timeout::Duration(Duration::from_secs(1))),
         headers: None,
         chunk: None,
@@ -1436,7 +1443,7 @@ async fn continues_split_gemini_responses_with_vertex_body() {
 
     let (events, res) = collect_events_and_response(
         &client_with(transport.clone()),
-        Request::prompt(model, "Say hello."),
+        TextRequest::prompt(model, "Say hello."),
     )
     .await;
     assert_eq!(res.message.text(), "Hello.");

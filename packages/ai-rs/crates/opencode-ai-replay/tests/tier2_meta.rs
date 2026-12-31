@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::meta::{self, ImageGenerationOptions, UserLocation, WebSearchOptions};
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, Client, FinishReason, HttpOptions, HttpRequest,
-    HttpResponse, Message, ModelDefinition, Request, StreamEvent, TextResponse, ToolChoice,
-    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, Transport,
-    TransportError,
+    AiErrorReason, AssistantContentPart, Client, FinishReason, HttpOptions, Message, StreamEvent,
+    TextRequest, TextResponse, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -82,7 +83,7 @@ fn lookup_weather_tool(description: &str) -> ToolDefinition {
     ToolDefinition::new("lookup_weather", description, schema)
 }
 
-async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
+async fn collect_events(client: &Client, req: TextRequest) -> (TextResponse, Vec<StreamEvent>) {
     let stream = client.stream(req).await.expect("stream opens");
     opencode_ai_replay::collect_stream_events(stream)
         .await
@@ -119,7 +120,7 @@ fn meta_composes_baseline_protocols_with_provider_owned_endpoints_and_defaults()
     }
 
     let compiled = client
-        .compile_request(&Request::prompt(responses, "Hello"))
+        .compile_request(&TextRequest::prompt(responses, "Hello"))
         .unwrap();
     assert_eq!(compiled.protocol, "meta-responses");
     assert_eq!(
@@ -134,7 +135,7 @@ fn meta_composes_baseline_protocols_with_provider_owned_endpoints_and_defaults()
     assert!(compiled.body.get("reasoning").is_none());
 
     let compiled_chat = client
-        .compile_request(&Request::prompt(chat, "Hello"))
+        .compile_request(&TextRequest::prompt(chat, "Hello"))
         .unwrap();
     assert_eq!(
         compiled_chat.http_request.url,
@@ -167,7 +168,7 @@ async fn meta_responses_stays_on_http_with_custom_and_default_base_urls() {
             .base_url(base_url)
             .model("muse-spark-1.3");
         let res = client
-            .generate(Request::prompt(model, "Hello"))
+            .generate(TextRequest::prompt(model, "Hello"))
             .await
             .unwrap();
         assert_eq!(res.message.text(), "Hello");
@@ -194,21 +195,21 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
         .header("x-client", "test");
     let base_def = ModelDefinition::default()
         .http(HttpOptions::default().body(json!({ "custom": "value" })))
-        .provider_options(
+        .native(
             opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                 .reasoning_effort(opencode_ai::ReasoningEffort::from("future-effort")),
         );
 
     let responses = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 provider
                     .model_with("future-model", base_def.clone())
                     .unwrap(),
                 "Hello",
             )
             .max_tokens(64)
-            .provider_options(
+            .native(
                 opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                     .store(true)
                     .include(std::iter::empty::<&str>()),
@@ -236,12 +237,12 @@ fn meta_selectors_preserve_overrides_and_chat_token_policy_on_custom_endpoints()
     chat_def.api = Some("chat-completions".into());
     let chat = client
         .compile_request(
-            &Request::prompt(
+            &TextRequest::prompt(
                 provider.model_with("future-model", chat_def).unwrap(),
                 "Hello",
             )
             .max_tokens(64)
-            .provider_options(opencode_ai::providers::openai::OpenAiChatOptions::new().store(true)),
+            .native(opencode_ai::providers::openai::OpenAiChatOptions::new().store(true)),
         )
         .unwrap();
     assert_eq!(chat.body["max_completion_tokens"], 64);
@@ -260,7 +261,7 @@ fn meta_auth_overrides_and_no_auth() {
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
         let compiled = client
-            .compile_request(&Request::prompt(explicit, "Hello"))
+            .compile_request(&TextRequest::prompt(explicit, "Hello"))
             .unwrap();
         assert_eq!(
             compiled
@@ -276,7 +277,7 @@ fn meta_auth_overrides_and_no_auth() {
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
         let compiled = client
-            .compile_request(&Request::prompt(no_auth, "Hello"))
+            .compile_request(&TextRequest::prompt(no_auth, "Hello"))
             .unwrap();
         assert!(!compiled.http_request.headers.contains_key("authorization"));
     }
@@ -292,7 +293,7 @@ fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
     let lookup = ToolDefinition::new("lookup", "Lookup", json!({ "type": "object" }));
     let compiled = client
         .compile_request(
-            &Request::prompt(model, "Search")
+            &TextRequest::prompt(model, "Search")
                 .tools([
                     meta::web_search(WebSearchOptions {
                         search_context_size: None,
@@ -365,7 +366,7 @@ fn meta_rejects_unsupported_native_tools() {
 
     for (model, tool) in cases {
         let err = client
-            .compile_request(&Request::prompt(model, "Hello").tools([tool]))
+            .compile_request(&TextRequest::prompt(model, "Hello").tools([tool]))
             .unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
     }
@@ -399,7 +400,8 @@ async fn meta_recovers_terminal_image_output_and_replays_signed_handle() {
         let model = meta::Meta::from_env()
             .api_key("fixture")
             .model("muse-image-1.0");
-        let (res, events) = collect_events(&client, Request::prompt(model.clone(), "Draw")).await;
+        let (res, events) =
+            collect_events(&client, TextRequest::prompt(model.clone(), "Draw")).await;
         let tool_results: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -428,7 +430,7 @@ async fn meta_recovers_terminal_image_output_and_replays_signed_handle() {
         );
 
         let replay = client
-            .compile_request(&Request::messages(
+            .compile_request(&TextRequest::messages(
                 model,
                 [
                     Message::user("Draw"),
@@ -461,7 +463,7 @@ async fn meta_rejects_malformed_base64_in_terminal_image_output() {
         .api_key("fixture")
         .model("muse-image-1.0");
     let err = client
-        .generate(Request::prompt(model, "Draw"))
+        .generate(TextRequest::prompt(model, "Draw"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -554,18 +556,22 @@ async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
             let model = provider
                 .model_with("muse-spark-1.3", ModelDefinition::api(api))
                 .unwrap();
-            let mut req = Request::prompt(
+            let mut req = TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
             .max_tokens(1024);
             if let Some(e) = effort {
-                req = req.reasoning(e);
-                if api == "responses" && e == "high" {
-                    req = req.provider_options(
+                if api == "responses" {
+                    let mut opts =
                         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
-                            .reasoning_summary("auto"),
-                    );
+                            .reasoning_effort(e);
+                    if e == "high" {
+                        opts = opts.reasoning_summary("auto");
+                    }
+                    req = req.native(opts);
+                } else {
+                    req = req.reasoning(e);
                 }
             }
             let (res, events) = collect_events(&client, req).await;
@@ -630,11 +636,18 @@ async fn replays_meta_responses_and_chat_tool_loop_cassettes() {
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
         let make_req = |messages: Vec<Message>| {
-            Request::messages(model.clone(), messages)
+            let req = TextRequest::messages(model.clone(), messages)
                 .tools([weather.clone()])
                 .tool_choice(ToolChoice::auto())
-                .reasoning(opencode_ai::ReasoningEffort::Low)
-                .max_tokens(1024)
+                .max_tokens(1024);
+            if api == "responses" {
+                req.native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
+            } else {
+                req.reasoning(opencode_ai::ReasoningEffort::Low)
+            }
         };
 
         let m0 = vec![Message::user(prompt)];
@@ -686,12 +699,12 @@ async fn replays_all_meta_messages_cassettes() {
         ),
     ] {
         let (client, transport) = client_for(slug);
-        let req = Request::prompt(
+        let req = TextRequest::prompt(
             model.clone(),
             "What is 173 multiplied by 219? Reply with only the final integer.",
         )
         .max_tokens(2048)
-        .provider_options(AnthropicOptions::new().thinking(thinking))
+        .native(AnthropicOptions::new().thinking(thinking))
         .reasoning(opencode_ai::ReasoningEffort::Low);
 
         let (res, events) = collect_events(&client, req).await;
@@ -741,7 +754,7 @@ async fn replays_all_meta_messages_cassettes() {
             client_for("meta-messages/replays-encrypted-thinking-through-a-tool-loop");
         let weather = lookup_weather_tool("Look up current weather");
         let prompt = "Look up the current weather in Paris using lookup_weather. After receiving the result, report Paris's weather in one short sentence.";
-        let first_req = Request::prompt(model.clone(), prompt)
+        let first_req = TextRequest::prompt(model.clone(), prompt)
             .tools([weather.clone()])
             .tool_choice(ToolChoice::auto())
             .max_tokens(1024)
@@ -767,7 +780,7 @@ async fn replays_all_meta_messages_cassettes() {
                 ToolResultValue::json(json!({ "condition": "sunny" })),
             )));
         }
-        let next_req = Request::messages(model, m1)
+        let next_req = TextRequest::messages(model, m1)
             .tools([weather])
             .tool_choice(ToolChoice::None)
             .max_tokens(1024)
@@ -800,17 +813,16 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
         let make_req = |messages: Vec<Message>, with_search: bool| {
-            let mut r = Request::messages(model.clone(), messages).max_tokens(2048);
+            let mut r = TextRequest::messages(model.clone(), messages).max_tokens(2048);
             if with_search {
                 r = r.tools([meta::web_search(WebSearchOptions::default())]);
             }
             if api == "responses" {
-                r = r
-                    .reasoning(opencode_ai::ReasoningEffort::Low)
-                    .provider_options(
-                        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
-                            .include(["reasoning.encrypted_content", "web_search_call.results"]),
-                    );
+                r = r.native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                        .include(["reasoning.encrypted_content", "web_search_call.results"]),
+                );
             } else {
                 r = r.reasoning(opencode_ai::ReasoningEffort::Low);
             }
@@ -894,7 +906,7 @@ async fn replays_meta_signed_image_handle_for_responses_edit() {
         enable_shell: Some(false),
     });
 
-    let request = Request::prompt(
+    let request = TextRequest::prompt(
         model.clone(),
         "A simple flat black square centered on a plain white background. No text.",
     )
@@ -936,7 +948,7 @@ async fn replays_meta_signed_image_handle_for_responses_edit() {
         other => panic!("expected content tool result, got {other:?}"),
     }
 
-    let next = Request::messages(
+    let next = TextRequest::messages(
         model,
         [
             Message::user(

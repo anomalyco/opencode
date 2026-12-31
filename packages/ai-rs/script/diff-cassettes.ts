@@ -434,10 +434,10 @@ async function runTsCall(
     case "compact-checkpoint":
       return wrap(client.compact(client.request({ model: pick("model"), prompt: "hi" }), { mechanism: "trigger" }))
     case "embedding":
-      return wrap(client.embedding.generate({ model: pick("embedding"), values: ["hi"] }))
+      return wrap(client.embed({ model: pick("embedding"), values: ["hi"] }))
     case "decision":
       return wrap(
-        client.decision.generate({
+        client.decide({
           model: pick("decision"),
           input: [{ type: "text", text: "hi" }],
           questions: spec.exampleDecision ? EXAMPLE_QUESTIONS : RECORDED_QUESTIONS,
@@ -655,7 +655,7 @@ async function main() {
     })
   }) as unknown as typeof globalThis.fetch
 
-  const client = AI.make({ fetch: stubFetch })
+  const client = AI.make({ fetch: stubFetch, retry: false })
   const tsResults = new Map<string, unknown>()
   for (const spec of specs) {
     currentStub = stubFor(cassettes.get(spec.cassette)!, spec)

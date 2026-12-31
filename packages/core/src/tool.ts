@@ -25,7 +25,7 @@ export type {
   Result,
 } from "@opencode/schema/tool"
 
-import { ToolDefinition, type ToolCall } from "@opencode/ai/effect"
+import { ToolDefinition, type ToolCallEvent } from "@opencode/ai/effect"
 import { CodeMode } from "@opencode/codemode"
 import { RegistrationError, Tool } from "@opencode/schema/tool"
 import { Identifier } from "@opencode/schema/identifier"
@@ -64,6 +64,7 @@ import {
   normalizeContent,
   settle,
   settleError,
+  toToolError,
   encodeMetadata,
 } from "./tool/runtime.js"
 
@@ -165,7 +166,7 @@ export interface Snapshot {
     readonly sessionID: SessionSchema.ID
     readonly agent: Agent.ID
     readonly messageID: SessionMessage.ID
-    readonly call: ToolCall
+    readonly call: ToolCallEvent
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
@@ -327,10 +328,7 @@ const layer = Layer.effect(
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined ||
-        tool.name !== "execute" ||
-        context.codemode === true ||
-        !flags.current().full_codemode.enabled
+        phases === undefined || tool.name !== "execute" || context.codemode === true
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
@@ -724,7 +722,7 @@ const layer = Layer.effect(
                 initial,
                 input.call.input,
                 initialCodemode ? { ...context, codemode: true } : context,
-              )
+              ).pipe(Effect.provideService(CodeModeTool.DirectOffers, (id) => direct.has(id)))
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -765,10 +763,7 @@ const layer = Layer.effect(
                     context,
                     run,
                     // Repair strips `background` against shell's Code Mode schema, so read the original call input.
-                    mode.full &&
-                      found.id === "shell" &&
-                      isRecord(input.call.input) &&
-                      input.call.input.background === true
+                    found.id === "shell" && isRecord(input.call.input) && input.call.input.background === true
                       ? { background: true }
                       : undefined,
                   )
@@ -777,7 +772,7 @@ const layer = Layer.effect(
                   codemode.tool.input,
                 )(event.input)
                 if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
-                return yield* background(context, run, mode.full ? call.value : undefined)
+                return yield* background(context, run, call.value)
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)
@@ -925,8 +920,31 @@ function commit(editor: Data, id: string, input: RegisteredTool) {
     })
     return
   }
-  editor.tools.set(id, tool)
+  editor.tools.set(id, { ...tool, execute: wrapExecute(tool.execute) })
   editor.definitions.set(id, registered.success)
+}
+
+const wrappedExecutes = new WeakSet<Tool.Execute>()
+
+// Built-ins fail with `@opencode/ai`'s standalone `ToolFailure`; convert it at registration so plugins wrapping a tool
+// via `editor.update` (or reading `editor.get`) always catch a real `Tool.Error` with its `error` and `metadata`.
+function wrapExecute(execute: Tool.Execute): Tool.Execute {
+  if (wrappedExecutes.has(execute)) return execute
+  const phases = Tool.durablePhases(execute)
+  const wrapped: Tool.Execute =
+    phases !== undefined
+      ? Tool.durable({
+          start: (input, context) => phases.start(input, context).pipe(Effect.mapError(toToolError)),
+          wait: (data, context) => phases.wait(data, context).pipe(Effect.mapError(toToolError)),
+          cancel: (data, context) => phases.cancel(data, context).pipe(Effect.mapError(toToolError)),
+        })
+      : Tool.isIdempotent(execute)
+        ? Tool.idempotent((input, context) => execute(input, context).pipe(Effect.mapError(toToolError)))
+        : function (this: unknown, input, context) {
+            return execute.call(this, input, context).pipe(Effect.mapError(toToolError))
+          }
+  wrappedExecutes.add(wrapped)
+  return wrapped
 }
 
 function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>) {

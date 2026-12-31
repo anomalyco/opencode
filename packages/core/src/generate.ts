@@ -4,7 +4,7 @@ import {
   ai,
   AI,
   AIError,
-  type LLMRequest,
+  type TextRequest,
   Media,
   MediaPart,
   Message,
@@ -13,8 +13,8 @@ import {
   TextPart,
   type Usage,
   type VideoAspectRatio,
-  type VideoModel,
-  type VideoStatus,
+  type Model as AIModel,
+  type JobStatus,
 } from "@opencode/ai/effect"
 import type {
   DecisionRequest,
@@ -157,7 +157,7 @@ export interface Interface {
    */
   readonly video: {
     readonly start: (input: VideoInput) => Effect.Effect<{ readonly id: string }, Error>
-    readonly status: (model: Model.Ref, id: string) => Effect.Effect<VideoStatus, Error>
+    readonly status: (model: Model.Ref, id: string) => Effect.Effect<JobStatus, Error>
     readonly result: (model: Model.Ref, id: string) => Effect.Effect<readonly VideoFile[], Error>
     /** Fails with `InvalidRequestError` when the provider has no way to cancel a job. */
     readonly cancel: (model: Model.Ref, id: string) => Effect.Effect<void, Error>
@@ -195,7 +195,7 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prompt: string
     readonly system?: string
     readonly output?: JsonSchema.JsonSchema
-    readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
+    readonly prepare?: (base: TextRequest) => Effect.Effect<{ request: TextRequest; options: StreamOptions }>
   },
 ) {
   const base = ai.request({
@@ -219,7 +219,8 @@ export const text = Effect.fn("Generate.text")(function* (
     toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
   })
   const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
-  const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
+  const send = (request: TextRequest) =>
+    llm.generate(request, { ...prepared.options, retry: false }).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
@@ -316,21 +317,26 @@ export const layer = Layer.effect(
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
       const response = yield* retryBeforeSecondRequest(
-        ai.image.generate({
-          model,
-          prompt: input.prompt,
-          images: input.images?.map((file) => Media.base64(file.data, file.mime)),
-          n: input.n,
-          aspect: input.aspect,
-          resolution: input.resolution,
-        }),
+        ai.image.generate(
+          {
+            model,
+            prompt: input.prompt,
+            images: input.images?.map((file) => Media.base64(file.data, file.mime)),
+            n: input.n,
+            aspect: input.aspect,
+            resolution: input.resolution,
+          },
+          { retry: false },
+        ),
       ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
-        ai.materialize(asset).pipe(
+        ai.media.materialize(asset).pipe(
           Effect.flatMap((image) =>
-            ai.base64(image).pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
+            ai.media
+              .base64(image)
+              .pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
           ),
           Effect.provideService(HttpClient.HttpClient, http),
           Effect.mapError((error) => providerError(input.model, error)),
@@ -348,17 +354,20 @@ export const layer = Layer.effect(
         .resolveDecision(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "decision", error)))
       if (!model) return yield* missing(input.model, "decision")
-      const response = yield* ai.decision
-        .generate({
-          model,
-          input: input.input.map((part) =>
-            part.type === "file"
-              ? { type: "media" as const, media: Media.base64(part.data, part.mime), filename: part.name }
-              : part,
-          ),
-          questions: input.questions,
-          http: { headers: { "User-Agent": App.useragent(app) } },
-        })
+      const response = yield* ai
+        .decide(
+          {
+            model,
+            input: input.input.map((part) =>
+              part.type === "file"
+                ? { type: "media" as const, media: Media.base64(part.data, part.mime), filename: part.name }
+                : part,
+            ),
+            questions: input.questions,
+            http: { headers: { "User-Agent": App.useragent(app) } },
+          },
+          { retry: false },
+        )
         .pipe(
           Effect.provideService(AI.Service, llm),
           ModelRetry.retryOneShot,
@@ -444,6 +453,7 @@ export const layer = Layer.effect(
             // Gateways require session attribution even for a stateless call; no Session is stored.
             http: { headers: { "x-opencode-session": SessionID.create() }, fetch: resolved.fetch },
           }),
+          { retry: false },
         )
         .pipe(
           ModelRetry.retryOneShot,
@@ -506,13 +516,16 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "transcription", error)))
       if (!model) return yield* missing(input.model, "transcription")
       const response = yield* retryBeforeSecondRequest(
-        ai.transcription.generate({
-          model,
-          audio: Media.base64(input.audio.data, input.audio.mime),
-          language: input.language,
-          prompt: input.prompt,
-          timestamps: input.timestamps,
-        }),
+        ai.transcription.generate(
+          {
+            model,
+            audio: Media.base64(input.audio.data, input.audio.mime),
+            language: input.language,
+            prompt: input.prompt,
+            timestamps: input.timestamps,
+          },
+          { retry: false },
+        ),
       ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       return {
         text: response.text,
@@ -535,16 +548,19 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "speech", error)))
       if (!model) return yield* missing(input.model, "speech")
       const audio = ai.speech
-        .stream({
-          model,
-          text: input.text,
-          voice: input.voice,
-          format: input.format,
-          speed: input.speed,
-          language: input.language,
-          instructions: input.instructions,
-          http: { headers: { "User-Agent": App.useragent(app) } },
-        })
+        .stream(
+          {
+            model,
+            text: input.text,
+            voice: input.voice,
+            format: input.format,
+            speed: input.speed,
+            language: input.language,
+            instructions: input.instructions,
+            http: { headers: { "User-Agent": App.useragent(app) } },
+          },
+          { retry: false },
+        )
         .pipe(
           Stream.filter((event) => event.type === "audio-delta"),
           Stream.map((event) => event.chunk),
@@ -567,7 +583,7 @@ export const layer = Layer.effect(
 
     const video = Effect.fnUntraced(function* <A, R>(
       ref: Model.Ref,
-      run: (model: VideoModel) => Effect.Effect<A, AIError, R>,
+      run: (model: AIModel<"video">) => Effect.Effect<A, AIError, R>,
     ) {
       const model = yield* resolver
         .resolveVideo(ref)
@@ -592,7 +608,7 @@ export const layer = Layer.effect(
           mime: file.mediaType,
           width: file.info?.width,
           height: file.info?.height,
-          stream: ai.chunks(file).pipe(
+          stream: ai.media.chunks(file).pipe(
             Stream.provideService(HttpClient.HttpClient, http),
             Stream.mapError((error) => providerError(ref, error)),
           ),
@@ -616,7 +632,8 @@ export const layer = Layer.effect(
       speech: (input) => credentials(speech(input)),
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
-        start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
+        start: (input) =>
+          credentials(video(input.model, (model) => ai.video.start({ ...input, model }, { retry: false }))),
         status: (model, id) =>
           credentials(
             video(model, (resolved) =>
@@ -627,7 +644,7 @@ export const layer = Layer.effect(
                   "Timeout",
                   (_, error) => Effect.fail(error),
                   (_, error) =>
-                    error.isRetryable ? Effect.fail(error) : Effect.succeed<VideoStatus>({ status: "failed", error }),
+                    error.isRetryable ? Effect.fail(error) : Effect.succeed<JobStatus>({ status: "failed", error }),
                 ),
               ),
             ),

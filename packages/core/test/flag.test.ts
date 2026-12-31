@@ -6,9 +6,12 @@ import { drain } from "./lib/clock"
 import { App } from "@opencode/core/app"
 import { Config } from "@opencode/core/config"
 import { Flag } from "@opencode/core/flag"
+import { FlagResolve } from "@opencode/core/flag/resolve"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { ConfigFlag } from "@opencode/schema/config/flag"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Effect, Layer, Record, Stream } from "effect"
 import { testEffect } from "./lib/effect"
@@ -33,8 +36,10 @@ const document = (experimental?: ConstructorParameters<typeof ConfigExperimental
 // Build defaults and both wildcards leave opt-in flags off.
 const every = (state: Flag.State): Record<Flag.Key, Flag.State> => ({
   ...Record.map(ConfigFlag.registry, () => state),
+  full_codemode: { enabled: true, source: state.source },
   todo: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
+  remote_gui_plugins: { enabled: false, source: "default" },
 })
 
 describe("Flag.resolve", () => {
@@ -47,7 +52,7 @@ describe("Flag.resolve", () => {
     expect(Flag.resolve({ entries: [], channel })).toEqual(every({ enabled, source: "default" }))
   })
 
-  test.each(["todo", "model_speeds"] as const)(
+  test.each(["todo", "model_speeds", "remote_gui_plugins"] as const)(
     "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
@@ -65,7 +70,100 @@ describe("Flag.resolve", () => {
     },
   )
 
-  test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps", "codemode_agents"] as const)(
+  test("full_codemode defaults to all models in local/dev and supported families in releases", () => {
+    const model = (id: string, family?: string) => ({
+      ...Model.Info.default(Provider.ID.make("openrouter"), Model.ID.make(id)),
+      ...(family ? { family: Model.Family.make(family) } : {}),
+    })
+    const on = (
+      channel: string,
+      target?: Model.Info,
+      value?: boolean | Readonly<Record<string, boolean>>,
+      overrides?: string,
+    ) =>
+      FlagResolve.fullCodeMode(
+        {
+          entries: value === undefined ? [] : [document({ full_codemode: value })],
+          channel,
+          overrides,
+        },
+        target,
+      )
+    const grok = model("x-ai/grok-4.7", "grok")
+    const gpt = model("openai/gpt-6.2-sol", "gpt-sol")
+
+    // Channel defaults.
+    expect([on("local", grok), on("dev", grok), on("dev"), on("latest")]).toEqual([true, true, true, false])
+    for (const [id, family] of [
+      ["claude-opus-5-6", "claude-opus"],
+      ["duo-chat-opus-5-5", "claude-opus"],
+      ["gpt-6.3-astra", "gpt-astra"],
+      ["kimi-k3.1-pro", "kimi-pro"],
+      ["minimax-m3", "minimax-m"],
+      ["glm-5.3", "glm"],
+      ["deepseek-v4.1-flash", "deepseek-flash"],
+      ["bedrock/anthropic.claude_opus_5_6", undefined],
+      ["claude-opus-5-6-m1", undefined],
+      ["sonnet-5.6", undefined],
+      ["fable-5.2", undefined],
+      ["k3.2-flash", undefined],
+      ["glm5.3-flash", undefined],
+      ["deepseekv4.1-flash", undefined],
+      ["kimik31", undefined],
+    ] as const) {
+      expect(on("latest", model(id, family))).toBe(true)
+    }
+    for (const [id, family] of [
+      ["claude-3-7-sonnet", "claude-sonnet"],
+      ["claude_3_7_sonnet", undefined],
+      ["qwen3.8-27b-fable", undefined],
+      ["deepseek-tng-r1t2-chimera", undefined],
+      ["deepseekv3", undefined],
+      ["gpt-4o", "gpt"],
+      ["gpt-oss-120b", "gpt-oss"],
+      ["kimi-k2.5", "kimi"],
+      ["minimax-m2.5", "minimax-m"],
+      ["glm-4.7", "glm"],
+      ["deepseek-v3.2", "deepseek"],
+      ["deepseek-r1", "deepseek-r"],
+      ["deepseek-chat", "deepseek"],
+      ["deepseek-reasoner", "deepseek"],
+      ["gemini-4-neon", "gemini"],
+      ["grok-4.7", "grok"],
+      ["qwen4-max", undefined],
+    ] as const) {
+      expect(on("latest", model(id, family))).toBe(false)
+    }
+
+    // Explicit booleans, all_flags, and OPENCODE_FLAGS win for every model.
+    expect([on("latest", grok, true), on("dev", gpt, false)]).toEqual([true, false])
+    expect(FlagResolve.fullCodeMode({ entries: [document({ all_flags: true })], channel: "latest" }, grok)).toBe(true)
+    expect(on("latest", grok, { "grok-*": false }, "full_codemode")).toBe(true)
+    expect(on("latest", grok, false, "all")).toBe(true)
+    expect(on("dev", gpt, true, "-full_codemode")).toBe(false)
+
+    // Per-model glob maps keep the global flag on, use last-match-wins, and fall back to the channel default.
+    expect(
+      Flag.resolve({ entries: [document({ full_codemode: { "grok-*": true } })], channel: "latest" }).full_codemode,
+    ).toEqual({
+      enabled: true,
+      source: "config",
+    })
+    expect(on("latest", grok, { "grok-*": true })).toBe(true)
+    expect(on("latest", grok, { "openrouter/*": true, "grok-4.7": false })).toBe(false)
+    expect(on("latest", gpt, { "*": false, "gpt-*": true })).toBe(true)
+    expect(on("latest", gpt, { "gpt-*": true, "*": false })).toBe(false)
+    // Aliased custom-provider models also match by their underlying modelID.
+    const aliased = { ...model("my-fast-model"), modelID: Model.ID.make("claude-sonnet-5-6") }
+    expect([on("latest", aliased), on("latest", aliased, { "claude-*": false })]).toEqual([true, false])
+    expect([
+      on("dev", grok, { "gpt-*": false }),
+      on("latest", grok, { "gpt-*": false }),
+      on("latest", gpt, { "grok-*": true }),
+    ]).toEqual([true, false, true])
+  })
+
+  test.each(["codemode_repl", "sqlite_fts", "mcp_apps", "codemode_agents"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "local" })[key]).toEqual({
@@ -212,17 +310,17 @@ describe("Flag.enabled", () => {
         Effect.forkScoped({ startImmediately: true }),
       )
       expect(flags.current().artifacts.enabled).toBe(true)
-      yield* config.setEntries([document({ artifacts: true, full_codemode: false, subagent_depth: 2 })])
+      yield* config.setEntries([document({ artifacts: true, machines: false, subagent_depth: 2 })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toEqual([])
-      expect(flags.current().full_codemode).toEqual({ enabled: false, source: "config" })
+      expect(flags.current().machines).toEqual({ enabled: false, source: "config" })
 
-      yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
+      yield* config.setEntries([document({ artifacts: false, machines: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(changes).toEqual([new Set(["artifacts", "full_codemode"])])
-      expect(flags.current().full_codemode.enabled).toBe(true)
+      expect(changes).toEqual([new Set(["artifacts", "machines"])])
+      expect(flags.current().machines.enabled).toBe(true)
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(changes).toHaveLength(1)
@@ -235,14 +333,14 @@ describe("Flag.enabled", () => {
       const bus = yield* Bus.Service
       expect(yield* Flag.enabled("artifacts")).toBe(true)
       expect(yield* Flag.enabled("media_blob")).toBe(true)
-      expect(yield* Flag.enabled("full_codemode")).toBe(false)
+      expect(yield* Flag.enabled("machines")).toBe(false)
       expect((yield* Flag.all).media_blob).toEqual({ enabled: true, source: "env" })
 
-      yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
+      yield* config.setEntries([document({ artifacts: false, machines: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
       expect(yield* Flag.enabled("artifacts")).toBe(false)
-      expect(yield* Flag.enabled("full_codemode")).toBe(true)
+      expect(yield* Flag.enabled("machines")).toBe(true)
     }),
   )
 })

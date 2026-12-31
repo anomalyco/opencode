@@ -271,7 +271,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let show_project = selected.is_none();
     let can_create = selected.is_some() || !s.used_projects().is_empty() || s.home_folder().is_some();
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
-    let groups = s.home_groups(selected);
+    let list::Groups { days: groups, more } = s.home_groups(selected);
     let (nav_ids, nav_ids_ver) = row::cached_nav_ids(&groups, open);
     let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
@@ -363,6 +363,9 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         if n + 1 < count {
             list = list.child(with_prefixed_key("end-", title, |k| el().key(k)).w_full().h(23.0));
         }
+    }
+    if more {
+        list = list.child(list::load_more(p));
     }
     if let (Some(first), Some(last)) = (first_stop, last_stop) {
         let (first, last) = (first.into_key(), last.into_key());

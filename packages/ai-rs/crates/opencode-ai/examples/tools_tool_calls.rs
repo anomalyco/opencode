@@ -2,9 +2,9 @@
 
 use opencode_ai::providers::openai;
 use opencode_ai::{
-    Client, JsonSchema, Message, Model, Request, Result, Tool, ToolChoice, ToolResultPart,
-    ToolResultValue,
+    Client, Message, Model, Result, TextRequest, Tool, ToolChoice, ToolResultPart, ToolResultValue,
 };
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -25,7 +25,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
     // Force the tool on the first call.
     let first = client
         .generate(
-            Request::messages(model.clone(), messages.clone())
+            TextRequest::messages(model.clone(), messages.clone())
                 .tools([lookup.clone()])
                 .tool_choice(ToolChoice::tool("lookup_order")),
         )
@@ -41,7 +41,7 @@ pub async fn run(client: &Client, model: Model) -> Result<String> {
     }
 
     let second = client
-        .generate(Request::messages(model, messages).tools([lookup]))
+        .generate(TextRequest::messages(model, messages).tools([lookup]))
         .await?;
     let answer = second.message.text();
     // #endregion

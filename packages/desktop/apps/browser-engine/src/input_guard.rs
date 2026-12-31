@@ -456,9 +456,17 @@ fn advance_probe(
             if env.prompts.is_covered() {
                 return Err(COVERED);
             }
+            let is_wheel = base.call.method == "Input.dispatchMouseEvent"
+                && base.call.params.get("type").and_then(Value::as_str) == Some("mouseWheel");
             let scale2 = read_emulation_scale(env.emulation_scale);
-            let scroll_ok = m2.is_ok_and(|vp2| vp1.matches(vp2)) && (scale2 - base.scale1).abs() < 1e-4;
-            let hit2_ok = h2.is_ok_and(|(b2, f2)| b2 == frame.backend_id && f2 == frame.frame_id);
+            let scroll_ok = (is_wheel || m2.is_ok_and(|vp2| vp1.matches(vp2))) && (scale2 - base.scale1).abs() < 1e-4;
+            let hit2_ok = if is_wheel {
+                // Smooth-scroll wheel bursts move elements and `page_y` between probes; still
+                // require the second hit to stay inside the same verified non-extension frame.
+                h2.is_ok_and(|(_, f2)| f2 == frame.frame_id)
+            } else {
+                h2.is_ok_and(|(b2, f2)| b2 == frame.backend_id && f2 == frame.frame_id)
+            };
             let (ledger_ok, granted) = {
                 let l = env.ledger.lock().unwrap();
                 let ok = !l.is_unprepared()

@@ -203,7 +203,10 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
 }
 
 fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods != Mods::default() || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down) {
+    if ev.mods != Mods::default()
+        || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down)
+        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+    {
         return false;
     }
     let (_, view) = super::cached_view(s);
@@ -265,6 +268,15 @@ pub fn view(s: &App, p: &Pal) -> El {
     let (input, list_view) = super::cached_view(s);
     let settings = &s.settings.new_navigation;
     let shown = Shown::of(settings, input.servers.len());
+    // First 9 non-closing UIDs, only while shortcut hints are shown, shared by pinned rows and
+    // the list's own rows so both number against the same `nav_order`.
+    let mut shortcut_uids = [""; crate::view::sidebar::pinned_area::SHORTCUT_LIMIT];
+    let shortcut_len = if crate::tab_hints::shown(s) {
+        crate::view::sidebar::pinned_area::take_shortcut_uids(s, &list_view.order, &mut shortcut_uids)
+    } else {
+        0
+    };
+    let shortcuts = &shortcut_uids[..shortcut_len];
 
     // Read `auto_active` untracked (covered by `sidebar::region_inputs` and `NavCacheStamp.route`);
     // `s.home_shown()` retains the single tracked `s.route` read outside `rune::memo` so
@@ -299,7 +311,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let lines = if settings.running_tray() { &list_view.lines_shelf.0 } else { &list_view.lines_inline.0 };
 
     let body = if list_view.empty && s.live() && crate::launch::waiting(s) {
-        let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p)));
+        let loading = row().key("nav-loading").w_full().padding(8.0).justify_center().child(opencode_ui::widgets::loader().build(&crate::palette::kit(p)));
         col().key("nav-sessions-body").w_full().pb(8.0).child(loading)
     } else if list_view.empty {
         let empty = col().key("nav-empty").w_full().py(28.0).px(12.0).gap(4.0).center();
@@ -319,17 +331,9 @@ pub fn view(s: &App, p: &Pal) -> El {
         let band = (lines.len() > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
         group_drag::set_banded(s, band.is_some());
-        // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
-        // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
-        // session list via `App::nav_order`.
+        // Pins are side tabs' pinned area, the same in both sorts.
         let pinned = if crate::view::sidebar::pinned_area::has_visible_items(s) {
-            let mut shortcuts = [""; crate::view::sidebar::pinned_area::SHORTCUT_LIMIT];
-            let len = if crate::tab_hints::shown(s) {
-                crate::view::sidebar::pinned_area::take_shortcut_uids(s, &list_view.order, &mut shortcuts)
-            } else {
-                0
-            };
-            crate::view::sidebar::pinned_area::vertical_with_nav(s, p, false, &shortcuts[..len])
+            crate::view::sidebar::pinned_area::vertical_with_nav(s, p, false, shortcuts)
         } else {
             None
         };
@@ -359,7 +363,9 @@ pub fn view(s: &App, p: &Pal) -> El {
         let groups_drag = s.kernel.slots.get(&group_drag::GROUP_DRAG);
         let selected_key = input.selected.as_deref();
         let editing_section = band.and_then(|_| crate::tabs::sections::state(s).naming.editing().map(|(id, _)| id));
-        let menu_on = band.and_then(|_| s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref());
+        let menus = band.map(|_| s.kernel.slots.get(&crate::session_menu::MENUS));
+        let menu_on = menus.and_then(|m| m.on.as_ref());
+        let renaming = menus.and_then(|m| m.renaming());
         let deferred_focus = band.and_then(|_| match &*super::state(s).deferred_focus.borrow() {
             DeferredFocus::Row(k) => Some(k.clone()),
             DeferredFocus::Idle => None,
@@ -368,11 +374,13 @@ pub fn view(s: &App, p: &Pal) -> El {
             lines.iter().rposition(|l| list_view.sections[l.sec() as usize].kind != SectionKind::Pinned)
         });
         let keep_row = |r: &Row, selected: bool| -> bool {
+            let matches_target = |t: &crate::session_menu::Target| match r {
+                Row::Session(sr) => sr.session.id.as_str() == t.id.as_str() && sr.session.server == t.server,
+                Row::Draft(_) => false,
+            };
             selected
-                || menu_on.is_some_and(|m| match r {
-                    Row::Session(sr) => sr.session.id.as_str() == m.id.as_str() && sr.session.server == m.server,
-                    Row::Draft(_) => false,
-                })
+                || menu_on.is_some_and(matches_target)
+                || renaming.as_ref().is_some_and(matches_target)
                 || deferred_focus.as_deref().is_some_and(|k| row_matches_deferred(r, k))
         };
         let flush_blocks = |blocks: El, run: &mut Option<(u32, f32)>| -> El {
@@ -544,7 +552,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                         if let Some((from, run)) = gap_run.take() {
                             rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
                         }
-                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions);
+                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions, shortcuts);
                         let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
                         rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
                     }
@@ -588,7 +596,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             .pb(10.0)
             .child(render_section_header(s, p, sec, false));
         if !sec.rows.is_empty() {
-            let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions);
+            let rows = render_section_rows(s, p, sec, input.selected.as_deref(), shown, &input.servers, &settings.row_actions, shortcuts);
             tray = tray.child(opencode_ui::scroller::scroller(SHELF_SCROLL_KEY).hidden(
                 col().w_full().shrink().min_h(0.0).pl(INSET_START).pr(INSET_END + GAP_ROOM),
                 rows,

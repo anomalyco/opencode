@@ -13,8 +13,9 @@ use super::flight::RequestKey;
 use super::http::AnswerBody;
 
 const MAX_ENTRIES: usize = 64;
-const MAX_TOTAL_BYTES: usize = 4 << 20;
-const MAX_ENTRY_BYTES: usize = 1 << 20;
+const MAX_TOTAL_BYTES: usize = 8 << 20;
+/// Matches `MAX_ETAG_BYTES` in `packages/server/src/middleware/etag.ts`.
+const MAX_ENTRY_BYTES: usize = 2 << 20;
 const MAX_HEADER_BYTES: usize = 512;
 const SHRINK_CAPACITY: usize = 128;
 const MAX_BODY_SLACK_BYTES: usize = 4 << 10;

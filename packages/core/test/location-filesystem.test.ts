@@ -66,6 +66,34 @@ describe("FileSystem", () => {
     ),
   )
 
+  it.live("lists symlinks by target type and omits broken or looping links", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const realdir = path.join(directory, "realdir")
+        const realfile = path.join(directory, "realfile.txt")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(realdir)
+          await fs.writeFile(realfile, "hello")
+          await fs.symlink(realdir, path.join(directory, "linkdir"), "junction")
+          // Creating file and dangling symlinks can require elevated privileges on Windows.
+          if (process.platform !== "win32") {
+            await fs.symlink(realfile, path.join(directory, "linkfile"))
+            await fs.symlink(path.join(directory, "missing"), path.join(directory, "broken"))
+            await fs.symlink(path.join(directory, "loop"), path.join(directory, "loop"))
+          }
+        })
+        const filesystem = yield* FileSystem.Service
+        const entries = yield* filesystem.list()
+        expect(entries.map((entry) => ({ path: entry.path, type: entry.type }))).toEqual([
+          { path: RelativePath.make("linkdir" + path.sep), type: "directory" },
+          { path: RelativePath.make("realdir" + path.sep), type: "directory" },
+          ...(process.platform !== "win32" ? [{ path: RelativePath.make("linkfile"), type: "file" as const }] : []),
+          { path: RelativePath.make("realfile.txt"), type: "file" },
+        ])
+      }).pipe(provide(directory)),
+    ),
+  )
+
   it.live("skips host canonicalization for workspace locations at boot", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -385,6 +413,7 @@ describe("FileSystem", () => {
             { path: RelativePath.make("notes/"), type: "directory" },
             { path: RelativePath.make("src/"), type: "directory" },
             { path: RelativePath.make("big.bin"), type: "file" },
+            { path: RelativePath.make("link.txt"), type: "file" },
           ])
           const parentEntries = yield* service.list({ path: ".." })
           expect(parentEntries.map((entry) => ({ path: entry.path, type: entry.type }))).toEqual([

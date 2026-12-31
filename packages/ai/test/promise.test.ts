@@ -164,8 +164,8 @@ describe("AI promise client", () => {
     })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
     expect(image.images[0].mediaType).toBe("image/png")
-    expect(await ai.bytes(image.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
-    expect(await ai.dataUrl(image.images[0])).toBe("data:image/png;base64,AQID")
+    expect(await ai.media.bytes(image.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.media.dataUrl(image.images[0])).toBe("data:image/png;base64,AQID")
     const requested = await ai.image.generate(
       ai.image.request({ model: openai.image("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" }),
     )
@@ -317,7 +317,7 @@ describe("AI promise client", () => {
     const ai = AI.make({ fetch: Object.assign(download, { preconnect: globalThis.fetch.preconnect }) })
     const read = async (asset: Media.Asset) => {
       const chunks: Array<Uint8Array> = []
-      for await (const chunk of ai.chunks(asset)) chunks.push(chunk)
+      for await (const chunk of ai.media.chunks(asset)) chunks.push(chunk)
       return chunks
     }
     try {
@@ -336,17 +336,17 @@ describe("AI promise client", () => {
       const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
       await Bun.write(join(dir, "source.bin"), png)
 
-      const asset = await ai.file(join(dir, "source.bin"))
+      const asset = await ai.media.file(join(dir, "source.bin"))
       expect(asset.mediaType).toBe("image/png")
-      await ai.write(asset, join(dir, "copy.png"))
-      expect(await ai.bytes(await ai.file(join(dir, "copy.png")))).toEqual(png)
+      await ai.media.write(asset, join(dir, "copy.png"))
+      expect(await ai.media.bytes(await ai.media.file(join(dir, "copy.png")))).toEqual(png)
 
       // A failed download leaves the existing file as it was and cleans up its temporary file.
-      const failed = await ai
+      const failed = await ai.media
         .write(Media.url("https://cdn.test/expired.png"), join(dir, "copy.png"))
         .catch((error: unknown) => error)
       expect(failed instanceof AIError && failed.reason.http?.status).toBe(404)
-      expect(await ai.bytes(await ai.file(join(dir, "copy.png")))).toEqual(png)
+      expect(await ai.media.bytes(await ai.media.file(join(dir, "copy.png")))).toEqual(png)
       expect((await readdir(dir)).sort()).toEqual(["copy.png", "source.bin"])
     } finally {
       await rm(dir, { recursive: true })
@@ -392,13 +392,13 @@ describe("AI promise client", () => {
     const model = openai.speech("gpt-4o-mini-tts", { api: "openai-speech" })
 
     const response = await ai.speech.generate({ model, text: "Hello", voice: "coral", format: "pcm" })
-    expect(await ai.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.media.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
 
     const events: Array<SpeechEvent> = []
     for await (const event of ai.speech.stream({ model, text: "Hello", voice: "coral" })) events.push(event)
     expect(events.map((event) => event.type)).toEqual(["audio-delta", "audio-delta", "finish"])
     const finish = events.find((event) => event.type === "finish")
-    expect(await ai.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.media.bytes(finish!.audio)).toEqual(Uint8Array.from([1, 2, 3]))
     await ai.dispose()
   })
 
@@ -447,9 +447,9 @@ describe("AI promise client", () => {
     try {
       const results = await Promise.all(
         [
-          ai.bytes(asset, { signal }),
+          ai.media.bytes(asset, { signal }),
           ai.generate({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }, { signal }),
-          ai.write(asset, join(directory, "out.png"), { signal }),
+          ai.media.write(asset, join(directory, "out.png"), { signal }),
         ].map((call) =>
           call.then(
             () => "resolved",
@@ -665,16 +665,15 @@ describe("AI promise client", () => {
     // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
     expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
+    const looped = await ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }).collect()
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
     expect(looped.finish.reason).toBe("stop")
 
-    const streamed = await ai.collect(ai.stream({ model, prompt: "Read the file." }))
-    expect(streamed.steps).toHaveLength(1)
-    expect(streamed.messages).toEqual([streamed.steps[0].message])
-    expect(streamed.finish.reason).toBe("tool-calls")
+    const generated = await ai.generate({ model, prompt: "Read the file." })
+    expect(generated.message.role).toBe("assistant")
+    expect(generated.finish.reason).toBe("tool-calls")
 
     // Spreading a Promise tool with a replaced execute still runs, receives AbortSignal, and converts errors.
     let receivedSignal: AbortSignal | undefined
@@ -685,7 +684,7 @@ describe("AI promise client", () => {
         return `replaced:${input.path}`
       },
     }
-    const spreadLooped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [replaced] }))
+    const spreadLooped = await ai.loop({ model, prompt: "Read the file.", tools: [replaced] }).collect()
     expect(receivedSignal).toBeInstanceOf(AbortSignal)
     expect(Message.text(spreadLooped.message)).toBe("Hello world")
     expect(spreadLooped.messages[1]?.role === "tool" && spreadLooped.messages[1].content[0]?.result).toEqual({
@@ -702,9 +701,9 @@ describe("AI promise client", () => {
         return `added:${input.path}`
       },
     }
-    const addedLooped = await ai.collect(
-      ai.loop({ model, messages: [Message.user("Read the file."), Message.tools({ add: [added] })], tools: [] }),
-    )
+    const addedLooped = await ai
+      .loop({ model, messages: [Message.user("Read the file."), Message.tools({ add: [added] })], tools: [] })
+      .collect()
     expect(addedSignal).toBeInstanceOf(AbortSignal)
     expect(addedLooped.messages[1]?.role === "tool" && addedLooped.messages[1].content[0]?.result).toEqual({
       type: "text",
@@ -745,7 +744,7 @@ describe("AI promise client", () => {
     expect(streamError).toBeInstanceOf(AIError)
     expect((streamError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
 
-    const writeError = await used
+    const writeError = await used.media
       .write(Media.bytes(Uint8Array.from([1, 2]), "image/png"), join(tmpdir(), "should-not-exist.png"))
       .catch((error: unknown) => error)
     expect(writeError).toBeInstanceOf(AIError)

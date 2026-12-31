@@ -36,9 +36,10 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMetadata, NativeOptions, ReasoningEffort,
+    CacheCapabilities, CacheHint, CacheTarget, Capabilities, ExplicitCacheCapability, NativeMap,
+    NativeMetadata, ReasoningEffort,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::aws_eventstream::{
@@ -73,6 +74,12 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-20250514-v1:0",
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
+
+fn is_supported_claude(model_id: &str) -> bool {
+    model_id.contains("anthropic.claude-")
+        && (CLAUDE_5M.iter().any(|id| model_id.contains(id))
+            || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id)))
+}
 
 use crate::protocols::shared::MistralIdNormalizer;
 
@@ -273,7 +280,7 @@ impl BedrockConverseOptions {
     }
 }
 
-impl From<BedrockConverseOptions> for NativeOptions {
+impl From<BedrockConverseOptions> for NativeMap {
     fn from(options: BedrockConverseOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -292,7 +299,10 @@ pub struct BedrockConverseProtocol;
 /// Construct the canonical `converse` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("converse", Arc::new(BedrockConverseProtocol)).with(|o| {
-        o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
+        o.model_capabilities = Some(Arc::new(|model_id: &str| Capabilities {
+            explicit_cache: is_supported_claude(model_id).then_some(ExplicitCacheCapability::All),
+            ..Capabilities::default()
+        }));
     })
 }
 
@@ -305,7 +315,7 @@ impl LanguageProtocol for BedrockConverseProtocol {
         "/converse-stream"
     }
 
-    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         let model_id = body
             .get("modelId")
             .and_then(Value::as_str)
@@ -313,11 +323,11 @@ impl LanguageProtocol for BedrockConverseProtocol {
         format!("/model/{}/converse-stream", encode_uri_component(model_id))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_converse_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let include_raw = request.include_raw;
         let http = HttpContext {
             url: response.url.clone(),
@@ -451,16 +461,19 @@ fn effort_fields(model_id: &str, effort: &str) -> (String, Value) {
     if model_id.contains("anthropic") {
         return ("output_config".into(), json!({ "effort": effort }));
     }
-    if model_id.contains("openai.gpt-oss") {
-        return ("reasoning_effort".into(), Value::String(effort.to_owned()));
+    if model_id.contains("amazon.nova") {
+        return (
+            "reasoningConfig".into(),
+            json!({ "type": "enabled", "maxReasoningEffort": effort }),
+        );
     }
-    if model_id.contains("openai.") || model_id.contains("xai.") {
+    if (model_id.contains("openai.") && !model_id.contains("openai.gpt-oss"))
+        || model_id.contains("xai.")
+        || model_id.contains("amazon.ergo")
+    {
         return ("reasoning".into(), json!({ "effort": effort }));
     }
-    (
-        "reasoningConfig".into(),
-        json!({ "type": "enabled", "maxReasoningEffort": effort }),
-    )
+    ("reasoning_effort".into(), Value::String(effort.to_owned()))
 }
 
 // =============================================================================
@@ -474,17 +487,17 @@ struct BedrockBreakpoints {
 }
 
 impl BedrockBreakpoints {
-    fn for_request(request: &Request) -> Self {
+    fn for_request(request: &TextRequest) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
+        let caps = request.model.capabilities();
         let declared_tools = matches!(
-            request.model.capabilities().explicit_cache(),
+            caps.explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
-        let supported = declared_tools
-            || (model_id.contains("anthropic.claude-")
-                && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))));
+        let supported = !matches!(caps.cache, Some(CacheCapabilities::Enabled(false)))
+            && (declared_tools || is_supported_claude(model_id));
         Self {
             remaining: BEDROCK_BREAKPOINT_CAP,
             supported,
@@ -721,11 +734,11 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
     })
 }
 
-fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
+fn encode_converse_request(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
 
-    // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
-    let options = decode_bedrock_options(&request.native)?;
+    // Parse only the typed Bedrock keys from request.native_raw without cloning unknown passthrough keys.
+    let options = decode_bedrock_options(&request.native_raw)?;
 
     let merged_http = request.model.http().merge(&request.http);
     let http_body = merged_http.body_object()?;
@@ -818,6 +831,10 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     }
     if let Some(t) = thinking {
         additional.insert("thinking".into(), Value::Object(t));
+    }
+    // Forward lowered Nova toggle config before `effort_fields` so an explicit `effort` wins.
+    if let Some(cfg) = request.native_raw.get("reasoningConfig") {
+        additional.insert("reasoningConfig".into(), cfg.clone());
     }
     if let Some(effort) = effort_str {
         let (k, v) = effort_fields(request.model.id(), effort);
@@ -927,7 +944,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
 }
 
 fn build_inference_config(
-    request: &Request,
+    request: &TextRequest,
     max_tokens: Option<u64>,
 ) -> Option<Map<String, Value>> {
     let mut cfg = Map::new();
@@ -1121,7 +1138,7 @@ fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     normalized: &[Message],
     breakpoints: &mut BedrockBreakpoints,
 ) -> Result<Vec<Value>> {
@@ -1893,6 +1910,74 @@ mod tests {
     }
 
     #[test]
+    fn advertises_explicit_cache_only_for_supported_claude_models() {
+        use crate::provider::ModelDefinition;
+        use crate::providers::AmazonBedrock;
+        use crate::schema::options::{CacheCapabilities, Capabilities};
+
+        let provider = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock");
+        assert!(
+            provider
+                .model("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+                .capabilities()
+                .explicit_cache
+                .is_some()
+        );
+        for id in [
+            "meta.llama3-3-70b-instruct-v1:0",
+            "amazon.nova-lite-v1:0",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+        ] {
+            assert!(provider.model(id).capabilities().explicit_cache.is_none());
+        }
+
+        let request = |model| {
+            TextRequest::prompt(model, "Question").tools(vec![
+                ToolDefinition::new("lookup", "Lookup", json!({"type": "object"}))
+                    .cache(CacheHint::ephemeral()),
+            ])
+        };
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let opaque = provider
+            .model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::Configured {
+                        max_breakpoints: None,
+                        targets: Some(vec![CacheTarget::Tools]),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .expect("opaque model");
+        let body = encode_converse_request(&request(opaque)).expect("body");
+        assert!(
+            serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+
+        let disabled = provider.model_with(
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ModelDefinition::default().capabilities(Capabilities {
+                cache: Some(CacheCapabilities::Enabled(false)),
+                ..Capabilities::default()
+            }),
+        );
+        let body =
+            encode_converse_request(&request(disabled.expect("disabled model"))).expect("body");
+        assert!(
+            !serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+    }
+
+    #[test]
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
         use crate::protocols::shared::{hash_mistral_tool_id, is_valid_mistral_tool_id};
         let h1 = hash_mistral_tool_id("a");
@@ -1911,7 +1996,7 @@ mod tests {
             AssistantContentPart, MediaPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
             UserContentPart,
         };
-        use crate::schema::request::Request;
+        use crate::schema::request::TextRequest;
         use crate::schema::tools::{ToolDefinition, ToolResultValue};
 
         let model = AmazonBedrock::builder()
@@ -1921,7 +2006,7 @@ mod tests {
             .expect("bedrock")
             .model("anthropic.claude-sonnet-4-5-20250929-v1:0");
 
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             vec![
                 Message::user_parts([
@@ -2008,7 +2093,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert!(BedrockBreakpoints::for_request(&Request::prompt(arn_opted_in, "hi")).supported);
+        assert!(
+            BedrockBreakpoints::for_request(&TextRequest::prompt(arn_opted_in, "hi")).supported
+        );
 
         let arn_disabled = provider
             .try_model_with(
@@ -2019,9 +2106,11 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert!(!BedrockBreakpoints::for_request(&Request::prompt(arn_disabled, "hi")).supported);
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
+        );
 
-        // Recognized Claude IDs retain manual hint support even when cache: false (matching TS).
+        // cache: false disables cache points even for recognized Claude IDs (matching TS).
         let claude_disabled = provider
             .try_model_with(
                 "us.anthropic.claude-sonnet-4-6",
@@ -2031,7 +2120,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert!(BedrockBreakpoints::for_request(&Request::prompt(claude_disabled, "hi")).supported);
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+        );
     }
 
     #[test]
@@ -2045,7 +2136,7 @@ mod tests {
             .build_builtin()
             .try_model("us.anthropic.claude-sonnet-4-6")
             .unwrap();
-        let req = Request::messages(
+        let req = TextRequest::messages(
             model,
             [Message::Assistant(AssistantMessage::new(vec![
                 AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(

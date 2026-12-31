@@ -1,12 +1,12 @@
 import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { TextRequest } from "../schema/index.js"
 import { AnthropicMessages } from "./anthropic-messages.js"
 import { MetaResponses } from "./meta-responses.js"
 import { ProviderShared } from "./shared.js"
 
 const fromRequest = Effect.fn("MetaMessages.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
   base: typeof AnthropicMessages.protocol.body.from,
 ) {
   const body = yield* base(request)

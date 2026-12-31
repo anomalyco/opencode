@@ -9,8 +9,9 @@
 //!   (no UNC/network shares, no `.`/`..`, no control/bidi characters) are accepted.
 //! - `notification/<id>?…` is a clicked notification (`rune_notify::click_from_url`): its
 //!   session opens, the app coming forward, also when the click started it.
-//! - `console/authorized?window=<id>` is the OpenCode Console's return link after a sign-in:
-//!   the window that started it comes forward (Desktop's `consoleReturnWindow`).
+//! - `console/authorized` and `go/activated` (each with an optional `?window=<id>`) are OpenCode
+//!   Console's return links after sign-in or Go activation: the named window (or the main window)
+//!   comes forward, and `go/activated` refreshes catalogs and invalidates cached Go usage.
 //! - `session/<id>` (`opencode#64180`, `packages/app/src/shell/deep-links/{machine.ts,deep-links.tsx}`)
 //!   opens the session from the app's own server, or the first other listed server that has it,
 //!   without asking for folder confirmation.
@@ -38,7 +39,7 @@ use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
-use parse::{Jump, console_return, jump, project};
+use parse::{ConsoleReturn, Jump, console_return, jump, project};
 
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
@@ -309,14 +310,8 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         }
         return;
     }
-    if let Some(id) = console_return(url, scheme) {
-        if id == s.window.id {
-            s.activate_window(None);
-        } else if let Some(app) = crate::windows::app_handle_of(&id) {
-            app.update(|win, _| win.activate_window(None));
-        } else {
-            activate_main(s);
-        }
+    if let Some(ret) = console_return(url, scheme) {
+        run_console_return(s, ret);
         return;
     }
     if let Some(jump) = jump(url, scheme) {
@@ -352,16 +347,69 @@ fn redact_for_log(url: &str) -> &str {
     url.trim().split(['?', '#']).next().unwrap_or("")
 }
 
-/// Reveals and focuses the most recently focused main window, or `s` when none other is open.
+/// Reveals and focuses the window named by an OpenCode Console return link, falling back to the
+/// most recently focused main window (or `s` when none other is open). On `GoActivated`, also
+/// refreshes catalogs and invalidates cached Go usage on that window.
 #[cfg(not(target_arch = "wasm32"))]
-fn activate_main(s: &mut App) {
+fn run_console_return(s: &mut App, ret: ConsoleReturn) {
+    let (window, apply): (Option<String>, fn(&mut App)) = match ret {
+        ConsoleReturn::Authorized(window) => (window, |win| win.activate_window(None)),
+        ConsoleReturn::GoActivated(window) => (window, |win| {
+            win.activate_window(None);
+            refresh_after_go_activated(win);
+        }),
+    };
+    if let Some(id) = window {
+        if id == s.window.id {
+            apply(s);
+            return;
+        }
+        if let Some(app) = crate::windows::app_handle_of(&id) {
+            app.update(move |win, _| apply(win));
+            return;
+        }
+    }
+    with_main_window(s, apply);
+}
+
+/// Runs `f` on the most recently focused main window, or `s` when none other is open.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_main_window(s: &mut App, f: fn(&mut App)) {
     if let Some((id, _, app)) = crate::windows::focused_main()
         && id != s.window.id
     {
-        app.update(|win, _| win.activate_window(None));
+        app.update(move |win, _| f(win));
         return;
     }
-    s.activate_window(None);
+    f(s);
+}
+
+/// Reveals and focuses the most recently focused main window, or `s` when none other is open.
+#[cfg(windows)]
+fn activate_main(s: &mut App) {
+    with_main_window(s, |win| win.activate_window(None));
+}
+
+/// Refreshes integration, provider, and model catalogs and invalidates cached Go usage so newly
+/// activated OpenCode Go models appear immediately on return from OpenCode Console.
+#[cfg(not(target_arch = "wasm32"))]
+fn refresh_after_go_activated(s: &mut App) {
+    if !crate::connect::ConnectHost::server_connected(s) {
+        return;
+    }
+    if let Source::Live { server, .. } = rune::Tracked::untracked(&s.source) {
+        server.invalidate_inflight_gets();
+    }
+    crate::connect::picker_reads::refresh_lists(
+        s,
+        &[
+            crate::connect::PickerList::Integrations,
+            crate::connect::PickerList::Providers,
+            crate::connect::PickerList::Models,
+        ],
+    );
+    let server = crate::servers::runtime::active(s).clone();
+    crate::settings::on_invalidate(s, crate::settings::SettingsInvalidation::GoUsage(&server));
 }
 
 /// Opens a new session in window `s` and brings it to the front.

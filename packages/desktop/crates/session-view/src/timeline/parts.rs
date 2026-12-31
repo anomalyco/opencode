@@ -179,7 +179,7 @@ fn build_plain_bubble_words(
             .filter(|u| {
                 !badges
                     .iter()
-                    .any(|(r, _)| r.start < u.end && u.start < r.end)
+                    .any(|b| b.range.start < u.end && u.start < b.range.end)
             })
             .collect()
     } else {
@@ -189,8 +189,16 @@ fn build_plain_bubble_words(
         .font(crate::style::bubble_font(p.dark))
         .color(ink)
         .wrap_anywhere()
-        .pills(badges)
         .text_highlights(highlights);
+    for badge in badges {
+        if let Some(help) = badge.help {
+            words = words.text_helps([rune::TextHelp::new(badge.range.clone(), help).side(rune::Side::Top)]);
+        }
+        words = match badge.image {
+            Some(image) => words.pill_with_image(badge.range, badge.style, image),
+            None => words.pill(badge.range, badge.style),
+        };
+    }
     if !spans.is_empty() {
         words = words.spans(spans);
     }

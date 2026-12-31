@@ -1,10 +1,12 @@
 [package]
 name = "opencode-ai"
-description = "Schema-first multi-provider AI SDK for Rust (Rust port of @opencode/ai)"
+description = "Type-safe, multi-provider AI SDK for Rust covering text, streaming, tools, agent loops, embeddings, and media."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+homepage = "https://opencode.ai/docs/build/ai/rust"
+documentation = "https://docs.rs/opencode-ai"
 repository.workspace = true
 readme = "../../README.md"
 keywords = ["ai", "llm", "openai", "anthropic", "streaming"]
@@ -86,7 +88,6 @@ full = [
 ]
 
 # Opt-in capabilities
-testing = []
 zstd = ["dep:zstd"]
 
 # Transport & TLS
