@@ -199,7 +199,7 @@ pub fn work_events(steps: &[Step]) -> Vec<Event> {
 /// over reading (`modePriority`).
 const PRIORITY: [Mode; 4] = [Mode::Edit, Mode::Run, Mode::Tool, Mode::Explore];
 
-/// Single-pass counts gathered across a group's direct calls and (under `full_codemode`) every
+/// Single-pass counts gathered across a group's direct calls and every
 /// nested `execute` call, avoiding O(N²) read deduplication and intermediate call vectors.
 #[derive(Default)]
 struct Counts<'s> {
@@ -250,7 +250,7 @@ impl<'s> Counts<'s> {
         }
     }
 
-    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule, script_steps: bool) {
+    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule) {
         match rule.mode {
             Mode::Edit => {
                 self.set_flag(Self::FLAG_EDIT);
@@ -278,7 +278,7 @@ impl<'s> Counts<'s> {
                     }
                 } else {
                     let title = crate::turns::tool_title(name);
-                    self.use_tool(title, script_steps && title == name);
+                    self.use_tool(title, title == name);
                 }
             }
             Mode::Explore => self.set_flag(Self::FLAG_EXPLORE),
@@ -382,20 +382,15 @@ fn mode_verb(mode: Mode) -> &'static str {
 }
 
 /// A group's activity label, or `None` for one with neither calls nor work that runs on.
+/// A script counts as the calls it made rather than as itself (`opencode#66650`), and an edit step
+/// leads only once its files have landed (`activity-label.ts:53-59`).
 pub fn activity<'s>(steps: &[Step<'s>]) -> Option<Activity> {
-    activity_with(steps, false)
-}
-
-/// Like [`activity`]; with `script_steps` (`full_codemode`, `opencode#66650`), a script counts
-/// as the calls it made rather than as itself, and an edit step leads only once its files have
-/// landed (`activity-label.ts:53-59`).
-pub fn activity_with<'s>(steps: &[Step<'s>], script_steps: bool) -> Option<Activity> {
     let work = work_events(steps);
-    activity_with_work(steps, &work, script_steps)
+    activity_with_work(steps, &work)
 }
 
-/// Like [`activity_with`], reusing precomputed `work_events(steps)`.
-pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: bool) -> Option<Activity> {
+/// Like [`activity`], reusing precomputed `work_events(steps)`.
+pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event]) -> Option<Activity> {
     use opencode_i18n::{plural, t};
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
@@ -411,7 +406,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         // A flattened error describes the calls alongside it, not an extra command.
-        if (script_steps || sum.script_error()) && rule.name == "execute" {
+        if rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
             } else {
@@ -423,7 +418,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        counts.record_summary(t.name, sum, rule, script_steps);
+        counts.record_summary(t.name, sum, rule);
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
@@ -447,7 +442,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // Counting a script's steps, an edit step leads only once its files have landed
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
     let edits = |m: Mode| m == Mode::Edit && !counts.files.is_empty();
-    let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (!(m == Mode::Edit && script_steps) && counts.has_mode(m))) else {
+    let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (m != Mode::Edit && counts.has_mode(m))) else {
         let first = buckets.first()?;
         let main = plural!("ui.timeline.event.shells", first.count);
         return Some(Activity {

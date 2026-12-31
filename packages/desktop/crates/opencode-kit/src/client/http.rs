@@ -595,8 +595,14 @@ impl Server {
             req = req.header(*k, *v);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if has_range && !has_accept_encoding {
-            req = req.header("Accept-Encoding", "identity");
+        if !has_accept_encoding {
+            if has_range {
+                req = req.header("Accept-Encoding", "identity");
+            } else if self.remote_files && req.method_ref() != Some(&ureq::http::Method::HEAD) {
+                // `net_trust`'s `GzipMiddleware` skips adding `Accept-Encoding: gzip` on loopback
+                // hosts, which hides SSH-tunneled servers; it still decompresses gzip replies.
+                req = req.header("Accept-Encoding", "gzip");
+            }
         }
         // Avoid allocating a request-level config when no timeout override is requested so
         // `RustlsConnector`'s agent-level `OnceLock` cache populates on the first HTTPS call.

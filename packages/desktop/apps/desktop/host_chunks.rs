@@ -128,12 +128,6 @@ const NATIVE_HOST_CHUNKS: &[HostChunkSpec] = &[
         out_file: "browser_open_async.psbc",
     },
     HostChunkSpec {
-        rel_path: "src/plugin_host/native/browser/chrome.rs",
-        source: HostChunkSource::Const("OPEN_OR_REUSE_WRAPPER"),
-        name: "=Browser.OpenOrReuseAgentTabAsync",
-        out_file: "browser_open_or_reuse.psbc",
-    },
-    HostChunkSpec {
         rel_path: "src/plugin_host/native/browser/history.rs",
         source: HostChunkSource::Const("HISTORY_IMPORT_ASYNC_WRAPPER"),
         name: "=Browser.HistoryImportProfileAsync",

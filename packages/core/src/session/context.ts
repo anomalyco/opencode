@@ -216,11 +216,10 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
+      const [selected, hasWebSearch, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
-          flags.enabled("full_codemode"),
           flags.enabled("codemode_repl"),
           flags.enabled("codemode_agents"),
           agentRunner.current,
@@ -231,7 +230,7 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const full = (yield* flags.fullCodeMode(policyModel)) && Tool.codeModeAvailable(policy)
       const mode = {
         full,
         agents: codeModeAgents,

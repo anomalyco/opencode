@@ -590,7 +590,14 @@ export const layer = Layer.effect(
               persist: kind === "primary",
             })
           : undefined
-      const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
+      const fullCodeMode =
+        flags !== undefined &&
+        (yield* flags.fullCodeMode({
+          providerID: model.ref.providerID,
+          id: model.ref.id,
+          modelID: model.model.id,
+          family: model.family,
+        }))
       // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
       const hasExecute = tracked
         ? tracked.tools.some((t) => t.name === "execute")

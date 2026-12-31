@@ -107,6 +107,7 @@ fn fake(
     integrations: Arc<Mutex<Value>>,
     models: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
+    usage_gate: Arc<Mutex<()>>,
     mode: &'static str,
 ) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
@@ -127,7 +128,10 @@ fn fake(
             ),
         ),
         ("GET", "/api/mcp") => (200, list(DIRECTORY, json!([]))),
-        ("GET", "/api/experimental/usage/limits") => (200, list(DIRECTORY, Value::Null)),
+        ("GET", "/api/experimental/usage/limits") => {
+            drop(usage_gate.lock());
+            (200, list(DIRECTORY, Value::Null))
+        }
         ("POST", "/api/integration/anthropic/connect/key") => {
             (400, json!({ "_tag": "BadRequest", "message": "Invalid API key" }))
         }
@@ -175,6 +179,7 @@ struct Kit {
     integrations: Arc<Mutex<Value>>,
     models: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
+    usage_gate: Arc<Mutex<()>>,
     log: Log,
     opened: Rc<RefCell<Vec<String>>>,
     _home: opencode_util::temp::TempDir,
@@ -196,7 +201,8 @@ impl Kit {
         let integrations = Arc::new(Mutex::new(integrations));
         let models = Arc::new(Mutex::new(json!([support::model("openai", "m", "Model M")])));
         let status = Arc::new(Mutex::new(pending()));
-        let fake = fake(integrations.clone(), models.clone(), status.clone(), mode);
+        let usage_gate = Arc::new(Mutex::new(()));
+        let fake = fake(integrations.clone(), models.clone(), status.clone(), usage_gate.clone(), mode);
         let log = fake.log();
         let deps = Deps {
             directory: DIRECTORY.into(),
@@ -216,7 +222,7 @@ impl Kit {
             });
         }
         harness.tui.local.auto_open_browser.set(false);
-        let kit = Self { harness, integrations, models, status, log, opened, _home: home };
+        let kit = Self { harness, integrations, models, status, usage_gate, log, opened, _home: home };
         kit.wait_for("Model M");
         // The integrations are read at startup, so the dialog opens on the list.
         let read = kit.app.wait_until(WAIT, || kit.tui.local.integrations().is_some());
@@ -598,9 +604,11 @@ fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
     let polls = || kit.reads("/api/integration/github-copilot/connect/oauth/att_1");
     let polled = kit.poll_until(|| polls() >= 2);
     assert!(polled, "polled {} times", polls());
+    let hold = kit.usage_gate.lock().unwrap();
     *kit.status.lock().unwrap() = json!({ "status": "complete", "time": { "created": 1, "expires": 2 } });
     assert!(kit.poll_until(|| kit.app.text().contains("Connected GitHub Copilot")));
-    assert_eq!(kit.reads("/api/experimental/usage/limits"), 2);
+    assert!(kit.app.wait_until(WAIT, || kit.reads("/api/experimental/usage/limits") == 2));
+    drop(hold);
     assert_eq!(kit.writes().len(), 1);
 }
 

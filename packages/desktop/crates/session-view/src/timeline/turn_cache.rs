@@ -31,7 +31,7 @@ const REST_KEPT: usize = 4;
 #[cfg(target_arch = "wasm32")]
 const REST_KEPT: usize = 1;
 
-type Flags = (Detail, bool, bool, bool, bool, u32);
+type Flags = (Detail, bool, bool, bool, u32);
 
 pub(super) struct Chunk {
     pub(super) end: usize,
@@ -69,14 +69,12 @@ thread_local! {
 
 fn flags_of(
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
     tiles: bool,
 ) -> Flags {
     (
         *detail,
-        script_diffs,
         flatten,
         turn_diffs,
         tiles,
@@ -105,7 +103,6 @@ pub(super) fn prefix(
     start: usize,
     limit: usize,
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
     changed_out: Option<&mut BTreeSet<String>>,
@@ -114,7 +111,7 @@ pub(super) fn prefix(
     if detail.placement(Category::Commentary) != Placement::Separate {
         return None;
     }
-    let flags = flags_of(detail, script_diffs, flatten, turn_diffs, host.tiles);
+    let flags = flags_of(detail, flatten, turn_diffs, host.tiles);
     let lookup = (
         host.source_id,
         t.session.as_str(),
@@ -182,7 +179,6 @@ pub(super) fn rows(
     end: usize,
     live: bool,
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
     allow_head: bool,
@@ -222,7 +218,6 @@ pub(super) fn rows(
             end,
             phase,
             detail,
-            script_diffs,
             flatten,
             tiles,
             lead,
@@ -232,7 +227,7 @@ pub(super) fn rows(
     let source_id = host.source_id;
     let msg_id = t.messages[start].id();
     let lookup = (source_id, t.session.as_str(), msg_id);
-    let flags = flags_of(detail, script_diffs, flatten, turn_diffs, tiles);
+    let flags = flags_of(detail, flatten, turn_diffs, tiles);
     let mut turn = TURNS
         .with_borrow_mut(|cache| cache.remove(&lookup as &dyn TurnKey))
         .filter(|k| k.start == start && k.flags == flags)
@@ -287,7 +282,6 @@ pub(super) fn rows(
             next,
             blocks,
             detail,
-            script_diffs,
             flatten,
             tiles,
             is_reply && blocks == 0,
@@ -326,7 +320,6 @@ pub(super) fn rows(
         blocks,
         phase,
         detail,
-        script_diffs,
         flatten,
         tiles,
         lead && blocks == 0,

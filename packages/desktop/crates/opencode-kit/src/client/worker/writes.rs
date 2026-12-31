@@ -52,31 +52,6 @@ impl SessionWriteTag {
     }
 }
 
-/// Fail-open new-session prompt gate on the owning `Server`'s write thread (`<= 1 s` hard ceiling).
-///
-/// Invariant: no prompt is ever held longer than `PROMPT_GATE_TIMEOUT_MS` (1 s), dropped,
-/// duplicated, reordered, or sent to another server regardless of window close, tab switch,
-/// server switch, app quit, or panic. Dropping or sending on `release` wakes `recv_timeout`
-/// immediately and posts the prompt straight onto this worker's own `Server`.
-#[cfg(not(target_arch = "wasm32"))]
-fn wait_after_create(inbox_tx: &Sender<Incoming>, wake: &Waker, info: &crate::model::SessionInfo) {
-    let (tx, rx) = channel::<()>();
-    if inbox_tx
-        .send(Incoming::PromptGate {
-            session: info.id.to_string(),
-            directory: info.directory.clone(),
-            release: tx,
-        })
-        .is_ok()
-    {
-        wake();
-        rx.recv_timeout(Duration::from_millis(crate::browser_rpc::PROMPT_GATE_TIMEOUT_MS)).ok();
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn wait_after_create(_inbox_tx: &Sender<Incoming>, _wake: &Waker, _info: &crate::model::SessionInfo) {}
-
 /// Whether a held write may go: its gate's answer (`false` when the gate is gone), or at once.
 fn released(gate: &mut Option<Receiver<bool>>) -> bool {
     gate.take().is_none_or(|g| g.recv().unwrap_or(false))
@@ -373,7 +348,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         }),
         Write::Create { directory, text } => match server.create_session(&directory).await {
             Ok(info) => {
-                wait_after_create(&inbox_tx, &wake, &info);
                 server.send_prompt(&info.id, &text).await.map(|()| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
             }
             Err(e) => Err(e),
@@ -402,7 +376,6 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Start { directory, prompt } => match server.create_session(&directory).await {
             Err(e) => Err(e),
             Ok(mut info) => {
-                wait_after_create(&inbox_tx, &wake, &info);
                 if let Some(agent) = &prompt.agent { info.agent = crate::model::intern_agent_opt(agent); }
                 if let Some(m) = &prompt.model { info.model = crate::model::intern_model_opt(m.clone()); }
                 prompt_id = prompt.id.clone().map(|id| (info.id.to_string(), id));
@@ -426,12 +399,12 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             }
         },
         Write::StartAs { session, directory, prompt } => server
-            .start_as(&session, &directory, &prompt, |info| wait_after_create(&inbox_tx, &wake, info))
+            .start_as(&session, &directory, &prompt, |_| {})
             .await
             .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); }),
         Write::StartInNewWorktree { session, project, from, branch, prompt } => {
             let made = || { inbox_tx.send(Incoming::WorktreeCreated { project: project.clone() }).ok(); };
-            server.start_in_new_worktree(&session, &project, &from, branch.as_deref(), &prompt, made, |info| wait_after_create(&inbox_tx, &wake, info))
+            server.start_in_new_worktree(&session, &project, &from, branch.as_deref(), &prompt, made, |_| {})
                 .await
                 .map(|info| { inbox_tx.send(Incoming::Created(info, None)).ok(); })
         }

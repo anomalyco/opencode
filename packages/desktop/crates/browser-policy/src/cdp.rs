@@ -102,31 +102,40 @@ fn check_bounded_key_int(params: &serde_json::Value, field: &str, max: i64) -> R
     Ok(n as u64)
 }
 
+fn is_safe_editing_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "selectAll"
+            | "undo"
+            | "redo"
+            | "deleteBackward"
+            | "deleteToBeginningOfLine"
+            | "deleteWordBackward"
+            | "moveToBeginningOfLine"
+            | "moveToEndOfLine"
+            | "moveToBeginningOfLineAndModifySelection"
+            | "moveToEndOfLineAndModifySelection"
+            | "moveToBeginningOfDocument"
+            | "moveToEndOfDocument"
+            | "moveWordLeft"
+            | "moveWordRight"
+    )
+}
+
 fn check_key_params(params: &serde_json::Value) -> Result<(), String> {
+    if let Some(cmds) = params.get("commands").filter(|v| !v.is_null()) {
+        let Some(arr) = cmds.as_array() else {
+            return Err("DevTools method 'Input.dispatchKeyEvent' requires 'commands' to be an array.".into());
+        };
+        if arr.len() > 4 || !arr.iter().all(|c| c.as_str().is_some_and(is_safe_editing_command)) {
+            return Err("DevTools method 'Input.dispatchKeyEvent' only permits safe non-clipboard editing commands.".into());
+        }
+    }
     let modifiers = check_bounded_key_int(params, "modifiers", 15)?;
     let wvk = check_bounded_key_int(params, "windowsVirtualKeyCode", 255)?;
     let nvk = check_bounded_key_int(params, "nativeVirtualKeyCode", 255)?;
     let key = params.get("key").and_then(serde_json::Value::as_str).unwrap_or("");
     let code = params.get("code").and_then(serde_json::Value::as_str).unwrap_or("");
-    if let Some(commands) = params.get("commands").filter(|v| !v.is_null()) {
-        // On macOS, synthetic CDP Meta+A bypasses AppKit's menu and needs `["selectAll"]` on
-        // keyDown/rawKeyDown to match Control+A on other platforms. Keep every other editing
-        // command (copy/cut/paste/etc.) blocked.
-        let is_macos_select_all = cfg!(target_os = "macos")
-            && matches!(params.get("type").and_then(serde_json::Value::as_str), Some("keyDown" | "rawKeyDown"))
-            && modifiers == 4
-            && matches!(key, "a" | "A")
-            && (code.is_empty() || code.eq_ignore_ascii_case("KeyA"))
-            && matches!(wvk, 0 | 65)
-            && nvk == 0
-            && matches!(
-                commands.as_array().map(Vec::as_slice),
-                Some([serde_json::Value::String(cmd)]) if cmd == "selectAll"
-            );
-        if !is_macos_select_all {
-            return Err("DevTools method 'Input.dispatchKeyEvent' does not permit editing commands.".into());
-        }
-    }
     let shortcuts = (modifiers & 6) != 0;
     let ctrl = (modifiers & 2) != 0;
     let shift = (modifiers & 8) != 0;

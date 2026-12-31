@@ -53,8 +53,8 @@ class Fixture {
   ]
 }
 
-const it = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, undefined)))
-const codeModeIt = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, "full_codemode")))
+const it = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, "-full_codemode")))
+const directWebSearch = { tools: { direct: new Set(["websearch"]) } }
 const setup = Effect.gen(function* () {
   const fixture = new Fixture()
   const websearch = yield* TestWebSearch.Service
@@ -106,7 +106,10 @@ describe("WebSearchTool registration", () => {
       const registry = fixture.registry
       yield* fixture.websearch.select(WebSearch.ID.make("exa"))
 
-      expect((yield* toolDefinitions(registry)).map((tool) => tool.name)).toEqual(["websearch", "execute"])
+      expect((yield* toolDefinitions(registry, undefined, directWebSearch)).map((tool) => tool.name)).toEqual([
+        "websearch",
+        "execute",
+      ])
       expect(
         yield* executeTool(registry, {
           sessionID,
@@ -143,7 +146,7 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
-  codeModeIt.effect("pins websearch in the Code Mode catalog with full_codemode", () =>
+  it.effect("pins websearch in the Code Mode catalog unless demoted to direct", () =>
     Effect.gen(function* () {
       const fixture = yield* setup
       const snapshot = yield* fixture.registry.snapshot()

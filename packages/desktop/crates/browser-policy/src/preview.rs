@@ -32,7 +32,7 @@ pub const ARTIFACT_CSP: &str = "sandbox allow-scripts allow-same-origin; default
 /// Strict CSP applied to local and remote workspace previews (stricter than upstream `#63002`:
 /// confines network/subresources/WebSockets/pop-ups/downloads/top-nav to the preview origin).
 #[cfg(not(target_arch = "wasm32"))]
-pub const WORKSPACE_PREVIEW_CSP: &str = "sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+pub const WORKSPACE_PREVIEW_CSP: &str = "sandbox allow-scripts allow-same-origin allow-modals; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /// Chromium's `Connection-Allowlist` header blocking speculative network/WebRTC outside own origin.
 #[cfg(not(target_arch = "wasm32"))]

@@ -1247,7 +1247,7 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
-  it.live("keeps Code Mode shells with full_codemode off", () =>
+  it.live("stops and releases dead-worker Code Mode shells even with full_codemode off", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const store = yield* SessionStore.Service
@@ -1292,9 +1292,9 @@ describe("SessionRestart background recovery", () => {
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
 
       const process = daemon.daemon.processes.find((item) => item.pipe?.metadata.id === command.id)
-      expect(process?.lifecycle.status).toBe("running")
-      expect(process && daemon.signals(process.id)).toEqual([])
-      expect(process?.pipe?.metadata).toHaveProperty("retain", true)
+      expect(process?.lifecycle.status).toBe("exited")
+      expect(process && daemon.signals(process.id)).toContain("SIGTERM")
+      expect(process?.pipe?.metadata).not.toHaveProperty("retain")
       expect(yield* store.listSuspended()).toEqual([])
     }),
   )

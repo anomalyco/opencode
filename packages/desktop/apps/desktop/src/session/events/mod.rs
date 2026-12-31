@@ -421,11 +421,6 @@ impl App {
             if dir_diff { self.sessions[idx].directory = opencode_kit::model::intern_directory(directory); done.info = true; }
             if let Some(project) = proj { self.sessions[idx].project = opencode_kit::model::intern_project(project); done.info = true; }
         }
-        // A desktop attached to the session's browser, or the last one let it go (`data.ts`).
-        if ty == "session.permissions" && let Some(idx) = self.session_index(sid) {
-            let next = opencode_kit::model::BrowserGrant::of(&data["permissions"]);
-            if rune::Tracked::untracked(&self.sessions)[idx].browser != next { self.write_session_meta_at(idx, |s| s.browser = next); }
-        }
         if crate::recent_page::reloads_on(ty, data) { self.schedule_recent_reload(); }
         // A fork is a new root (`projectFork`, `packages/core/src/session/projector.ts`, stores no
         // parent; `parentID` names the source), so it lands like a root `session.created`, through
@@ -685,7 +680,6 @@ impl App {
             model: opencode_kit::model::intern_model_opt(opencode_kit::model::ModelRef::parse(&data["model"])),
             agent: opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or("")),
             created,
-            browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
             ..Default::default()
         });
         self.fetch_info(sid);
