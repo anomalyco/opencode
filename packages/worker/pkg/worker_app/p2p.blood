@@ -502,7 +502,54 @@ priv fn handle_signal_text(
                 dispatch_p2p_actions(c_acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
             }
         }
+    } else if tv.as_str() == .Some("reject") {
+        // Only honor unauthenticated signaling rejects pre-handshake so a relay cannot tear down live sessions.
+        let phase = p2p_conn.mn_phase(conn)
+        if phase != .Init && phase != .Connecting { return () }
+        if doc.get_view("from") is .Some(fv) {
+            if fv.as_str() is .Some(from_hex) {
+                let from_pub: [u8; 32] = [0u8; 32]
+                let ok_from = try { std.enc.hex_decode(from_hex, mut from_pub)? == 32u64 } catch { std.Malformed { .. } => false }
+                if !ok_from || from_pub != peer_pub { return () }
+            }
+        }
+        if doc.get_view("protocol") is .Some(pv) {
+            if pv.as_str() is .Some(p) {
+                if p != protocol { return () }
+            }
+        }
+        if doc.get_view("reason") is .Some(rv) {
+            if rv.as_u64() is .Some(code) {
+                if code <= 255u64 {
+                    let reason = match p2p_conn.mn_close_reason_from_code(code.to_u8()) {
+                        .Some(r) => r,
+                        .None => p2p_conn.CloseReason.Aborted,
+                    }
+                    let r_acts = p2p_conn.mn_abort(mut conn, reason)
+                    dispatch_p2p_actions(r_acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+                }
+            }
+        }
     }
+}
+
+priv fn close_p2p_conn_best_effort(
+    mut conn: p2p_conn.P2pConn,
+    reason: p2p_conn.CloseReason,
+    mut ws: http.WsConn,
+    udp_opt: Option<WorkerUdp>,
+    peer_pub: [u8; 32],
+    protocol: str,
+    mut evs: Vec<p2p_conn.ConnEvent>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+    let acts = p2p_conn.mn_abort(mut conn, reason)
+    let close_res: Result<(), P2pWorkerError> = try {
+        dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    let _ = close_res
 }
 
 /// Complete four-word `opencode-pair/1` pairing over `blood-p2p` + `p2p-relay`, returning `SavedHome`.
@@ -635,6 +682,7 @@ pub fn p2p_pair_join(
                             _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "enrollment rejected by server" } }
                         }
                         joiner.wipe()
+                        close_p2p_conn_best_effort(mut conn, p2p_conn.CloseReason.LocalClose, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)
                         ws.close(http.WsClose.normal(), 1000u64)
                         let relays: Vec<str> = if resp.relay_urls.is_empty() { [relay_url.clone()] } else { resp.relay_urls }
                         return worker_engine.SavedHome {
@@ -874,7 +922,13 @@ pub fn p2p_run_link_once(
                                 let hello_msg = build_hello(pm, instance, worker_proto.WIRE_PROTOCOL_V4)
                                 out_frames.clear()
                                 let q_ok: bool = try {
-                                    drv.queue_from_worker(mut sess, hello_msg, mut out_frames)?
+                                    // `hello` is always sent as a framed message before switching to wire-v4 mux-v1.
+                                    let hello_raw = worker_proto.encode_from_worker(hello_msg)
+                                    let hello_frames = sess.encode(hello_raw.view_of())?
+                                    for hi: u64 in 0u64..hello_frames.len() {
+                                        out_frames.push(hello_frames[hi].clone())
+                                    }
+                                    drv.flush_mux(mut sess, mut out_frames)?
                                     true
                                 } catch {
                                     worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
@@ -972,8 +1026,8 @@ pub fn p2p_run_link_once(
         }
         if timer_res is .Err(_) { ws.abort(); return .Disconnected }
 
-        let ws_res2: Result<Option<http.WsEvent>, http.WsConnError> = try {
-            .Ok(ws.next_event(deadline_after_ms(25u64))?)
+        let ws_res2: Result<Option<http.WsEvent>, P2pWorkerError> = try {
+            .Ok(ws_poll_event(mut ws, 25u64)?)
         } catch {
             e => .Err(e)
         }

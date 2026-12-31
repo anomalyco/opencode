@@ -338,7 +338,7 @@ fn encode_input_part(request: &DecisionRequest, part: &DecisionPart) -> Result<V
                 ));
             }
             let reference = media_reference(media, None, &format!("{NAME} image input"))?;
-            Ok(json!({ "type": "input_image", "image_url": reference }))
+            Ok(json!({ "type": "input_image", "image_url": reference.value() }))
         }
     }
 }

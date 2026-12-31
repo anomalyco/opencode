@@ -618,9 +618,30 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       if (options.onPairComplete) {
         await Promise.resolve(options.onPairComplete(pairId, result.resp)).catch(() => {})
       }
+
+      // Allow `enrollResp` to flush and the peer to close cleanly before `finally` aborts and
+      // evicts this pairing connection from `endpoint.conns`.
+      if (!conn.closed) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            unsub()
+            resolve()
+          }, 500)
+          const unsub = conn.onClose(() => {
+            clearTimeout(timer)
+            resolve()
+          })
+          if (conn.closed) {
+            clearTimeout(timer)
+            unsub()
+            resolve()
+          }
+        })
+      }
     } catch {
       if (!conn.closed) await conn.abort(CloseReason.Aborted).catch(() => {})
     } finally {
+      if (!conn.closed) await conn.abort(CloseReason.LocalClose, { lingerMs: 100 }).catch(() => {})
       pairConns.delete(conn)
     }
   }

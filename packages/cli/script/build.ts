@@ -236,11 +236,45 @@ async function extractP2pLib(): Promise<string> {
 }
 
 export async function loadBinding(): Promise<Binding | undefined> {
+  let extractedPath: string | undefined
   if (!process.env.BLOOD_P2P_LIB) {
     extracted ??= extractP2pLib()
-    process.env.BLOOD_P2P_LIB = await extracted
+    try {
+      extractedPath = await extracted
+    } catch (err) {
+      extracted = undefined
+      console.warn("blood-p2p native library extraction failed; P2P unavailable:", err)
+      return undefined
+    }
   }
-  return { bun: p2pBun as unknown as BunBinding, pair: p2pPair as unknown as PairBinding }
+  const resolveLibPath = (explicit?: string) => explicit ?? (process.env.BLOOD_P2P_LIB || extractedPath)
+  const rawBun = p2pBun as unknown as BunBinding
+  const rawPair = p2pPair as unknown as PairBinding
+  class BoundPairTable extends p2pPair.PairTable {
+    constructor(maxActive?: number, libPath?: string) {
+      super(maxActive, resolveLibPath(libPath))
+    }
+  }
+  const bun: BunBinding = {
+    bind: (options) => rawBun.bind({ ...options, libPath: resolveLibPath(options.libPath) }),
+    toCarrier: rawBun.toCarrier,
+    CloseReason: rawBun.CloseReason,
+    MAX_FRAME_BYTES: rawBun.MAX_FRAME_BYTES,
+    DEFAULT_RELAY_URL: rawBun.DEFAULT_RELAY_URL,
+    DEFAULT_STUN_ADDR: rawBun.DEFAULT_STUN_ADDR,
+  }
+  const pair: PairBinding = {
+    PAIR_ALPN: rawPair.PAIR_ALPN,
+    encodePairCode: (entropy, libPath) => rawPair.encodePairCode(entropy, resolveLibPath(libPath)),
+    parsePairCode: (input, libPath) => rawPair.parsePairCode(input, resolveLibPath(libPath)),
+    hashPairCode: (code, libPath) => rawPair.hashPairCode(code, resolveLibPath(libPath)),
+    lookupBuckets: (unixSecs, bucketSecs, libPath) =>
+      rawPair.lookupBuckets(unixSecs, bucketSecs, resolveLibPath(libPath)),
+    deriveLookupKey: (code, bucket, options) =>
+      rawPair.deriveLookupKey(code, bucket, { ...options, libPath: resolveLibPath(options?.libPath) }),
+    PairTable: BoundPairTable as unknown as PairBinding["PairTable"],
+  }
+  return { bun, pair }
 }
 export default loadBinding
 `

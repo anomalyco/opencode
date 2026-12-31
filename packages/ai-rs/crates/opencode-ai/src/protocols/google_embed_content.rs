@@ -15,7 +15,7 @@ use crate::media::embedding::{
     EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
 };
 use crate::protocols::shared::{
-    ModalityTokens, is_http_url, merge_json_records, modality_usage, require_inline_media,
+    is_http_url, merge_json_records, modality_usage, require_inline_media,
 };
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaKind, MediaSource};
@@ -205,7 +205,7 @@ pub(crate) fn embed_config(request: &EmbeddingRequest) -> Map<String, Value> {
 /// Shared Gemini/Vertex embedding `usageMetadata` mapper (including per-modality token counts).
 pub(crate) fn embed_usage(meta: &Map<String, Value>) -> Option<Usage> {
     let prompt_tokens = meta.get("promptTokenCount").and_then(Value::as_u64)?;
-    let details: Vec<ModalityTokens> = meta
+    let details: Vec<(String, Option<u64>)> = meta
         .get("promptTokenDetails")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -214,12 +214,12 @@ pub(crate) fn embed_usage(meta: &Map<String, Value>) -> Option<Usage> {
                     let obj = item.as_object()?;
                     let modality = obj.get("modality")?.as_str()?.to_owned();
                     let tokens = obj.get("tokenCount").and_then(Value::as_u64);
-                    Some(ModalityTokens { modality, tokens })
+                    Some((modality, tokens))
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let mod_usage = modality_usage((!details.is_empty()).then_some(details.as_slice()), None);
+    let mod_usage = modality_usage(&details, &[]);
     Some(Usage {
         input_tokens: Some(prompt_tokens),
         image: mod_usage.image,
