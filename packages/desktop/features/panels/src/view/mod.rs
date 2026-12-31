@@ -95,7 +95,7 @@ fn split_handle<H: PanelsHost + 'static>(col_h: f32, split_h: f32, anchor_h: f32
 /// mirroring `sidebar_toggle`): one mounted button rides `SIDE_SPRING` across its reserved slots in
 /// the session header and the open side strip (`side-toggle-slot`) without unmounting or clipping
 /// inside `side-region-clip` while its glyph cross-fades `LAYOUT_RIGHT` <-> `LAYOUT_RIGHT_FULL`.
-/// With the layout tray off, a press toggles the side region; while the open strip owns the toggle
+/// Pressing toggles the side region (hovering also opens the layout tray when enabled); while the open strip owns the toggle
 /// (`toggle_in_strip`), `side-toggle-slot` holds the Tab stop right after the strip's `+`
 /// (`opencode#65213`, `UP-131`) and `side-toggle` draws its focus ring. The host pins the unpinned
 /// 28×28 button at its `(top, right)` anchor insets in `window`.
@@ -108,9 +108,6 @@ pub struct SideToggle {
 
 pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<SideToggle> {
     let toggle = side_toggle_shell(host, p)?;
-    if host.layout_tray() {
-        return Some(toggle);
-    }
     Some(SideToggle { el: toggle.el.on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)), ..toggle })
 }
 
@@ -162,31 +159,27 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<SideToggle> {
     let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
     let tray = host.layout_tray();
     let (split_glyph, closed_glyph) = if tray { (&LAYOUT_RIGHT_FULL, &LAYOUT_RIGHT) } else { (&REVIEW_RIGHT_FULL, &REVIEW_RIGHT) };
+    let label = if tray { opencode_i18n::t!("rune.panel.toggle") } else { opencode_i18n::t!("command.review.toggle") };
     let toggle = el()
         .key("side-toggle")
         .size(28.0, 28.0)
         .radius(6.0)
         .center()
         .hover(p.hover)
+        .press(p.pressed)
         .no_window_drag();
-    let toggle = if tray {
-        toggle.focusable(false)
-    } else if in_strip {
+    // Omit the tooltip while the layout tray is on so it does not overlap the hover tray.
+    let toggle = if tray { toggle } else { toggle.help(label).help_keys(Bind::SideToggle.keycaps()) };
+    let toggle = if in_strip {
         toggle
-            .help(opencode_i18n::t!("command.review.toggle"))
-            .help_keys(Bind::SideToggle.keycaps())
-            .press(p.pressed)
             .focusable(false)
             .a11y_hidden()
             .focus_ring_for("side-toggle-slot", opencode_ui::focus::WIDTH, opencode_ui::focus::INSET, opencode_ui::focus::color(p))
     } else {
         toggle
-            .help(opencode_i18n::t!("command.review.toggle"))
-            .help_keys(Bind::SideToggle.keycaps())
-            .press(p.pressed)
             .role("button")
-            // `SessionHeaderActions`: "Toggle review" and its keybind in the tooltip under it.
-            .label_static(opencode_i18n::t!("command.review.toggle"))
+            // `SessionHeaderActions`: toggle label (and keybind tooltip when the tray is off).
+            .label_static(label)
             .expanded(open)
             .focus_inset(p)
     };

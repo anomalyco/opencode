@@ -24,6 +24,7 @@ const ROUTE: MediaIdentity = MediaIdentity::new("meta-images", "Meta Images", "m
 
 /// Typed native options for Meta Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MetaImageOptions {
     /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,6 +41,43 @@ pub struct MetaImageOptions {
     /// Tool enablement.
     #[serde(rename = "toolEnablement", skip_serializing_if = "Option::is_none")]
     pub tool_enablement: Option<Value>,
+}
+
+impl MetaImageOptions {
+    /// Create a new `MetaImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set output format.
+    pub fn output_format(mut self, output_format: impl Into<String>) -> Self {
+        self.output_format = Some(output_format.into());
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+
+    /// Set reasoning strength.
+    pub fn reasoning_strength(mut self, reasoning_strength: impl Into<String>) -> Self {
+        self.reasoning_strength = Some(reasoning_strength.into());
+        self
+    }
+
+    /// Set tool enablement.
+    pub fn tool_enablement(mut self, tool_enablement: Value) -> Self {
+        self.tool_enablement = Some(tool_enablement);
+        self
+    }
 }
 
 impl From<MetaImageOptions> for NativeMap {

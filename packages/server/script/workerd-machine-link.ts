@@ -19,19 +19,19 @@ import { Machine } from "@opencode/core/machine/index"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
-import { Info, Invite } from "@opencode/schema/machine"
+import { Info } from "@opencode/schema/device"
 import { Effect, Option, Schema, Stream } from "effect"
 import { Environment } from "@opencode/core/environment/index"
 import { makeWorker } from "../../core/test/fixture/machine-worker"
 
 // The wrangler the SDK's package check deploys with (packages/sdk/script/verify-package.ts).
 const WRANGLER = "4.110.0"
-const LINK = "/api/experimental/machine/link"
+const LINK = "/api/experimental/device/link"
 const upgrade = { headers: { upgrade: "websocket" } }
 const authorization = `Basic ${btoa("opencode:secret")}`
 /** Noise XX's second message as link.ts lays it out: e, s and its tag, the home's key and signature and their tag. */
 const SECOND = 32 + (32 + 16) + (32 + 64 + 16)
-const decodeInvite = Schema.decodeUnknownSync(Schema.Struct({ data: Invite }))
+const decodeInvite = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Struct({ join: Schema.String }) }))
 const decodeList = Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Info) }))
 
 async function run(directory: string) {
@@ -180,11 +180,7 @@ async function checks(fetch: Fetch) {
  * WebSocket is the worker's hello reaching the home. Closing the socket takes it offline.
  */
 async function joins(fetch: Fetch, link: URL) {
-  const invited = await fetch("on", "/api/experimental/machine", {
-    method: "POST",
-    headers: { authorization, "content-type": "application/json" },
-    body: JSON.stringify({ name: "gpu", reach: [] }),
-  })
+  const invited = await fetch("on", "/__probe/invite", { method: "POST" })
   expect("the machine routes invite a machine", invited.status, 200)
   const join = Option.getOrThrow(Join.decode(decodeInvite(await invited.json()).data.join))
   const orphan = Machine.ProcessID.make("orphan")
@@ -235,11 +231,7 @@ async function joins(fetch: Fetch, link: URL) {
  * Closing the socket reaches `webSocketClose`, and the endpoint's limits hold for messages through `webSocketMessage`.
  */
 async function hibernates(fetch: Fetch, link: URL) {
-  const invited = await fetch("hibernating", "/api/experimental/machine", {
-    method: "POST",
-    headers: { authorization, "content-type": "application/json" },
-    body: JSON.stringify({ name: "gpu", reach: [] }),
-  })
+  const invited = await fetch("hibernating", "/__probe/invite", { method: "POST" })
   expect("hibernating: the machine routes invite a machine", invited.status, 200)
   const join = Option.getOrThrow(Join.decode(decodeInvite(await invited.json()).data.join))
   const identity = Identity.fromSeed(randomBytes(32))
@@ -321,7 +313,7 @@ async function hibernates(fetch: Fetch, link: URL) {
 }
 
 async function machine(fetch: Fetch, home: "on" | "hibernating" = "on") {
-  const listed = await fetch(home, "/api/experimental/machine", { headers: { authorization } })
+  const listed = await fetch(home, "/api/experimental/device", { headers: { authorization } })
   return decodeList(await listed.json()).data.find((entry) => entry.id === "gpu")
 }
 

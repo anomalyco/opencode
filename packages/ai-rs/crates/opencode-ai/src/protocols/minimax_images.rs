@@ -103,6 +103,7 @@ const LIMITS: Limits = Limits {
 
 /// Typed native options for MiniMax Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MiniMaxImageOptions {
     /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
@@ -122,6 +123,49 @@ pub struct MiniMaxImageOptions {
     /// Height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+}
+
+impl MiniMaxImageOptions {
+    /// Create a new `MiniMaxImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set prompt optimizer.
+    pub fn prompt_optimizer(mut self, prompt_optimizer: bool) -> Self {
+        self.prompt_optimizer = Some(prompt_optimizer);
+        self
+    }
+
+    /// Set aspect ratio.
+    pub fn aspect_ratio(mut self, aspect_ratio: impl Into<String>) -> Self {
+        self.aspect_ratio = Some(aspect_ratio.into());
+        self
+    }
+
+    /// Set width.
+    pub fn width(mut self, width: u32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Set height.
+    pub fn height(mut self, height: u32) -> Self {
+        self.height = Some(height);
+        self
+    }
 }
 
 impl From<MiniMaxImageOptions> for NativeMap {

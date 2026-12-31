@@ -28,6 +28,7 @@ const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
 /// Typed provider-native options for xAI Speech.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct XaiSpeechOptions {
     /// Output sample rate in Hz; 24000 when unset.
     #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
@@ -47,6 +48,11 @@ pub struct XaiSpeechOptions {
 }
 
 impl XaiSpeechOptions {
+    /// Create a new `XaiSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set the output sample rate in Hz.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = Some(rate);
@@ -56,6 +62,24 @@ impl XaiSpeechOptions {
     /// Set the MP3 bit rate in bits per second.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
+        self
+    }
+
+    /// Set text normalization.
+    pub fn text_normalization(mut self, text_normalization: bool) -> Self {
+        self.text_normalization = Some(text_normalization);
+        self
+    }
+
+    /// Set optimize streaming latency.
+    pub fn optimize_streaming_latency(mut self, optimize_streaming_latency: u8) -> Self {
+        self.optimize_streaming_latency = Some(optimize_streaming_latency);
+        self
+    }
+
+    /// Set replace.
+    pub fn replace(mut self, replace: Map<String, Value>) -> Self {
+        self.replace = Some(replace);
         self
     }
 }

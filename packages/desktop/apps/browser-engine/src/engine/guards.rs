@@ -367,6 +367,7 @@ impl EngineManager {
             // Guarded tab-addressed commands (default for any new command added to `HostMsg`).
             M::CdpCall { tab_id, request_id, .. }
             | M::TypedCdpCall { tab_id, request_id, .. }
+            | M::NavigatePreview { tab_id, request_id, .. }
             | M::UploadFiles { tab_id, request_id, .. }
             | M::DropFiles { tab_id, request_id, .. }
             | M::SiteCookies { tab_id, request_id }
@@ -492,7 +493,7 @@ impl EngineManager {
     pub(super) fn wait_for_passkey_refusal(&mut self, msg: HostMsg) -> Option<HostMsg> {
         let (tab_id, agent_only) = match &msg {
             HostMsg::CdpCall { tab_id, .. } => (*tab_id, true),
-            HostMsg::TypedCdpCall { tab_id, .. } | HostMsg::UploadFiles { tab_id, .. } | HostMsg::DropFiles { tab_id, .. } => {
+            HostMsg::TypedCdpCall { tab_id, .. } | HostMsg::NavigatePreview { tab_id, .. } | HostMsg::UploadFiles { tab_id, .. } | HostMsg::DropFiles { tab_id, .. } => {
                 (*tab_id, false)
             }
             _ => return Some(msg),
@@ -569,6 +570,7 @@ impl EngineManager {
     fn refuse_passkeys_unrestricted(&self, msg: &HostMsg) {
         let (HostMsg::CdpCall { tab_id, request_id, .. }
         | HostMsg::TypedCdpCall { tab_id, request_id, .. }
+        | HostMsg::NavigatePreview { tab_id, request_id, .. }
         | HostMsg::UploadFiles { tab_id, request_id, .. }
         | HostMsg::DropFiles { tab_id, request_id, .. }) = msg
         else {
@@ -624,6 +626,7 @@ fn held_tab(msg: &HostMsg) -> Option<u64> {
     match msg {
         HostMsg::CdpCall { tab_id, .. }
         | HostMsg::TypedCdpCall { tab_id, .. }
+        | HostMsg::NavigatePreview { tab_id, .. }
         | HostMsg::UploadFiles { tab_id, .. }
         | HostMsg::DropFiles { tab_id, .. } => Some(*tab_id),
         _ => None,

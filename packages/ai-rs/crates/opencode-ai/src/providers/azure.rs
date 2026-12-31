@@ -15,9 +15,8 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
-use crate::schema::options::{HttpOptions, ToolUpdateKind};
+use crate::schema::options::HttpOptions;
 use crate::schema::request::TextRequest;
-use crate::schema::tools::ToolEntry;
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
 
@@ -35,35 +34,9 @@ impl std::fmt::Debug for Azure {
     }
 }
 
+impl_provider_handle_methods!(Azure);
+
 impl Azure {
-    /// Return ID.
-    pub fn id(&self) -> &crate::schema::ids::ProviderId {
-        self.inner.id()
-    }
-
-    /// All model IDs bundled in this provider's models.dev catalog (empty if none).
-    pub fn models(&self) -> Vec<&str> {
-        self.inner.models()
-    }
-
-    /// Return a modified copy with an explicit API key (keeping auth header/prefix).
-    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.inner = self.inner.api_key(key);
-        self
-    }
-
-    /// Return a modified copy that sends no authentication header.
-    pub fn no_auth(mut self) -> Self {
-        self.inner = self.inner.no_auth();
-        self
-    }
-
-    /// Return a modified copy replacing the authentication source.
-    pub fn auth(mut self, auth: AuthSource) -> Self {
-        self.inner = self.inner.auth(auth);
-        self
-    }
-
     /// Return a modified copy overriding `base_url`, re-deriving proxy, `/v1`, or deployment
     /// routing and `api-version` while preserving auth and default headers.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
@@ -113,34 +86,6 @@ impl Azure {
             );
         }
         self
-    }
-
-    /// Return a modified copy with an additional default request header.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner = self.inner.header(name, value);
-        self
-    }
-
-    /// Borrow the underlying dynamic [`Provider`].
-    pub fn as_provider(&self) -> &Provider {
-        &self.inner
-    }
-
-    /// Convert into the underlying dynamic [`Provider`].
-    pub fn into_provider(self) -> Provider {
-        self.inner
-    }
-}
-
-impl AsRef<Provider> for Azure {
-    fn as_ref(&self) -> &Provider {
-        &self.inner
-    }
-}
-
-impl From<Azure> for Provider {
-    fn from(provider: Azure) -> Self {
-        provider.inner
     }
 }
 
@@ -506,36 +451,16 @@ fn missing_azure_key(message: impl Into<String>) -> AiError {
 struct AzureResponsesProtocol;
 
 impl LanguageProtocol for AzureResponsesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&OpenAiResponsesProtocol)
+    }
+
     fn id(&self) -> &'static str {
         OpenAiResponsesProtocol.id()
     }
 
     fn path(&self) -> &'static str {
         OpenAiResponsesProtocol.path()
-    }
-
-    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
-        OpenAiResponsesProtocol.supports_effort_updates(request)
-    }
-
-    fn supports_async_tools(&self) -> bool {
-        OpenAiResponsesProtocol.supports_async_tools()
-    }
-
-    fn supports_namespaces(&self) -> bool {
-        OpenAiResponsesProtocol.supports_namespaces()
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        OpenAiResponsesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_declarable(&self, entry: &ToolEntry) -> bool {
-        OpenAiResponsesProtocol.tool_update_declarable(entry)
-    }
-
-    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
-        OpenAiResponsesProtocol.tool_update_placeable(request, index)
     }
 
     fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {

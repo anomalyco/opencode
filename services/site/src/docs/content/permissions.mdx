@@ -125,6 +125,7 @@ currently use these actions and resources:
 | `opencode_list_mcp_resources` | MCP server name                                                    |
 | `opencode_read_mcp_resource`  | `<server>:<uri>`                                                   |
 | `execute`            | `*`; a deny removes Code Mode and lists its tools directly, while nested tools enforce their rules |
+| `opencode_api`       | HTTP method and path of an OpenCode API request, such as `POST /api/session` |
 
 MCP actions keep hyphens, so tools from a server named `mcp-atlassian` match `mcp-atlassian_*`, not
 `mcp_atlassian_*`.
@@ -136,6 +137,19 @@ For example, allow one skill and deny all other skills:
   "permissions": [
     { "action": "skill", "resource": "*", "effect": "deny" },
     { "action": "skill", "resource": "effect", "effect": "allow" },
+  ],
+}
+```
+
+`opencode_api` covers requests that Code Mode scripts make to OpenCode's own API with
+`fetch("opencode:///api/...")`. The base policy allows them, and `shell` rules don't apply to them. To
+block them, add:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "opencode_api", "resource": "*", "effect": "deny" },
   ],
 }
 ```
@@ -231,7 +245,7 @@ Shipped agents append these policies:
 | Agent        | Additional policy                                                              |
 | ------------ | ------------------------------------------------------------------------------ |
 | `build`      | Allows questions                                                               |
-| `plan`       | Allows questions; denies edits except files under `~/.opencode/plan`           |
+| `plan`       | Allows questions; denies edits except files under `~/.opencode/plan`; denies `opencode_api` |
 | `general`    | Denies questions and launching subagents                                       |
 | `explore`    | Denies everything except shell, reads, globs, grep, web fetches, web searches, and external directories; asks for `.env` reads |
 | `title`      | Denies all actions                                                              |

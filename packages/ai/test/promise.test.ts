@@ -546,6 +546,62 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("a loop aborted by one tool starts no later tool of the step", async () => {
+    const bodies: Array<string> = []
+    const ai = AI.make({
+      fetch: handlerFetch((input) => {
+        bodies.push(input.text)
+        return Effect.succeed(
+          input.respond(
+            sseEvents(
+              toolCallChunk("call-1", "wait", "{}"),
+              toolCallChunk("call-2", "stop", "{}", 1),
+              toolCallChunk("call-3", "wait", "{}", 2),
+              finishChunk("tool_calls"),
+            ),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        )
+      }),
+    })
+    const controller = new AbortController()
+    const reason = new Error("stopped by a tool")
+    const started: Array<{ readonly id: string; readonly signal: AbortSignal }> = []
+    const wait = tool({
+      name: "wait",
+      description: "Wait until aborted.",
+      input: Schema.Struct({}),
+      execute: (_, context) => {
+        started.push(context)
+        return new Promise<string>(() => {})
+      },
+    })
+    const stop = tool({
+      name: "stop",
+      description: "Abort the loop.",
+      input: Schema.Struct({}),
+      execute: async (_, context) => {
+        started.push(context)
+        controller.abort(reason)
+        return "stopped"
+      },
+    })
+
+    const failure = await ai
+      .loop(
+        { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Go", tools: [wait, stop] },
+        { signal: controller.signal },
+      )
+      .collect()
+      .catch((error: unknown) => error)
+
+    expect(failure).toBe(reason)
+    expect(started.map((context) => context.id)).toEqual(["call-1", "call-2"])
+    expect(started[0]?.signal.aborted).toBe(true)
+    expect(bodies).toHaveLength(1)
+    await ai.dispose()
+  })
+
   test("loops with async tools and sends rejections back to the model as error results", async () => {
     const bodies: Array<string> = []
     const ai = AI.make({

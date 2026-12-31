@@ -1,8 +1,7 @@
 import type { Model } from "@opencode/schema/model"
 
 const fullCodeModeHidden = ["glob", "grep"] as const
-// Built-ins registered into Code Mode while the global `full_codemode` flag is on. Models without full Code Mode keep
-// them direct, as with `full_codemode: false`.
+// Built-ins that always register Code Mode metadata; requests without full Code Mode keep them direct.
 const fullCodeModeDirect = ["edit", "patch", "read", "shell", "websearch", "write"]
 
 export interface ModelTools {

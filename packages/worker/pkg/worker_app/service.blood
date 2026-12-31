@@ -1,0 +1,395 @@
+/// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS),
+/// background daemon start/stop (`worker.pid`), executable resolution, and status.
+namespace worker_app
+
+pub const PID_FILE: str = "worker.pid"
+
+/// Resolves the running executable path (`std.sys.Process.self_path`, `/proc/self/exe` on Linux,
+/// or `argv[0]` fallback).
+pub fn resolve_current_exe() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let direct_opt: Option<str> = try {
+        .Some(std.sys.Process.self_path()?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if direct_opt is .Some(p) && !p.is_empty() { return p }
+    if std.os.target() is .Linux {
+        let link_opt: Option<str> = try {
+            .Some(std.sys.Fs.read_link("/proc/self/exe")?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if link_opt is .Some(p) && !p.is_empty() { return p }
+    }
+    if std.sys.Env.arg0_bytes() is .Some(raw) {
+        let arg0_opt: Option<str> = try {
+            .Some(std.bytes.to_str(raw.view_of())?)
+        } catch {
+            std.Malformed { .. } => .None
+        }
+        if arg0_opt is .Some(arg0) && !arg0.is_empty() {
+            return std.sys.Fs.resolve(arg0) catch {
+                std.sys.IoError { .. } => arg0
+            }
+        }
+    }
+    ""
+}
+
+pub fn write_pid_file(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(state_dir)?
+    let path = std.path.join(state_dir, PID_FILE)
+    std.sys.Fs.write(path, std.bytes.of_str("${pid}\n"))?
+}
+
+pub fn read_pid_file(state_dir: str) -> Option<u32> needs { std.sys.Fs } {
+    let path = std.path.join(state_dir, PID_FILE)
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let trimmed = text.trim_view()
+    if trimmed.is_empty() { return .None }
+    let n = std.text.parse_u64(trimmed) catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    if n == 0u64 || n > std.u32.MAX.to_u64() { return .None }
+    .Some(n.to_u32())
+}
+
+pub fn remove_pid_file_if_mine(state_dir: str, my_pid: u32) needs { std.sys.Fs } {
+    if read_pid_file(state_dir) == .Some(my_pid) {
+        let path = std.path.join(state_dir, PID_FILE)
+        let _ = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+}
+
+priv fn is_worker_locked(state_dir: str) -> bool needs { std.sys.Fs } {
+    let lock_res: Result<Option<std.sys.Fs.Lock>, worker_engine.StateError> = try {
+        .Ok(worker_engine.try_acquire_lock(state_dir)?)
+    } catch {
+        e => .Err(e)
+    }
+    match move lock_res {
+        .Ok(.Some(lk)) => {
+            std.sys.Fs.Lock.release(move lk)
+            false
+        }
+        .Ok(.None) => true,
+        .Err(_) => false,
+    }
+}
+
+/// Spawns `<exe> --state <state_dir> run` detached in the background, logging to `<state_dir>/worker.log`.
+pub fn start_background(
+    state_dir: str,
+    no_udp: bool,
+    stun: str,
+) -> Result<u32, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let home_res: Result<Option<worker_engine.SavedHome>, worker_engine.StateError> = try {
+        .Ok(worker_engine.load_home(state_dir)?)
+    } catch {
+        e => .Err(e)
+    }
+    match home_res {
+        .Ok(.Some(_)) => (),
+        .Ok(.None) => return .Err("not paired yet; run `opencode-worker join <link>` first"),
+        .Err(_) => return .Err("failed to read home.json in ${state_dir}"),
+    }
+    if is_worker_locked(state_dir) {
+        if read_pid_file(state_dir) is .Some(pid) {
+            return .Err("worker is already running (pid ${pid}) for ${state_dir}")
+        }
+        return .Err("worker is already running for ${state_dir}")
+    }
+    let exe = resolve_current_exe()
+    if exe.is_empty() {
+        return .Err("cannot determine current executable path")
+    }
+    let mk_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    if mk_res is .Err(_) {
+        return .Err("cannot create state directory ${state_dir}")
+    }
+    let log_path = std.path.join(state_dir, LOG_FILE)
+    let cmd = std.sys.command(exe)
+    cmd.args.push("--state")
+    cmd.args.push(state_dir.clone())
+    cmd.args.push("run")
+    if no_udp {
+        cmd.args.push("--no-udp")
+    }
+    if stun != DEFAULT_STUN_ADDR && !stun.is_empty() {
+        cmd.args.push("--stun")
+        cmd.args.push(stun.clone())
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .File { path: log_path, append: true },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        e => .Err(e)
+    }
+    match move child_res {
+        .Err(_) => .Err("failed to spawn background worker"),
+        .Ok(child) => {
+            let det = std.sys.IoChild.detach(move child)
+            match move det {
+                .Ok(pid) => {
+                    // Wait briefly for the child to acquire worker.lock and record its pid.
+                    for _ in 0u64..20u64 {
+                        if is_worker_locked(state_dir) { break }
+                        std.sys.Clock.sleep(std.time.millis(25i64))
+                    }
+                    .Ok(pid)
+                }
+                .Err(det_err) => {
+                    let std.sys.IoDetachError { child: ch, .. } = move det_err
+                    std.sys.IoChild.abort(move ch)
+                    .Err("failed to detach background worker")
+                }
+            }
+        }
+    }
+}
+
+/// Signals the running worker in `state_dir` (`SIGTERM`, escalating to `SIGKILL` after 5s)
+/// and waits for `worker.lock` to clear.
+pub fn stop_background(
+    state_dir: str,
+) -> Result<u32, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let pid_opt = read_pid_file(state_dir)
+    if !is_worker_locked(state_dir) {
+        if pid_opt is .Some(stale_pid) {
+            remove_pid_file_if_mine(state_dir, stale_pid)
+        }
+        return .Err("worker is not running")
+    }
+    let .Some(pid) = pid_opt else {
+        return .Err("worker lock is held for ${state_dir}, but ${PID_FILE} is missing")
+    }
+    let sig_ok = try {
+        std.sys.Process.kill(pid.to_u64(), std.os.SIGTERM)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+    if !sig_ok {
+        if !is_worker_locked(state_dir) {
+            remove_pid_file_if_mine(state_dir, pid)
+            return .Ok(pid)
+        }
+        return .Err("failed to signal worker pid ${pid}")
+    }
+    for _ in 0u64..100u64 {
+        if !is_worker_locked(state_dir) {
+            remove_pid_file_if_mine(state_dir, pid)
+            return .Ok(pid)
+        }
+        std.sys.Clock.sleep(std.time.millis(50i64))
+    }
+    // Escalate to SIGKILL if the worker did not exit within 5 seconds.
+    let _ = try {
+        std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+    for _ in 0u64..20u64 {
+        if !is_worker_locked(state_dir) {
+            remove_pid_file_if_mine(state_dir, pid)
+            return .Ok(pid)
+        }
+        std.sys.Clock.sleep(std.time.millis(50i64))
+    }
+    .Err("timed out waiting for worker (pid ${pid}) to stop")
+}
+
+priv fn run_cmd_checked(prog: str, args: [str]) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for a in args { cmd.args.push(a.clone()) }
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err("failed to execute `${prog}`")
+        std.sys.Nonzero { .. } => .Err("`${prog}` exited with non-zero status")
+    }
+}
+
+pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let real_exe = if exe_path.is_empty() { resolve_current_exe() } else { exe_path.clone() }
+    let bin_dir = std.path.join(state_dir, "bin")
+    let mk_bin: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(bin_dir)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    if mk_bin is .Err(_) {
+        std.sys.Stdio.eprintln("error: cannot create ${bin_dir}")
+        return ()
+    }
+    let stable_bin = std.path.join(bin_dir, "opencode-worker")
+    if real_exe.is_empty() {
+        std.sys.Stdio.eprintln("warning: could not determine current binary path; service will point to ${stable_bin}")
+    } else if real_exe != stable_bin {
+        let cp_res: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Fs.copy_file(real_exe, stable_bin)?)
+        } catch {
+            e => .Err(e)
+        }
+        if cp_res is .Err(_) {
+            std.sys.Stdio.eprintln("error: failed to copy ${real_exe} to ${stable_bin}")
+            return ()
+        }
+    }
+    if std.os.target() is .Linux {
+        let home = platform_home()
+        let unit_dir = std.path.join(home, ".config/systemd/user")
+        let mk_unit: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(unit_dir)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if mk_unit is .Err(_) {
+            std.sys.Stdio.eprintln("error: cannot create ${unit_dir}")
+            return ()
+        }
+        let unit_path = std.path.join(unit_dir, "opencode-worker.service")
+        let unit = "[Unit]\nDescription=OpenCode Worker\nAfter=network-online.target\n\n[Service]\nExecStart=${stable_bin} --state ${state_dir} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
+        let wr_unit: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.write(unit_path, std.bytes.of_str(unit))?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if wr_unit is .Err(_) {
+            std.sys.Stdio.eprintln("error: failed to write ${unit_path}")
+            return ()
+        }
+        if run_cmd_checked("systemctl", ["--user", "daemon-reload"]) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        if run_cmd_checked("systemctl", ["--user", "enable", "--now", "opencode-worker.service"]) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        std.sys.Stdio.eprintln("Installed systemd user service: ${unit_path}")
+    } else if std.os.target() is .MacOs {
+        let home = platform_home()
+        let agents_dir = std.path.join(home, "Library/LaunchAgents")
+        let mk_ag: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(agents_dir)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if mk_ag is .Err(_) {
+            std.sys.Stdio.eprintln("error: cannot create ${agents_dir}")
+            return ()
+        }
+        let plist_path = std.path.join(agents_dir, "ai.opencode.worker.plist")
+        let log_path = std.path.join(state_dir, LOG_FILE)
+        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>ai.opencode.worker</string>\n<key>ProgramArguments</key><array><string>${stable_bin}</string><string>--state</string><string>${state_dir}</string><string>run</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${log_path}</string>\n</dict></plist>\n"
+        let wr_pl: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.write(plist_path, std.bytes.of_str(plist))?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if wr_pl is .Err(_) {
+            std.sys.Stdio.eprintln("error: failed to write ${plist_path}")
+            return ()
+        }
+        std.sys.Stdio.eprintln("Installed LaunchAgent: ${plist_path}")
+    } else {
+        std.sys.Stdio.eprintln("Service install is not yet automated on this OS; run `${stable_bin} --state ${state_dir} run`.")
+    }
+}
+
+pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if std.os.target() is .Linux {
+        if run_cmd_checked("systemctl", ["--user", "disable", "--now", "opencode-worker.service"]) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        let unit_path = std.path.join(platform_home(), ".config/systemd/user/opencode-worker.service")
+        let rm_res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.remove(unit_path)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if rm_res is .Err(err) && err.kind != .NotFound {
+            std.sys.Stdio.eprintln("warning: failed to remove ${unit_path}")
+        }
+        std.sys.Stdio.eprintln("Uninstalled systemd user service.")
+    } else if std.os.target() is .MacOs {
+        let plist_path = std.path.join(platform_home(), "Library/LaunchAgents/ai.opencode.worker.plist")
+        let rm_res: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.remove(plist_path)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if rm_res is .Err(err) && err.kind != .NotFound {
+            std.sys.Stdio.eprintln("warning: failed to remove ${plist_path}")
+        }
+        std.sys.Stdio.eprintln("Uninstalled LaunchAgent.")
+    }
+}
+
+pub fn print_status(state_dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let home_opt: Option<worker_engine.SavedHome> = try {
+        worker_engine.load_home(state_dir)?
+    } catch {
+        worker_engine.StateError.NoStateDir
+        | worker_engine.StateError.Io { .. }
+        | worker_engine.StateError.InvalidIdentity
+        | worker_engine.StateError.InvalidHome { .. }
+        | worker_engine.StateError.Locked => .None
+    }
+    let refused = worker_engine.refused_reason(state_dir)
+    let locked = is_worker_locked(state_dir)
+    let run_str = if locked { "running" } else { "stopped" }
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("status: ${run_str}\n")
+    if locked {
+        if read_pid_file(state_dir) is .Some(pid) {
+            out.push_str("pid: ${pid}\n")
+        }
+    }
+    out.push_str("state: ${state_dir}\nlog: ${std.path.join(state_dir, LOG_FILE)}\n")
+    if home_opt is .Some(h) {
+        out.push_str("device: ${h.machine}\nhome: ${std.enc.hex_32(h.home_pub)}\n")
+    } else {
+        out.push_str("device: unpaired\n")
+    }
+    if refused is .Some(r) {
+        out.push_str("refused: ${r}\n")
+    }
+    let wr_res: Result<(), std.sys.IoError> = try {
+        std.sys.Stdio.write_out(out.view_of())?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    if wr_res is .Err(_) {
+        std.sys.Stdio.eprintln("error: failed to write status output")
+    }
+}

@@ -204,7 +204,9 @@ export function make(input: {
       mcp:
         servers &&
         new ConfigMCP.Info({
-          servers: Object.fromEntries(Object.entries(servers).filter(([, server]) => server.type === "remote")),
+          servers: Object.fromEntries(
+            Object.entries(servers).filter(([, server]) => "type" in server && server.type === "remote"),
+          ),
         }),
       policies: input.info.policies,
       websearch: input.info.websearch,

@@ -62,4 +62,20 @@ impl<D> UndoHistory<D> {
             self.undo.remove(at);
         }
     }
+
+    /// Rekeys `from` to `to` across every saved snapshot's document and tab order.
+    pub fn rekey(&mut self, from: &str, to: &str, mut rekey_doc: impl FnMut(&mut D)) {
+        if from == to {
+            return;
+        }
+        for snap in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            rekey_doc(&mut snap.doc);
+            if snap.order.iter().any(|u| u == to) {
+                snap.order.retain(|u| u != from);
+            } else if let Some(u) = snap.order.iter_mut().find(|u| u.as_str() == from) {
+                u.clear();
+                u.push_str(to);
+            }
+        }
+    }
 }

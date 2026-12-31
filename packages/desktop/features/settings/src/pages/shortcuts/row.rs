@@ -64,7 +64,8 @@ fn shortcut_row_frame(
     id: &str,
     title: &str,
     show_dot: bool,
-    ruled: bool,
+    first: bool,
+    last: bool,
     lit: Option<bool>,
     ctrls: El,
     conflict: Option<El>,
@@ -89,10 +90,8 @@ fn shortcut_row_frame(
     let container = with_prefixed_key("setting-shortcut-", id, |k| col().key(k))
         .w_full()
         .gap(if conflict.is_some() { 10.0 } else { 0.0 })
-        .pb(if ruled { 16.0 } else { 0.0 })
-        .mb(if ruled { 16.0 } else { 0.0 })
-        .border_sides([0.0, 0.0, if ruled { 0.5 } else { 0.0 }, 0.0], p.border)
-        .border_layout()
+        .pt(if first { 20.0 } else { 16.0 })
+        .pb(if last { 20.0 } else { 16.0 })
         .child(main)
         .children(conflict);
     revealed_row(p, lit, 20.0, container)
@@ -330,7 +329,8 @@ pub(super) fn build_shortcut_row<H: ShortcutsHost>(
     p: &Pal,
     capture: &Capture,
     revealed_in_section: Option<(&str, bool)>,
-    ruled: bool,
+    first: bool,
+    last: bool,
     e: &Entry,
 ) -> El {
     let lit = revealed_in_section.and_then(|(id, on)| (id == e.id).then_some(on));
@@ -345,7 +345,8 @@ pub(super) fn build_shortcut_row<H: ShortcutsHost>(
         &e.id,
         &e.title,
         show_dot,
-        ruled,
+        first,
+        last,
         lit,
         controls::<H>(p, capture, e),
         conflict,

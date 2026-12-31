@@ -143,6 +143,9 @@ pub(super) fn on_live_connected(
     if crate::plugin_host::retry_failed_resources(s, active_srv) {
         tx.instant();
     }
+    if matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
+        note_verify_archived(s, active_srv, &missing_tabs);
+    }
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         for id in missing_tabs {
             r.send(opencode_kit::client::Request::Lookup(id)).ok();
@@ -151,6 +154,45 @@ pub(super) fn on_live_connected(
             r.send(opencode_kit::client::Request::Info(id)).ok();
         }
     }
+}
+
+/// Records restored session tabs on `server` that were not archived when saved and are absent from
+/// the initial active-root index, so their `Request::Lookup` reply closes them if archived away.
+fn note_verify_archived(s: &mut App, server: &ServerKey, missing_tabs: &[String]) {
+    if missing_tabs.is_empty() {
+        return;
+    }
+    let tabs = rune::Tracked::untracked(&s.tabs);
+    let ids: Vec<String> = missing_tabs
+        .iter()
+        .filter(|id| tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == **id && !t.archived))
+        .cloned()
+        .collect();
+    if !ids.is_empty() {
+        s.launch.verify_archived.entry(server.as_str().to_owned()).or_default().extend(ids);
+    }
+}
+
+/// Consumes a pending boot-time archive check for `id` on the active server without bumping
+/// `Tracked<Launch>` when no check is pending.
+pub(crate) fn take_verify_archived(s: &mut App, id: &str) -> bool {
+    let server = crate::servers::runtime::active(s);
+    let pending = rune::Tracked::untracked(&s.launch)
+        .verify_archived
+        .get(server.as_str())
+        .is_some_and(|ids| ids.contains(id));
+    if !pending {
+        return false;
+    }
+    let key = server.as_str().to_owned();
+    let empty = s.launch.verify_archived.get_mut(&key).is_some_and(|ids| {
+        ids.remove(id);
+        ids.is_empty()
+    });
+    if empty {
+        s.launch.verify_archived.remove(&key);
+    }
+    true
 }
 
 /// Finishes `boot::connect` once the event stream and restored session have subscribed: opens

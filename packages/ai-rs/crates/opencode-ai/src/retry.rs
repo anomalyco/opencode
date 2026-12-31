@@ -39,6 +39,17 @@ pub struct RetryEvent<'a> {
     pub error: &'a AiError,
 }
 
+impl<'a> RetryEvent<'a> {
+    /// Create a new `RetryEvent`.
+    pub fn new(attempt: u32, delay: Duration, error: &'a AiError) -> Self {
+        Self {
+            attempt,
+            delay,
+            error,
+        }
+    }
+}
+
 /// Retry configuration for [`crate::ClientBuilder::retry`] and [`RetryPolicy`].
 ///
 /// Defaults to `max_retries = 2` and `max_delay = 60s`.

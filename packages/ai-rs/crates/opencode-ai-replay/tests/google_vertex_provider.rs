@@ -104,13 +104,13 @@ impl Transport for CaptureTransport {
                 .cloned()
                 .unwrap_or_else(|| (200, BTreeMap::new(), String::new()));
             drop(guard);
-            Ok(HttpResponse {
+            Ok(HttpResponse::new(
                 status,
                 headers,
-                body: Box::pin(futures_util::stream::once(
+                Box::pin(futures_util::stream::once(
                     async move { Ok(Bytes::from(body)) },
                 )),
-            })
+            ))
         })
     }
 }
@@ -275,19 +275,18 @@ async fn round_trips_vertex_gemini_metadata() {
             model,
             [
                 Message::assistant(AssistantMessage::new(vec![
-                    AssistantContentPart::Reasoning(ReasoningPart {
-                        text: "Thinking.".into(),
-                        encrypted: None,
-                        cache: None,
-                        native: reasoning_end.native.clone(),
+                    AssistantContentPart::Reasoning({
+                        let mut p = ReasoningPart::new("Thinking.");
+                        p.native = reasoning_end.native.clone();
+                        p
                     }),
-                    AssistantContentPart::Text(TextPart {
-                        text: "Checking.".into(),
-                        cache: None,
-                        native: match &res.message.content[1] {
+                    AssistantContentPart::Text({
+                        let mut p = TextPart::new("Checking.");
+                        p.native = match &res.message.content[1] {
                             AssistantContentPart::Text(t) => t.native.clone(),
                             _ => None,
-                        },
+                        };
+                        p
                     }),
                     AssistantContentPart::ToolCall(call.clone()),
                 ])),
@@ -581,10 +580,8 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
     let opted_out = vertex
         .model_with(
             "endpoints/1234567890",
-            ModelDefinition::default().compatibility(Compatibility {
-                sanitizer: Some(ToolSchemaSanitizer::None),
-                ..Compatibility::default()
-            }),
+            ModelDefinition::default()
+                .compatibility(Compatibility::new().sanitizer(ToolSchemaSanitizer::None)),
         )
         .unwrap();
     assert_eq!(

@@ -245,22 +245,44 @@ pub fn run_silent_install(build_channel: &str) -> Result<PathBuf, String> {
     };
 
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
 
     let out = cmd.output().map_err(|e| format!("spawn installer failed: {e}"))?;
     if !out.status.success() {
         let code = out.status.code().unwrap_or(-1);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let snippet: String = stderr.trim().chars().take(200).collect();
+        let snippet = output_tail(&out.stderr, &out.stdout);
         return Err(if snippet.is_empty() {
             format!("installer exited with code {code}")
         } else {
             format!("installer exited with code {code}: {snippet}")
         });
     }
-    discover_binary().ok_or_else(|| "installer succeeded but browse binary was not found".into())
+    discover_binary().ok_or_else(|| {
+        // `install.ps1` prints errors via `Write-Host` (stdout) and can exit 0 without installing.
+        let snippet = output_tail(&out.stderr, &out.stdout);
+        if snippet.is_empty() {
+            "installer succeeded but browse binary was not found".into()
+        } else {
+            format!("installer succeeded but browse binary was not found: {snippet}")
+        }
+    })
+}
+
+fn output_tail(stderr: &[u8], stdout: &[u8]) -> String {
+    const MAX_CHARS: usize = 300;
+    let tail = |raw: &[u8]| {
+        let text = String::from_utf8_lossy(raw);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let len = trimmed.chars().count();
+        trimmed.chars().skip(len.saturating_sub(MAX_CHARS)).collect()
+    };
+    let err = tail(stderr);
+    if !err.is_empty() { err } else { tail(stdout) }
 }
 
 /// Builds the `Mcp.LocalConfig` JSON object for `PUT /api/experimental/mcp/browse`.

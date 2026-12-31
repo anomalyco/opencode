@@ -316,7 +316,10 @@ impl BrowseHost for App {
         target: AgentTabTarget,
         focus: bool,
     ) -> Option<u64> {
-        open_agent_tab(self, server, sid, target, focus, !focus, false)
+        let background = !focus && !self.browser_agent_pages_enabled();
+        // `focus == false` already enters `keeping_keyboard` inside `attach_browser_tab_to_session_for`
+        // (and `keeping_keyboard` is not re-entrant).
+        open_agent_tab(self, server, sid, target, focus, background, false)
     }
 
     fn close_browse_tab(&mut self, server: &ServerKey, sid: &str, tab_id: u64, tx: &mut Tx) {

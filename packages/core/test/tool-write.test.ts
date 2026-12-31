@@ -122,7 +122,7 @@ describe("WriteTool", () => {
       const fixture = makeWriteFixture()
       return withTool(tmp.path, fixture, (registry) =>
         Effect.gen(function* () {
-          expect(yield* toolDefinitions(registry)).toMatchObject([
+          expect(yield* toolDefinitions(registry, undefined, { tools: { direct: new Set(["write"]) } })).toMatchObject([
             { name: "write", outputSchema: { type: "string" } },
             { name: "execute" },
           ])

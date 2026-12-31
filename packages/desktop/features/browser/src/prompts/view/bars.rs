@@ -429,7 +429,10 @@ fn pairing_bar(
                 .child(ops.pair_dismiss_btn(k, t!("rune.browser.prompt.dismiss"), bar_key("browser-pairing-dismiss")))
                 .child(ops.pair_connect_btn(k, t!("rune.browser.pairing.retry"), bar_key("browser-pairing-retry"))),
         ),
-        PairingState::Hidden | PairingState::Checking | PairingState::Dismissed => return None,
+        PairingState::Hidden
+        | PairingState::Checking { .. }
+        | PairingState::RetryCheck { .. }
+        | PairingState::Dismissed => return None,
     };
     Some(bar_wrap(
         bar_key("browser-pairing-bar"),

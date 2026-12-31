@@ -250,6 +250,7 @@ fn image_api_for(base_url: &str) -> crate::api::Api {
 
 /// Options for OpenAI's hosted `image_generation` tool in Responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImageGenerationOptions {
     /// Action.
     pub action: Option<String>,
@@ -443,13 +444,13 @@ mod tests {
         let to_chatgpt = OpenAi::from_env()
             .api_key("test")
             .base_url("https://chatgpt.com/backend-api/v1");
-        assert!(matches!(encode(&to_chatgpt), MediaBody::Json(_)));
+        assert!(matches!(encode(&to_chatgpt), MediaBody::Json { .. }));
 
         let back_to_api = OpenAi::builder()
             .api_key("test")
             .base_url("https://chatgpt.com/backend-api/v1")
             .build()
             .base_url("https://api.openai.com/v1");
-        assert!(matches!(encode(&back_to_api), MediaBody::Multipart(_)));
+        assert!(matches!(encode(&back_to_api), MediaBody::Multipart { .. }));
     }
 }

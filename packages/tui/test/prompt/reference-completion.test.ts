@@ -97,7 +97,7 @@ describe("resolveReferenceFile and serverFileURL", () => {
 })
 
 describe("listReferenceEntries", () => {
-  test("walks POSIX and Windows slash-suffixed directory entries in active location and blocks escapes/symlinks", async () => {
+  test("walks POSIX and Windows slash-suffixed directory entries in active location and blocks escapes and unlisted segments", async () => {
     const calls: Array<{ location?: { directory?: string }; path?: string }> = []
     const posixFile = {
       list: async (input: { location?: { directory?: string }; path?: string }) => {
@@ -124,9 +124,9 @@ describe("listReferenceEntries", () => {
     expect(await listReferenceEntries(posixFile, { directory: "/project" }, "/refs/home", "guides/in")).toEqual([
       { path: "guides/intro.md", type: "file" },
     ])
-    // Symlink directories are omitted by /api/fs/list, so walking actual entries refuses to descend into them.
-    expect(await listReferenceEntries(posixFile, { directory: "/project" }, "/refs/home", "link/")).toEqual([])
-    expect(calls.some((call) => call.path === "/refs/home/link")).toBe(false)
+    // Unlisted segments (including broken or looping symlinks omitted by /api/fs/list) are not descended into.
+    expect(await listReferenceEntries(posixFile, { directory: "/project" }, "/refs/home", "broken/")).toEqual([])
+    expect(calls.some((call) => call.path === "/refs/home/broken")).toBe(false)
     expect(await listReferenceEntries(posixFile, { directory: "/project" }, "/refs/home", "../etc/passwd")).toEqual([])
     expect(calls.some((call) => call.path?.includes("etc"))).toBe(false)
 
