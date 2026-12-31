@@ -80,7 +80,7 @@ function scan(code: string) {
 function scanProgram(code: string): Result.Result<ProgramScan, string> {
   const prepared = CodeModeTool.prepare(code)
   if (!prepared.ok) return Result.fail(prepared.error.message)
-  const scanned = CodeMode.scanProgram(prepared.script.ast, ["fetch", "Bun"], ["slice"])
+  const scanned = CodeMode.scanProgram(prepared.script.ast, ["fetch", "Bun", "file"], ["slice"])
   if (Result.isFailure(scanned)) return Result.fail(scanned.failure.message)
   const forbidden = scanned.success.tools.find((path) => FORBIDDEN_TOOLS.has(path))
   if (forbidden !== undefined) return Result.fail(`Tool ${forbidden} cannot be used inside an automation`)
@@ -151,6 +151,8 @@ const bunFileReadMembers = new Set([
   "stat",
 ])
 
+const fileWriteMembers = new Set(["write", "append", "delete"])
+
 const resolveCapabilities = Effect.fnUntraced(function* (scanned: ProgramScan) {
   const tools = yield* Tool.Service
   const actions = new Set<string>()
@@ -187,6 +189,17 @@ function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeM
     )
       actions.add("edit")
     if (use.member === "file" || use.member === "Glob" || use.member === "write") actions.add("external_directory")
+  }
+  for (const use of scanned.globals.get("file") ?? []) {
+    const members = [...use.resultMembers]
+    if (
+      use.member !== undefined ||
+      members.length === 0 ||
+      members.some((member) => !fileWriteMembers.has(member ?? ""))
+    )
+      actions.add("read")
+    if (members.some((member) => fileWriteMembers.has(member ?? ""))) actions.add("edit")
+    actions.add("external_directory")
   }
   return actions
 }
