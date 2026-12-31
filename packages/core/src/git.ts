@@ -610,10 +610,7 @@ const layer = Layer.effect(
       excludeFrom?: string,
     ) {
       const list = (args: string[]) =>
-        repositoryOperation("refresh", repository, args, { index }).pipe(
-          // Embedded repositories are listed as `dir/`; update-index records them as gitlinks.
-          Effect.map((result) => nuls(result.text).map((file) => RelativePath.make(file.replace(/\/$/, "")))),
-        )
+        repositoryOperation("refresh", repository, args, { index }).pipe(Effect.map((result) => nuls(result.text)))
       const [tracked, untracked] = yield* Effect.all(
         [
           list(["diff-files", "--name-only", "-z", "--", literalPathspec(scope)]),
@@ -629,12 +626,22 @@ const layer = Layer.effect(
         ],
         { concurrency: 2 },
       )
-      return { tracked, untracked }
+      // Embedded repositories are listed as `dir/`; update-index records them as gitlinks.
+      const toPath = (file: string) => RelativePath.make(file.replace(/\/$/, ""))
+      return {
+        tracked: tracked.map(toPath),
+        untracked: untracked.map(toPath),
+        untrackedRepositories: untracked.filter((file) => file.endsWith("/")).map(toPath),
+      }
     })
 
     const updateIndex = Effect.fnUntraced(function* (input: {
       repository: Repository
-      changes: { tracked: readonly RelativePath[]; untracked: readonly RelativePath[] }
+      changes: {
+        tracked: readonly RelativePath[]
+        untracked: readonly RelativePath[]
+        untrackedRepositories: readonly RelativePath[]
+      }
       ignores?: Repository
       maximumUntrackedFileBytes?: number
       index?: string
@@ -657,7 +664,27 @@ const layer = Layer.effect(
             { concurrency: 8 },
           )).filter((item): item is RelativePath => item !== undefined)
         : []
-      const skip = new Set(skipped)
+      // A repository without a commit can't be recorded as a gitlink, and one such path fails the whole update.
+      const hasCommit = (item: RelativePath) => {
+        const worktree = AbsolutePath.make(path.join(input.repository.worktree, item))
+        const gitDirectory = AbsolutePath.make(path.join(worktree, ".git"))
+        return repositoryRun("refresh", new Repository({ worktree, gitDirectory, commonDirectory: gitDirectory }), [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          "HEAD",
+        ]).pipe(
+          Effect.map((result) => result.exitCode === 0),
+          // The directory can disappear after it was listed.
+          Effect.orElseSucceed(() => false),
+        )
+      }
+      const withoutCommit = yield* Effect.filter(
+        input.changes.untrackedRepositories.filter((item) => !excluded.has(item)),
+        (item) => hasCommit(item).pipe(Effect.map((found) => !found)),
+        { concurrency: 8 },
+      )
+      const skip = new Set([...skipped, ...withoutCommit])
       const added = candidates.filter((item) => !excluded.has(item) && !skip.has(item))
       // Untracked paths are not in the index, so only tracked paths that are now ignored need removing.
       const removed = input.changes.tracked.filter((item) => excluded.has(item))
@@ -669,14 +696,14 @@ const layer = Layer.effect(
         })
       // update-index drops a tracked file replaced by an embedded repository; a second line for the same path,
       // in the same call, records its gitlink. For a path that already is a gitlink the repeat is a no-op.
-      const embedded = (yield* Effect.forEach(
+      const embedded = yield* Effect.filter(
         input.changes.tracked.filter((item) => !excluded.has(item)),
         (item) =>
           fs
             .existsSafe(path.join(input.repository.worktree, item, ".git"))
-            .pipe(Effect.map((found) => (found ? item : undefined))),
+            .pipe(Effect.flatMap((found) => (found ? hasCommit(item) : Effect.succeed(false)))),
         { concurrency: 8 },
-      )).filter((item): item is RelativePath => item !== undefined)
+      )
       if (added.length)
         yield* retryConcurrentObjectWrite(
           repositoryOperation(

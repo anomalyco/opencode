@@ -734,6 +734,30 @@ describe("Git capture recovery", () => {
     }),
   )
 
+  it.live("leaves out embedded repositories without a commit and captures the rest", () =>
+    Effect.gen(function* () {
+      const { project, repository, capture } = yield* setup
+      yield* capture()
+      yield* Effect.promise(async () => {
+        await initRepo(path.join(project, "committed"))
+        await initGit(path.join(project, "empty"))
+        await Bun.write(path.join(project, "empty", "inner.txt"), "inner\n")
+        await fs.rm(path.join(project, "a.txt"))
+        await initGit(path.join(project, "a.txt"))
+        await Bun.write(path.join(project, "b.txt"), "changed\n")
+      })
+      const tree = yield* capture()
+      const entries = yield* Effect.promise(() =>
+        $`git --git-dir ${repository.gitDirectory} ls-tree --format=${"%(objecttype) %(path)"} ${tree}`.text(),
+      )
+      expect(entries).toBe("blob b.txt\ncommit committed\n")
+      expect(yield* Effect.promise(() => $`git --git-dir ${repository.gitDirectory} show ${tree}:b.txt`.text())).toBe(
+        "changed\n",
+      )
+      expect(yield* capture()).toBe(tree)
+    }),
+  )
+
   it.live("keeps the index when Git cannot even start", () =>
     Effect.gen(function* () {
       const { root, project, repository, capture } = yield* setup
