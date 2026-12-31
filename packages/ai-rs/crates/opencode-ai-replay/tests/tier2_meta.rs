@@ -562,12 +562,16 @@ async fn replays_all_meta_responses_and_chat_reasoning_cassettes() {
             )
             .max_tokens(1024);
             if let Some(e) = effort {
-                req = req.reasoning(e);
-                if api == "responses" && e == "high" {
-                    req = req.native(
+                if api == "responses" {
+                    let mut opts =
                         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
-                            .reasoning_summary("auto"),
-                    );
+                            .reasoning_effort(e);
+                    if e == "high" {
+                        opts = opts.reasoning_summary("auto");
+                    }
+                    req = req.native(opts);
+                } else {
+                    req = req.reasoning(e);
                 }
             }
             let (res, events) = collect_events(&client, req).await;
@@ -632,11 +636,18 @@ async fn replays_meta_responses_and_chat_tool_loop_cassettes() {
             .model_with("muse-spark-1.3", ModelDefinition::api(api))
             .unwrap();
         let make_req = |messages: Vec<Message>| {
-            TextRequest::messages(model.clone(), messages)
+            let req = TextRequest::messages(model.clone(), messages)
                 .tools([weather.clone()])
                 .tool_choice(ToolChoice::auto())
-                .reasoning(opencode_ai::ReasoningEffort::Low)
-                .max_tokens(1024)
+                .max_tokens(1024);
+            if api == "responses" {
+                req.native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
+            } else {
+                req.reasoning(opencode_ai::ReasoningEffort::Low)
+            }
         };
 
         let m0 = vec![Message::user(prompt)];
@@ -807,8 +818,9 @@ async fn replays_meta_search_grounded_responses_and_messages_cassettes() {
                 r = r.tools([meta::web_search(WebSearchOptions::default())]);
             }
             if api == "responses" {
-                r = r.reasoning(opencode_ai::ReasoningEffort::Low).native(
+                r = r.native(
                     opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                         .include(["reasoning.encrypted_content", "web_search_call.results"]),
                 );
             } else {

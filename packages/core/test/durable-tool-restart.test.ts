@@ -75,8 +75,7 @@ const model = SessionRunnerModel.node.replace(
   }),
 )
 
-// Everything both servers share: the process daemon, the data directory, the database and the model. Tools are
-// durable only with full_codemode, so it is on unless a test turns it off.
+// Everything both servers share: the process daemon, the data directory, the database and the model.
 const makeWorld = (fullCodemode = true) =>
   Effect.gen(function* () {
     const daemon = yield* fakeDaemon()
@@ -104,7 +103,7 @@ const makeWorld = (fullCodemode = true) =>
       flagOn = fullCodemode,
       snapshot?: Layer.Layer<Snapshot.Service>,
       version?: string,
-      flags = flagOn ? "full_codemode" : undefined,
+      flags = flagOn ? "full_codemode" : "-full_codemode",
     ) =>
       Layer.buildWithScope(
         // The fake tool is a durable tool that does not survive a restart, as on a flag-off server.
@@ -727,8 +726,9 @@ describe("durable tool calls across a graceful restart", () => {
         yield* sessions.prompt({ sessionID: session.id, text: "run it" })
         yield* Deferred.await(started)
         const parts = yield* toolParts(sessions, session.id)
-        expect(parts).toMatchObject([{ id: "call-execute", state: { status: "running" } }])
-        expect(parts[0]?.state).not.toHaveProperty("data")
+        expect(parts).toMatchObject([
+          { id: "call-execute", state: { status: "running", data: { runID: expect.any(String) } } },
+        ])
 
         expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
         yield* Scope.close(first, Exit.void)
@@ -736,7 +736,7 @@ describe("durable tool calls across a graceful restart", () => {
       }),
     )
 
-    it.live("saves nothing for a restart and resumes nothing", () =>
+    it.live("records execute runID and reports an unsnapshotted run interrupted on restart", () =>
       Effect.gen(function* () {
         const built = yield* makeWorld(false)
         const gate = yield* Deferred.make<void>()
@@ -758,9 +758,9 @@ describe("durable tool calls across a graceful restart", () => {
         yield* sessions.prompt({ sessionID: session.id, text: "run it" })
         yield* until(() => tool.waits.length === 1)
         const parts = yield* toolParts(sessions, session.id)
-        expect(parts).toMatchObject([{ id: "call-execute", state: { status: "running" } }])
-        // Without a Code Mode job the run never borrows its ID, and no data is saved for a restart to resume.
-        expect(parts[0]?.state).not.toHaveProperty("data")
+        expect(parts).toMatchObject([
+          { id: "call-execute", state: { status: "running", data: { runID: expect.any(String) } } },
+        ])
 
         expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
         yield* Scope.close(first, Exit.void)
@@ -774,32 +774,10 @@ describe("durable tool calls across a graceful restart", () => {
         yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
         yield* resumed.wait(session.id)
         expect(tool.waits).toHaveLength(1)
-        expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(0)
+        expect(yield* codeModeNotices(resumed, session.id)).toHaveLength(1)
       }),
     )
   })
-
-  it.live("ignores a Code Mode handoff signal when full_codemode is off", () =>
-    Effect.gen(function* () {
-      const { llm, project, boot } = yield* makeWorld(false)
-      const tool = fake()
-      let turns = 0
-      yield* llm.serve((request) =>
-        request.tools.some((item) => item.name === "fake_durable") && turns++ === 0
-          ? TestLLM.toolCall("call-durable", "fake_durable", {})
-          : TestLLM.text("Done", "done"),
-      )
-      const location = { directory: AbsolutePath.make(project) }
-      const one = yield* boot(tool, location, yield* Deferred.make<void>())
-      const sessions = Context.get(one.app, Session.Service)
-      const session = yield* create(sessions, project)
-      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
-      yield* until(() => tool.waits.length === 1)
-      Context.get(one.app, ServerHandoff.Service).begin()
-      yield* Scope.close(one.scope, Exit.void)
-      expect(tool.cancels).toEqual([{ token: "work-1" }])
-    }),
-  )
 
   // Only an interrupt leaves a saved call for the next server: work whose wait failed, or that the user stopped, is
 })
@@ -1432,7 +1410,7 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  it.live("discards a saved script without resuming it when full_codemode is off", () =>
+  it.live("discards a saved script and reports it when full_codemode is turned off", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
@@ -1442,6 +1420,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       const tool = fakeSlow(gate, false)
       const { app, sessions } = yield* bootNext(built, session, tool, undefined, false)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
+      yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
       yield* sessions.wait(session.id)
 
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
@@ -1449,8 +1428,7 @@ describe("Code Mode scripts across a graceful restart", () => {
       expect(tool.starts).toEqual([])
       // The registry still finds the saved tool, so the work its snapshot named is stopped.
       expect(tool.cancels).toEqual([{ token: "work-1" }])
-      // Without the flag there is no Code Mode restart notice, as on dev.
-      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
+      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(1)
     }),
   )
 

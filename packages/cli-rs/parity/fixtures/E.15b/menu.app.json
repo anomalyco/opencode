@@ -14,7 +14,7 @@
   {"path":"/api/vcs/diff","json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[{"file":"README.md","patch":"diff --git a/README.md b/README.md\nindex 5db345c..3dc9dd5 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n # Parser\n \n-Parses the token stream.\n+Parses the token stream into a tree.\n","additions":1,"deletions":1,"status":"modified"},{"file":"src/lexer.ts","patch":"diff --git a/src/lexer.ts b/src/lexer.ts\nnew file mode 100644\nindex 0000000..2f4e80d\n--- /dev/null\n+++ b/src/lexer.ts\n@@ -0,0 +1 @@\n+export const lex = (text: string) => [...text]\n","additions":1,"deletions":0,"status":"added"}]}}
  ],
  "steps": [
-  {"checkpoint":"home","until":"Ask anything","masks":[{"x":26,"y":16,"width":94,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.15b/menu/home"},
+  {"checkpoint":"home","until":"Ask anything","masks":[{"x":26,"y":14,"width":94,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.15b/menu/home"},
   {"type":"/diff"},
   {"keys":["enter"]},
   {"checkpoint":"open","until":"vs main","masks":[{"x":33,"y":3,"width":87,"height":1,"reason":"code row, highlighted later in TS"},{"x":33,"y":7,"width":87,"height":1,"reason":"code row, highlighted later in TS"}],"fixture":"E.15b/menu/open"},
@@ -37,6 +37,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/form","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/fs/list","query":{"location[directory]":["<cwd>"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},

@@ -25,6 +25,12 @@ export const loadIntegrations = Effect.fn("cli.auth.integrations")(function* (cl
   )
 })
 
+const integrationAliases = new Map([
+  ["console", "opencode"],
+  ["zen", "opencode"],
+  ["go", "opencode"],
+])
+
 export const resolveIntegration = Effect.fn("cli.auth.resolve-integration")(function* (
   integrations: IntegrationInfo[],
   target: string,
@@ -41,6 +47,9 @@ export const resolveIntegration = Effect.fn("cli.auth.resolve-integration")(func
       ),
     )
   }
+  const alias = integrationAliases.get(normalized.toLowerCase())
+  const byAlias = alias ? integrations.find((integration) => integration.id === alias) : undefined
+  if (byAlias) return byAlias
   return yield* Effect.fail(new Error(`Integration not found: ${target}`))
 })
 

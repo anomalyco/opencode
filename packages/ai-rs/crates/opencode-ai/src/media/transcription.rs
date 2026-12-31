@@ -574,25 +574,47 @@ impl<'a> TranscriptionClient<'a> {
                 protocol.validate(&resolved, MediaMode::Generate)?;
                 let body = protocol.encode_request(&resolved, MediaMode::Generate)?;
                 let path = resolve_path(&resolved, protocol.as_ref(), MediaMode::Generate);
-                let response = execute_media_http(
-                    self.client.executor()?,
-                    &resolved.model,
-                    "POST",
-                    &path,
-                    Some(body),
-                    protocol.fixed_headers(),
-                    &resolved.http,
-                    resolved.api_key.as_ref(),
-                    &options.run,
+                let executor = self.client.executor()?;
+                crate::retry::retry_future(
+                    self.client.retry_for(&options.run),
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().as_ref(),
+                    || async {
+                        let response = execute_media_http(
+                            executor,
+                            &resolved.model,
+                            "POST",
+                            &path,
+                            Some(body.clone()),
+                            protocol.fixed_headers(),
+                            &resolved.http,
+                            resolved.api_key.as_ref(),
+                            &options.run,
+                        )
+                        .await?;
+                        protocol.decode_inline(&resolved, response).await
+                    },
                 )
-                .await?;
-                protocol.decode_inline(&resolved, response).await
+                .await
             }
             TranscriptionKind::Stream => {
-                self.run_stream_protocol(protocol, request, MediaMode::Generate, options.run)
-                    .await?
-                    .collect_response()
-                    .await
+                crate::retry::retry_future(
+                    self.client.retry_for(&options.run),
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().as_ref(),
+                    || async {
+                        self.run_stream_protocol(
+                            protocol.clone(),
+                            request.clone(),
+                            MediaMode::Generate,
+                            options.run.clone(),
+                        )
+                        .await?
+                        .collect_response()
+                        .await
+                    },
+                )
+                .await
             }
             TranscriptionKind::Queued => {
                 let model = request.model.clone();
@@ -696,8 +718,27 @@ impl<'a> TranscriptionClient<'a> {
                 ])))
             }
             TranscriptionKind::Stream => {
-                self.run_stream_protocol(protocol, request, MediaMode::Stream, options.run)
-                    .await
+                let client = self.client.clone();
+                let run = options.run;
+                let retry = self.client.retry_for(&run).clone();
+                let stream = crate::retry::retry_stream(
+                    &retry,
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().clone(),
+                    move || {
+                        let client = client.clone();
+                        let protocol = protocol.clone();
+                        let request = request.clone();
+                        let run = run.clone();
+                        async move {
+                            TranscriptionClient::new(&client)
+                                .run_stream_protocol(protocol, request, MediaMode::Stream, run)
+                                .await
+                        }
+                    },
+                )
+                .await?;
+                Ok(TranscriptionEventStream::new(stream))
             }
             TranscriptionKind::Queued => {
                 let model = request.model.clone();
@@ -957,19 +998,28 @@ impl<'a> TranscriptionClient<'a> {
         let prepared = protocol.prepare(resolved, &sender).await?;
         let body = protocol.encode_request(&prepared, MediaMode::Generate)?;
         let path = resolve_path(&prepared, protocol.as_ref(), MediaMode::Generate);
-        let response = execute_media_http(
-            self.client.executor()?,
-            &prepared.model,
-            "POST",
-            &path,
-            Some(body),
-            protocol.fixed_headers(),
-            &prepared.http,
-            prepared.api_key.as_ref(),
-            options,
+        let executor = self.client.executor()?;
+        crate::retry::retry_future(
+            self.client.retry_for(options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                let response = execute_media_http(
+                    executor,
+                    &prepared.model,
+                    "POST",
+                    &path,
+                    Some(body.clone()),
+                    protocol.fixed_headers(),
+                    &prepared.http,
+                    prepared.api_key.as_ref(),
+                    options,
+                )
+                .await?;
+                protocol.decode_start(&prepared, response).await
+            },
         )
-        .await?;
-        protocol.decode_start(&prepared, response).await
+        .await
     }
 }
 

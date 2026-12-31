@@ -11,7 +11,7 @@ export default defineApp({
       until: "/tmp/opencode/packages/tui:main",
       masks: [HOME_PLACEHOLDER],
     },
-    { click: [16, 20] },
+    { click: [16, 18] },
     {
       checkpoint: "dialog",
       until: "Working directory",

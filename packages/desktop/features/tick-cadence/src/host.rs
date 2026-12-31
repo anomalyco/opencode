@@ -174,14 +174,6 @@ pub trait TickCadenceHost {
     #[cfg(not(target_arch = "wasm32"))]
     fn probe_browser(&self, now_clock: f64, mode: BrowserProbeMode) -> BrowserProbeOutcome;
 
-    /// O(1) quiet-settled predicate for `browser_rpc.poll`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn is_browser_rpc_quiet_settled(&self, browser_dormant: bool) -> bool;
-
-    /// True when same-tick browser CDP/epoch arrivals prevent skipping `browser_rpc.poll`.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn has_same_tick_browser_events(&self) -> bool;
-
     /// True when an updater wake arrived after the last updater poll snapshot (`updater.poll`).
     #[cfg(not(target_arch = "wasm32"))]
     fn has_pending_updater_wake(&self) -> bool;

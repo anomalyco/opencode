@@ -107,6 +107,7 @@ fn fake(
     integrations: Arc<Mutex<Value>>,
     models: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
+    usage_gate: Arc<Mutex<()>>,
     mode: &'static str,
 ) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
@@ -127,6 +128,10 @@ fn fake(
             ),
         ),
         ("GET", "/api/mcp") => (200, list(DIRECTORY, json!([]))),
+        ("GET", "/api/experimental/usage/limits") => {
+            drop(usage_gate.lock());
+            (200, list(DIRECTORY, Value::Null))
+        }
         ("POST", "/api/integration/anthropic/connect/key") => {
             (400, json!({ "_tag": "BadRequest", "message": "Invalid API key" }))
         }
@@ -174,6 +179,7 @@ struct Kit {
     integrations: Arc<Mutex<Value>>,
     models: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
+    usage_gate: Arc<Mutex<()>>,
     log: Log,
     opened: Rc<RefCell<Vec<String>>>,
     _home: opencode_util::temp::TempDir,
@@ -195,7 +201,8 @@ impl Kit {
         let integrations = Arc::new(Mutex::new(integrations));
         let models = Arc::new(Mutex::new(json!([support::model("openai", "m", "Model M")])));
         let status = Arc::new(Mutex::new(pending()));
-        let fake = fake(integrations.clone(), models.clone(), status.clone(), mode);
+        let usage_gate = Arc::new(Mutex::new(()));
+        let fake = fake(integrations.clone(), models.clone(), status.clone(), usage_gate.clone(), mode);
         let log = fake.log();
         let deps = Deps {
             directory: DIRECTORY.into(),
@@ -214,7 +221,8 @@ impl Kit {
                 Ok(())
             });
         }
-        let kit = Self { harness, integrations, models, status, log, opened, _home: home };
+        harness.tui.local.auto_open_browser.set(false);
+        let kit = Self { harness, integrations, models, status, usage_gate, log, opened, _home: home };
         kit.wait_for("Model M");
         // The integrations are read at startup, so the dialog opens on the list.
         let read = kit.app.wait_until(WAIT, || kit.tui.local.integrations().is_some());
@@ -329,6 +337,33 @@ fn search_matches_integrations_by_id_as_well_as_name() {
     kit.app.type_text("google");
     kit.wait_gone("Acme");
     kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+}
+
+#[test]
+fn opencode_picker_matches_aliases_recommends_oauth_and_links_key_prompt() {
+    let mut list = integrations();
+    list[0] = json!({ "id": "opencode", "name": "OpenCode", "connections": [], "methods": [
+        { "type": "oauth", "id": "console", "label": "OpenCode account" },
+        { "type": "key", "label": "API key (service account)" },
+    ] });
+    let kit = Kit::with(list, "auto");
+    for query in ["console", "go", "zen", "plus", "account"] {
+        kit.connect();
+        kit.wait_for("Anthropic");
+        kit.app.type_text(query);
+        kit.wait_gone("Anthropic");
+        assert!(kit.app.text().contains("OpenCode"), "{query}");
+        kit.app.press("escape");
+    }
+    kit.connect();
+    let has_rec = |s: &str, k: &str| s.lines().find(|l| l.contains(k)).unwrap().contains("Recommended");
+    assert!(!has_rec(&kit.app.text(), "OpenCode"));
+    kit.app.press("return");
+    let methods = kit.wait_for("Connect OpenCode");
+    assert!(has_rec(&methods, "OpenCode account") && !has_rec(&methods, "API key"));
+    kit.down(1);
+    kit.app.press("return");
+    kit.wait_for_all(&["Create a key at", "https://opencode.ai/console"]);
 }
 
 #[test]
@@ -530,6 +565,9 @@ fn a_rejected_key_shows_the_error_and_stays() {
 #[test]
 fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
     let kit = Kit::new();
+    kit.tui.local.auto_open_browser.set(true);
+    kit.tui.local.load_usage(false);
+    assert!(kit.app.wait_until(WAIT, || kit.tui.local.usage().is_some()));
     kit.connect();
     kit.down(3);
     kit.app.press("return");
@@ -544,8 +582,9 @@ fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
             json!({ "methodID": "device", "answer": { "deployment": "github.com" } })
         )]
     );
-    kit.app.press("return");
     assert_eq!(*kit.opened.borrow(), ["https://github.com/login/device"]);
+    kit.app.press("return");
+    assert_eq!(kit.opened.borrow().len(), 2);
     let screen = kit.app.text();
     let (y, x) = screen
         .lines()
@@ -556,7 +595,7 @@ fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
         })
         .unwrap();
     kit.app.click(x as u16 + 2, y as u16);
-    assert_eq!(kit.opened.borrow().len(), 2);
+    assert_eq!(kit.opened.borrow().len(), 3);
     assert!(kit.app.text().contains("Waiting for authorization"));
     // `TestApp` has no terminal, so the copy fails with a toast (the live run copies).
     kit.app.press("c");
@@ -565,8 +604,11 @@ fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
     let polls = || kit.reads("/api/integration/github-copilot/connect/oauth/att_1");
     let polled = kit.poll_until(|| polls() >= 2);
     assert!(polled, "polled {} times", polls());
+    let hold = kit.usage_gate.lock().unwrap();
     *kit.status.lock().unwrap() = json!({ "status": "complete", "time": { "created": 1, "expires": 2 } });
     assert!(kit.poll_until(|| kit.app.text().contains("Connected GitHub Copilot")));
+    assert!(kit.app.wait_until(WAIT, || kit.reads("/api/experimental/usage/limits") == 2));
+    drop(hold);
     assert_eq!(kit.writes().len(), 1);
 }
 
@@ -656,6 +698,7 @@ fn a_pasted_redirect_url_completes_an_automatic_oauth() {
     let screen = kit.wait_for("Redirect URL");
     assert!(screen.contains("Waiting for authorization… Press enter to open the"), "{screen}");
     assert!(screen.contains("copy link"), "{screen}");
+    assert!(kit.opened.borrow().is_empty());
     kit.app.press("return");
     assert!(kit.app.wait_until(WAIT, || kit.opened.borrow().len() == 1), "{:?}", kit.opened.borrow());
     kit.app.type_text("http://localhost:1455/cb?code=abc");
@@ -918,6 +961,51 @@ fn connecting_says_who_signed_in_unless_named_after_the_integration() {
         kit.app.press("return");
         let shown = kit.wait_for(want);
         assert_eq!(shown.contains("Connected Claude Agent as"), label != "Claude Agent", "{shown}");
+    }
+}
+
+#[test]
+fn opencode_device_sign_in_sends_tui_client_id_only_when_declared() {
+    for (form, want) in [
+        (
+            json!([
+                { "key": "server", "type": "string", "format": "uri", "hidden": true, "default": "https://opencode.ai/console" },
+                { "key": "client_id", "type": "string", "hidden": true, "default": "opencode-cli" },
+            ]),
+            json!({
+                "methodID": "device",
+                "answer": { "server": "https://opencode.ai/console", "client_id": "opencode-tui" },
+            }),
+        ),
+        (
+            json!([
+                { "key": "server", "type": "string", "format": "uri", "hidden": true, "default": "https://opencode.ai/console" },
+            ]),
+            json!({
+                "methodID": "device",
+                "answer": { "server": "https://opencode.ai/console" },
+            }),
+        ),
+    ] {
+        let mut list = integrations();
+        list[0]["connections"] = json!([]);
+        list[0]["methods"][0]["form"] = form;
+        let kit = Kit::with(list.clone(), "auto");
+        opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("opencode".into()), None);
+        kit.wait_for("Waiting for authorization");
+        assert_eq!(
+            kit.writes(),
+            [write("POST", &format!("/api/integration/opencode/connect/oauth?{QUERY}"), want.clone())]
+        );
+
+        let upsell = Kit::with(list, "auto");
+        opencode_tui::dialogs::go_upsell::show(
+            &upsell.tui.local,
+            opencode_tui::dialogs::go_upsell::Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
+        );
+        upsell.app.press("return");
+        upsell.wait_for("Waiting for authorization");
+        assert_eq!(upsell.writes(), [write("POST", &format!("/api/integration/opencode/connect/oauth?{QUERY}"), want)]);
     }
 }
 

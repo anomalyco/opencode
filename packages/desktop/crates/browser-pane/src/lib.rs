@@ -65,7 +65,6 @@ mod socket_dir;
 #[cfg(feature = "engine")]
 mod source;
 mod surface;
-pub mod tools;
 #[cfg(feature = "engine")]
 mod transport;
 #[cfg(feature = "engine")]
@@ -92,6 +91,10 @@ pub use policy::{
 };
 #[cfg(feature = "engine")]
 pub use profile::shared_profile_dir;
+#[cfg(feature = "engine")]
+pub use background::pid_alive;
+#[cfg(not(feature = "engine"))]
+pub fn pid_alive(_pid: u32) -> bool { true }
 pub use cookies::{
     BrowserEngineKind, BrowserProfileInfo, BrowserSource, CookieHost, CookieRead, ImportFailure,
     ImportResult, ProfileEvent, ProfileSite, SiteList, SiteListOrder,

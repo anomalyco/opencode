@@ -4,7 +4,6 @@ import { define, type Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Model } from "@opencode/schema/model"
 import { Effect } from "effect"
-import { SessionSystemPrompt } from "../session/system-prompt.js"
 
 import PROMPT_GPT from "./system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "./system-prompt/gpt-6.2.txt"
@@ -85,17 +84,17 @@ function combine(text: string, rendered: string, mode: Mode) {
   return `${head}\n\n${rendered.trimEnd()}\n\n${tail}`
 }
 
-function applyRules(base: string, model: ModelMatch, toolNames: readonly string[], list: readonly Rule[]) {
+function applyRules(base: string, model: ModelMatch, list: readonly Rule[]) {
   return list.reduce((text, rule) => {
     const template = rule.optimize(model)
     if (!template) return text
-    return combine(text, SessionSystemPrompt.render(template, [...toolNames]), rule.mode)
+    return combine(text, template, rule.mode)
   }, base)
 }
 
 /** Pure single-source-of-truth prompt transform matching the registered `make()` plugins above. */
-export function apply(base: string, model: ModelMatch, toolNames: readonly string[]): string {
-  return applyRules(base, model, toolNames, rules)
+export function apply(base: string, model: ModelMatch): string {
+  return applyRules(base, model, rules)
 }
 
 const models = new WeakMap<SessionHooks["context"], Model.Info>()
@@ -125,7 +124,7 @@ function make(id: string, input: readonly Rule[] | Rule["optimize"], mode: Mode 
           if ((yield* ctx.agent.get({ agentID: event.agent })).data.system) return
           const system = event.system[0]
           if (!system) return
-          const text = applyRules(system.text, model, Object.keys(event.tools), pluginRules)
+          const text = applyRules(system.text, model, pluginRules)
           event.system[0] = { ...system, text }
         }).pipe(Effect.catch(() => Effect.void))
       yield* ctx.session.hook("context", hook)

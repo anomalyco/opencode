@@ -1,5 +1,6 @@
 import { ConfigProvider, Context, Effect, Layer, ManagedRuntime, Stream, Struct } from "effect"
 import { layerFetch, layerMiddleware, layerWith, withMiddleware, type Services } from "./ai.js"
+import { CurrentRetry, type RetryEvent, type RetryOptions } from "./retry.js"
 import { Decision, type DecisionRequest, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
 import { Embedding, type EmbeddingRequest, type EmbeddingRequestInput } from "./embedding.js"
 import { type HttpMiddleware, fromFetch } from "./fetch-middleware.js"
@@ -71,6 +72,8 @@ export interface ClientOptions {
   readonly fetch?: typeof globalThis.fetch
   /** Runs on every request the client makes, outside any per-call `middleware`. */
   readonly middleware?: HttpMiddleware
+  /** Default retry policy for calls on this client. Enabled by default (`maxRetries: 2`); pass `false` to disable. */
+  readonly retry?: boolean | PromiseRetryOptions
   /**
    * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
    * until `dispose()` (or `await using`); a `WebSocket.pool(...)` is shared and lets you close a session; a connector
@@ -86,11 +89,13 @@ export interface RunOptions {
    * cancels included.
    */
   readonly middleware?: HttpMiddleware
+  /** Retry policy for this call, overriding the client's `retry` option. Pass `false` to disable. */
+  readonly retry?: boolean | PromiseRetryOptions
 }
 
 /** Options of an Effect API call, without its Effect-typed `http` and with `webSocket` times in milliseconds, plus `RunOptions`. */
 type PromiseOptions<Options> = Options extends unknown
-  ? Omit<Options, "http" | "webSocket"> &
+  ? Omit<Options, "http" | "webSocket" | "retry"> &
       RunOptions &
       (Options extends { readonly webSocket?: never } ? unknown : { readonly webSocket?: WebSocket.Options })
   : never
@@ -169,6 +174,11 @@ export type { PromiseAwaitOptions as AwaitOptions }
 export type PollOptions = NonNullable<PromiseAwaitOptions["poll"]>
 /** One status read of a submitted generation, with Promise-typed `AIError`. */
 export type JobStatus = Status<PromiseAIError>
+/** Details passed to `RetryOptions.onRetry` before each retry wait, with Promise-typed `AIError`. */
+type PromiseRetryEvent = RetryEvent<PromiseAIError>
+/** Retry policy options, with `maxDelay` in milliseconds and Promise-typed `AIError`. */
+type PromiseRetryOptions = RetryOptions<number, PromiseAIError>
+export type { PromiseRetryEvent as RetryEvent, PromiseRetryOptions as RetryOptions }
 
 /** A stream of events from `ai.loop`, with `collect()` to fold it into a `LoopResponse`. */
 export interface LoopStream extends AsyncIterable<StreamEvent> {
@@ -176,7 +186,7 @@ export interface LoopStream extends AsyncIterable<StreamEvent> {
    * Read the loop to the end and fold its events into the final result. It makes no request of its own: the stream
    * already carries the `middleware` of the `ai.loop` call that made it.
    */
-  readonly collect: (options?: Omit<RunOptions, "middleware">) => Promise<LoopResponse>
+  readonly collect: (options?: Omit<RunOptions, "middleware" | "retry">) => Promise<LoopResponse>
 }
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
@@ -216,11 +226,13 @@ const make = (options: ClientOptions = {}) => {
     return disposing
   }
 
+  const clientRetry = options.retry
+
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
     disposed
       ? Promise.reject(disposedError())
       : runtime().runPromise(
-          abortable(scoped(effect, options?.middleware), options?.signal).pipe(
+          abortable(scoped(effect, options?.middleware, options?.retry ?? clientRetry), options?.signal).pipe(
             Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
           ),
         )
@@ -231,7 +243,7 @@ const make = (options: ClientOptions = {}) => {
         Effect.suspend(() => (disposed ? Effect.fail(disposedError()) : runtime().contextEffect)).pipe(
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
-            const events = scoped(stream, options?.middleware)
+            const events = scoped(stream, options?.middleware, options?.retry ?? clientRetry)
             const provided = Context.add(context, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())
             if (signal === undefined) return events.pipe(Stream.provideContext(provided))
             if (signal.aborted) return Stream.fail(signal.reason)
@@ -491,7 +503,16 @@ const clientLayer = (options: ClientOptions) => {
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
   middleware: HttpMiddleware | undefined,
-) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
+  retry: boolean | PromiseRetryOptions | undefined,
+): Self => {
+  const withMw = middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self)
+  if (retry === undefined) return withMw
+  return (
+    Stream.isStream(withMw)
+      ? Stream.provideService(withMw, CurrentRetry, retry)
+      : Effect.provideService(withMw, CurrentRetry, retry)
+  ) as Self
+}
 
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })

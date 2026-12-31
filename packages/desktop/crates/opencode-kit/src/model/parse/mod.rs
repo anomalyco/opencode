@@ -11,7 +11,7 @@ pub(crate) use wire::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 use serde_json::Value;
 
 use super::{
-    Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
+    Assistant, AssistantCold, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
     PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
@@ -55,7 +55,6 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         created: i(&p["time"]["created"]),
         outcome,
         cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"]), codemode_run),
-        browser: BrowserGrant::of(&p["permissions"]),
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
     info

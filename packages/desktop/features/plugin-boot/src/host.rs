@@ -257,8 +257,6 @@ pub enum BootAction<'a> {
     MarkEngineExplicit,
     MarkPollDirty,
     #[cfg(not(target_arch = "wasm32"))]
-    OnBrowserPluginChanged,
-    #[cfg(not(target_arch = "wasm32"))]
     OnLaterDrained,
     #[cfg(not(target_arch = "wasm32"))]
     QueueLaterSlice,

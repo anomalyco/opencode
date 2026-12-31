@@ -5,7 +5,8 @@ export const wildcard = "all"
 
 /**
  * Flags default to on in local and dev builds and off in releases, except for `optInOnly` flags, which must be
- * named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`. Read a flag with Core's `Flag.enabled("<key>")`.
+ * named explicitly in `experimental.<key>` or `OPENCODE_FLAGS`, and `defaultOn` flags, which are on in every build.
+ * Read a flag with Core's `Flag.enabled("<key>")`.
  */
 export const registry = {
   todo: "Enable the experimental todowrite tool. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=todo or experimental.todo: true.",
@@ -19,7 +20,8 @@ export const registry = {
     "Send a model's promotion from models.dev with it (free, or a share off its price until a day), for the model picker to show what's on offer.",
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
-  full_codemode: "Enable the full Code Mode work in progress.",
+  full_codemode:
+    "Run built-in file, shell, and websearch tools through Code Mode's execute tool. Defaults to on for every model in local and dev builds and only for supported model families in releases. Set true for all models, false to disable, or a map of model or family glob patterns to booleans; models the map doesn't match keep the default.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
@@ -35,8 +37,6 @@ export const registry = {
     "Offer Portkey in /connect and load the models a Portkey API key can use from its Model Catalog, with limits, capabilities and prices from models.dev.",
   bifrost:
     "Offer Bifrost in /connect and load the models a Bifrost virtual key can use from the gateway, with its limits and prices and capabilities from models.dev.",
-  browser_stream_tunnel:
-    "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
   rich_media:
     "In the TUI, show videos inline, in a fullscreen viewer and in picture-in-picture, and attach videos to prompts.",
   mcp_apps:
@@ -58,6 +58,9 @@ export const ui: readonly Key[] = [
   "side_threads",
   "remote_gui_plugins",
 ]
+
+/** Flags that default to on in every build, including releases. */
+export const defaultOn: ReadonlySet<Key> = new Set(["full_codemode"])
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds", "remote_gui_plugins"])
 

@@ -4,7 +4,7 @@ import { Console, Effect, Option, Stdio } from "effect"
 import { Commands, Server } from "../src/commands/commands"
 import { Runtime } from "../src/framework/runtime"
 
-test("login is hidden from root help but has the same help as auth login", async () => {
+test("login is shown in root help and has the same help as auth login", async () => {
   const [root, login, auth] = await Promise.all([
     run(["--help"]),
     run(["login", "--help"]),
@@ -12,7 +12,7 @@ test("login is hidden from root help but has the same help as auth login", async
   ])
 
   expect(root.help).toMatch(/^\s+auth\s/m)
-  expect(root.help).not.toMatch(/^\s+login\s/m)
+  expect(root.help).toMatch(/^\s+login\s/m)
   expect(login.help).toContain("opencode login [flags] [<target>]")
   expect(sections(login.help)).toEqual(sections(auth.help))
 })

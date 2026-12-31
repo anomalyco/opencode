@@ -665,16 +665,6 @@ impl TickCadenceHost for App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn is_browser_rpc_quiet_settled(&self, browser_dormant: bool) -> bool {
-        browser::is_browser_rpc_quiet_settled(self, browser_dormant)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn has_same_tick_browser_events(&self) -> bool {
-        browser::has_same_tick_browser_events(self)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn has_pending_updater_wake(&self) -> bool {
         crate::updater::has_pending_wake()
     }

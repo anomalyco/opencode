@@ -19,6 +19,7 @@ permissions:
 jobs:
   bot-scope:
     name: bot-scope
+    if: (github.event_name == 'pull_request' && github.head_ref == 'bot/nix-hashes') || (github.event_name != 'pull_request' && github.ref_name == 'bot/nix-hashes')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -472,8 +472,13 @@ export const nativeLayer = Layer.effect(
           return Effect.try({
             try: () =>
               watch(directory, { recursive: false }, (_event, file) => {
-                if (file && !names.has(file)) return
-                for (const name of file ? [file] : names) {
+                // Case-insensitive volumes (the macOS default) report the name on disk, which can differ in case
+                // from the watched one. A false match on a case-sensitive volume only costs a spurious update.
+                const matches =
+                  file && names.has(file)
+                    ? [file]
+                    : [...names].filter((name) => !file || name.toLowerCase() === file.toLowerCase())
+                for (const name of matches) {
                   input.publish({ path: path.join(directory, name), type: "update" })
                 }
               }),
