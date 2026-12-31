@@ -1,8 +1,10 @@
 //! Keys from the app as CEF key events.
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
 use cef::{BrowserHost, ImplBrowserHost, KeyEvent, KeyEventType, sys};
 
-use crate::handlers::{ascii_vk, mac_key_code, native_key_code};
+use crate::handlers::{ascii_vk, event_flag, mac_key_code, native_key_code};
 use crate::with_synthetic_current_event;
 
 struct NamedKey {
@@ -55,8 +57,86 @@ fn named_key(name: &str) -> Option<NamedKey> {
     })
 }
 
+/// A macOS editing chord, as the `Input.dispatchKeyEvent` fields that name its key and command.
+struct MacEditChord {
+    key: &'static str,
+    code: &'static str,
+    command: &'static str,
+    /// CDP modifier bits: Ctrl 2, Meta 4, Shift 8.
+    modifiers: u8,
+}
+
+/// The AppKit editing command (`StandardKeyBinding.dict`) for a chord Blink has no binding for.
+///
+/// In a windowed browser AppKit resolves these chords and Chromium attaches the command to the key
+/// event. Off-screen CEF has no `NSView` to do that, and Blink's own table leaves them out on macOS.
+fn mac_edit_chord(key: &str, modifiers: u32) -> Option<MacEditChord> {
+    let shift_flag = event_flag(sys::cef_event_flags_t::EVENTFLAG_SHIFT_DOWN);
+    let ctrl = event_flag(sys::cef_event_flags_t::EVENTFLAG_CONTROL_DOWN);
+    let cmd = event_flag(sys::cef_event_flags_t::EVENTFLAG_COMMAND_DOWN);
+    let shift = modifiers & shift_flag != 0;
+    let held = modifiers & !shift_flag;
+    let (key, code, command) = if held == cmd {
+        match (key, shift) {
+            ("Backspace", false) => ("Backspace", "Backspace", "deleteToBeginningOfLine"),
+            ("ArrowLeft", false) => ("ArrowLeft", "ArrowLeft", "moveToLeftEndOfLine"),
+            ("ArrowLeft", true) => ("ArrowLeft", "ArrowLeft", "moveToLeftEndOfLineAndModifySelection"),
+            ("ArrowRight", false) => ("ArrowRight", "ArrowRight", "moveToRightEndOfLine"),
+            ("ArrowRight", true) => ("ArrowRight", "ArrowRight", "moveToRightEndOfLineAndModifySelection"),
+            ("ArrowUp", false) => ("ArrowUp", "ArrowUp", "moveToBeginningOfDocument"),
+            ("ArrowUp", true) => ("ArrowUp", "ArrowUp", "moveToBeginningOfDocumentAndModifySelection"),
+            ("ArrowDown", false) => ("ArrowDown", "ArrowDown", "moveToEndOfDocument"),
+            ("ArrowDown", true) => ("ArrowDown", "ArrowDown", "moveToEndOfDocumentAndModifySelection"),
+            _ => return None,
+        }
+    } else if held == ctrl {
+        match (key, shift) {
+            ("a" | "A", false) => ("a", "KeyA", "moveToBeginningOfParagraph"),
+            ("a" | "A", true) => ("A", "KeyA", "moveToBeginningOfParagraphAndModifySelection"),
+            ("e" | "E", false) => ("e", "KeyE", "moveToEndOfParagraph"),
+            ("e" | "E", true) => ("E", "KeyE", "moveToEndOfParagraphAndModifySelection"),
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    let held_bit = if held == cmd { 4 } else { 2 };
+    let shift_bit = if shift { 8 } else { 0 };
+    Some(MacEditChord { key, code, command, modifiers: held_bit | shift_bit })
+}
+
+/// Sends the key-down `ev`, on macOS with the editing command AppKit would attach to it.
+///
+/// CEF's `KeyEvent` cannot carry a command, so those chords go through `Input.dispatchKeyEvent`.
+/// Blink runs the command as the keydown's default action, so a page can still cancel it.
+fn send_key_down(host: &BrowserHost, next_cdp_id: &AtomicI32, key: &str, ev: &KeyEvent) {
+    if cfg!(target_os = "macos")
+        && let Some(chord) = mac_edit_chord(key, ev.modifiers)
+    {
+        let raw = serde_json::json!({
+            "id": next_cdp_id.fetch_add(1, Ordering::Relaxed),
+            "method": "Input.dispatchKeyEvent",
+            "params": {
+                "type": "rawKeyDown",
+                "modifiers": chord.modifiers,
+                "key": chord.key,
+                "code": chord.code,
+                "windowsVirtualKeyCode": ev.windows_key_code,
+                "nativeVirtualKeyCode": ev.native_key_code,
+                "commands": [chord.command],
+            },
+        })
+        .to_string();
+        if host.send_dev_tools_message(Some(raw.as_bytes())) == 1 {
+            return;
+        }
+    }
+    with_synthetic_current_event(|| host.send_key_event(Some(ev)));
+}
+
 pub fn send_key(
     host: &BrowserHost,
+    next_cdp_id: &AtomicI32,
     down: bool,
     text: Option<&str>,
     named: Option<&str>,
@@ -80,7 +160,7 @@ pub fn send_key(
                     unmodified_character: unmod,
                     ..Default::default()
                 };
-                with_synthetic_current_event(|| host.send_key_event(Some(&raw_down)));
+                send_key_down(host, next_cdp_id, ch.encode_utf8(&mut [0; 4]), &raw_down);
                 for &unit in units {
                     // Windows CEF reads the UTF-16 character from `windows_key_code` (as in
                     // `WM_CHAR`), whereas Linux CEF maps `windows_key_code` through
@@ -134,7 +214,11 @@ pub fn send_key(
         unmodified_character: key_char,
         ..Default::default()
     };
-    with_synthetic_current_event(|| host.send_key_event(Some(&ev)));
+    if down {
+        send_key_down(host, next_cdp_id, name, &ev);
+    } else {
+        with_synthetic_current_event(|| host.send_key_event(Some(&ev)));
+    }
     if down && let Some(c) = spec.char_event {
         let chr = KeyEvent {
             type_: KeyEventType::from(sys::cef_key_event_type_t::KEYEVENT_CHAR),

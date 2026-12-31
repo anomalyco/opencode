@@ -174,7 +174,7 @@ impl EngineManager {
                         t.prompts.popup_credit.store(true, Ordering::Release);
                         t.prompts.menu_suppressed.store(false, Ordering::Release);
                     }
-                    send_key(&t.host, down, text.as_deref(), named.as_deref(), cef_mods(mods));
+                    send_key(&t.host, &self.next_cdp_id, down, text.as_deref(), named.as_deref(), cef_mods(mods));
                 }
             }
             HostMsg::EditCmd { tab_id, cmd } => if let Some(t) = self.tabs.get(&tab_id) { crate::menu_extras::run_edit_cmd(t, &cmd); }
