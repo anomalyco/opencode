@@ -342,53 +342,147 @@ pub fn signed_out_status(p: &Pal, server: &ServerKey) -> El {
     row().key("connection-status").gap(6.0).center_y().child(label).child(link.on_press(move |s: &mut App, tx: &mut Tx| action.run(s, tx)))
 }
 
-/// The header's status pill when the active server's link is not live.
+/// The header's status label when the active server's link is not live: quiet native text
+/// (matching [`signed_out_status`]), with a small monochrome spinner while reconnecting.
 pub(crate) fn link_status(p: &Pal, kind: runtime::LinkStatusKind, key: &ServerKey) -> El {
     let kit = crate::palette::kit(p);
-    let pill = |words: &str, tip: &str, state: rune_kit::StateColors, spin: bool, retry: bool| {
-        let lead = if spin {
-            opencode_ui::widgets::loader().size(12.0).color(state.fg).build(&kit)
-        } else {
-            rune::el().size(6.0, 6.0).radius(3.0).fill(state.fg)
-        };
-        let inner = row()
+    let plain = |words: &str, spin: bool| {
+        let label = text(words.to_owned()).font(crate::view::UI_SMALL).color(p.faint);
+        if !spin {
+            return label.key("connection-status");
+        }
+        row()
             .key("connection-status")
             .role("status")
             .label(words)
-            .help(tip.to_owned())
-            .h(22.0)
-            .px(8.0)
             .gap(6.0)
-            .radius(6.0)
-            .shrink()
-            .min_w(0.0)
-            .max_w(280.0)
             .center_y()
-            .fill(state.bg)
-            .border(0.5, state.border)
-            .child(lead)
-            .child(text(words.to_owned()).font(crate::view::UI_SMALL).color(state.fg).truncate().shrink().min_w(0.0));
-        if retry {
-            let retry_key = key.clone();
-            inner
+            .child(opencode_ui::widgets::loader().size(12.0).color(p.icon_faint).build(&kit))
+            .child(label)
+    };
+    match kind {
+        runtime::LinkStatusKind::SignedOut => signed_out_status(p, key),
+        runtime::LinkStatusKind::Incompatible => plain(t!("session.error.incompatible"), false),
+        runtime::LinkStatusKind::Intercepted => plain(t!("rune.session.interceptedCopy"), false),
+        runtime::LinkStatusKind::Offline => plain(t!("rune.session.offlineCopy"), false),
+        runtime::LinkStatusKind::Slow => plain(t!("rune.session.slowCopy"), true),
+        runtime::LinkStatusKind::Reconnecting => plain(t!("rune.session.reconnecting"), true),
+    }
+}
+
+/// Native composer-dock tray shown directly above the prompt box when the active server's link
+/// is reconnecting, offline, intercepted, slow, signed out, or incompatible.
+pub(crate) fn connection_tray(s: &App, p: &Pal, max_w: f32) -> Option<El> {
+    let kind = runtime::active_link_status_kind(s)?;
+    let key = s.checkout.active_untracked().clone();
+    let kit = crate::palette::kit(p);
+    const TUCK: f32 = 9.0;
+
+    let (lead, title, retry_action, sign_in_action) = match kind {
+        runtime::LinkStatusKind::Reconnecting => (
+            opencode_ui::widgets::loader().size(13.0).color(p.icon_muted).build(&kit),
+            t!("rune.session.reconnecting"),
+            true,
+            false,
+        ),
+        runtime::LinkStatusKind::Slow => (
+            opencode_ui::widgets::loader().size(13.0).color(p.icon_muted).build(&kit),
+            t!("rune.fork.slow"),
+            false,
+            false,
+        ),
+        runtime::LinkStatusKind::Offline => (
+            rune::el().size(6.0, 6.0).radius(3.0).fill(p.danger),
+            t!("session.error.unreachable"),
+            true,
+            false,
+        ),
+        runtime::LinkStatusKind::Intercepted => (
+            rune::el().size(6.0, 6.0).radius(3.0).fill(p.warning),
+            t!("session.error.signedOut"),
+            true,
+            true,
+        ),
+        runtime::LinkStatusKind::SignedOut => (
+            icon(&ic::LOCK, 13.0).color(p.icon_muted),
+            t!("session.error.signedOut"),
+            false,
+            true,
+        ),
+        runtime::LinkStatusKind::Incompatible => (
+            rune::el().size(6.0, 6.0).radius(3.0).fill(p.danger),
+            t!("session.error.incompatible"),
+            false,
+            false,
+        ),
+    };
+
+    let action = if sign_in_action {
+        let act = Recovery::for_server(&key);
+        let label = act.label();
+        Some(
+            row()
+                .key("connection-tray-sign-in")
                 .role("button")
-                .hover(state.bg.mix(state.fg, 0.08))
+                .label(label.clone())
+                .h(24.0)
+                .px(8.0)
+                .center()
+                .radius(4.0)
+                .hover(p.hover)
+                .press(p.pressed)
+                .on_press(move |s: &mut App, tx: &mut Tx| act.run(s, tx))
+                .child(cow_text(label).font(crate::view::UI_MED).color(p.text)),
+        )
+    } else if retry_action {
+        let retry_key = key.clone();
+        let label = t!("rune.home.noServer.retryShort");
+        Some(
+            row()
+                .key("connection-tray-retry")
+                .role("button")
+                .label_static(label)
+                .help(t!("rune.home.noServer.retry"))
+                .h(24.0)
+                .px(8.0)
+                .center()
+                .radius(4.0)
+                .hover(p.hover)
+                .press(p.pressed)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     opencode_kit::client::Server::wake_reconnects();
                     crate::servers::health::nudge(s, &retry_key, tx);
                 })
-        } else {
-            inner
-        }
+                .child(text_static(label).font(crate::view::UI_MED).color(p.muted)),
+        )
+    } else {
+        None
     };
-    match kind {
-        runtime::LinkStatusKind::SignedOut => signed_out_status(p, key),
-        runtime::LinkStatusKind::Incompatible => pill(t!("session.error.incompatible"), t!("session.error.incompatible"), p.v2.danger, false, false),
-        runtime::LinkStatusKind::Intercepted => pill(t!("session.error.signedOut"), t!("rune.session.interceptedCopy"), p.v2.danger, false, true),
-        runtime::LinkStatusKind::Offline => pill(t!("session.error.unreachable"), t!("rune.session.offlineCopy"), p.v2.danger, false, true),
-        runtime::LinkStatusKind::Slow => pill(t!("rune.fork.slow"), t!("rune.session.slowCopy"), p.v2.warning, true, false),
-        runtime::LinkStatusKind::Reconnecting => pill(t!("rune.session.reconnecting"), t!("rune.home.noServer.retry"), p.v2.warning, true, true),
-    }
+
+    let base = row()
+        .key("connection-tray")
+        .role("status")
+        .label_static(title)
+        .w_full()
+        .max_w(max_w)
+        .pl(12.0)
+        .pr(6.0)
+        .pt(6.0)
+        .gap(8.0)
+        .radius(10.0)
+        .center_y()
+        .child(lead)
+        .child(text_static(title).font(crate::view::UI_MED).color(p.muted).grow(1.0).shrink().min_w(0.0).truncate())
+        .children(action);
+
+    Some(if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base.mb(6.0).pb(6.0), opencode_ui::glass::GlassTier::Composer)
+    } else {
+        base.mb(-TUCK)
+            .pb(TUCK + 6.0)
+            .fill(p.bg_base)
+            .box_shadow(Pal::ring_in(p.border))
+    })
 }
 
 /// The `servers.json` address of server `key`, when it was added by address.
