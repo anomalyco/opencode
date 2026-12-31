@@ -616,7 +616,9 @@ const layer = Layer.effect(
         )
       const [tracked, untracked] = yield* Effect.all(
         [
-          list(["diff-files", "--name-only", "-z", "--", literalPathspec(scope)]),
+          // A gitlink only records its commit, so files changed inside a submodule cannot be captured; skipping them also
+          // keeps Git from running `git status` in every submodule. A moved submodule HEAD is still listed.
+          list(["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", literalPathspec(scope)]),
           list([
             "ls-files",
             "--others",
