@@ -337,6 +337,8 @@ Increasing `startup` does not make a model request wait longer for tools. OpenCo
 
 If a waiting server takes longer, the request proceeds without its tools. Later requests can use them once they're ready.
 
+If OpenCode can't reach a server at startup and has no cached tools for it, it retries up to six times on later model steps, with increasing delays. The step that starts a retry can still run without the tools. Once the server is back online, you can [retry the connection manually](#management).
+
 ## Protocol version
 
 OpenCode probes every server for the 2026-07-28 revision by default and falls back to the classic MCP `initialize` handshake when the server does not support it. Set a server's `protocol` to `legacy` to skip the probe:
@@ -532,7 +534,11 @@ List servers and their current connection state from any project:
 opencode mcp list
 ```
 
-Use `/mcps` in OpenCode to view, connect, disconnect, or authenticate servers. Use the CLI to add servers and manage OAuth credentials:
+Use `/mcps` in the terminal to connect, disconnect, or authenticate servers.
+
+To retry a failed connection, highlight the server in `/mcps`. With the default keybindings, press `Enter` to view the error or `Space` to retry. Wait for `Connected` before asking the model to use the server's tools again.
+
+Use the CLI to add servers and manage OAuth credentials:
 
 ```sh
 opencode mcp add sentry --url https://mcp.sentry.dev/mcp
