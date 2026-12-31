@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -11179,6 +11179,11 @@ interface PickDirectoryOptions {
      * @since 1.14
      */
     title?: string;
+    /**
+     * Folder the dialog opens in when it exists; defaults to the active workspace root.
+     * @since 1.24
+     */
+    directory?: string;
 }
 
 /** An active filesystem watcher confined to the active workspace. Automatically closed when the owning plugin half reloads or stops. */
@@ -12858,7 +12863,7 @@ interface WorkspaceService {
      */
     PickFileAsync(opts?: PickFileOptions): Promise<string[] | null>;
     /**
-     * Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
+     * Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled. The dialog opens in `opts.directory` when it exists, otherwise at the active workspace root. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.14
      */
     PickDirectoryAsync(opts?: PickDirectoryOptions): Promise<string | null>;

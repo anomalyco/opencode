@@ -1,13 +1,13 @@
 const plugin = require("@opencode/plugin")
 
-function basename(path) {
-  const parts = path.replace(/\/+$/, "").split("/")
-  return parts[parts.length - 1] || path
-}
-
 function normalize(path) {
   if (!path) return ""
   return path.replace(/\\/g, "/").replace(/\/+$/, "")
+}
+
+function basename(path) {
+  const parts = normalize(path).split("/")
+  return parts[parts.length - 1] || path
 }
 
 function projectLabel(project) {
@@ -15,11 +15,36 @@ function projectLabel(project) {
   return name || basename(project.canonical) || project.id
 }
 
+const ADD_PROJECT_VALUE = "__add_project__"
+
 module.exports = plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Sessions = ctx.GetService("Sessions")
   const Dialog = ctx.GetService("Dialog")
   const Toast = ctx.GetService("Toast")
+  const Servers = ctx.GetService("Servers")
+  const Workspace = ctx.GetService("Workspace")
+
+  const canPickDirectory = (session) => {
+    if (!session?.serverId || session.serverId === "local" || session.serverId === "sidecar") return true
+    const endpoint = Servers.Endpoint(session.serverId)
+    return !endpoint || endpoint.sameMachine
+  }
+
+  const moveSession = async (sessionId, directory, label, options) => {
+    const moveRes = await Server.RequestAsync(
+      "POST",
+      "/api/session/" + Server.EncodeUri(sessionId) + "/move",
+      { directory },
+      options,
+    )
+    if (moveRes.ok || moveRes.status === 204) {
+      Toast.Success("Session moved to " + label, directory)
+      Server.Invalidate("/api/session")
+    } else {
+      Toast.Error("Could not move the session", moveRes.error || moveRes.text)
+    }
+  }
 
   const changeProject = async (sessionId) => {
     const session = Sessions.Get(sessionId)
@@ -34,10 +59,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const projects = (Array.isArray(projectsRes.json) ? projectsRes.json : []).filter(
       (project) => project && project.id && project.canonical,
     )
-    if (projects.length === 0) {
-      Toast.Info("No projects found", "Add or open a project first.")
-      return
-    }
 
     const currentId = session?.projectId
     const currentDir = normalize(session?.directory)
@@ -45,38 +66,53 @@ module.exports = plugin.defineWindow((ctx) => {
       .filter((project) => project.id !== currentId && normalize(project.canonical) !== currentDir)
       .sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)))
 
-    if (targets.length === 0) {
+    const choices = []
+    if (canPickDirectory(session)) {
+      choices.push({
+        value: ADD_PROJECT_VALUE,
+        label: "Add project…",
+        description: "Pick an unlisted directory",
+      })
+    }
+    for (const project of targets) {
+      choices.push({
+        value: project.id,
+        label: projectLabel(project),
+        description: project.canonical,
+      })
+    }
+    if (choices.length === 0) {
       Toast.Info("No other projects", "There is no other project to move this session to.")
       return
     }
 
-    const pickedId = await Dialog.SelectAsync({
+    const picked = await Dialog.SelectAsync({
       title: "Change Project",
       body: 'Choose the project for "' + (session?.title || "this session") + '".',
       placeholder: "Search projects",
-      options: targets.map((project) => ({
-        value: project.id,
-        label: projectLabel(project),
-        description: project.canonical,
-      })),
+      options: choices,
     })
-    if (!pickedId) return
+    if (!picked) return
 
-    const target = targets.find((project) => project.id === pickedId)
-    if (!target) return
-
-    const moveRes = await Server.RequestAsync(
-      "POST",
-      "/api/session/" + Server.EncodeUri(sessionId) + "/move",
-      { directory: target.canonical },
-      options,
-    )
-    if (moveRes.ok || moveRes.status === 204) {
-      Toast.Success("Session moved to " + projectLabel(target), target.canonical)
-      Server.Invalidate("/api/session")
-    } else {
-      Toast.Error("Could not move the session", moveRes.error || moveRes.text)
+    if (picked === ADD_PROJECT_VALUE) {
+      const pickedDir = await Workspace.PickDirectoryAsync({
+        title: "Change Project",
+        directory: session?.directory || undefined,
+      })
+      if (!pickedDir) return
+      const directory = pickedDir.trim()
+      if (!directory) return
+      if (normalize(directory) === currentDir) {
+        Toast.Info("Already in this project", directory)
+        return
+      }
+      await moveSession(sessionId, directory, basename(directory), options)
+      return
     }
+
+    const target = targets.find((project) => project.id === picked)
+    if (!target) return
+    await moveSession(sessionId, target.canonical, projectLabel(target), options)
   }
 
   ctx.AddMenuItem({

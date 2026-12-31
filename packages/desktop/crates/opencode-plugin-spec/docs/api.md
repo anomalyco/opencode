@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.23)
+# OpenCode plugin API reference (contract 1.24)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -452,7 +452,7 @@ Files in the workspace and the apps that open them. Halves: window, app.
 | `.StatAsync` | `(path: string) => Promise<StatResult>` | Returns file metadata for a path confined within the active workspace. Async (`Promise`). Since 1.14. |
 | `.SearchFilesAsync` | `(query: string, opts?: SearchFilesOptions) => Promise<string[]>` | Searches files in the active workspace using the host file index. Async (`Promise`). Since 1.14. |
 | `.PickFileAsync` | `(opts?: PickFileOptions) => Promise<string[] \| null>` | Opens the native file picker and returns chosen path(s), or `null \| undefined` if cancelled. Async (`Promise`). Since 1.14. |
-| `.PickDirectoryAsync` | `(opts?: PickDirectoryOptions) => Promise<string \| null>` | Opens the native folder picker and returns the chosen directory path, or `null \| undefined` if cancelled. Async (`Promise`). Since 1.14. |
+| `.PickDirectoryAsync` | `(opts?: PickDirectoryOptions) => Promise<string \| null>` | Opens the native folder picker and returns the chosen directory path, or `null \| undefined` if cancelled. The dialog opens in `opts.directory` when it exists, otherwise at the active workspace root. Async (`Promise`). Since 1.14. |
 | `.WatchPath` | `(path: string) => WatchHandle` | Watches a file or directory confined within the active workspace for on-disk changes. Since 1.14. |
 | `.CreateDirAsync` | `(path: string, opts?: CreateDirOptions) => Promise<WriteFileResult>` | Creates a directory strictly confined within the active local workspace. Async (`Promise`). Since 1.15. |
 | `.DeleteFileAsync` | `(path: string, opts?: DeleteFileOptions) => Promise<WriteFileResult>` | Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async (`Promise`). Since 1.15. |
@@ -5429,6 +5429,7 @@ Options for `Workspace.PickDirectoryAsync`.
 | Field | Type | Description |
 |---|---|---|
 | `title` | `string \| undefined` | Native dialog title. Since 1.14. |
+| `directory` | `string \| undefined` | Folder the dialog opens in when it exists; defaults to the active workspace root. Since 1.24. |
 
 ### WatchHandle
 
