@@ -3015,6 +3015,7 @@ declare module "opencode:plugin" {
     version?: string
     outdated?: true
     updating?: true
+    checkError?: string
   } | {
     type: "local"
     path: string

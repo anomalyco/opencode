@@ -200,7 +200,7 @@ export const layer = Layer.effectDiscard(
       packages = targets
       yield* Effect.forEach(
         targets,
-        (target) => updates.check(target).pipe(Effect.map((available) => [target, available] as const)),
+        (target) => updates.check(target).pipe(Effect.map((result) => [target, result.outdated] as const)),
         { concurrency: "unbounded" },
       ).pipe(
         Effect.flatMap((checked) =>

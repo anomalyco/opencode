@@ -49,7 +49,7 @@ export type PluginID = string
 
 export type PluginSource =
   | { type: "builtin" }
-  | { type: "package"; target: string; version?: string; outdated?: true; updating?: true }
+  | { type: "package"; target: string; version?: string; outdated?: true; updating?: true; checkError?: string }
   | { type: "local"; path: string }
   | { type: "sdk" }
 

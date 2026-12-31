@@ -37,7 +37,11 @@ export const inspect = Effect.fn("cli.plugin.inspect")(function* (selected?: str
         name: plugin.id ?? plugin.source.target,
         ...(plugin.source.version ? { version: displayVersion(plugin.source.version) } : {}),
         outdated: plugin.source.outdated === true,
-        ...(plugin.state.status === "failed" ? { error: plugin.state.error } : {}),
+        ...(plugin.state.status === "failed"
+          ? { error: plugin.state.error }
+          : plugin.source.checkError !== undefined
+            ? { error: plugin.source.checkError }
+            : {}),
       },
     ]
   })
@@ -96,7 +100,7 @@ export function format(items: readonly Item[]) {
         runtime,
         ...rows.map(
           (item) =>
-            `  ${item.name}${item.version ? ` ${item.version}` : ""} (${item.error ? "check failed" : item.outdated ? "update available" : "current"})`,
+            `  ${item.name}${item.version ? ` ${item.version}` : ""} (${item.error ? `check failed: ${item.error.split("\n", 1)[0]}` : item.outdated ? "update available" : "current"})`,
         ),
       ]
     })
