@@ -325,7 +325,7 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { messageID: SessionMessage.ID; files?: boolean; beforeRestore?: Effect.Effect<void> },
   ) {
     const session = yield* get(sessionID)
-    if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+    if (yield* SessionExecution.isBusy(database, execution, sessionID)) return yield* new BusyError({ sessionID })
     return yield* SessionRevert.stage({
       session,
       messageID: input.messageID,
@@ -341,7 +341,7 @@ export const make = Effect.fn("Session.make")(function* () {
   })
   const clear = Effect.fn("Session.revert.clear")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
-    if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+    if (yield* SessionExecution.isBusy(database, execution, sessionID)) return yield* new BusyError({ sessionID })
     yield* SessionRevert.clear(session).pipe(
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Bus.Service, bus),
@@ -351,7 +351,7 @@ export const make = Effect.fn("Session.make")(function* () {
   })
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
-    if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+    if (yield* SessionExecution.isBusy(database, execution, sessionID)) return yield* new BusyError({ sessionID })
     return yield* SessionRevert.commit(bus, session)
   })
   const revert = { stage, clear, commit }

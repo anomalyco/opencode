@@ -213,6 +213,25 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("rechecks a pending migration after another writer commits it", async () => {
+    const arrived = Deferred.makeUnsafe<void>()
+    const gate = Deferred.makeUnsafe<void>()
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        const input = [{ id: "add_example", statements: ["CREATE TABLE example (id text PRIMARY KEY)"] }]
+        // Pause the legacy journal probe after reading an empty migration table.
+        const pending = yield* DatabaseMigration.applyOnly(db, input).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.await(arrived)
+        yield* db.run(sql`CREATE TABLE example (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO migration VALUES ('add_example', 1)`)
+        yield* Deferred.succeed(gate, undefined)
+        yield* Fiber.join(pending)
+        expect(yield* db.all(sql`SELECT * FROM migration`)).toEqual([{ id: "add_example", time_completed: 1 }])
+      }).pipe(Effect.provide(parkedClient(arrived, gate))),
+    )
+  })
+
   test("bootstraps distinct databases without waiting on each other's lock", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {

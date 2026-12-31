@@ -36,8 +36,8 @@ export function execute(migration: Migration, tx: Transaction) {
   return migration.up(tx)
 }
 
-// Not serialized here: the Database layer holds a lock scoped to the database
-// it is bootstrapping, since two instances over one file must not race.
+// The Database layer's semaphore covers one process. Recheck under SQLite's
+// write lock when another server may have initialized the same file.
 export function apply(db: Database, options = { legacyCredentials: true }) {
   return Effect.gen(function* () {
     // OpenCode owns the unprefixed table namespace. Embedders sharing this
@@ -50,8 +50,10 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
     if (tables.length > 0) return yield* Effect.die(new Error("Database is not empty and has no session table"))
     const started = Date.now()
     yield* Effect.logInfo("database schema bootstrap started", { migrations: migrations.length })
-    yield* db.transaction((tx) =>
+    const created = yield* db.transaction((tx) =>
       Effect.gen(function* () {
+        if (yield* tx.get(sql`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('session', 'session_v2')`))
+          return false
         yield* schema.up(tx)
         if (options.legacyCredentials) yield* execute(legacyCredentials, tx)
         yield* tx.run(
@@ -62,8 +64,10 @@ export function apply(db: Database, options = { legacyCredentials: true }) {
             sql`INSERT INTO ${sql.identifier("migration")} (id, time_completed) VALUES (${migration.id}, ${Date.now()})`,
           ),
         )
+        return true
       }),
     )
+    if (!created) return yield* applyOnly(db, migrations)
     yield* Effect.logInfo("database schema bootstrap completed", {
       migrations: migrations.length,
       durationMs: Date.now() - started,
@@ -139,6 +143,8 @@ export function applyOnly(db: Database, input: Migration[]) {
       const nativeTransactions = db.$client !== undefined && EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
       const apply = db.transaction((tx) =>
         Effect.gen(function* () {
+          // The journal snapshot above can predate a peer's commit.
+          if (yield* tx.get(sql`SELECT 1 FROM migration WHERE id = ${migration.id}`)) return
           // Durable Object SQLite rejects the foreign_keys toggle and commits any implicit turn transaction when
           // opening storage.transaction(...), so defer_foreign_keys must be enabled inside the transaction itself.
           // Note that defer_foreign_keys does not suppress ON DELETE CASCADE or SET NULL, so foreignKeys: false must

@@ -1,9 +1,11 @@
 export * as EventFeed from "./event-feed"
 
 import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { Event } from "@opencode/schema/event"
 import { isOpenCodeEvent, type OpenCodeEvent } from "@opencode/protocol/groups/event"
-import { Cause, Context, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
+import { Cause, Context, Effect, Exit, Layer, Queue, RcRef, Schema, Scope, Stream } from "effect"
+import { SharedQuestions } from "./shared-questions"
 
 export const SubscriberCapacity = 4_096
 
@@ -50,11 +52,13 @@ export const make = Effect.fn("EventFeed.make")(function* (
     readonly capacity?: number
     readonly encode?: (event: OpenCodeEvent) => string
     readonly extensions?: ReadonlyArray<Extension>
+    readonly database?: Database.Interface
   },
 ) {
   const capacity = options?.capacity ?? SubscriberCapacity
   const render = options?.encode ?? frame
   const subscribers = new Map<Queue.Queue<string, Error>, ReadonlySet<string> | undefined>()
+  const pending: SharedQuestions.Pending = new Map()
 
   const fail = (error: Error) =>
     Effect.sync(() => {
@@ -69,8 +73,9 @@ export const make = Effect.fn("EventFeed.make")(function* (
     Queue.failCauseUnsafe(subscriber, Cause.fail(new SubscriberOverflowError({ capacity })))
   }
 
-  const publish = Effect.fnUntraced(function* (event: Event.Payload) {
+  const publish = Effect.fnUntraced(function* (event: Event.Payload | OpenCodeEvent) {
     if (!isOpenCodeEvent(event)) return
+    if (pending.size) SharedQuestions.forget(pending, event)
     let encoded: string | undefined
     for (const [subscriber, types] of subscribers) {
       if (types && !types.has(event.type)) continue
@@ -91,6 +96,14 @@ export const make = Effect.fn("EventFeed.make")(function* (
     }
   })
 
+  // Share one watcher across interested SSE streams and release it with the final stream.
+  const questions = options?.database?.file
+    ? yield* RcRef.make({
+        acquire: Effect.forkScoped(SharedQuestions.watch(options.database.db, publish, pending), {
+          startImmediately: true,
+        }),
+      })
+    : undefined
   const unsubscribe = yield* observe(publish)
   yield* Effect.addFinalizer(() => unsubscribe)
 
@@ -106,6 +119,11 @@ export const make = Effect.fn("EventFeed.make")(function* (
           (queue) =>
             Effect.sync(() => subscribers.delete(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
         )
+        if (
+          questions &&
+          (!types?.length || types.some((type) => type.startsWith("form.") || type === "session.status"))
+        )
+          yield* RcRef.get(questions)
         const id = crypto.randomUUID()
         // An extension never fails the stream: an event it cannot encode is dropped, and a failed `open` only loses
         // that extension's events for this stream.
@@ -146,6 +164,7 @@ export const layer = <R>(...extensions: ReadonlyArray<Effect.Effect<Extension, n
     Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
-      return yield* make(bus.listen, { extensions: yield* Effect.all(extensions) })
+      const database = yield* Database.Service
+      return yield* make(bus.listen, { extensions: yield* Effect.all(extensions), database })
     }),
   )

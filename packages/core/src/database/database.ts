@@ -14,8 +14,28 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
 type DatabaseShape = Effect.Success<typeof makeDatabase>
 
+// Embedded servers can have independent buses and SQLite connections in one
+// process. Only this worker knows when one of its own connections has closed.
+const connections = new WeakMap<DatabaseShape, string>()
+const opened = new Set<string>()
+let worker: string | undefined
+
+export function connectionID(db: DatabaseShape) {
+  const id = connections.get(db)
+  if (id) return id
+  const next = crypto.randomUUID()
+  connections.set(db, next)
+  return next
+}
+
+export function closed(id: string) {
+  return worker !== undefined && id.startsWith(worker) && !opened.has(id)
+}
+
 export interface Interface {
   db: DatabaseShape
+  /** Other local servers may open the same SQLite file. */
+  readonly file?: boolean
 }
 
 export const Options = Schema.Struct({
@@ -32,7 +52,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
 // embedders and tests, which must not pick up the user's credentials.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false) =>
+const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, file = false) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
@@ -46,9 +66,16 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
         yield* db.run("PRAGMA foreign_keys = ON")
       }
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials: file }))
 
-      return { db }
+      if (file) {
+        worker ??= crypto.randomUUID() + "/"
+        const id = worker + crypto.randomUUID()
+        connections.set(db, id)
+        opened.add(id)
+        yield* Effect.addFinalizer(() => Effect.sync(() => opened.delete(id)))
+      }
+      return { db, file }
     }).pipe(Effect.orDie),
   )
 

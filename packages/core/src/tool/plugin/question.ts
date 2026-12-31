@@ -30,13 +30,17 @@ export const Output = Schema.Struct({
 })
 export type Output = typeof Output.Type
 
-export class CancelledError extends Schema.TaggedError<CancelledError>()("QuestionTool.CancelledError", {}) {
+export class CancelledError extends Schema.TaggedError<CancelledError>()("QuestionTool.CancelledError", {
+  dismissed: Schema.optional(Schema.Boolean),
+}) {
   override get message() {
     return "The user dismissed this question"
   }
 }
 
-export const toModelContent = (questions: ReadonlyArray<Question.Prompt>, answers: ReadonlyArray<Question.Answer>) => {
+type Prompt = Pick<Question.Prompt, "question">
+
+export const toModelContent = (questions: ReadonlyArray<Prompt>, answers: ReadonlyArray<Question.Answer>) => {
   const formatted = questions
     .map(
       (question, index) =>
@@ -44,6 +48,17 @@ export const toModelContent = (questions: ReadonlyArray<Question.Prompt>, answer
     )
     .join(", ")
   return `User has answered your questions: ${formatted}. You can now continue with the user's answers in mind.`
+}
+
+/** The live call and a concurrent interruption must report the same answers without running the tool again. */
+export function answered(questions: ReadonlyArray<Prompt>, answer: Form.Answer) {
+  const answers = questions.map((_, index): Question.Answer => {
+    const value = answer[`q${index}`]
+    if (value === undefined) return []
+    if (Array.isArray(value)) return Array.from(value)
+    return [String(value)]
+  })
+  return { output: { answers }, content: toModelContent(questions, answers), metadata: { answers } }
 }
 
 export const Plugin = {
@@ -72,18 +87,23 @@ export const Plugin = {
                 Effect.andThen(CodeModeTool.Parent),
                 Effect.andThen((parent) =>
                   forms
-                    .ask({
-                      sessionID: context.sessionID,
-                      title: "Questions",
-                      metadata: {
-                        kind: "question",
-                        tool: { messageID: context.messageID, id: parent ?? context.id },
+                    .ask(
+                      {
+                        sessionID: context.sessionID,
+                        title: "Questions",
+                        metadata: {
+                          kind: "question",
+                          tool: { messageID: context.messageID, id: parent ?? context.id },
+                        },
+                        fields: [
+                          toField(input.questions[0], 0),
+                          ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
+                        ],
                       },
-                      fields: [
-                        toField(input.questions[0], 0),
-                        ...input.questions.slice(1).map((question, index) => toField(question, index + 1)),
-                      ],
-                    })
+                      parent === undefined
+                        ? { question: { messageID: context.messageID, toolID: context.id } }
+                        : undefined,
+                    )
                     .pipe(Effect.orDie),
                 ),
                 Effect.flatMap((state) => {
@@ -94,20 +114,9 @@ export const Plugin = {
                   // model-facing feedback: the model continues instead of the step ending.
                   if (state.status === "cancelled" && state.message !== undefined)
                     return Effect.fail(new ToolFailure({ message: state.message }))
-                  if (state.status === "cancelled") return Effect.die(new CancelledError())
-                  const output = {
-                    answers: input.questions.map((_, index): Question.Answer => {
-                      const value = state.answer[`q${index}`]
-                      if (value === undefined) return []
-                      if (Array.isArray(value)) return Array.from(value)
-                      return [String(value)]
-                    }),
-                  }
-                  return Effect.succeed({
-                    output,
-                    content: toModelContent(input.questions, output.answers),
-                    metadata: { answers: output.answers },
-                  })
+                  if (state.status === "cancelled")
+                    return Effect.die(new CancelledError({ dismissed: state.dismissed }))
+                  return Effect.succeed(answered(input.questions, state.answer))
                 }),
               ),
         }),

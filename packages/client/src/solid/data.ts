@@ -1502,6 +1502,21 @@ export function createData(config: CreateDataInput) {
           assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
         })
         return
+      case "session.status": {
+        // Only the process running the question streamed the rest of the answer.
+        // Reload its committed transcript without synthesizing a durable execution event.
+        if (event.metadata?.sharedQuestion !== true || event.data.status.type !== "idle") return
+        const id = event.data.sessionID
+        if (store.session.message[id] || messageReads.has(id)) {
+          result.session.message.invalidate(id)
+          refresh(() => result.session.message.sync(id))
+        }
+        if (store.session.info[id] || sync.has(`session:${id}`)) {
+          result.session.invalidate(id)
+          refresh(() => result.session.sync(id))
+        }
+        return
+      }
       case "session.execution.started":
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
@@ -1761,6 +1776,9 @@ export function createData(config: CreateDataInput) {
       case "form.created":
         formUpdates.get(event.data.form.sessionID)?.set(event.data.form.id, event.data.form)
         if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
+        // A child created on a peer has no local session.created event to register it with its parent.
+        if (event.metadata?.sharedQuestion === true && !store.session.info[event.data.form.sessionID])
+          refresh(() => result.session.sync(event.data.form.sessionID))
         setStore("session", "form", event.data.form.sessionID, [
           ...(store.session.form[event.data.form.sessionID] ?? []),
           event.data.form.sessionID === "global" ? { ...event.data.form, location } : event.data.form,

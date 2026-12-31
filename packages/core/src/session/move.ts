@@ -107,7 +107,7 @@ const layer = Layer.effect(
     })
 
     const sourceUnavailable = Effect.fn("SessionMove.sourceUnavailable")(function* (session: Session.Info) {
-      if (yield* execution.isActive(session.id)) return false
+      if (yield* SessionExecution.isBusy(database, execution, session.id)) return false
       if (!(yield* fs.isDir(session.location.directory))) return true
       return yield* SessionRunner.Service.pipe(
         instances.provide(session),
@@ -127,7 +127,7 @@ const layer = Layer.effect(
         // Probe outside the inbox lock so cancellation remains available during initialization.
         const unavailable = yield* sourceUnavailable(session)
         // An idle Session applies the move directly; only an active execution needs the inbox handoff.
-        const active = yield* execution.isActive(input.sessionID)
+        const active = yield* SessionExecution.isBusy(database, execution, input.sessionID)
         const item = SessionInbox.Item.make({
           type: "move",
           payload: destination,
@@ -143,7 +143,7 @@ const layer = Layer.effect(
               (unavailable || !active) &&
               latest.location.directory === session.location.directory &&
               latest.location.workspaceID === session.location.workspaceID &&
-              !(yield* execution.isActive(input.sessionID))
+              !(yield* SessionExecution.isBusy(database, execution, input.sessionID))
             ) {
               // Close the warm connection so the first turn in the destination reconnects
               // with its provider configuration.
