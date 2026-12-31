@@ -610,10 +610,7 @@ const layer = Layer.effect(
       excludeFrom?: string,
     ) {
       const list = (args: string[]) =>
-        repositoryOperation("refresh", repository, args, { index }).pipe(
-          // Embedded repositories are listed as `dir/`; update-index records them as gitlinks.
-          Effect.map((result) => nuls(result.text).map((file) => RelativePath.make(file.replace(/\/$/, "")))),
-        )
+        repositoryOperation("refresh", repository, args, { index }).pipe(Effect.map((result) => nuls(result.text)))
       const [tracked, untracked] = yield* Effect.all(
         [
           list(["diff-files", "--name-only", "-z", "--", literalPathspec(scope)]),
@@ -629,7 +626,27 @@ const layer = Layer.effect(
         ],
         { concurrency: 2 },
       )
-      return { tracked, untracked }
+      // ls-files lists embedded repositories with a trailing slash. An unborn HEAD cannot be staged as a gitlink.
+      const unborn = new Set(
+        yield* Effect.filter(
+          untracked.filter((file) => file.endsWith("/")),
+          (file) =>
+            execute(repository.worktree, proc, [
+              "--git-dir",
+              path.join(repository.worktree, file, ".git"),
+              "rev-parse",
+              "--verify",
+              "--quiet",
+              "HEAD",
+            ]).pipe(
+              Effect.map((result) => result.exitCode === 1),
+              Effect.mapError(spawnFailure("refresh", repository.worktree)),
+            ),
+          { concurrency: 8 },
+        ),
+      )
+      const relative = (file: string) => RelativePath.make(file.replace(/\/$/, ""))
+      return { tracked: tracked.map(relative), untracked: untracked.filter((file) => !unborn.has(file)).map(relative) }
     })
 
     const updateIndex = Effect.fnUntraced(function* (input: {
@@ -1169,8 +1186,11 @@ const layer = Layer.effect(
       return true
     })
 
-    const removePath = (repository: Repository, file: RelativePath) =>
-      fs.remove(path.join(repository.worktree, file), { recursive: true, force: true }).pipe(
+    const removePath = Effect.fnUntraced(function* (repository: Repository, file: RelativePath) {
+      const target = path.join(repository.worktree, file)
+      // A snapshot stores at most a gitlink, so undo cannot recover the contents of a nested repository.
+      if (yield* fs.existsSafe(path.join(target, ".git"))) return
+      yield* fs.remove(target, { recursive: true, force: true }).pipe(
         // `force` only ignores ENOENT. ENOTDIR means an ancestor is now a file (a restored file that had become a
         // directory), so the path is already gone.
         Effect.catchIf(isNotDirectory, () => Effect.void),
@@ -1184,6 +1204,7 @@ const layer = Layer.effect(
             }),
         ),
       )
+    })
 
     const pathsInTree = Effect.fnUntraced(function* (
       repository: Repository,
