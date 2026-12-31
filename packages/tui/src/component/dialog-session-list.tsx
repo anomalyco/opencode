@@ -248,7 +248,7 @@ export function DialogSessionList() {
       options={options()}
       skipFilter={true}
       current={currentSessionID()}
-      focusCurrent={false}
+      focusCurrent={true}
       preserveSelection
       onFilter={(query) => {
         setFilter(query)
