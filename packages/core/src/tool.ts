@@ -766,10 +766,7 @@ const layer = Layer.effect(
                     context,
                     run,
                     // Repair strips `background` against shell's Code Mode schema, so read the original call input.
-                    mode.full &&
-                      found.id === "shell" &&
-                      isRecord(input.call.input) &&
-                      input.call.input.background === true
+                    found.id === "shell" && isRecord(input.call.input) && input.call.input.background === true
                       ? { background: true }
                       : undefined,
                   )
