@@ -22,7 +22,7 @@ pub trait QuoteHost: opencode_kernel::AppEnv {
     /// shell mode, non-session routes, or while Settings covers the window).
     fn quote_session(&self) -> Option<&str>;
 
-    /// Whether `session` is a `/btw` side thread on the page whose own composer can take a quote.
+    /// Whether `session` is a `/btw` side thread on screen whose own composer can take a quote.
     fn thread_takes_quotes(&self, _session: &str) -> bool { false }
 
     /// Whether rendered Markdown file `(session, path)` is currently visible and rendered.

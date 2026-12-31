@@ -21,7 +21,7 @@ pub(crate) struct Threads(HashMap<String, Thread>);
 enum Thread {
     Opening,
     Failed(String),
-    Open { parent: String, selection: Selection, edit: Box<TextEdit>, phase: Phase },
+    Open { selection: Selection, edit: Box<TextEdit>, phase: Phase },
 }
 
 enum Phase {
@@ -39,9 +39,17 @@ pub(crate) fn contains(s: &App, id: &str) -> bool {
     s.kernel.slots.try_untracked(&THREADS).is_some_and(|threads| threads.0.contains_key(id))
 }
 
-/// Whether `id` is an open thread in the side panel on the page, whose composer can take a quote.
+/// Whether `id` is an open thread whose tab is on screen, so its composer can take a quote. A
+/// narrow window has no view for one, and a New tab page is drawn over its pane's active tab.
 pub(crate) fn takes_quotes(s: &App, id: &str) -> bool {
-    matches!(s.kernel.slots.get(&THREADS).0.get(id), Some(Thread::Open { parent, .. }) if s.panel_shows(parent))
+    if s.narrow() || !matches!(s.kernel.slots.get(&THREADS).0.get(id), Some(Thread::Open { .. })) { return false; }
+    let key = crate::panels::panel_key("btw", id);
+    s.side_tab_visible(&key) && s.panel_session_id().is_some_and(|root| {
+        s.session_side(root).is_some_and(|side| {
+            let pane = crate::panels::tabs::session_tab_pane(&side.tab_state.tabs, &key);
+            s.shown_new_tab(root, pane, Some(&key)).is_none()
+        })
+    })
 }
 
 pub(crate) fn refresh(s: &App, id: &str) {
@@ -82,7 +90,6 @@ fn open(s: &mut App, parent: String, id: String) {
             };
             let data = &info["data"];
             *slot = Thread::Open {
-                parent,
                 selection: Selection {
                     model: ModelRef::parse(&data["model"]),
                     agent: data["agent"].as_str().unwrap_or_default().to_owned(),

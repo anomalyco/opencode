@@ -291,7 +291,8 @@ pub fn modifiers(host: &mut dyn QuoteHost, mods: Mods, tx: &mut Tx) -> bool {
     true
 }
 
-/// Each frame: an editor whose quote went closes, and the file search's answer or time-out lands.
+/// Each frame: an editor whose quote went closes, as does one whose side thread left the screen,
+/// keeping what was typed; and the file search's answer or time-out lands.
 pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     let mut changed = false;
     let should_detach = {
@@ -300,6 +301,11 @@ pub fn poll(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
     };
     if should_detach {
         host.quotes_mut().comment.detach();
+        changed = true;
+    }
+    if super::threads::editor_hidden(host) {
+        host.quotes_mut().keep_typed();
+        close(host, false);
         changed = true;
     }
     let missing = {
@@ -464,6 +470,10 @@ pub fn view<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option<El
 fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El> {
     let q = s.quotes();
     if q.comment.sending() && !same_sending_context(s, &q.comment) {
+        return None;
+    }
+    // Its thread left the screen this frame: `poll` closes it.
+    if super::threads::editor_hidden(s) {
         return None;
     }
     let key = q.comment.key()?;

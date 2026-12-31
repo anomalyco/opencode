@@ -57,6 +57,13 @@ pub(super) fn selected_thread(host: &dyn QuoteHost) -> Option<&str> {
     }
 }
 
+/// Whether the open editor's quote waits in a side thread that isn't on screen, so there is nothing
+/// for the editor to stand beside.
+pub(super) fn editor_hidden(host: &dyn QuoteHost) -> bool {
+    let q = host.quotes();
+    q.comment.key().and_then(|key| q.thread_of(key)).is_some_and(|id| !host.thread_takes_quotes(id))
+}
+
 /// Focuses the composer a quote went to: side thread `thread`'s, else the session's.
 pub(super) fn focus_composer(host: &mut dyn QuoteHost, thread: Option<&str>, tx: &mut Tx) {
     match thread {
