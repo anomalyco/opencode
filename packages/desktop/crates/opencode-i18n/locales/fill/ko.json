@@ -1694,7 +1694,7 @@
   "session.goAction.updatePayment": "결제 수단 업데이트",
   "session.goAction.upgrade": "Go Plus로 업그레이드",
   "session.goActive.body": "계속하려면 OpenCode Go 모델로 전환하세요.",
-  "session.goActive.choose": "Go 모델을 선택하세요",
+  "session.goActive.choose": "Go 모델 선택",
   "session.goActive.title": "무료 사용 한도에 도달했습니다.",
   "session.goBalance.empty": "잔액이 모두 소진되었습니다.",
   "session.goBalance.goTitle": "OpenCode Go 한도를 모두 사용했습니다.",
