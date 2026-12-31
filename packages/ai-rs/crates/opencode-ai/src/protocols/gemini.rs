@@ -240,11 +240,7 @@ impl LanguageProtocol for GeminiProtocol {
             headers: response.headers.clone(),
         };
         let machine = GeminiMachine::new(
-            format!(
-                "{}/{}",
-                request.model.provider(),
-                request.model.api().name()
-            ),
+            request.model.route_label(),
             request.model.metadata_key().to_owned(),
             http,
         );

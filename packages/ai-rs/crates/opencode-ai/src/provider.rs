@@ -439,6 +439,10 @@ impl Model {
         &self.0.api
     }
 
+    pub(crate) fn route_label(&self) -> String {
+        format!("{}/{}", self.0.provider, self.0.api.name())
+    }
+
     /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
