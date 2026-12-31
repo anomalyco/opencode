@@ -152,6 +152,10 @@ describe("provider error classification", () => {
       "Too much media: 0 document pages + 102 images > 100",
       "too many images and documents: 104 + 1 > 100",
       "too much media",
+      "zai-org/GLM-5.3 is not a multimodal model",
+      "This model does not support images.",
+      "Upstream request failed: model does not support image(s) input",
+      "400 multimodal input is not supported by this chat renderer",
     ]
     for (const message of mediaFailures) {
       expect(classifyProviderFailure({ message, status: 400 })).toMatchObject({
@@ -171,6 +175,7 @@ describe("provider error classification", () => {
       "You've reached your image generation limit.",
       "You have reached your daily limit of 10 images.",
       "Model supports at most 8192 output tokens",
+      "This model does not support image generation.",
     ]
     for (const message of nonMediaCount) {
       const reason = classifyProviderFailure({ message, status: 400 })

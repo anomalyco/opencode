@@ -33,6 +33,10 @@ describe("MediaLimit.parseMediaCountLimit", () => {
       ["Too many images<h1>413</h1>", ["image"], undefined],
       ["Request contains too many images", ["image"], undefined],
       ["too much media", ["image", "pdf", "video", "audio"], undefined],
+      ["zai-org/GLM-5.3 is not a multimodal model", ["image", "pdf", "video", "audio"], 0],
+      ["This model does not support images.", ["image"], 0],
+      ["model does not support image(s) input", ["image"], 0],
+      ["400 multimodal input is not supported by this chat renderer", ["image", "pdf", "video", "audio"], 0],
     ]
     for (const [message, kinds, max] of cases) {
       expect(MediaLimit.parseMediaCountLimit(message)).toEqual({ kinds, max })
@@ -188,6 +192,23 @@ describe("MediaLimit.parseMediaCountLimit", () => {
         expect(limits.bounds(s2, resolved)?.counts?.image).toEqual({ trigger: 32, target: 24 })
         limits.clearSession(s1)
         expect(limits.bounds(s1, resolved)?.counts?.image).toEqual({ trigger: 32, target: 24 })
+
+        // A route that rejects images outright learns a zero cap shared across sessions.
+        const textOnly = {
+          ref: { providerID: "gateway", id: "text-only" },
+          model: { api: { baseURL: "https://gateway.test/v1" } },
+        } as unknown as SessionRunnerModel.Resolved
+        expect(
+          limits.recordCountFailure(s2, textOnly, "This model does not support images.", {
+            image: 1,
+            pdf: 0,
+            video: 0,
+            audio: 0,
+          }),
+        ).toBe(true)
+        expect(limits.bounds(s1, textOnly)?.counts?.image).toEqual({ trigger: 0, target: 0 })
+        const image = Message.user({ type: "media", media: Media.base64("AAAA", "image/png") })
+        expect(measureMedia(boundMedia([image], limits.bounds(s1, textOnly))).counts.image).toBe(0)
 
         // Session payload byte caps are also scoped per route so switching models clears them immediately.
         expect(limits.recordPayloadFailure(s1, resolved, 1000)).toBe(true)

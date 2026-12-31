@@ -135,6 +135,19 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = Lazy
             r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
             MediaFollowExclusion::None,
         ),
+        // Providers that reject media because the model or renderer is text-only.
+        (
+            r"(?i)\bnot a multimodal model\b",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\bdoes not support image(?:\(s\)|s)?(?:\s+input\b|[.,;!?]|$)",
+            MediaFollowExclusion::None,
+        ),
+        (
+            r"(?i)\b(?:multimodal|image)\s+input\s+is\s+not\s+supported\b",
+            MediaFollowExclusion::None,
+        ),
     ];
     specs
         .iter()
@@ -982,7 +995,7 @@ mod tests {
         assert!(OVERFLOW_NO_BODY.is_some());
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
-        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 12);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
@@ -1018,6 +1031,31 @@ mod tests {
         ));
         assert!(!is_context_overflow_message(
             "model context limit １２ tokens exceeded"
+        ));
+    }
+
+    #[test]
+    fn classifies_unsupported_media_wording() {
+        for message in [
+            "zai-org/GLM-5.3 is not a multimodal model",
+            "This model does not support images.",
+            "model does not support image(s) input",
+            "400 multimodal input is not supported by this chat renderer",
+        ] {
+            let err = classify(Some(400), message, BTreeMap::new());
+            assert!(
+                matches!(err.reason(), AiErrorReason::MediaLimit),
+                "{message}"
+            );
+        }
+        let generated = classify(
+            Some(400),
+            "This model does not support image generation.",
+            BTreeMap::new(),
+        );
+        assert!(matches!(
+            generated.reason(),
+            AiErrorReason::InvalidRequest { .. }
         ));
     }
 

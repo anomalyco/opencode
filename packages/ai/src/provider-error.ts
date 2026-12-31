@@ -79,6 +79,10 @@ const mediaLimitPatterns = [
   /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
+  // Providers that reject media because the model or renderer is text-only.
+  /\bnot a multimodal model\b/i,
+  /\bdoes not support image(?:\(s\)|s)?(?:\s+input\b|[.,;!?]|$)/i,
+  /\b(?:multimodal|image)\s+input\s+is\s+not\s+supported\b/i,
 ]
 
 const exclusions = [
