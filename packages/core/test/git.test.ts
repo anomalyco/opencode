@@ -615,6 +615,26 @@ describe("Git capture", () => {
     }),
   )
 
+  it.live("reuses the last capture when only files inside an embedded repository changed", () =>
+    Effect.gen(function* () {
+      const { root, project, service, repository, capture } = yield* captureSetup
+      const inner = path.join(project, "inner")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(inner, "x.txt"), "x\n")
+        await initRepo(inner)
+        await $`git add . && git commit -q -m inner`.cwd(inner).quiet()
+      })
+      const first = yield* capture()
+      yield* Effect.promise(() => Bun.write(path.join(inner, "x.txt"), "dirty\n"))
+      const trace = path.join(root.path, "trace")
+      expect(yield* withEnv({ GIT_TRACE: trace }, () => capture())).toBe(first)
+      expect((yield* traced(trace)).toSorted()).toEqual(["diff-files", "ls-files"])
+      yield* Effect.promise(() => $`git commit -q -am moved`.cwd(inner).quiet())
+      const moved = yield* capture()
+      expect(yield* service.tree.files({ repository, from: first, to: moved })).toEqual([RelativePath.make("inner")])
+    }),
+  )
+
   it.live("seeds and rebuilds the store from a source with a split index", () =>
     Effect.gen(function* () {
       const root = yield* tmpdirScoped()
