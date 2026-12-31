@@ -151,6 +151,37 @@ describe("pty", () => {
     }),
   )
 
+  ptyTest("preserves exact 2 MiB replay window and cursor slicing across chunks", () =>
+    Effect.gen(function* () {
+      const total = 2 * 1024 * 1024 + 65_536
+      const info = yield* createPty("/usr/bin/env", [
+        "sh",
+        "-c",
+        `stty raw -echo 2>/dev/null; yes abcdefg | head -c ${total}; printf 'TAIL_MARKER'; sleep 30`,
+      ])
+      const live = yield* attachCollecting(info.id)
+      yield* waitForOutput(live.output, "TAIL_MARKER")
+
+      const full = yield* attachCollecting(info.id)
+      expect(full.attachment.replay.length).toBe(2 * 1024 * 1024)
+      expect(full.attachment.replay.endsWith("TAIL_MARKER")).toBe(true)
+      expect(full.attachment.cursor).toBe(total + "TAIL_MARKER".length)
+
+      // Requesting a cursor older than the retained 2 MiB window clamps to the window start.
+      const clamped = yield* attachCollecting(info.id, 128)
+      expect(clamped.attachment.replay).toBe(full.attachment.replay)
+
+      // Requesting a cursor inside the retained window returns the exact suffix.
+      const suffixLen = 10_000
+      const partial = yield* attachCollecting(info.id, full.attachment.cursor - suffixLen)
+      expect(partial.attachment.replay).toBe(full.attachment.replay.slice(-suffixLen))
+
+      // Requesting a cursor past the end returns empty replay.
+      const future = yield* attachCollecting(info.id, full.attachment.cursor + 500)
+      expect(future.attachment.replay).toBe("")
+    }),
+  )
+
   ptyTest("stops delivering output after detach", () =>
     Effect.gen(function* () {
       const pty = yield* Pty.Service
