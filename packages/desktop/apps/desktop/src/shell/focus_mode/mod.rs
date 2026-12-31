@@ -248,8 +248,7 @@ pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
     if !s.side_open() && !is_active_untracked(s) {
         return;
     }
-    let next = if is_active_untracked(s) { PanelLayout::Split } else { PanelLayout::Expanded };
-    if let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.record_open_layout(next); }
+    if !is_active_untracked(s) && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.record_before_full(PanelLayout::Split); }
     let sidebar_was_open = *s.sidebar_open && s.shows_sidebar();
     dispatch(s, Event::Toggle { sidebar_was_open }, tx);
 }
@@ -406,12 +405,13 @@ pub(crate) fn current_layout(s: &App) -> PanelLayout {
     }
 }
 
-/// Flips between chat-only (`Closed`) and the last selected open layout (`Split` or `Expanded`).
+/// Toggles `Closed <-> Split`, expands to `Expanded` on Alt-click, and returns from `Expanded` to the prior layout.
 pub(crate) fn toggle_last_layout(s: &mut App, from_toggle: bool, tx: &mut Tx) -> bool {
     if !Tracked::untracked(&s.settings).full_panel() { return false; }
-    let cur = current_layout(s);
-    let last = s.kernel.slots.try_untracked(&FOCUS_MODE).map(|st| st.last_open.get()).unwrap_or_default();
-    set_panel_layout_inner(s, last.toggle_target(cur), from_toggle, tx);
+    let (cur, m) = (current_layout(s), tx.mods());
+    let expand = from_toggle && m.alt && !m.cmd && !m.ctrl && !m.shift;
+    let before = s.kernel.slots.try_untracked(&FOCUS_MODE).map(|st| st.before_full.get()).unwrap_or_default();
+    set_panel_layout_inner(s, before.toggle_target(cur, expand), from_toggle, tx);
     true
 }
 
@@ -424,7 +424,7 @@ fn set_panel_layout_inner(s: &mut App, target: PanelLayout, from_toggle: bool, t
     dispatch(s, Event::TrayDismiss, tx);
     if s.narrow() || s.settings_open() || !matches!(&*s.route, Route::Session { .. }) { return; }
     let cur = current_layout(s);
-    if let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.record_open_layout(cur); st.record_open_layout(target); }
+    if target == PanelLayout::Expanded && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE) { st.record_before_full(cur); }
     match target {
         PanelLayout::Closed => {
             crate::panels::set_side_region_open(s, false, from_toggle, tx);

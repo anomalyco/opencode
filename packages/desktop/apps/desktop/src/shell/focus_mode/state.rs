@@ -24,23 +24,24 @@ pub enum PanelLayout {
     Expanded,
 }
 
-/// Which open [`PanelLayout`] the panel toggle returns to from [`PanelLayout::Closed`], so
-/// clicking flips between chat-only and whichever open layout was last selected (`Split` or `Expanded`).
+/// Layout to restore when leaving [`PanelLayout::Expanded`] via the panel toggle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OpenLayout {
+pub enum ReturnLayout {
     #[default]
+    Closed,
     Split,
-    Expanded,
 }
 
-impl OpenLayout {
-    pub const fn toggle_target(self, current: PanelLayout) -> PanelLayout {
+impl ReturnLayout {
+    pub const fn toggle_target(self, current: PanelLayout, expand: bool) -> PanelLayout {
         match current {
-            PanelLayout::Closed => match self {
+            PanelLayout::Expanded => match self {
+                Self::Closed => PanelLayout::Closed,
                 Self::Split => PanelLayout::Split,
-                Self::Expanded => PanelLayout::Expanded,
             },
-            PanelLayout::Split | PanelLayout::Expanded => PanelLayout::Closed,
+            PanelLayout::Closed | PanelLayout::Split if expand => PanelLayout::Expanded,
+            PanelLayout::Closed => PanelLayout::Split,
+            PanelLayout::Split => PanelLayout::Closed,
         }
     }
 }
@@ -322,7 +323,7 @@ pub enum BodyScroll {
 pub struct FocusState {
     mode: FocusMode,
     pub tray: ToggleTray,
-    pub last_open: Cell<OpenLayout>,
+    pub before_full: Cell<ReturnLayout>,
     pub tray_aim: Cell<TrayAim>,
     pub page_tone: PageTone,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -346,11 +347,11 @@ impl FocusState {
         }
     }
 
-    pub fn record_open_layout(&self, layout: PanelLayout) {
-        match layout {
-            PanelLayout::Split => self.last_open.set(OpenLayout::Split),
-            PanelLayout::Expanded => self.last_open.set(OpenLayout::Expanded),
-            PanelLayout::Closed => {}
+    pub fn record_before_full(&self, from: PanelLayout) {
+        match from {
+            PanelLayout::Closed => self.before_full.set(ReturnLayout::Closed),
+            PanelLayout::Split => self.before_full.set(ReturnLayout::Split),
+            PanelLayout::Expanded => {}
         }
     }
 }
