@@ -459,10 +459,10 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
     };
 
     let scroll_body = scroller("device-pair-scroll").hidden(
-        col().w_full().grow(1.0).shrink().min_h(0.0),
+        col().w_full().shrink().min_h(0.0),
         body,
     );
-    let inner = col().w_full().min_h(0.0).clip_rounded(12.0).child(header).child(scroll_body);
+    let inner = col().w_full().shrink().min_h(0.0).clip_rounded(12.0).child(header).child(scroll_body);
     let card = col()
         .key("device-pair-card")
         .role("dialog")
