@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import { Question } from "@opencode/schema/question"
 
 export const name = "question"
@@ -54,7 +55,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: { codemode: false },
           description,
@@ -86,34 +87,36 @@ export const Plugin = {
                     })
                     .pipe(Effect.orDie),
                 ),
-                Effect.flatMap((state) => {
-                  // Deliberate defect tunnel (see Permission.assert): a dismissal must dodge
-                  // leaf `mapError` blankets so it never becomes model-facing tool output; it
-                  // resurfaces as a typed failure at SessionModelRequest.executeTool.
-                  // A dismissal with a message (e.g. from a non-interactive client) is ordinary
-                  // model-facing feedback: the model continues instead of the step ending.
-                  if (state.status === "cancelled" && state.message !== undefined)
-                    return Effect.fail(new ToolFailure({ message: state.message }))
-                  if (state.status === "cancelled") return Effect.die(new CancelledError())
-                  const output = {
-                    answers: input.questions.map((_, index): Question.Answer => {
-                      const value = state.answer[`q${index}`]
-                      if (value === undefined) return []
-                      if (Array.isArray(value)) return Array.from(value)
-                      return [String(value)]
-                    }),
-                  }
-                  return Effect.succeed({
-                    output,
-                    content: toModelContent(input.questions, output.answers),
-                    metadata: { answers: output.answers },
-                  })
-                }),
+                Effect.flatMap((state) => finish(input, state)),
               ),
         }),
       )
       .pipe(Effect.orDie)
   }),
+}
+
+export function finish(input: typeof Input.Type, state: Form.TerminalState) {
+  // Deliberate defect tunnel (see Permission.assert): a dismissal must dodge
+  // leaf `mapError` blankets so it never becomes model-facing tool output; it
+  // resurfaces as a typed failure at SessionModelRequest.executeTool.
+  // A dismissal with a message (e.g. from a non-interactive client) is ordinary
+  // model-facing feedback: the model continues instead of the step ending.
+  if (state.status === "cancelled" && state.message !== undefined)
+    return Effect.fail(new ToolFailure({ message: state.message }))
+  if (state.status === "cancelled") return Effect.die(new CancelledError())
+  const output = {
+    answers: input.questions.map((_, index): Question.Answer => {
+      const value = state.answer[`q${index}`]
+      if (value === undefined) return []
+      if (Array.isArray(value)) return Array.from(value)
+      return [String(value)]
+    }),
+  }
+  return Effect.succeed({
+    output,
+    content: toModelContent(input.questions, output.answers),
+    metadata: { answers: output.answers },
+  })
 }
 
 function toField(question: Question.Prompt, index: number): Form.Field {

@@ -9,6 +9,8 @@ import { CodeModeAgents } from "../../codemode/agents.js"
 import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
+import { Form } from "../../form.js"
+import { LocationServiceMap } from "../../location-service-map.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environments.js"
 import { SessionCwd } from "../cwd.js"
@@ -38,6 +40,7 @@ import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
+import { makeResume } from "./resume-interaction.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
@@ -69,6 +72,7 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const flags = yield* Flag.Service
     const lifecycle = yield* LocationLifecycle.Service
+    const locations = yield* LocationServiceMap.Service
     const store = yield* SessionStore.Service
     const context = yield* SessionContext.Service
     const modelTransport = yield* SessionModelTransport.Service
@@ -80,6 +84,14 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
+    const resumeInteraction = yield* makeResume
+    const notifyReload = (sessionID: SessionSchema.ID) =>
+      bus.publish(SessionEvent.Synthetic, {
+        sessionID,
+        text: CONTINUE_AFTER_RELOAD,
+        description: "Continuing after reload",
+        metadata: { notice: "reload" },
+      })
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     const handoff = yield* ServerHandoff.Service
@@ -114,7 +126,13 @@ const layer = Layer.effect(
       }
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
-      yield* settleStaleToolCalls(sessionID)
+      const resumed = yield* settleStaleToolCalls(input)
+      if (resumed !== undefined) {
+        if (resumed.reloaded) yield* notifyReload(sessionID)
+        step = resumed.step
+        at = { _tag: "Continue", step }
+        entering = false
+      }
 
       const advanceToStep = Effect.fn("SessionRunner.advanceToStep")(() =>
         Effect.uninterruptibleMask((restore) =>
@@ -402,6 +420,14 @@ const layer = Layer.effect(
         const activeCwd = yield* cwd.current(sessionID)
         const outcome = yield* steps
           .attempt({
+            placement: (yield* flags.enabled("durable_interactions"))
+              ? {
+                  step,
+                  location: loaded.session.location,
+                  cwd: activeCwd ? { path: activeCwd.absolute, environment: activeCwd.environment.id } : null,
+                }
+              : undefined,
+            isClosing: locations.isClosing,
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
@@ -475,12 +501,7 @@ const layer = Layer.effect(
             return outcome.needsContinuation
           }),
           Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
-            yield* bus.publish(SessionEvent.Synthetic, {
-              sessionID,
-              text: CONTINUE_AFTER_RELOAD,
-              description: "Continuing after reload",
-              metadata: { notice: "reload" },
-            })
+            yield* notifyReload(sessionID)
             return true
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
@@ -604,11 +625,14 @@ const layer = Layer.effect(
       }
     })
 
-    const settleStaleToolCalls = Effect.fn("SessionRunner.settleStaleToolCalls")(function* (
-      sessionID: SessionSchema.ID,
-    ) {
+    const settleStaleToolCalls = Effect.fn("SessionRunner.settleStaleToolCalls")(function* (input: DrainInput) {
+      const sessionID = input.sessionID
       for (const message of yield* SessionHistory.incompleteAssistants(db, sessionID)) {
         if (message.type !== "assistant") continue
+        if (input.at?._tag === "Continue") {
+          const resumed = yield* resumeInteraction(input, message)
+          if (resumed !== undefined) return resumed
+        }
         for (const tool of message.content) {
           if (tool.type !== "tool" || (tool.state.status !== "streaming" && tool.state.status !== "running")) continue
           const metadata = tool.state.status === "running" ? tool.state.metadata : undefined
@@ -652,6 +676,8 @@ export const node = makeLocationNode({
     Environment.node,
     Flag.node,
     LocationLifecycle.node,
+    LocationServiceMap.node,
+    Form.node,
     Environments.node,
     aiClient,
     SessionContext.node,

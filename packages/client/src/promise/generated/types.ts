@@ -3157,6 +3157,7 @@ export type ConfigEntry =
           session_tools?: boolean
           all_flags?: boolean
           todo?: boolean
+          durable_interactions?: boolean
           media_blob?: boolean
           session_asset?: boolean
           artifacts?: boolean

@@ -184,6 +184,7 @@ export function buildLocationServiceMap(
           discard: true,
         }),
       )
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (closed = true)))
       const cached = Effect.map(RcMap.keys(inner.rcMap), (keys) => Array.from(keys))
       const at = (ref: Location.Ref): Key => ({ ref: LocationServiceMap.canonical(ref), instance: undefined })
       const get = (key: Key): Layer.Layer<LocationServices, Instance.Error> =>
@@ -227,6 +228,7 @@ export function buildLocationServiceMap(
       const evictAll = (keys: readonly Key[]) =>
         Effect.forEach(keys, evict, { discard: true, concurrency: "unbounded" }).pipe(Effect.uninterruptible)
       const map: LocationServiceMap.Interface = {
+        isClosing: () => closed,
         get: (ref) => get(at(ref)),
         contextEffect: (ref) => contextEffect(at(ref)),
         contextEffectOption: (ref) =>

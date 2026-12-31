@@ -83,6 +83,24 @@ export type InteractionError = Permission.DeclinedError | Permission.CancelledEr
 /** Tool failures and interactions that stop the step or require a new Location. */
 export type ExecuteError = Tool.Error | InteractionError
 
+export const catchInteraction = (effect: Effect.Effect<Tool.NormalizedResult, Tool.Error>) =>
+  effect.pipe(
+    Effect.catchCauseFilter(
+      (cause) => {
+        const interaction = cause.reasons
+          .map((r) => (Cause.isDieReason(r) ? r.defect : Cause.isFailReason(r) ? r.error.error : undefined))
+          .find(
+            (value): value is InteractionError =>
+              value instanceof Permission.DeclinedError ||
+              value instanceof Permission.CancelledError ||
+              value instanceof QuestionTool.CancelledError,
+          )
+        return interaction ? Result.succeed(interaction) : Result.fail(cause)
+      },
+      (interaction) => Effect.fail(interaction),
+    ),
+  )
+
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
   readonly request: TextRequest
@@ -685,22 +703,7 @@ export const layer = Layer.effect(
         // Permission and question tools raise interaction errors as defects. Promise plugins
         // can also rethrow them wrapped in a Tool.Error.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
-          tools.execute({ ...call, definitions: executable }).pipe(
-            Effect.catchCauseFilter(
-              (cause) => {
-                const interaction = cause.reasons
-                  .map((r) => (Cause.isDieReason(r) ? r.defect : Cause.isFailReason(r) ? r.error.error : undefined))
-                  .find(
-                    (value): value is InteractionError =>
-                      value instanceof Permission.DeclinedError ||
-                      value instanceof Permission.CancelledError ||
-                      value instanceof QuestionTool.CancelledError,
-                  )
-                return interaction ? Result.succeed(interaction) : Result.fail(cause)
-              },
-              (interaction) => Effect.fail(interaction),
-            ),
-          ),
+          tools.execute({ ...call, definitions: executable }).pipe(catchInteraction),
       }
     })
 
