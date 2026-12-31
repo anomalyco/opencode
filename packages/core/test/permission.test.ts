@@ -871,6 +871,16 @@ describe("Permission", () => {
       )
       expect(yield* check("env git push")).toBe("deny")
       expect(yield* check("env git status")).toBe("allow")
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:env *", effect: "deny" },
+        { action: "tool.use", resource: "shell:git *", effect: "allow" },
+      )
+      expect(yield* check("env git push")).toBe("deny")
+
+      yield* setPolicies()
+      yield* setRules([rule("ask", "*"), rule("ask", "git push *")])
+      const unattended = [rule("allow", "*"), rule("ask", "git push *")]
+      expect(yield* check("env git push").pipe(Effect.provideService(Permission.Unattended, unattended))).toBe("deny")
     }),
   )
 
@@ -941,7 +951,7 @@ describe("Permission", () => {
             }),
           )
           expect(after).toBeGreaterThanOrEqual(before)
-        }).run({ seed: 20261230, maxRuns: 300 }),
+        }).run({ seed: 20261230, maxRuns: 1000 }),
       )
     }),
   )
