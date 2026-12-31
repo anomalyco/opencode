@@ -141,16 +141,21 @@ fn preset_row_inner(
         name_group = name_group.child(speed_mark(p, sp, bolts_of(sp, d.offered)));
     }
     if let Some(id) = d.model_id {
-        name_group = name_group.child(
-            text(["·  ", id].concat())
-                .key("preset-model-id")
-                .font(ROW_TEXT)
-                .color(p.faint)
-                .truncate_fade()
-                .shrink()
-                .help_when_truncated(id)
-                .help_above(),
-        );
+        // Colliding IDs differ at either end (e.g. `-value` vs `-fast`, or `bytedance/` vs
+        // `volcengine/`), so elide the middle and keep the separator dot outside it.
+        name_group = name_group
+            .child(text("·").font(ROW_TEXT).color(p.faint))
+            .child(
+                text(id)
+                    .key("preset-model-id")
+                    .font(ROW_TEXT)
+                    .color(p.faint)
+                    .dir(rune::Direction::Ltr)
+                    .truncate_middle()
+                    .shrink()
+                    .help_when_truncated(id)
+                    .help_above(),
+            );
     }
     if let Some(provider) = d.provider {
         name_group = name_group.child(

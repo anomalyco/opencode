@@ -215,7 +215,7 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
                 let mut opt = opt
                     .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                         .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
-                        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(ROW).color(p.faint).truncate().shrink().min_w(0.0)))
+                        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(ROW).color(p.faint).dir(rune::Direction::Ltr).truncate_middle().shrink().min_w(0.0)))
                         // The drawer leaves Favorites out, so every favorite shows its star here.
                         .children(starred.then(|| super::dialog::favorite_star(p))))
                     .children((item.key == selected).then(|| icon(&ic::CHECK, 14.0).color(p.icon)));
