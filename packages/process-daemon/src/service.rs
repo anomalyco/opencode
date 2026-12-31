@@ -2129,6 +2129,7 @@ fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
     if format != Format::Vt {
         return Ok(output);
     }
+    let output = restore_blank_rows(terminal, output)?;
     // Ghostty's formatter omits the cursor shape (DECSCUSR); add it when a program set one.
     // Ghostty keeps the shape per screen, so this is the active screen's shape only: a shape
     // set on the normal screen is not carried while the alternate screen is active.
@@ -2142,6 +2143,25 @@ fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
         terminal.cursor_y()? + 1,
         terminal.cursor_x()? + 1,
     ))
+}
+
+/// Ghostty's formatter trims blank rows at the end. With scrollback a client then scrolls too
+/// little and has every row too low, so the next output overwrites the last lines.
+fn restore_blank_rows(terminal: &Terminal, mut output: String) -> Result<String> {
+    let total = terminal.total_rows()?;
+    // Only rows are separated by CRLF; the state around them never contains one.
+    let missing = (total - 1).saturating_sub(output.matches("\r\n").count());
+    if missing == 0 || total <= usize::from(terminal.rows()?) {
+        return Ok(output);
+    }
+    // They go right after the last row: the margins that follow would limit the scrolling.
+    let rows = terminal.format_vt_rows()?;
+    let rows = String::from_utf8_lossy(&rows);
+    let start = output
+        .find(&*rows)
+        .context("Ghostty checkpoint does not contain the terminal rows")?;
+    output.insert_str(start + rows.len(), &"\r\n".repeat(missing));
+    Ok(output)
 }
 
 fn update_offsets(info: &Arc<RwLock<ProcessInfo>>, replay: &ReplayBuffer, output_lines: u64) {
@@ -3270,6 +3290,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checkpoint_keeps_blank_rows_after_scrollback() {
+        let lines = (0..500)
+            .map(|line| format!("\x1b[3{}mline {line}\x1b[0m\r\n", line % 8))
+            .collect::<String>();
+        for end in [
+            "",
+            "\r\n\r\n",
+            "\x1b[H\x1b[J",
+            "\x1b[2;4r",
+            "\x1b[1;44m",
+            "\x1b[?2004h\x1b[3g",
+            "last",
+        ] {
+            let mut source = rows_terminal(20, 6, &format!("{lines}{end}"));
+            let checkpoint = format_terminal(&source, Format::Vt).unwrap();
+            let mut restored = rows_terminal(20, 6, &checkpoint);
+            for output in ["", "next line\r\n"] {
+                source.vt_write(output.as_bytes());
+                restored.vt_write(output.as_bytes());
+                assert_eq!(
+                    format_rows(&restored, Some(u16::MAX)).unwrap(),
+                    format_rows(&source, Some(u16::MAX)).unwrap(),
+                    "{end:?} {output:?}"
+                );
+            }
+        }
+        let blank = rows_terminal(20, 6, &"\r\n".repeat(20));
+        let checkpoint = format_terminal(&blank, Format::Vt).unwrap();
+        let restored = rows_terminal(20, 6, &checkpoint);
+        assert_eq!(restored.total_rows().unwrap(), blank.total_rows().unwrap());
     }
 
     #[test]
