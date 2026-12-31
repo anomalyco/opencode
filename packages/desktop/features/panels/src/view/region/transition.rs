@@ -259,12 +259,12 @@ pub(super) fn side_dim(
     col_open: bool,
     sliding: bool,
     expanded: bool,
+    reduced: bool,
 ) -> El {
     let [left, top, bottom, width] = rect;
-    let sw = opencode_ui::style::settled_software();
     let shown = col_open || sliding;
     let opacity = if col_open || (sliding && expanded) { 0.0 } else { 1.0 };
-    let motion = if sw || expanded || !shown {
+    let motion = if reduced || expanded || !shown {
         opencode_ui::style::INSTANT
     } else if col_open {
         OPEN_FADE
