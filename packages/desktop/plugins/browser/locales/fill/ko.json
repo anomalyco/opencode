@@ -91,7 +91,7 @@
   "failed.redirects.description": "사이트에서 계속 다른 주소로 이동했습니다. 나중에 다시 시도하세요.",
   "failed.redirects.title": "이 사이트에서 리디렉션이 너무 많이 발생했습니다",
   "failed.slow.description": "사이트가 혼잡할 수 있습니다. 잠시 후 새로고침하세요.",
-  "failed.slow.title": "이 사이트의 응답 시간이 너무 깁니다",
+  "failed.slow.title": "이 사이트의 응답 시간이 초과되었습니다",
   "failed.unavailable.title": "이 페이지를 표시할 수 없습니다",
   "failed.unreachable.description": "주소에 오타가 있는지 확인하세요. 주소가 맞다면 사이트가 일시적으로 중단되었을 수 있습니다.",
   "failed.unreachable.title": "이 사이트에 연결할 수 없습니다",
