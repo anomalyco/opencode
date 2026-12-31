@@ -14,7 +14,7 @@ use crate::media::protocol::{
     DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
     decoded_asset, inline_required, modality_usage, ref_id, total_tokens,
 };
-use crate::protocols::shared::{is_http_url, subtract_tokens};
+use crate::protocols::shared::{is_gemini_content_filtered, is_http_url, subtract_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
@@ -22,27 +22,9 @@ use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new("google-images", "Google Images", "google");
 
-const CONTENT_FILTER_REASONS: &[&str] = &[
-    "IMAGE_SAFETY",
-    "RECITATION",
-    "SAFETY",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "MODEL_ARMOR",
-    "IMAGE_PROHIBITED_CONTENT",
-    "IMAGE_RECITATION",
-    "LANGUAGE",
-    "ESCALATION",
-    "PUP_LIMITED_DISABLED",
-];
-
-pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
-    CONTENT_FILTER_REASONS.contains(&reason)
-}
-
 /// Typed provider-native `generationConfig` options for Google Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleImageOptions {
     /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +35,31 @@ pub struct GoogleImageOptions {
     /// Include thoughts.
     #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
+}
+
+impl GoogleImageOptions {
+    /// Create a new `GoogleImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set thinking level.
+    pub fn thinking_level(mut self, thinking_level: impl Into<String>) -> Self {
+        self.thinking_level = Some(thinking_level.into());
+        self
+    }
+
+    /// Set include thoughts.
+    pub fn include_thoughts(mut self, include_thoughts: bool) -> Self {
+        self.include_thoughts = Some(include_thoughts);
+        self
+    }
 }
 
 impl From<GoogleImageOptions> for NativeMap {

@@ -20,7 +20,14 @@ use crate::prompt;
 
 const NOT_ENABLED: &str = "Remote access was not enabled. To pair locally, run `opencode pair`.";
 
-pub const REMOTE_WARNING: &str = "This will expose your OpenCode server to the internet.\nTraffic is end-to-end encrypted, and access requires your server password.\nTo pair locally instead, run `opencode pair` without the --remote flag.";
+pub const REMOTE_WARNING: &str = "This will expose your OpenCode server to the internet.\nTraffic is end-to-end encrypted, and access is limited to paired devices and your server password.\nTo pair locally instead, run `opencode pair` without the --remote flag.";
+
+pub(crate) fn is_four_word_code(code: &str) -> bool {
+    let mut parts = code.split('-');
+    let count =
+        parts.by_ref().filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase())).count();
+    count == 4 && code.bytes().filter(|&byte| byte == b'-').count() == 3
+}
 
 pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
     let local = Local::from_env()?;
@@ -60,7 +67,7 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     };
     let pairing = client.server_pair().await?;
     print(&links(&urls, &pairing.code, pairing.expires_in))?;
-    if args.remote || args.url.is_some() {
+    if is_four_word_code(&pairing.code) || args.remote || args.url.is_some() {
         return Ok(());
     }
     if let Some(hint) = ssh_hint(&endpoint.url) {
@@ -77,8 +84,9 @@ pub(crate) async fn server_urls(client: &Client, url: Option<&str>) -> error::Re
     }
 }
 
-/// The links, and a QR code of the reachable ones, as TS prints them to stdout.
+/// The links, QR code, and (for four-word device codes) the four words below the QR, as TS prints them to stdout.
 fn links(urls: &[String], code: &str, expires_in: i64) -> String {
+    let devices = is_four_word_code(code);
     let links: Vec<String> = urls
         .iter()
         .map(|url| {
@@ -88,11 +96,13 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
                 .map_or_else(|_| format!("{url}/auth/connect/{code}"), String::from)
         })
         .collect();
-    // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
+    // Prefer reachable non-loopback URLs in the QR code so scanning devices do not dial themselves.
+    // With four-word pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
     let remote: Vec<&String> = urls
         .iter()
         .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
         .collect();
+    let qr_urls: Vec<&String> = if devices && remote.is_empty() { urls.iter().collect() } else { remote };
     let mut lines = vec![
         String::new(),
         format!(
@@ -105,8 +115,8 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
         lines.push("  (no server URLs)".into());
     }
     lines.extend(links.iter().map(|link| format!("  {link}")));
-    if !remote.is_empty() {
-        let payload = serde_json::json!({ "code": code, "urls": remote }).to_string();
+    if !qr_urls.is_empty() {
+        let payload = serde_json::json!({ "code": code, "urls": qr_urls }).to_string();
         lines.push(String::new());
         lines.push(
             qr::render_unicode_compact(&payload, 2)
@@ -115,6 +125,10 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
                 .collect::<Vec<_>>()
                 .join("\n"),
         );
+    }
+    if devices {
+        lines.push(String::new());
+        lines.push(format!("  {code}"));
     }
     lines.push(String::new());
     lines.join("\n") + "\n"
@@ -210,6 +224,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn four_word_code_detection() {
+        assert!(is_four_word_code("violin-garden-tiger-lamp"));
+        assert!(is_four_word_code("a-b-c-d"));
+        assert!(!is_four_word_code("PAIRCODE42"));
+        assert!(!is_four_word_code("XK7Q2M"));
+        assert!(!is_four_word_code("Violin-garden-tiger-lamp"));
+        assert!(!is_four_word_code("one-two-three"));
+        assert!(!is_four_word_code("one-two-three-four-five"));
+        assert!(!is_four_word_code("one--three-four"));
+        assert!(!is_four_word_code("one-two-three-4"));
+    }
+
+    #[test]
     fn links_follow_the_server_urls() {
         let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600);
         assert_eq!(
@@ -223,7 +250,38 @@ mod tests {
         assert!(links(&["https://127.example.com".into()], "abc", 600).contains("████"));
     }
 
-    /// machine.test.ts "machine reach".
+    #[test]
+    fn four_word_links_always_include_qr_and_words() {
+        let code = "violin-garden-tiger-lamp";
+        let loopback = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096".into()], code, 300);
+        let expected_loopback_qr = qr::render_unicode_compact(
+            &serde_json::json!({ "code": code, "urls": ["http://127.0.0.1:4096", "http://[::1]:4096"] }).to_string(),
+            2,
+        )
+        .split('\n')
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert!(loopback.contains("expire in 5 minutes."));
+        assert!(loopback.contains(&expected_loopback_qr));
+        assert!(loopback.ends_with(&format!("\n\n  {code}\n\n")));
+
+        let mixed = links(&["http://127.0.0.1:4096".into(), "http://192.168.1.20:4096".into()], code, 300);
+        let expected_remote_qr = qr::render_unicode_compact(
+            &serde_json::json!({ "code": code, "urls": ["http://192.168.1.20:4096"] }).to_string(),
+            2,
+        )
+        .split('\n')
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert!(mixed.contains(&format!("  http://127.0.0.1:4096/auth/connect/{code}")));
+        assert!(mixed.contains(&format!("  http://192.168.1.20:4096/auth/connect/{code}")));
+        assert!(mixed.contains(&expected_remote_qr));
+        assert!(mixed.ends_with(&format!("\n\n  {code}\n\n")));
+    }
+
+    /// device.test.ts "service URL classification".
     #[test]
     fn loopback_hosts_match_typescript() {
         for (hostname, expected) in [

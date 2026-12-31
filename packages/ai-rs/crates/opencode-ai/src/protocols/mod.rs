@@ -128,6 +128,8 @@ pub mod shared;
 pub(crate) mod speaker_turns;
 #[cfg(feature = "speech")]
 pub(crate) mod speech_common;
+#[cfg(any_language_protocol)]
+pub(crate) mod stream_driver;
 #[cfg(feature = "decision")]
 pub mod system_one;
 #[cfg(feature = "venice")]

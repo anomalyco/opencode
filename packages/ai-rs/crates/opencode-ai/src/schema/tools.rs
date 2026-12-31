@@ -6,6 +6,7 @@ use crate::schema::options::{CacheHint, FreeformFormat};
 /// Freeform (non-JSON) wire input format for a tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum Freeform {
     /// Text variant.
     Text {
@@ -88,6 +89,7 @@ impl Freeform {
 /// Rich content block inside a `ToolResultValue::Content`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ToolResultContentPart {
     /// Text variant.
     Text {
@@ -358,6 +360,7 @@ impl ToolChanges {
 
 /// Grouped namespace of tools.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolNamespace {
     /// Item or tool name.
     pub name: String,

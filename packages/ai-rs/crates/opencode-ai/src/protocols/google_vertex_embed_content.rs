@@ -22,6 +22,7 @@ const NAME: &str = "Google Vertex embedContent";
 
 /// Typed options for Vertex `embedContentConfig`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVertexEmbeddingOptions {
     /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
@@ -41,6 +42,43 @@ pub struct GoogleVertexEmbeddingOptions {
     )]
     /// Audio track extraction.
     pub audio_track_extraction: Option<bool>,
+}
+
+impl GoogleVertexEmbeddingOptions {
+    /// Create a new `GoogleVertexEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set auto truncate.
+    pub fn auto_truncate(mut self, auto_truncate: bool) -> Self {
+        self.auto_truncate = Some(auto_truncate);
+        self
+    }
+
+    /// Set document ocr.
+    pub fn document_ocr(mut self, document_ocr: bool) -> Self {
+        self.document_ocr = Some(document_ocr);
+        self
+    }
+
+    /// Set audio track extraction.
+    pub fn audio_track_extraction(mut self, audio_track_extraction: bool) -> Self {
+        self.audio_track_extraction = Some(audio_track_extraction);
+        self
+    }
 }
 
 impl From<GoogleVertexEmbeddingOptions> for NativeMap {

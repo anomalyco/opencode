@@ -1620,7 +1620,7 @@ describe("SessionRestart background recovery", () => {
                 Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
               ),
             ),
-            Flag.node.replace(Flag.testLayer([], { overrides: "machines" })),
+            Flag.node.replace(Flag.testLayer([], { overrides: "devices" })),
           ],
         ),
         scope,

@@ -148,11 +148,7 @@ impl Transport for ScriptedTransport {
                         Box::pin(s)
                     }
                 };
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body,
-            })
+            Ok(HttpResponse::new(200, headers, body))
         })
     }
 }
@@ -779,13 +775,7 @@ async fn parses_text_reasoning_usage_and_cost() {
     assert_eq!(u.cache_read_input_tokens, Some(1));
     assert_eq!(u.reasoning_tokens, Some(1));
     assert_eq!(u.total_tokens, Some(7));
-    assert_eq!(
-        u.cost,
-        Some(UsageCost {
-            usd: 0.0,
-            source: UsageCostSource::Provider,
-        })
-    );
+    assert_eq!(u.cost, Some(UsageCost::new(0.0, UsageCostSource::Provider)));
 }
 
 #[tokio::test]
@@ -1405,11 +1395,10 @@ async fn does_not_resume_response_cut_off_by_its_own_timeout() {
     }]);
     let client = client_with(transport.clone());
 
-    let req = continued_request().http(HttpOptions::default().timeout(TimeoutOptions {
-        total: Some(Timeout::Duration(Duration::from_secs(1))),
-        headers: None,
-        chunk: None,
-    }));
+    let req = continued_request().http(
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().total(Timeout::Duration(Duration::from_secs(1)))),
+    );
 
     let handle = tokio::spawn(async move { client.generate(req).await });
     stalled.notified().await;
@@ -1464,11 +1453,12 @@ async fn continues_split_gemini_responses_with_vertex_body() {
 
 #[test]
 fn usage_visible_output_and_reasoning_part() {
-    let u = Usage {
-        input_tokens: Some(5),
-        output_tokens: Some(3),
-        reasoning_tokens: Some(1),
-        ..Usage::default()
+    let u = {
+        let mut v = Usage::default();
+        v.input_tokens = Some(5);
+        v.output_tokens = Some(3);
+        v.reasoning_tokens = Some(1);
+        v
     };
     assert_eq!(u.visible_output_tokens(), 2);
     assert_eq!(ReasoningPart::new("think").text, "think");

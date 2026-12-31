@@ -11,6 +11,7 @@ use crate::schema::tools::{ToolChanges, ToolResultValue};
 /// Unknown phase strings are rejected rather than passed through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum MessagePhase {
     /// Commentary variant.
     Commentary,
@@ -30,6 +31,7 @@ impl MessagePhase {
 
 /// Text part inside a system prompt or system message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SystemPart {
     /// Text content.
     pub text: String,
@@ -68,6 +70,7 @@ impl From<String> for SystemPart {
 
 /// Message content part representing text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TextPart {
     /// Text content.
     pub text: String,
@@ -105,6 +108,7 @@ impl TextPart {
 
 /// Message content part representing reasoning.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReasoningPart {
     /// Text content.
     pub text: String,
@@ -136,6 +140,12 @@ impl ReasoningPart {
         self
     }
 
+    /// Set cache.
+    pub fn cache(mut self, hint: CacheHint) -> Self {
+        self.cache = Some(hint);
+        self
+    }
+
     /// Set native.
     /// Attach provider-native metadata.
     pub fn native(mut self, native: NativeMetadata) -> Self {
@@ -146,6 +156,7 @@ impl ReasoningPart {
 
 /// Message content part representing media.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MediaPart {
     /// Attached media asset.
     pub media: MediaAsset,
@@ -193,6 +204,7 @@ impl MediaPart {
 
 /// Message content part representing tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolCallPart {
     /// Unique identifier.
     pub id: String,
@@ -250,6 +262,7 @@ impl ToolCallPart {
 
 /// Message content part representing tool result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolResultPart {
     /// Unique identifier.
     pub id: String,
@@ -332,6 +345,7 @@ pub enum CompactionContent {
 
 /// Compaction checkpoint part carried on assistant messages and stream events.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct CompactionPart {
     /// Originating provider identifier for replay validation.
     pub provider: Option<ProviderId>,
@@ -464,6 +478,7 @@ impl<'de> Deserialize<'de> for CompactionPart {
 
 /// Message content part representing effort.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EffortPart {
     /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -538,6 +553,7 @@ pub enum AssistantContentPart {
 
 /// Message with the system role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SystemMessage {
     /// Content.
     #[serde(default)]
@@ -550,8 +566,32 @@ pub struct SystemMessage {
     pub tools: Option<ToolChanges>,
 }
 
+impl SystemMessage {
+    /// Create a new `SystemMessage`.
+    pub fn new(content: Vec<SystemPart>) -> Self {
+        Self {
+            content,
+            effort: None,
+            tools: None,
+        }
+    }
+
+    /// Set the mid-conversation reasoning effort update.
+    pub fn effort(mut self, effort: EffortPart) -> Self {
+        self.effort = Some(effort);
+        self
+    }
+
+    /// Set mid-conversation tool changes.
+    pub fn tools(mut self, tools: ToolChanges) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+}
+
 /// Message with the user role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UserMessage {
     /// Content.
     pub content: Vec<UserContentPart>,
@@ -578,6 +618,7 @@ impl UserMessage {
 
 /// Message with the assistant role.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AssistantMessage {
     /// Content.
     pub content: Vec<AssistantContentPart>,
@@ -637,9 +678,17 @@ impl AssistantMessage {
 
 /// Message with the tool role.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolMessage {
     /// Content.
     pub content: Vec<ToolResultPart>,
+}
+
+impl ToolMessage {
+    /// Create a new `ToolMessage`.
+    pub fn new(content: Vec<ToolResultPart>) -> Self {
+        Self { content }
+    }
 }
 
 /// Plain conversation message tagged by `role`.

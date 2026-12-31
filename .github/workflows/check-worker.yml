@@ -1,0 +1,89 @@
+name: check-worker
+
+# Checks packages/worker (pure-Blood opencode-worker) on Linux and macOS.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - packages/worker/**
+      - packages/core/test/fixture/**
+      - .github/workflows/check-worker.yml
+  pull_request:
+    paths:
+      - packages/worker/**
+      - packages/core/test/fixture/**
+      - .github/workflows/check-worker.yml
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('check-worker-{0}', github.event.pull_request.number) || format('check-worker-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: blacksmith-4vcpu-ubuntu-2404
+          - name: darwin-arm64
+            runner: blacksmith-6vcpu-macos-15
+    env:
+      BLOOD_DEV_JIT: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure clang >= 19 and lld
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          major="$(clang --version 2>/dev/null | grep -oE 'version [0-9]+' | head -n1 | awk '{print $2}' || echo 0)"
+          if [ "$major" -lt 19 ] || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 binutils >/dev/null
+            mkdir -p "$RUNNER_TEMP/bin"
+            ln -sf "$(command -v clang-19)" "$RUNNER_TEMP/bin/clang"
+            ln -sf "$(command -v ld.lld-19)" "$RUNNER_TEMP/bin/ld.lld"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install pinned Blood toolchain
+        shell: bash
+        run: bash packages/worker/scripts/install-toolchain.sh >> "$GITHUB_PATH"
+
+      - name: Check
+        working-directory: packages/worker
+        shell: bash
+        run: blood --no-color check --all-errors
+
+      - name: Lint
+        working-directory: packages/worker
+        shell: bash
+        run: blood --no-color lint
+
+      - name: Test
+        working-directory: packages/worker
+        shell: bash
+        run: blood --no-color test
+
+      - name: Build and smoke test
+        working-directory: packages/worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          blood --no-color build worker_app.main --release -o .build/opencode-worker
+          ls -lh .build/opencode-worker
+          .build/opencode-worker version --json

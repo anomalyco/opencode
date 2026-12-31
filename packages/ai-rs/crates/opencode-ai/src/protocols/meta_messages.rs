@@ -12,7 +12,7 @@ use crate::protocols::anthropic_messages;
 use crate::protocols::meta_responses::MetaWebSearchTool;
 use crate::protocols::shared::flatten_tools;
 use crate::schema::events::EventStream;
-use crate::schema::options::{Capabilities, ExplicitCacheCapability, ToolUpdateKind};
+use crate::schema::options::{Capabilities, ExplicitCacheCapability};
 use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
@@ -30,24 +30,18 @@ pub fn api() -> Api {
 }
 
 impl LanguageProtocol for MetaMessagesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&anthropic_messages::PlainAnthropicMessagesProtocol {
+            version_header: anthropic_messages::VersionHeader::Omit,
+        })
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }
 
     fn path(&self) -> &'static str {
         anthropic_messages::PATH
-    }
-
-    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
-        anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
-        anthropic_messages::AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {

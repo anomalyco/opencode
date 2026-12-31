@@ -48,7 +48,7 @@ export const Plugin = {
     const access = yield* FileAccess.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    if (!(yield* Flag.enabled("machines")) || environment.id !== Environment.localID) return
+    if (!(yield* Flag.enabled("devices")) || environment.id !== Environment.localID) return
 
     // Copies a file between two machines directly, or between one machine and this server through the server, with the
     // approvals the file tools ask for: read on the source and edit on the target, and for a move edit on the source too,
@@ -136,7 +136,7 @@ export const Plugin = {
             Effect.map(source.environment.files.read(source.absolute, { offset, length }), (result) => result.bytes),
           )
         // Non-relayed remote sources pipeline up to 3x 1 MiB reads in order (capped at 3 MiB in flight) to keep
-        // direct Iroh and WebSocket pipes busy; relayed or local sources paginate dynamically per chunk.
+        // direct blood-p2p and WebSocket pipes busy; relayed or local sources paginate dynamically per chunk.
         const nonRelayedRemote = source.machine !== undefined && !policy.relayed()
         const sourceStream = target.environment.files.writeStream ? source.environment.files.stream : undefined
         const chunks = sourceStream

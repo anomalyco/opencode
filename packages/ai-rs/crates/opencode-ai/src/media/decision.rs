@@ -5,7 +5,6 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,18 +12,19 @@ use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::{merge_native_defaults, read_executed_body};
-use crate::protocols::shared::join_url;
+use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::native_options::DecisionNativeOptions;
 use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
-use crate::transport::{HttpRequest, RequestExecutor};
+use crate::transport::RequestExecutor;
 
 /// One input item submitted to a decision model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionPart {
     /// Text variant.
     Text {
@@ -198,6 +198,7 @@ impl ScoreLevel {
 /// Typed question posed to a decision model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionQuestion {
     /// Predicate variant.
     Predicate {
@@ -311,6 +312,7 @@ pub struct ScoreProbability {
 /// Why one question in a decision response has no answer while other answers succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionErrorReason {
     /// Refusal variant.
     Refusal,
@@ -454,6 +456,7 @@ impl DecisionRequest {
 
 /// Decision response with answers in question order plus optional usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionResponse {
     /// Answers returned in question/field order.
     pub answers: Vec<DecisionAnswer>,
@@ -514,48 +517,23 @@ pub(crate) async fn execute_decision(
 
     let default_path = protocol.path(resolved.model.id());
     let path = resolved.model.resolve_path(&default_path);
-    let mut query = resolved.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &path, &query)?;
 
     resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!("Failed to serialize decision request body: {err}"))
-    })?;
-
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    for (k, v) in resolved.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in resolved
-        .model
-        .auth()
-        .resolve_async(resolved.model.provider(), resolved.api_key.as_ref())
-        .await?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    http_request.body = Some(Bytes::from(bytes));
-    http_request.apply_encoding(merged_http.encoding)?;
-    resolved
-        .model
-        .auth()
-        .apply_custom(&mut http_request, resolved.api_key.as_ref())?;
+    let http_request = build_json_request(JsonRequestSpec {
+        model: &resolved.model,
+        base_url,
+        path: &path,
+        merged_http: &merged_http,
+        api_key: resolved.api_key.as_ref(),
+        fixed_headers: protocol.fixed_headers(),
+        text_request: None,
+        body: &body,
+        body_label: "decision request body",
+    })
+    .await?;
 
     let (body_text, response) = crate::retry::retry_future(
         retry,

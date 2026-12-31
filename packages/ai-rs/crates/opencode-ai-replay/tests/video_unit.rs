@@ -85,22 +85,22 @@ fn json_resp_headers(
 ) -> HttpResponse {
     headers.insert("content-type".into(), "application/json".into());
     let bytes = Bytes::from(serde_json::to_vec(&value).unwrap());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 fn bytes_resp(status: u16, content_type: &str, data: &[u8]) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
     let bytes = Bytes::copy_from_slice(data);
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 // ===========================================================================
@@ -199,24 +199,24 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     let vid = json!({ "url": "https://example.test/in.mp4" });
     client
         .video()
-        .start(VideoRequest::new(model.clone(), "brighter").native(
-            opencode_ai::providers::xai::XaiVideoOptions {
-                mode: Some("edit".into()),
-                video: Some(vid.clone()),
-                ..Default::default()
-            },
-        ))
+        .start(
+            VideoRequest::new(model.clone(), "brighter").native(
+                opencode_ai::providers::xai::XaiVideoOptions::new()
+                    .mode("edit")
+                    .video(vid.clone()),
+            ),
+        )
         .await
         .unwrap();
     client
         .video()
-        .start(VideoRequest::new(model.clone(), "keep going").native(
-            opencode_ai::providers::xai::XaiVideoOptions {
-                mode: Some("extend".into()),
-                video: Some(vid.clone()),
-                ..Default::default()
-            },
-        ))
+        .start(
+            VideoRequest::new(model.clone(), "keep going").native(
+                opencode_ai::providers::xai::XaiVideoOptions::new()
+                    .mode("extend")
+                    .video(vid.clone()),
+            ),
+        )
         .await
         .unwrap();
     let calls = t.calls();
@@ -408,32 +408,34 @@ async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
     let running = c_status.video().status(&model, "req_1").await.unwrap();
     assert_eq!(
         running.as_running(),
-        Some(&opencode_ai::JobProgress {
-            progress: Some(0.435),
-            window: Some(2),
-            total_windows: Some(5),
-            rendered_seconds: Some(13.0),
-            eta_seconds: Some(82.0),
-            phase: Some("refining".into()),
-            refine_step: Some(2),
-            refine_total: Some(4),
-            preview_urls: Some(vec![
+        Some(&{
+            let mut v = opencode_ai::JobProgress::default();
+            v.progress = Some(0.435);
+            v.window = Some(2);
+            v.total_windows = Some(5);
+            v.rendered_seconds = Some(13.0);
+            v.eta_seconds = Some(82.0);
+            v.phase = Some("refining".into());
+            v.refine_step = Some(2);
+            v.refine_total = Some(4);
+            v.preview_urls = Some(vec![
                 "https://video.test/window-1.mp4".into(),
                 "https://video.test/window-2.mp4".into(),
-            ]),
-            ..opencode_ai::JobProgress::default()
+            ]);
+            v
         })
     );
 
     let queued = c_status.video().status(&model, "req_1").await.unwrap();
     assert_eq!(
         queued.as_running(),
-        Some(&opencode_ai::JobProgress {
-            queue_position: Some(4),
-            queue_wait_seconds: Some(12.5),
-            step: Some(3),
-            total_steps: Some(10),
-            ..opencode_ai::JobProgress::default()
+        Some(&{
+            let mut v = opencode_ai::JobProgress::default();
+            v.queue_position = Some(4);
+            v.queue_wait_seconds = Some(12.5);
+            v.step = Some(3);
+            v.total_steps = Some(10);
+            v
         })
     );
 
@@ -446,11 +448,12 @@ async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
     let lenient = c_status.video().status(&model, "req_1").await.unwrap();
     assert_eq!(
         lenient.as_running(),
-        Some(&opencode_ai::JobProgress {
-            queue_position: Some(4),
-            window: Some(1),
-            refine_step: Some(0),
-            ..opencode_ai::JobProgress::default()
+        Some(&{
+            let mut v = opencode_ai::JobProgress::default();
+            v.queue_position = Some(4);
+            v.window = Some(1);
+            v.refine_step = Some(0);
+            v
         })
     );
 
@@ -977,11 +980,11 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
                 .aspect("9:16")
                 .resolution("4K")
                 .sound(true)
-                .native(opencode_ai::providers::google::GoogleVideoOptions {
-                    service_tier: Some("flex".into()),
-                    response_format: Some(json!({ "delivery": "uri" })),
-                    ..Default::default()
-                })
+                .native(
+                    opencode_ai::providers::google::GoogleVideoOptions::new()
+                        .service_tier("flex")
+                        .response_format(json!({ "delivery": "uri" })),
+                )
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
@@ -1270,10 +1273,10 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
                 .aspect("16:9")
                 .resolution("768p")
                 .sound(true)
-                .native(opencode_ai::providers::minimax::MiniMaxVideoOptions {
-                    extra_config: Some(json!({ "prompt_expansion_mode": "disabled" })),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::minimax::MiniMaxVideoOptions::new()
+                        .extra_config(json!({ "prompt_expansion_mode": "disabled" })),
+                ),
         )
         .await
         .unwrap();
@@ -1412,11 +1415,11 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
                 .aspect("16:9")
                 .resolution("4k")
                 .sound(false)
-                .native(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
-                    provider: Some(json!({ "only": ["seed"] })),
-                    seed: Some(7),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::openrouter::OpenRouterVideoOptions::new()
+                        .provider(json!({ "only": ["seed"] }))
+                        .seed(7),
+                ),
         )
         .await
         .unwrap();
@@ -1608,10 +1611,10 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .start(
             VideoRequest::new(volc.clone(), "")
                 .resolution("720p")
-                .native(opencode_ai::providers::volcengine::SeedanceVideoOptions {
-                    draft_task: Some(json!({ "id": "cgt-draft" })),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::volcengine::SeedanceVideoOptions::new()
+                        .draft_task(json!({ "id": "cgt-draft" })),
+                ),
         )
         .await
         .unwrap();
@@ -1764,11 +1767,11 @@ async fn meta_video_references_gateway_billing_and_failures() {
                 .duration(Duration::from_secs(6))
                 .aspect("9:16")
                 .resolution("720p")
-                .native(meta::MetaVideoOptions {
-                    previous_video: Some(json!({ "video_id": "video_before" })),
-                    safety_identifier: Some("user-1".into()),
-                    ..Default::default()
-                }),
+                .native(
+                    meta::MetaVideoOptions::new()
+                        .previous_video(json!({ "video_id": "video_before" }))
+                        .safety_identifier("user-1"),
+                ),
         )
         .await
         .unwrap();

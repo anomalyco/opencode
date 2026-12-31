@@ -53,6 +53,7 @@ pub trait AuthResolver: Send + Sync {
 
 /// How a provider authenticates outbound HTTP requests.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AuthSource {
     /// Read the first non-empty environment variable in `env_vars` when a request is sent.
     Env {
@@ -439,6 +440,10 @@ impl Model {
         &self.0.api
     }
 
+    pub(crate) fn route_label(&self) -> String {
+        format!("{}/{}", self.0.provider, self.0.api.name())
+    }
+
     /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
@@ -503,11 +508,6 @@ impl Model {
     /// Return default portable generation options applied under each language request.
     pub fn generation(&self) -> &GenerationOptions {
         &self.0.generation
-    }
-
-    /// Return default top p.
-    pub fn default_top_p(&self) -> Option<f64> {
-        self.0.generation.top_p
     }
 
     /// Return limits.

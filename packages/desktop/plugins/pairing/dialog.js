@@ -1,5 +1,5 @@
-// Lazily loaded Pair a device dialog (QR code, countdown, address editor, and retry states).
-// Deferred until the user opens the Pair a device dialog.
+// Lazily loaded Pair a device dialog (QR code, links, four-word code, countdown, address editor,
+// paired/cancelled states, and retry states). Deferred until the user opens the Pair a device dialog.
 
 const ui = require("@opencode/ui");
 
@@ -114,6 +114,7 @@ function render(v, ctrl) {
     const { I18n, Dialog, System, Qr, rev, addressEditor } = ctrl;
     const uiState = ctrl.ui;
     const machine = ctrl.getMachine();
+    const devicesMode = s.devices === true;
 
     function close() {
         uiState.editing = false;
@@ -121,6 +122,7 @@ function render(v, ctrl) {
         Dialog.Close();
         ctrl.dispatch({ type: "dialog.closed" });
         ctrl.dispatchCopy({ type: "reset" });
+        ctrl.dispatchWordsCopy({ type: "reset" });
     }
 
     function openEditor() {
@@ -145,6 +147,7 @@ function render(v, ctrl) {
         uiState.editing = false;
         uiState.invalid = false;
         ctrl.dispatchCopy({ type: "reset" });
+        ctrl.dispatchWordsCopy({ type: "reset" });
         ctrl.dispatch({ type: "address.saved", address: parsed.address });
     }
 
@@ -161,17 +164,18 @@ function render(v, ctrl) {
         uiState.editing = false;
         uiState.invalid = false;
     }
-    function refreshBtn(disabled) {
+    function refreshBtn(disabled, variant) {
         return ui.button({
             key: "pairing-refresh",
             text: I18n.T("refresh"),
-            variant: "ghost",
+            variant: variant || "ghost",
             disabled,
             onPress: () => {
                 if (ctrl.closeIfDismissed()) {
                     return;
                 }
                 ctrl.dispatchCopy({ type: "reset" });
+                ctrl.dispatchWordsCopy({ type: "reset" });
                 ctrl.dispatch({ type: "code.refresh" });
             },
         });
@@ -228,27 +232,128 @@ function render(v, ctrl) {
     }
     const body = [];
     const url = d.status === "ready" ? d.url : null;
+    const code = d.status === "ready" ? d.code : null;
     const copyView = ctrl.copyView(url);
+    const wordsCopyView = ctrl.wordsCopyView(code);
     if (d.status === "ready") {
-        // The QR code carries the pairing address as `opencode pair --remote` / `--url` prints it,
-        // {"code","urls"} JSON, which the app's scanner reads. Scanners expect dark modules on
-        // a light quiet zone, so the code keeps black on white in every theme (`page.tsx`).
-        const qr = Qr.Encode(JSON.stringify({ code: d.code, urls: [d.address] }));
-        body.push(
-            frame({ fill: "bg-base", role: "img", label: I18n.T("qr") }, [
-                ui.box({ w: 320, h: 320, fill: ui.hex("#ffffff") }, [
-                    ui.icon(qr.icon, { size: 320, color: ui.hex("#000000") }),
-                ]),
-            ])
-        );
+        if (devicesMode) {
+            // CLI layout: links (tunnel first, LAN, then loopback), QR code (reachable URLs if any,
+            // else loopback), four words prominently below the QR with copy button, and inline note
+            // when only loopback URLs exist.
+            const orderedUrls = Array.isArray(d.urls) ? d.urls : d.address ? [d.address] : [];
+            const links = Array.isArray(d.links) && d.links.length > 0 ? d.links : d.url ? [d.url] : [];
+            const qrTargets = machine.qrUrls(orderedUrls);
+            const qrPayload = {
+                code: d.code,
+                urls: qrTargets.length > 0 ? qrTargets : d.address ? [d.address] : [],
+            };
+            if (d.hostname) {
+                qrPayload.name = d.hostname;
+            }
+            if (links.length > 0) {
+                body.push(
+                    ui.col(
+                        {
+                            key: "pairing-links",
+                            w: "full",
+                            radius: 6,
+                            fill: "surface-1",
+                            px: 12,
+                            py: 8,
+                            gap: 4,
+                        },
+                        links.map((link, idx) =>
+                            ui.text(link, {
+                                key: `pairing-link-${idx}`,
+                                size: 12,
+                                weight: "regular",
+                                lineHeight: 16,
+                                color: idx === 0 ? "text-chrome" : "text-muted",
+                                mono: true,
+                                selectable: true,
+                                wrap: true,
+                            })
+                        )
+                    )
+                );
+            }
+            const qr = Qr.Encode(JSON.stringify(qrPayload));
+            body.push(
+                frame({ h: 280, fill: "bg-base", role: "img", label: I18n.T("qr") }, [
+                    ui.box({ w: 240, h: 240, fill: ui.hex("#ffffff") }, [
+                        ui.icon(qr.icon, { size: 240, color: ui.hex("#000000") }),
+                    ]),
+                ])
+            );
+            // Prominent four-word pairing code below the QR with a dedicated Copy button.
+            body.push(
+                ui.row(
+                    {
+                        key: "pairing-words-box",
+                        w: "full",
+                        radius: 6,
+                        fill: "surface-1",
+                        px: 12,
+                        py: 10,
+                        gap: 8,
+                        align: "center",
+                    },
+                    [
+                        ui.text(d.code, {
+                            key: "pairing-words-text",
+                            grow: 1,
+                            shrink: true,
+                            minW: 0,
+                            size: 15,
+                            weight: "medium",
+                            lineHeight: 20,
+                            color: "text-chrome",
+                            mono: true,
+                            selectable: true,
+                            wrap: true,
+                        }),
+                        ui.button({
+                            key: "pairing-copy-words",
+                            text: I18n.T(wordsCopyView.label),
+                            icon: wordsCopyView.icon,
+                            variant: "neutral",
+                            size: "small",
+                            disabled: wordsCopyView.disabled,
+                            onPress: () => {
+                                ctrl.dispatchWordsCopy({ type: "copy.requested", url: d.code });
+                            },
+                        }),
+                    ]
+                )
+            );
+            if (machine.isLoopbackOnly(orderedUrls)) {
+                body.push(
+                    ui.text(I18n.T("loopback.note"), {
+                        key: "pairing-loopback-note",
+                        size: 12,
+                        weight: "regular",
+                        lineHeight: 16,
+                        color: "text-muted",
+                        wrap: true,
+                    })
+                );
+            }
+        } else {
+            // Flag-off legacy layout: unchanged.
+            const qr = Qr.Encode(JSON.stringify({ code: d.code, urls: [d.address] }));
+            body.push(
+                frame({ fill: "bg-base", role: "img", label: I18n.T("qr") }, [
+                    ui.box({ w: 320, h: 320, fill: ui.hex("#ffffff") }, [
+                        ui.icon(qr.icon, { size: 320, color: ui.hex("#000000") }),
+                    ]),
+                ])
+            );
+        }
         if (uiState.editing) {
             body.push(addressEditorView());
         } else {
             body.push(
                 ui.row({ w: "full", gap: 8, align: "center", wrap: true }, [
-                    // Desktop marks this countdown role="timer" (page.tsx), but Rune's bridge rejects that
-                    // role until https://github.com/anomalyco/rune/pull/1089 is in the pin, and the dialog stopped
-                    // drawing as a code arrived. Plain text until then: read, never announced as it ticks.
                     ui.text(I18n.T("expires", { time: countdown(machine.remaining(s, System.Now())) }), {
                         size: 12,
                         weight: "regular",
@@ -279,6 +384,49 @@ function render(v, ctrl) {
                 ])
             );
         }
+    } else if (d.status === "paired") {
+        const pairedName = ctrl.deviceDisplayName(d.device);
+        body.push(
+            frame({ role: "status", gap: 12 }, [
+                ui.text(I18n.T("paired.title", { name: pairedName }), {
+                    key: "pairing-paired-title",
+                    size: 15,
+                    weight: "medium",
+                    lineHeight: 20,
+                    color: "text-chrome",
+                    textAlign: "center",
+                    wrap: true,
+                }),
+                ui.row({ gap: 8, align: "center" }, [
+                    ui.button({
+                        key: "pairing-pair-another",
+                        text: I18n.T("paired.another"),
+                        variant: "ghost",
+                        onPress: () => {
+                            if (ctrl.closeIfDismissed()) {
+                                return;
+                            }
+                            ctrl.dispatch({ type: "code.refresh" });
+                        },
+                    }),
+                    ui.button({
+                        key: "pairing-done",
+                        text: I18n.T("paired.done"),
+                        variant: "neutral",
+                        onPress: close,
+                    }),
+                ]),
+            ])
+        );
+    } else if (d.status === "cancelled") {
+        const cancelledMsg =
+            d.reason === "guess_limit" ? I18n.T("cancelled.guessLimit") : I18n.T("cancelled.generic");
+        body.push(
+            frame({ role: "alert", gap: 12 }, [
+                ui.text(cancelledMsg, { ...ALERT_CENTER, key: "pairing-cancelled-message" }),
+                refreshBtn(false, "neutral"),
+            ])
+        );
     } else if (loading || setup) {
         const inner = [ui.loader({ size: 20 })];
         if (setup) {
@@ -336,16 +484,17 @@ function render(v, ctrl) {
         }
     } else if (d.status === "code-error") {
         // A failed code fetch hides the link, so the way to try again stays next to the error.
+        // Surface the server's message (such as a 403 policy denial) when available.
         body.push(
             ui.col({ w: "full", gap: 4, align: "center" }, [
-                ui.text(I18n.T("error"), ALERT_CENTER),
+                ui.text(d.message || I18n.T("error"), { ...ALERT_CENTER, key: "pairing-code-error" }),
                 refreshBtn(false),
             ])
         );
     } else {
         body.push(frame({ gap: 12 }, [ui.text(I18n.T("pair.unavailable"), ALERT_CENTER)]));
     }
-    if (copyView.error) {
+    if (copyView.error || wordsCopyView.error) {
         body.push(ui.text(I18n.T("copy.error"), ALERT));
     }
     return ui.col({ key: "pairing-dialog", w: "full" }, [
@@ -388,4 +537,4 @@ function render(v, ctrl) {
     ]);
 }
 
-module.exports = { render };
+module.exports = { render, parseAddress };

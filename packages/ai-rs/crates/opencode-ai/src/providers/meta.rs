@@ -18,6 +18,7 @@ pub use crate::protocols::meta_video::MetaVideoOptions;
 
 /// Approximate user location for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct UserLocation {
     /// City.
     pub city: Option<String>,
@@ -29,13 +30,64 @@ pub struct UserLocation {
     pub timezone: Option<String>,
 }
 
+impl UserLocation {
+    /// Create a new `UserLocation`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set city.
+    pub fn city(mut self, city: impl Into<String>) -> Self {
+        self.city = Some(city.into());
+        self
+    }
+
+    /// Set region.
+    pub fn region(mut self, region: impl Into<String>) -> Self {
+        self.region = Some(region.into());
+        self
+    }
+
+    /// Set country.
+    pub fn country(mut self, country: impl Into<String>) -> Self {
+        self.country = Some(country.into());
+        self
+    }
+
+    /// Set timezone.
+    pub fn timezone(mut self, timezone: impl Into<String>) -> Self {
+        self.timezone = Some(timezone.into());
+        self
+    }
+}
+
 /// Options for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct WebSearchOptions {
     /// Search context size.
     pub search_context_size: Option<String>,
     /// User location.
     pub user_location: Option<UserLocation>,
+}
+
+impl WebSearchOptions {
+    /// Create a new `WebSearchOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set search context size.
+    pub fn search_context_size(mut self, search_context_size: impl Into<String>) -> Self {
+        self.search_context_size = Some(search_context_size.into());
+        self
+    }
+
+    /// Set user location.
+    pub fn user_location(mut self, user_location: UserLocation) -> Self {
+        self.user_location = Some(user_location);
+        self
+    }
 }
 
 /// Meta's hosted `web_search` tool for Responses and Messages.
@@ -79,6 +131,7 @@ pub fn web_search(options: WebSearchOptions) -> ToolDefinition {
 
 /// Options for Meta's hosted `image_generation` tool (Muse Image over Responses).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ImageGenerationOptions {
     /// Size.
     pub size: Option<String>,
@@ -92,6 +145,49 @@ pub struct ImageGenerationOptions {
     pub enable_web_search: Option<bool>,
     /// Enable shell.
     pub enable_shell: Option<bool>,
+}
+
+impl ImageGenerationOptions {
+    /// Create a new `ImageGenerationOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set output format.
+    pub fn output_format(mut self, output_format: impl Into<String>) -> Self {
+        self.output_format = Some(output_format.into());
+        self
+    }
+
+    /// Set reasoning strength.
+    pub fn reasoning_strength(mut self, reasoning_strength: impl Into<String>) -> Self {
+        self.reasoning_strength = Some(reasoning_strength.into());
+        self
+    }
+
+    /// Set enable image search.
+    pub fn enable_image_search(mut self, enable_image_search: bool) -> Self {
+        self.enable_image_search = Some(enable_image_search);
+        self
+    }
+
+    /// Set enable web search.
+    pub fn enable_web_search(mut self, enable_web_search: bool) -> Self {
+        self.enable_web_search = Some(enable_web_search);
+        self
+    }
+
+    /// Set enable shell.
+    pub fn enable_shell(mut self, enable_shell: bool) -> Self {
+        self.enable_shell = Some(enable_shell);
+        self
+    }
 }
 
 /// Meta's hosted `image_generation` tool for Responses.
