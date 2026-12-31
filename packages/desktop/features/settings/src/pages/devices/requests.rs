@@ -5,7 +5,10 @@ use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::percent_encode;
 
-use super::wire::{DevicesLoadOutcome, ServerPairInfo, parse_devices_response, parse_pair_response, parse_server_pair_info};
+use super::wire::{
+    DevicesLoadOutcome, PairPollOutcome, ServerPairInfo, parse_devices_response, parse_pair_response,
+    parse_pair_status, parse_server_pair_info,
+};
 use crate::jobs::SettingsReply;
 
 fn format_err(e: &WireError) -> String {
@@ -35,6 +38,17 @@ pub async fn pair_device(srv: &Server, server: ServerKey, seq: u64) -> SettingsR
         Err(e) => Err(format_err(&e)),
     };
     SettingsReply::DevicePairIssued { server, seq, result }
+}
+
+pub async fn poll_pair_status(srv: &Server, server: ServerKey, id: String) -> SettingsReply {
+    let encoded = percent_encode(&id);
+    let outcome = match srv.get(&format!("/api/experimental/pair/{encoded}")).await {
+        Ok(v) => parse_pair_status(&v),
+        Err(e) if e.status() == Some(403) => PairPollOutcome::Ended { reason: format_err(&e) },
+        Err(e) if e.status() == Some(404) => PairPollOutcome::Ended { reason: "Code expired.".to_owned() },
+        Err(_) => PairPollOutcome::Pending,
+    };
+    SettingsReply::DevicePairPolled { server, id, outcome }
 }
 
 pub async fn cancel_pair(srv: &Server, id: String) -> SettingsReply {

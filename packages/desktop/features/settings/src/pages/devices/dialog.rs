@@ -4,10 +4,12 @@
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal, kit};
+use opencode_ui::scroller::scroller;
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window, sized};
-use rune::{Color, Cx, El, TextStyle, Tx, col, row, rule, text};
+use rune::{Color, Cx, El, TextStyle, Tx, col, icon, row, rule, spacer, text};
 use rune_kit::{ButtonVariant, ControlSize};
+use rune_theme_opencode::icons as ic;
 
 use super::machine::{CopiedField, Event, PairCodeData, PairPhase, PairTab};
 use crate::host::SettingsHost;
@@ -206,10 +208,10 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
     let subtitle = match pair {
         PairPhase::PairCode(data) => {
             let mins = data.expires_in.div_ceil(60).max(1);
-            format!("Single-use code · expires in {mins} minutes")
+            format!("Keep open until connected · expires in {mins} minutes")
         }
         PairPhase::RequestingPair { .. } => t!("rune.settings.devices.creatingCode").to_owned(),
-        PairPhase::Error { .. } | PairPhase::Idle => String::new(),
+        PairPhase::Paired { .. } | PairPhase::Ended { .. } | PairPhase::Error { .. } | PairPhase::Idle => String::new(),
     };
 
     let header = row()
@@ -242,6 +244,80 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
             .gap(10.0)
             .child(widgets::loader().size(18.0).build(&kit(p)))
             .child(text(t!("rune.settings.devices.creatingCode")).font(META).color(p.muted)),
+        PairPhase::Paired { device_name } => {
+            let label = device_name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(t!("rune.settings.devices.unnamed"));
+            let srv_again = s.settings_pages().server.key.clone();
+            col()
+                .w_full()
+                .px(16.0)
+                .pb(16.0)
+                .gap(16.0)
+                .child(
+                    row()
+                        .w_full()
+                        .py(12.0)
+                        .gap(10.0)
+                        .center_y()
+                        .child(icon(&ic::CHECK, 18.0).color(widgets::status_ink(p, "connected")))
+                        .child(text(format!("Paired: {label}")).font(TITLE).color(p.text).wrap()),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(spacer())
+                        .child(
+                            widgets::button(t!("rune.settings.devices.pair.another"), ButtonVariant::Neutral)
+                                .control_size(ControlSize::Regular)
+                                .on_press(move |s: &mut H, tx: &mut Tx| {
+                                    super::dispatch(s, Event::RequestPair { server: srv_again.clone() }, tx);
+                                })
+                                .build(&kit(p)),
+                        )
+                        .child(
+                            widgets::button(t!("rune.settings.devices.done"), ButtonVariant::Contrast)
+                                .control_size(ControlSize::Regular)
+                                .on_press(|s: &mut H, tx: &mut Tx| {
+                                    super::dispatch(s, Event::DismissPair, tx);
+                                })
+                                .build(&kit(p)),
+                        ),
+                )
+        }
+        PairPhase::Ended { reason } => {
+            let srv_again = s.settings_pages().server.key.clone();
+            col()
+                .w_full()
+                .px(16.0)
+                .pb(16.0)
+                .gap(14.0)
+                .child(text(reason.clone()).font(META).color(p.muted).wrap())
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .child(spacer())
+                        .child(
+                            widgets::button(t!("rune.settings.devices.pair.newCode"), ButtonVariant::Contrast)
+                                .control_size(ControlSize::Regular)
+                                .on_press(move |s: &mut H, tx: &mut Tx| {
+                                    super::dispatch(s, Event::RequestPair { server: srv_again.clone() }, tx);
+                                })
+                                .build(&kit(p)),
+                        )
+                        .child(
+                            widgets::button(t!("common.close"), ButtonVariant::Ghost)
+                                .control_size(ControlSize::Regular)
+                                .on_press(|s: &mut H, tx: &mut Tx| {
+                                    super::dispatch(s, Event::DismissPair, tx);
+                                })
+                                .build(&kit(p)),
+                        ),
+                )
+        }
         PairPhase::Error { message } => col()
             .w_full()
             .px(16.0)
@@ -300,7 +376,11 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
         }
     };
 
-    let inner = col().w_full().clip_rounded(12.0).child(header).child(body);
+    let scroll_body = scroller("device-pair-scroll").hidden(
+        col().w_full().grow(1.0).shrink().min_h(0.0),
+        body,
+    );
+    let inner = col().w_full().min_h(0.0).clip_rounded(12.0).child(header).child(scroll_body);
     let card = col()
         .key("device-pair-card")
         .role("dialog")

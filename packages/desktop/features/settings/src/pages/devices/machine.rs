@@ -1,5 +1,5 @@
-//! Explicit state machine for Settings › Devices: list loading, tabbed inline pairing code
-//! (Mobile & app QR + Worker instructions sharing one code), and device removal confirmation.
+//! Explicit state machine for Settings › Devices: list loading, modal pairing lifecycle
+//! (with 2s status polling), and device removal confirmation.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -8,7 +8,9 @@ use opencode_kit::servers::ServerKey;
 use rune::OwnedIcon;
 
 use super::qr::{build_qr_icon, qr_payload};
-use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued};
+use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued, PairPollOutcome};
+
+pub const PAIR_POLL_INTERVAL_SECS: f64 = 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PairTab {
@@ -23,6 +25,14 @@ pub enum CopiedField {
     Link,
     Install,
     Join,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PollState {
+    #[default]
+    Unarmed,
+    Armed { due: f64 },
+    InFlight,
 }
 
 #[derive(Default)]
@@ -44,6 +54,12 @@ pub enum PairPhase {
         seq: u64,
     },
     PairCode(Box<PairCodeData>),
+    Paired {
+        device_name: Option<String>,
+    },
+    Ended {
+        reason: String,
+    },
     Error {
         message: String,
     },
@@ -59,6 +75,7 @@ pub struct PairCodeData {
     pub qr: Option<OwnedIcon>,
     pub tab: PairTab,
     pub copied: Option<CopiedField>,
+    pub poll: PollState,
 }
 
 #[derive(Default)]
@@ -85,7 +102,9 @@ pub enum Event {
     RefreshRequested { server: ServerKey },
     LoadFinished { server: ServerKey, seq: u64, outcome: DevicesLoadOutcome },
     RequestPair { server: ServerKey },
-    PairSettled { server: ServerKey, seq: u64, result: Result<PairIssued, String> },
+    PairSettled { server: ServerKey, seq: u64, result: Result<PairIssued, String>, now: f64 },
+    PollTick { server: ServerKey, now: f64 },
+    PairPolled { server: ServerKey, id: String, outcome: PairPollOutcome, now: f64 },
     SelectPairTab(PairTab),
     CopyPairField { field: CopiedField, text: String },
     CancelPair { server: ServerKey },
@@ -100,6 +119,9 @@ pub enum Event {
 pub enum Effect {
     FetchDevices { server: ServerKey, seq: u64 },
     FetchPair { server: ServerKey, seq: u64 },
+    PollPair { server: ServerKey, id: String },
+    SchedulePoll { due: f64 },
+    CancelPoll,
     CancelRemotePair { server: ServerKey, id: String },
     DeleteDevice { server: ServerKey, id: String },
     CopyText(String),
@@ -112,6 +134,10 @@ impl State {
         let mut h = DefaultHasher::new();
         self.rev.hash(&mut h);
         h.finish()
+    }
+
+    pub fn needs_poll(&self) -> bool {
+        matches!(&self.pair, PairPhase::PairCode(d) if d.id.as_ref().is_some_and(|s| !s.is_empty()))
     }
 
     pub fn active_server(&self) -> Option<&ServerKey> {
@@ -153,6 +179,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 {
                     effects.push(Effect::CancelRemotePair { server: prev, id });
                 }
+                effects.push(Effect::CancelPoll);
                 state.pair = PairPhase::Idle;
                 state.remove = RemovePhase::Idle;
             }
@@ -189,12 +216,13 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             if let Some(id) = state.active_pair_id() {
                 effects.push(Effect::CancelRemotePair { server: server.clone(), id });
             }
+            effects.push(Effect::CancelPoll);
             let seq = state.bump();
             state.pair = PairPhase::RequestingPair { seq };
             effects.push(Effect::FetchPair { server, seq });
             state.touch();
         }
-        Event::PairSettled { server, seq, result } => {
+        Event::PairSettled { server, seq, result, now } => {
             if !matches!(state.pair, PairPhase::RequestingPair { seq: g } if g == seq) {
                 if let Ok(issued) = result
                     && let Some(id) = issued.id.filter(|s| !s.is_empty())
@@ -207,6 +235,14 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 Ok(issued) => {
                     let payload = qr_payload(&issued.code, &issued.urls, issued.hostname.as_deref());
                     let qr = build_qr_icon(&payload);
+                    let has_id = issued.id.as_ref().is_some_and(|s| !s.is_empty());
+                    let poll = if has_id {
+                        let due = now + PAIR_POLL_INTERVAL_SECS;
+                        effects.push(Effect::SchedulePoll { due });
+                        PollState::Armed { due }
+                    } else {
+                        PollState::Unarmed
+                    };
                     state.pair = PairPhase::PairCode(Box::new(PairCodeData {
                         id: issued.id,
                         code: issued.code,
@@ -217,6 +253,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         qr,
                         tab: PairTab::App,
                         copied: None,
+                        poll,
                     }));
                 }
                 Err(message) => {
@@ -224,6 +261,61 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 }
             }
             state.touch();
+        }
+        Event::PollTick { server, now } => {
+            if state.active_server() != Some(&server) {
+                return effects;
+            }
+            if let PairPhase::PairCode(data) = &mut state.pair
+                && let Some(id) = data.id.as_ref().filter(|s| !s.is_empty()).cloned()
+            {
+                match data.poll {
+                    PollState::Unarmed => {
+                        let due = now + PAIR_POLL_INTERVAL_SECS;
+                        data.poll = PollState::Armed { due };
+                        effects.push(Effect::SchedulePoll { due });
+                    }
+                    PollState::Armed { due } if now >= due => {
+                        data.poll = PollState::InFlight;
+                        effects.push(Effect::PollPair { server, id });
+                    }
+                    PollState::Armed { .. } | PollState::InFlight => {}
+                }
+            }
+        }
+        Event::PairPolled { server, id, outcome, now } => {
+            if state.active_server() != Some(&server) {
+                return effects;
+            }
+            let matches_current = matches!(
+                &state.pair,
+                PairPhase::PairCode(data) if data.id.as_deref() == Some(id.as_str())
+            );
+            if !matches_current {
+                return effects;
+            }
+            match outcome {
+                PairPollOutcome::Pending => {
+                    if let PairPhase::PairCode(data) = &mut state.pair {
+                        let due = now + PAIR_POLL_INTERVAL_SECS;
+                        data.poll = PollState::Armed { due };
+                        effects.push(Effect::SchedulePoll { due });
+                    }
+                }
+                PairPollOutcome::Paired { device_name } => {
+                    effects.push(Effect::CancelPoll);
+                    state.pair = PairPhase::Paired { device_name };
+                    let seq = state.bump();
+                    state.latest_load_seq = seq;
+                    effects.push(Effect::FetchDevices { server, seq });
+                    state.touch();
+                }
+                PairPollOutcome::Ended { reason } => {
+                    effects.push(Effect::CancelPoll);
+                    state.pair = PairPhase::Ended { reason };
+                    state.touch();
+                }
+            }
         }
         Event::SelectPairTab(tab) => {
             if let PairPhase::PairCode(data) = &mut state.pair
@@ -245,10 +337,12 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             if let Some(id) = state.active_pair_id() {
                 effects.push(Effect::CancelRemotePair { server, id });
             }
+            effects.push(Effect::CancelPoll);
             state.pair = PairPhase::Idle;
             state.touch();
         }
         Event::DismissPair => {
+            effects.push(Effect::CancelPoll);
             state.pair = PairPhase::Idle;
             state.touch();
         }
@@ -295,6 +389,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             if let Some(id) = state.active_pair_id() {
                 effects.push(Effect::CancelRemotePair { server, id });
             }
+            effects.push(Effect::CancelPoll);
             state.pair = PairPhase::Idle;
             state.remove = RemovePhase::Idle;
             state.touch();

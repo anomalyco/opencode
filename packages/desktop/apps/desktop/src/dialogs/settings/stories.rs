@@ -155,6 +155,7 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
                 qr: build_qr_icon(&payload),
                 tab,
                 copied: None,
+                poll: crate::settings::pages::devices::machine::PollState::Unarmed,
             }))
         }
         None => PairPhase::Idle,

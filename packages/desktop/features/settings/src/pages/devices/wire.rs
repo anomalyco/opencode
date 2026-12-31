@@ -73,6 +73,13 @@ pub enum DevicesLoadOutcome {
     Failed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairPollOutcome {
+    Pending,
+    Paired { device_name: Option<String> },
+    Ended { reason: String },
+}
+
 fn non_empty_str(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str)
         .map(str::trim)
@@ -216,4 +223,27 @@ pub fn parse_server_pair_info(value: &Value) -> ServerPairInfo {
     let hostname = non_empty_str(value.get("hostname"));
     let version = non_empty_str(value.get("version"));
     ServerPairInfo { urls, hostname, version }
+}
+
+pub fn parse_pair_status(value: &Value) -> PairPollOutcome {
+    let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object());
+    let Some(obj) = obj else {
+        return PairPollOutcome::Pending;
+    };
+    match obj.get("status").and_then(Value::as_str) {
+        Some("paired") => {
+            let device_name = obj
+                .get("device")
+                .and_then(Value::as_object)
+                .and_then(|d| non_empty_str(d.get("name")).or_else(|| non_empty_str(d.get("id"))));
+            PairPollOutcome::Paired { device_name }
+        }
+        Some("expired") => PairPollOutcome::Ended { reason: "Code expired.".to_owned() },
+        Some("guess_limit") => PairPollOutcome::Ended { reason: "Code cancelled after too many invalid attempts.".to_owned() },
+        Some("policy") => PairPollOutcome::Ended {
+            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Pairing was disabled by policy.".to_owned()),
+        },
+        Some("cancelled") => PairPollOutcome::Ended { reason: "Code cancelled.".to_owned() },
+        _ => PairPollOutcome::Pending,
+    }
 }

@@ -987,6 +987,8 @@
   "rune.settings.devices.section.clients": "Clients",
   "rune.settings.devices.pair.button": "Pair device",
   "rune.settings.devices.pair.modalTitle": "Pair a device",
+  "rune.settings.devices.pair.another": "Pair another",
+  "rune.settings.devices.pair.newCode": "New code",
   "rune.settings.devices.pair.tabApp": "Mobile & app",
   "rune.settings.devices.pair.tabWorker": "Worker",
   "rune.settings.devices.pair.appTitle": "Scan to connect",
