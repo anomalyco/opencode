@@ -12,12 +12,13 @@ import { Config } from "../config.js"
 import { ConfigEntryObserver } from "../config/plugin/entry-observer.js"
 import { Environment } from "../environment/index.js"
 import { Mcp } from "../mcp/index.js"
-import { which } from "../util/which.js"
 
 const NAME = "browse"
-const VERSION_TIMEOUT_MS = 1_500
-const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+].+)?$/
+const VERSION_TIMEOUT_MS = 3_000
+const TIMEOUT_RETRY_MS = 30_000
+const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 const probeCache = new Map<string, boolean>()
+const timeoutUntil = new Map<string, number>()
 const inflight = new Map<string, Promise<boolean>>()
 
 type Lookup = { readonly home: string; readonly env?: NodeJS.ProcessEnv }
@@ -107,20 +108,38 @@ function candidates(input: Lookup): string[] {
   if (env.OPENCODE_BROWSER_HOME) list.push(path.resolve(env.OPENCODE_BROWSER_HOME, "bin", executable))
   if (env.XDG_BIN_HOME && path.isAbsolute(env.XDG_BIN_HOME)) list.push(path.join(env.XDG_BIN_HOME, executable))
   if (input.home) list.push(path.join(input.home, ".local", "bin", executable))
-  const onPath = which(NAME, env)
-  if (onPath) list.push(onPath)
+  list.push(...pathCandidates(env))
   return Array.from(new Set(list))
 }
 
+function pathCandidates(env: NodeJS.ProcessEnv): string[] {
+  const dirs = (env.PATH ?? env.Path ?? "")
+    .split(path.delimiter)
+    .map((dir) => dir.replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean)
+  if (process.platform !== "win32") return dirs.map((dir) => path.join(dir, NAME))
+  const exts = (env.PATHEXT ?? env.PathExt ?? process.env.PATHEXT ?? process.env.PathExt ?? ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((ext) => ext.trim().toLowerCase())
+    .filter(Boolean)
+    .map((ext) => (ext.startsWith(".") ? ext : `.${ext}`))
+  return dirs.flatMap((dir) => exts.map((ext) => path.join(dir, `${NAME}${ext}`)))
+}
+
 function resolveCached(input: Lookup): Cached {
+  const now = Date.now()
+  let pending = false
   for (const candidate of candidates(input)) {
     const key = inspect(candidate)
     if (!key) continue
     const cached = probeCache.get(key)
-    if (cached === undefined) return { status: "pending" }
-    if (cached) return { status: "found", bin: candidate }
+    if (cached === true) return { status: "found", bin: candidate }
+    if (cached === false) continue
+    // Keep scanning so an uncached or previously timed-out candidate cannot drop a valid binary later on PATH.
+    const until = timeoutUntil.get(key)
+    if (until === undefined || now >= until) pending = true
   }
-  return { status: "missing" }
+  return pending ? { status: "pending" } : { status: "missing" }
 }
 
 function isConfigured(documents: readonly Document[]) {
@@ -152,7 +171,7 @@ function probe(file: string, key: string, env: NodeJS.ProcessEnv): Promise<boole
 
   // Confirm with `--version` (matching browse's own check) so non-symlink aliases like a copied xdg-open are skipped.
   const shim = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(file)
-  const pending = new Promise<boolean>((resolve) => {
+  const pending = new Promise<"valid" | "invalid" | "timeout">((resolve) => {
     const child = spawn(shim ? `"${file}"` : file, ["--version"], {
       env: { ...env, OPENCODE_BROWSER_AUTOSTART: "0" },
       stdio: ["ignore", "pipe", "ignore"],
@@ -161,29 +180,56 @@ function probe(file: string, key: string, env: NodeJS.ProcessEnv): Promise<boole
     })
     // Enforce a hard deadline: spawn's `timeout` only sends SIGTERM, and `close` waits for any descendant holding stdout.
     const timer = setTimeout(() => {
-      child.kill("SIGKILL")
+      killProbe(child)
       child.stdout?.destroy()
-      resolve(false)
+      resolve("timeout")
     }, VERSION_TIMEOUT_MS)
-    const finish = (valid: boolean) => {
+    const finish = (result: "valid" | "invalid") => {
       clearTimeout(timer)
-      resolve(valid)
+      resolve(result)
     }
     const chunks: Buffer[] = []
     child.stdout?.on("data", (chunk: Buffer) => {
       if (chunks.length < 16) chunks.push(chunk)
     })
-    child.once("error", () => finish(false))
+    child.once("error", () => finish("invalid"))
     child.once("close", (code) => {
-      finish(code === 0 && VERSION_PATTERN.test(Buffer.concat(chunks).toString("utf8").trim()))
+      const ok = code === 0 && VERSION_PATTERN.test(Buffer.concat(chunks).toString("utf8").trim())
+      finish(ok ? "valid" : "invalid")
     })
   })
-    .catch(() => false)
-    .then((valid) => {
+    .catch((): "invalid" => "invalid")
+    .then((result) => {
       inflight.delete(key)
+      if (result === "timeout") {
+        timeoutUntil.set(key, Date.now() + TIMEOUT_RETRY_MS)
+        return false
+      }
+      timeoutUntil.delete(key)
+      const valid = result === "valid"
       probeCache.set(key, valid)
       return valid
     })
   inflight.set(key, pending)
   return pending
+}
+
+function killProbe(child: ReturnType<typeof spawn>) {
+  if (process.platform !== "win32" || child.pid === undefined) {
+    child.kill("SIGKILL")
+    return
+  }
+  // Killing cmd.exe alone orphans grandchildren started by a hanging .cmd/.bat shim.
+  const fallback = () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL")
+  }
+  const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+    stdio: "ignore",
+    windowsHide: true,
+  })
+  killer.once("error", fallback)
+  killer.once("exit", (code) => {
+    if (code !== 0) fallback()
+  })
+  killer.unref()
 }

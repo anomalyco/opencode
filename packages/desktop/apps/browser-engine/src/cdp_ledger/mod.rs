@@ -16,7 +16,7 @@ use crate::frame_authority::Reach;
 use crate::output::Output;
 use crate::wire::EngineMsg;
 
-pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call};
+pub(crate) use dispatch::{handle_navigate_preview, handle_site_cookies, handle_typed_cdp_call};
 pub use observer::TabCdpObserver;
 pub(crate) use observer::{dispatch_ready_first_load, dispatch_released_url_retry};
 pub(crate) use scanner::{TopLevelCdp, scan_top_level_cdp};

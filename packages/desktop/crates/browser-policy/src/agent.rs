@@ -68,21 +68,24 @@ fn strip_ascii_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
 /// forbidding `userGesture: true`, raw filesystem paths (`DOM.setFileInputFiles`,
 /// `Input.dispatchDragEvent` with `files`), cookie mutations, `Browser.*`, and `Extensions.*`.
 pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_policy: bool) -> Result<(), String> {
-    if matches!(method, "Runtime.evaluate" | "Runtime.callFunctionOn") {
-        for flag in ["userGesture", "includeCommandLineAPI", "allowUnsafeEvalBlockedByCSP"] {
-            if params
-                .get(flag)
-                .is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false))
-            {
-                return Err(format!("DevTools method '{method}' cannot enable {flag}."));
+    if matches!(method, "Runtime.evaluate" | "Runtime.callFunctionOn" | "DOM.resolveNode") {
+        if method != "DOM.resolveNode" {
+            for flag in ["userGesture", "includeCommandLineAPI", "allowUnsafeEvalBlockedByCSP"] {
+                if params
+                    .get(flag)
+                    .is_some_and(|v| !v.is_null() && v != &serde_json::Value::Bool(false))
+                {
+                    return Err(format!("DevTools method '{method}' cannot enable {flag}."));
+                }
             }
         }
         if params.get("uniqueContextId").is_some_and(|v| !v.is_null()) {
             return Err(format!("DevTools method '{method}' cannot target 'uniqueContextId'."));
         }
         // Native Rust executors may pin an explicit positive integer `contextId` on
-        // `Runtime.evaluate` or `executionContextId` on `Runtime.callFunctionOn`; the engine's
-        // frame ledger verifies it belongs to a non-extension frame on the same CDP session.
+        // `Runtime.evaluate` or `executionContextId` on `Runtime.callFunctionOn` /
+        // `DOM.resolveNode`; the engine's frame ledger verifies it belongs to a non-extension
+        // frame on the same CDP session.
         let (allowed_ctx, forbidden_ctx) = if method == "Runtime.evaluate" {
             ("contextId", "executionContextId")
         } else {
@@ -105,11 +108,12 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
             return Ok(());
         }
     }
-    if check_cdp(method, params, engine_has_policy).is_ok() {
-        return Ok(());
-    }
+    let base_err = match check_cdp(method, params, engine_has_policy) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
     if !engine_has_policy {
-        return Err(format!("DevTools method '{method}' requires an updated browser engine that enforces URL policy."));
+        return Err(base_err);
     }
     match method {
         "Page.enable"
@@ -121,6 +125,7 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
         | "Page.screencastFrameAck"
         | "Accessibility.getPartialAXTree"
         | "Runtime.enable"
+        | "Runtime.discardConsoleEntries"
         | "Runtime.releaseObjectGroup"
         | "Runtime.terminateExecution"
         | "Log.enable"
@@ -130,6 +135,7 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
         | "Network.getRequestPostData"
         | "Network.getResponseBody"
         | "Network.emulateNetworkConditions"
+        | "Network.emulateNetworkConditionsByRule"
         | "Emulation.clearDeviceMetricsOverride"
         | "Emulation.clearGeolocationOverride"
         | "Emulation.setDeviceMetricsOverride"
@@ -207,6 +213,6 @@ pub fn check_typed_cdp(method: &str, params: &serde_json::Value, engine_has_poli
             }
             Ok(())
         }
-        _ => Err(format!("DevTools method '{method}' is not permitted in the built-in browser.")),
+        _ => Err(base_err),
     }
 }
