@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  manage integrations and credentials
+  Manage integrations and credentials
 
 [1mUSAGE[0m
   [36mopencode auth <subcommand> [flags][0m
@@ -15,9 +15,9 @@
   [32m--server[0m [2mstring[0m                                                     Connect to a server URL instead of the background service
 
 [1mSUBCOMMANDS[0m
-  [36mlist[0m      list integrations and credentials
-  [36mlogin[0m     connect an integration
-  [36mlogout[0m    log out of a saved account
-  [36mexport[0m    print stored credentials, including secrets, as JSON
-  [36mimport[0m    import credentials exported by auth export
-  [36mswitch[0m    switch the active account for an integration
+  [36mlist[0m      List integrations and credentials
+  [36mlogin[0m     Connect an integration
+  [36mlogout[0m    Log out of a saved account
+  [36mexport[0m    Print stored credentials, including secrets, as JSON
+  [36mimport[0m    Import credentials exported by auth export
+  [36mswitch[0m    Switch the active account for an integration
