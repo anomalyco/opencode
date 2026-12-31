@@ -394,6 +394,74 @@ describe("SessionHistory cache", () => {
     }),
   )
 
+  dbIt.effect("keys cached recent text on stored attachment paths and shares them with preview", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const sessionID = yield* seedSession(db)
+      const hash = "b".repeat(64)
+      const keptID = SessionMessage.ID.make("msg_kept_media")
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: keptID,
+          session_id: sessionID,
+          type: "user",
+          seq: 0,
+          time_created: baseTime,
+          data: {
+            text: "see this",
+            files: [{ uri: `media:${hash}`, mime: "image/png", name: "shot.png", source: { type: "inline" } }],
+            time: { created: baseTime },
+          },
+        })
+        .run()
+      yield* db
+        .insert(SessionMessageTable)
+        .values({
+          id: SessionMessage.ID.make("msg_ckpt_media"),
+          session_id: sessionID,
+          type: "compaction",
+          seq: 1,
+          time_created: baseTime + 1,
+          data: {
+            status: "completed",
+            reason: "auto",
+            summary: "summary",
+            metadata: { keepID: keptID },
+            time: { created: baseTime + 1 },
+          },
+        })
+        .run()
+      yield* addUser(db, sessionID, 2, "after")
+
+      const saved = `/blobs/${hash}`
+      const storedPath = () => saved
+      const named = `[User]: see this\n[Attached image/png: shot.png, saved read-only at "${saved}"]`
+      const plain = "[User]: see this\n[Attached image/png: shot.png]"
+
+      const runner = yield* SessionHistory.entriesForRunner(db, sessionID, undefined, "local", storedPath)
+      expect(runner.entries[0]?.message).toMatchObject({ type: "compaction", metadata: { recent: named } })
+      const viaPreview = yield* SessionHistory.preview(db, sessionID, Instructions.combine([]), "local", storedPath)
+      expect(viaPreview.messages[0]).toMatchObject({ type: "compaction", metadata: { recent: named } })
+
+      // Reads without `storedPath` rebuild the text instead of reusing the cached annotated version.
+      expect(
+        (yield* SessionHistory.preview(db, sessionID, Instructions.combine([]), "local")).messages[0],
+      ).toMatchObject({ type: "compaction", metadata: { recent: plain } })
+      const plainRunner = yield* SessionHistory.entriesForRunner(db, sessionID, undefined, "local")
+      expect(plainRunner.entries[0]?.message).toMatchObject({ type: "compaction", metadata: { recent: plain } })
+
+      // And a read without `storedPath` does not poison the cached text for one that needs it.
+      const again = yield* SessionHistory.entriesForRunner(db, sessionID, undefined, "local", storedPath)
+      expect(again.entries[0]?.message).toMatchObject({ type: "compaction", metadata: { recent: named } })
+
+      // A missing stored file is left unnamed when the recent text is rebuilt.
+      yield* SessionHistory.evict(db, sessionID)
+      const missing = yield* SessionHistory.preview(db, sessionID, Instructions.combine([]), "local", () => undefined)
+      expect(missing.messages[0]).toMatchObject({ type: "compaction", metadata: { recent: plain } })
+    }),
+  )
+
   dbIt.effect("re-evaluates instruction epoch filtering on cached reads", () =>
     Effect.gen(function* () {
       const { db } = yield* Database.Service

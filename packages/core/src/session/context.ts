@@ -41,6 +41,7 @@ import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
 import { SessionMessage } from "./message.js"
+import type { SessionRecentText } from "./recent-text.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
@@ -99,6 +100,11 @@ export interface Interface {
    * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
    */
   readonly attachmentPaths: (messages: ReadonlyArray<SessionMessage.Info>) => Effect.Effect<AttachmentPaths | undefined>
+  /**
+   * Where a stored attachment's read-only file is, for summary recent text, while `media_blob` is on. Matches
+   * {@link attachmentPaths} so the runner, compaction and generate share a cacheable prefix.
+   */
+  readonly storedPath: () => Effect.Effect<SessionRecentText.StoredPath | undefined>
   readonly resolveModel: (
     session: SessionSchema.Info,
     request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -308,13 +314,19 @@ const layer = Layer.effect(
       return SessionBlob.attachmentPaths(blobs, messages)
     })
 
+    // The recent text of a summary drops attachment bytes, so it names the stored files the request would have.
+    const storedPath = Effect.fnUntraced(function* () {
+      if (!blobs.supported || !(yield* flags.enabled("media_blob"))) return undefined
+      return SessionBlob.storedPath(blobs)
+    })
+
     const primary = Effect.fnUntraced(function* (
       session: SessionSchema.Info,
       agent: Selection["agent"],
       instructions?: Instructions.List,
     ) {
       const model = yield* resolveModel(session, { kind: "primary", agent: agent.id })
-      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model)
+      const history = yield* SessionHistory.entriesForRunner(db, session.id, instructions, model, yield* storedPath())
       const messages = history.entries.map((entry) => entry.message)
       const messageSeqs = new Map<string, number>(history.entries.map((entry) => [entry.message.id, entry.seq]))
       return {
@@ -347,7 +359,7 @@ const layer = Layer.effect(
       }
     })
 
-    return Service.of({ select, load, replay, attachmentPaths, resolveModel, selectTitle, request })
+    return Service.of({ select, load, replay, attachmentPaths, storedPath, resolveModel, selectTitle, request })
   }),
 )
 

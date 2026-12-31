@@ -15,7 +15,6 @@ import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
 import { extension } from "mime-types"
 import path from "path"
-import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
@@ -45,17 +44,6 @@ const media = (file: FileAttachment): MediaPart => ({
   filename: file.name,
 })
 
-const attachmentLocation = (file: FileAttachment) => {
-  if (file.source.type !== "uri") return undefined
-  const url = URL.parse(file.source.uri)
-  if (url?.protocol !== "file:") return undefined
-  try {
-    return fileURLToPath(url)
-  } catch {
-    return undefined
-  }
-}
-
 const textAttachment = (file: FileAttachment): TextPart => ({
   type: "text",
   text: `\n\n${[
@@ -71,7 +59,7 @@ const textAttachment = (file: FileAttachment): TextPart => ({
 const directoryAttachment = (file: FileAttachment): TextPart => ({
   type: "text",
   text: `\n\n${[
-    `Attached directory: ${attachmentLocation(file) ?? file.name ?? (file.source.type === "uri" ? file.source.uri : "directory")}`,
+    `Attached directory: ${SessionRecentText.attachmentLocation(file) ?? file.name ?? (file.source.type === "uri" ? file.source.uri : "directory")}`,
     file.description === undefined ? undefined : `Description: ${file.description}`,
     file.data.length === 0 ? undefined : "",
     file.data.length === 0 ? undefined : Buffer.from(file.data, "base64").toString("utf8"),
@@ -148,7 +136,7 @@ const attachmentContent = (
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
   const saved = paths?.get(file)
   if (isMediaAttachment(file)) {
-    const location = attachmentLocation(file)
+    const location = SessionRecentText.attachmentLocation(file)
     if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
     if (saved !== undefined) return [storedFile(file, saved, true), media(file)]
     const label = mediaLabel(file, labelAllInline)
