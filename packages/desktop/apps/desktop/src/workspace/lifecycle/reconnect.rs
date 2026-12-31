@@ -135,7 +135,7 @@ impl ActiveSync {
     pub fn mark_boot_synced(&mut self) { let _ = self.active.settle(); }
 
     pub fn absorb(&mut self, from: ActiveSync) {
-        if !self.synced() && from.synced() && !matches!(self.active, FetchSync::InFlight { .. }) {
+        if from.synced() && matches!(self.active, FetchSync::Idle { synced: false }) {
             let _ = self.active.settle();
         }
     }
