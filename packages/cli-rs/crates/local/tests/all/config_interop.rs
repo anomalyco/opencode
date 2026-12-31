@@ -208,7 +208,9 @@ fn decode_and_resolve_match_typescript() {
         {"terminal": {"copy": "primary"}},
         {"terminal": {"copy": "both"}},
         {"terminal": {"copy": "always"}},
-        {"prompt": {"editor": true, "paste": "full", "image_preview": false, "hints": false}},
+        {"prompt": {"editor": true, "paste": "full", "image_preview": false, "hints": false, "history_scope": "session"}},
+        {"prompt": {"history_scope": "directory"}},
+        {"prompt": {"history_scope": "everywhere"}},
         {"session": {"sidebar": "hide", "scrollbar": true, "submit_scroll": "keep", "thinking": "show", "grouping": "none", "verbosity": "high", "image_preview": true, "tps": false, "markdown": "rendered", "new_location": "inherit", "permissions": "autoaccept"}},
         {"session": {"verbosity": "max"}},
         {"tabs": {"mode": "off", "enabled": true, "scope": "global", "layout": "vertical", "indicators": "numbers"}},
@@ -272,6 +274,11 @@ fn decode_and_resolve_match_typescript() {
             ("cursor", json!({"style": r.cursor_style.as_str(), "blinking": r.cursor_blinking})),
             ("session", serde_json::to_value(&session).unwrap()),
             ("tabs", tabs_value),
+            ("prompt", {
+                let mut prompt = r.info.prompt.clone().unwrap_or_default();
+                prompt.history_scope = Some(r.history_scope);
+                serde_json::to_value(&prompt).unwrap()
+            }),
         ];
         for (key, item) in overrides {
             map.insert(key.into(), item);
@@ -369,13 +376,18 @@ fn jsonl_parsers_match_typescript() {
     }
     let history: String = (0..55)
         .map(|i| format!("{{\"text\":\"p{i}\",\"pasted\":[],\"files\":[{{\"x\":{i}}}]}}\n"))
-        .chain([
-            "broken\n".into(),
-            "{\"text\":1,\"pasted\":[]}\n".into(),
-            "{\"text\":\"crlf\",\"pasted\":[]}\r\n".into(),
-            "\n\n".into(),
-        ])
-        .collect();
+        .map(|line| line + "{\"text\":\"s\",\"pasted\":[],\"sessionID\":\"ses_a\",\"directory\":\"/a\"}\n")
+        .collect::<String>()
+        + &(0..55)
+            .map(|i| format!("{{\"text\":\"d{i}\",\"pasted\":[],\"sessionID\":\"ses_b\",\"directory\":\"/{i}\"}}\n"))
+            .collect::<String>()
+        + &[
+            "broken\n".to_owned(),
+            "{\"text\":1,\"pasted\":[]}\n".to_owned(),
+            "{\"text\":\"crlf\",\"pasted\":[]}\r\n".to_owned(),
+            "\n\n".to_owned(),
+        ]
+        .concat();
     let stash = "{\"prompt\":{\"text\":\"a\",\"pasted\":[]},\"timestamp\":5,\"extra\":1}\n{\"prompt\":{\"text\":\"b\"},\"timestamp\":6}\n{\"timestamp\":\"7\",\"prompt\":{\"text\":\"c\",\"pasted\":[]}}\n{\"timestamp\":8,\"prompt\":{\"pasted\":[],\"text\":\"d\"}}\n";
     let frecency = "{\"path\":\"/a\",\"frequency\":1,\"lastOpen\":10}\n{\"path\":\"/b\",\"frequency\":1,\"lastOpen\":30,\"x\":1}\n{\"path\":\"/a\",\"frequency\":2,\"lastOpen\":20}\nnope\n{\"path\":\"/c\",\"frequency\":4,\"lastOpen\":20}\n";
     let expected = oracle(&["jsonl"], None, &json!({"history": history, "stash": stash, "frecency": frecency}));

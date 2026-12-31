@@ -49,6 +49,32 @@ describe("prompt history", () => {
     expect(result[0]?.text).toBe("5")
   })
 
+  test("keeps each session, directory and unscoped entries within their cap and the stored total", () => {
+    const scoped = Array.from({ length: 4 }, (_, session) =>
+      Array.from({ length: MAX_HISTORY_ENTRIES + 2 }, (_, index) =>
+        JSON.stringify({ ...entry(`${session}-${index}`), sessionID: `ses_${session}`, directory: `/proj/${session}` }),
+      ),
+    )
+      .flat()
+      .join("\n")
+    const result = parsePromptHistory(scoped)
+    expect(result).toHaveLength(4 * MAX_HISTORY_ENTRIES)
+    expect(result[0]).toEqual({ ...entry("0-2"), sessionID: "ses_0", directory: "/proj/0" })
+    expect(result.at(-1)).toEqual({
+      ...entry(`3-${MAX_HISTORY_ENTRIES + 1}`),
+      sessionID: "ses_3",
+      directory: "/proj/3",
+    })
+    expect(result.filter((line) => line.sessionID === "ses_1")).toHaveLength(MAX_HISTORY_ENTRIES)
+  })
+
+  test("keeps legacy unscoped entries alongside scoped ones up to the stored total", () => {
+    const entries = Array.from({ length: 60 }, (_, index) => JSON.stringify(entry(String(index)))).join("\n")
+    const result = parsePromptHistory(entries)
+    expect(result).toHaveLength(MAX_HISTORY_ENTRIES)
+    expect(result[0]?.text).toBe("10")
+  })
+
   test("dedupes only identical consecutive entries", () => {
     expect(isDuplicateEntry(undefined, entry("hello"))).toBe(false)
     expect(isDuplicateEntry(entry("hello"), entry("hello"))).toBe(true)

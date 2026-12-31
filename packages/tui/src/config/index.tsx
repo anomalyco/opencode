@@ -58,6 +58,9 @@ export const Plugin = Schema.Union([
 export const DiffSource = Schema.Union([Vcs.Mode, Schema.Literal("turn")])
 export type DiffSource = Schema.Schema.Type<typeof DiffSource>
 
+export const PromptHistoryScope = Schema.Literals(["global", "session", "directory"])
+export type PromptHistoryScope = Schema.Schema.Type<typeof PromptHistoryScope>
+
 export const CopyMode = Schema.Literals(["manual", "select", "primary", "both"])
 export type CopyMode = Schema.Schema.Type<typeof CopyMode>
 
@@ -160,6 +163,10 @@ export const Info = Schema.Struct({
       }),
       hints: Schema.optional(Schema.Boolean).annotate({
         description: "Show the agent and command palette shortcut hints under the prompt input",
+      }),
+      history_scope: Schema.optional(PromptHistoryScope).annotate({
+        description:
+          "Prompts recalled with Up and Down: from every session, the open session, or the current project directory",
       }),
     }),
   ).annotate({ description: "Prompt input behavior" }),
@@ -273,7 +280,11 @@ export const Info = Schema.Struct({
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
-export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader" | "mouse" | "session" | "tabs"> & {
+export type Resolved = Omit<
+  Info,
+  "attention" | "cursor" | "keybinds" | "leader" | "mouse" | "prompt" | "session" | "tabs"
+> & {
+  prompt: NonNullable<Info["prompt"]> & { history_scope: PromptHistoryScope }
   attention: {
     notifications: boolean
     sound: boolean
@@ -333,6 +344,7 @@ export function resolve(
     }),
     leader: { timeout: input.leader?.timeout ?? 2000 },
     mouse: input.mouse ?? true,
+    prompt: { ...input.prompt, history_scope: input.prompt?.history_scope ?? "global" },
     cursor: {
       style: input.cursor?.style ?? "block",
       blinking: input.cursor?.blinking ?? true,

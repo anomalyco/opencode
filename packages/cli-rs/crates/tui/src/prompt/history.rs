@@ -3,14 +3,18 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use opencode_api::generated::SessionID;
+use opencode_local::cli_config::PromptHistoryScope;
 use opencode_local::jsonl::{self, empty_prompt};
 use opencode_local::serial::Serial;
+use opencode_store::location::Location;
 use opentui::native::EditorQuery;
 use opentui::prelude::*;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
 
 use super::editor::Inner;
+use crate::app::Tui;
 
 /// The app's prompt history. Without a state directory it lives in memory only.
 #[derive(Clone, Default)]
@@ -47,14 +51,33 @@ impl History {
         Self { memory, file: Some((state, writer)) }
     }
 
-    pub fn step(&self, cursor: &Cursor, direction: i64, input: &str, current: impl FnOnce() -> Value) -> Option<Value> {
+    /// `move` through the entries `recall` recalls.
+    pub fn step(
+        &self,
+        recall: &Recall,
+        cursor: &Cursor,
+        direction: i64,
+        input: &str,
+        current: impl FnOnce() -> Value,
+    ) -> Option<Value> {
         let memory = self.memory.lock().ok()?;
-        cursor.step(memory.history.entries(), direction, input, current)
+        cursor.step(&memory.history, recall, direction, input, current)
     }
 
-    /// `append(entry)`: in memory at once, and written after the load and every earlier entry. The written entry keeps
-    /// its videos as files (`persistablePrompt`), which replaces the one in memory once they are written.
-    pub fn append(&self, _app: &App, entry: Value, server: String) {
+    /// `append(target, directory, entry)`: records `entry` under the session `target` (the session a home submit creates)
+    /// and its project `directory`. In memory at once, and written after the load and every earlier entry. The written
+    /// entry keeps its videos as files (`persistablePrompt`), which replaces the one in memory once they are written.
+    pub fn append(&self, _app: &App, target: Option<&SessionID>, directory: Option<&str>, mut entry: Value, server: String) {
+        if let Some(fields) = entry.as_object_mut() {
+            match target {
+                Some(target) => fields.insert("sessionID".into(), Value::String(target.0.clone())),
+                None => fields.shift_remove("sessionID"),
+            };
+            match directory {
+                Some(directory) => fields.insert("directory".into(), Value::String(directory.to_owned())),
+                None => fields.shift_remove("directory"),
+            };
+        }
         let Ok(mut memory) = self.memory.lock() else { return };
         let added = memory.history.append(entry.clone());
         if let Some(early) = memory.early.as_mut().filter(|_| added) {
@@ -81,6 +104,27 @@ impl History {
 pub struct Cursor {
     index: Cell<i64>,
     draft: RefCell<Option<Value>>,
+    /// The recall target the index counts back through.
+    walked: RefCell<Option<Recall>>,
+}
+
+/// What recall reads: the entries `scope` keeps for `session` and `directory`. The scope is the setting; a home composer
+/// has no session, so it recalls globally and only its session and directory are unset.
+#[derive(Clone, PartialEq)]
+pub struct Recall {
+    pub scope: PromptHistoryScope,
+    pub session: Option<SessionID>,
+    pub directory: Option<String>,
+}
+
+impl Recall {
+    pub fn new(scope: PromptHistoryScope, session: Option<&SessionID>, directory: Option<&str>) -> Self {
+        Self {
+            scope,
+            session: session.cloned(),
+            directory: directory.map(str::to_owned),
+        }
+    }
 }
 
 impl Cursor {
@@ -89,14 +133,44 @@ impl Cursor {
         self.draft.take();
     }
 
-    fn step(&self, entries: &[Value], direction: i64, input: &str, current: impl FnOnce() -> Value) -> Option<Value> {
+    fn step(
+        &self,
+        history: &jsonl::History,
+        recall: &Recall,
+        direction: i64,
+        input: &str,
+        current: impl FnOnce() -> Value,
+    ) -> Option<Value> {
         let index = self.index.get();
-        let next = index + direction;
-        if next < -(entries.len() as i64) || next > 0 {
+        let walked = self.walked.borrow().clone();
+        let entries = |recall: &Recall| {
+            history.entries(
+                recall.scope,
+                recall.session.as_ref().map(|session| session.0.as_str()),
+                recall.directory.as_deref(),
+            )
+        };
+        if index < 0
+            && !input.is_empty()
+            && walked
+                .as_ref()
+                .and_then(|walked| at(&entries(walked), index))
+                .and_then(|entry| entry["text"].as_str())
+                != Some(input)
+        {
             return None;
         }
-        if index < 0 && !input.is_empty() && at(entries, index).and_then(|entry| entry["text"].as_str()) != Some(input)
-        {
+        // The index counts back through the target it walked. In another target, Up restarts recall at its newest entry
+        // and Down returns to the draft.
+        let next = if walked.as_ref() == Some(recall) {
+            index + direction
+        } else if index < 0 && direction > 0 {
+            0
+        } else {
+            direction
+        };
+        let entries = entries(recall);
+        if next < -(entries.len() as i64) || next > 0 {
             return None;
         }
         if index == 0 {
@@ -104,24 +178,57 @@ impl Cursor {
             draft["text"] = Value::String(input.to_owned());
             *self.draft.borrow_mut() = Some(draft);
         }
+        *self.walked.borrow_mut() = Some(recall.clone());
         self.index.set(next);
         if next == 0 {
             return self.draft.take();
         }
         let mut prompt = empty_prompt();
-        if let (Some(prompt), Some(Value::Object(entry))) = (prompt.as_object_mut(), at(entries, next)) {
-            prompt.extend(entry.clone());
+        if let (Some(prompt), Some(Value::Object(entry))) = (prompt.as_object_mut(), at(&entries, next)) {
+            let fields = entry.iter().filter(|(key, _)| !matches!(key.as_str(), "sessionID" | "directory"));
+            prompt.extend(fields.map(|(key, value)| (key.clone(), value.clone())));
         }
         Some(prompt)
     }
 }
 
 /// `entries.at(index)` for a negative `index`.
-fn at(entries: &[Value], index: i64) -> Option<&Value> {
-    entries.get(entries.len().checked_sub(index.unsigned_abs() as usize)?)
+fn at<'a>(entries: &[&'a Value], index: i64) -> Option<&'a Value> {
+    entries.get(entries.len().checked_sub(index.unsigned_abs() as usize)?).copied()
 }
 
-pub fn previous(prompt: &Inner, history: &History) -> bool {
+/// The recall of `prompt`: the configured scope for a session, always global on the home composer so prompts from
+/// elsewhere can start a new session.
+fn recall(prompt: &Inner, tui: &Tui) -> Recall {
+    match &prompt.session {
+        Some(session) => Recall::new(
+            tui.config().history_scope,
+            Some(session),
+            Some(&history_directory(prompt, tui)),
+        ),
+        None => Recall::new(PromptHistoryScope::Global, None, None),
+    }
+}
+
+/// The project directory a session's or the composer's location belongs to.
+pub(crate) fn project_directory(tui: &Tui, directory: &str) -> String {
+    tui.data
+        .read(|state| {
+            state
+                .location(Some(&Location::new(directory)))
+                .or_else(|| state.location(None))
+                .and_then(|data| data.info.as_ref())
+                .map(|info| info.project.directory.0.clone())
+        })
+        .unwrap_or_else(|| directory.to_owned())
+}
+
+/// The directory a prompt for `prompt` is stored under: its session's location, or where a new session would be created.
+pub(crate) fn history_directory(prompt: &Inner, tui: &Tui) -> String {
+    project_directory(tui, &prompt.location(tui).directory)
+}
+
+pub fn previous(prompt: &Inner, tui: &Tui) -> bool {
     let textarea = &prompt.textarea;
     if textarea.cursor_offset() != 0 {
         if visual_row(textarea) == 0 {
@@ -131,13 +238,16 @@ pub fn previous(prompt: &Inner, history: &History) -> bool {
         textarea.perform(EditorAction::MoveUp);
         return true;
     }
-    let Some(item) = history.step(&prompt.history, -1, &textarea.text(), || prompt.snapshot()) else { return false };
+    let recall = recall(prompt, tui);
+    let Some(item) = tui.prompt.history.step(&recall, &prompt.history, -1, &textarea.text(), || prompt.snapshot()) else {
+        return false;
+    };
     prompt.restore(item);
     textarea.set_cursor_offset(0);
     true
 }
 
-pub fn next(prompt: &Inner, history: &History) -> bool {
+pub fn next(prompt: &Inner, tui: &Tui) -> bool {
     let textarea = &prompt.textarea;
     let end = prompt.text_end();
     if textarea.cursor_offset() != end {
@@ -148,7 +258,10 @@ pub fn next(prompt: &Inner, history: &History) -> bool {
         textarea.perform(EditorAction::MoveDown);
         return true;
     }
-    let Some(item) = history.step(&prompt.history, 1, &textarea.text(), || prompt.snapshot()) else { return false };
+    let recall = recall(prompt, tui);
+    let Some(item) = tui.prompt.history.step(&recall, &prompt.history, 1, &textarea.text(), || prompt.snapshot()) else {
+        return false;
+    };
     prompt.restore(item);
     textarea.set_cursor_offset(prompt.text_end());
     true
