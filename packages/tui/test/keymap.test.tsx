@@ -300,6 +300,68 @@ test("global commands stay reachable when the mode changes", async () => {
   }
 })
 
+test("palette commands follow the mode below a modal", async () => {
+  const [enabled, setEnabled] = createSignal(true)
+  const seen: string[][] = []
+  let exercise = () => {}
+
+  function Harness() {
+    const keymap = Keymap.use()
+    const commands = Keymap.useCommands()
+    Keymap.createLayer(() => ({
+      enabled: enabled(),
+      commands: [
+        { id: "base.palette", palette: true, run() {} },
+        { id: "base.plain", run() {} },
+      ],
+    }))
+    Keymap.createLayer(() => ({
+      mode: "question",
+      commands: [{ id: "question.palette", palette: true, run() {} }],
+    }))
+    const own = ["base.palette", "base.plain", "question.palette"]
+    const record = () => seen.push(own.filter((id) => commands().some((command) => command.id === id)))
+
+    exercise = () => {
+      record()
+      const popModal = keymap.mode.push("modal")
+      record()
+      setEnabled(false)
+      record()
+      setEnabled(true)
+      popModal()
+      const popQuestion = keymap.mode.push("question")
+      record()
+      keymap.mode.push("modal")
+      record()
+      popQuestion()
+      record()
+    }
+    return <box />
+  }
+
+  const app = await testRender(() => (
+    <ConfigProvider config={createTuiResolvedConfig()}>
+      <Keymap.Provider>
+        <Harness />
+      </Keymap.Provider>
+    </ConfigProvider>
+  ))
+  try {
+    exercise()
+    expect(seen).toEqual([
+      ["base.palette", "base.plain"],
+      ["base.palette"],
+      [],
+      ["question.palette"],
+      ["question.palette"],
+      ["base.palette"],
+    ])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("unmatched leader sequences do not type into the focused input", async () => {
   const calls: string[] = []
   let input!: TextareaRenderable
