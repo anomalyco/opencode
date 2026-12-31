@@ -134,6 +134,12 @@ fn backs_off_polling_pauses_after_ten_minutes_and_restarts_on_r() {
         h.app.advance(Duration::from_secs(secs));
         assert!(!h.app.text().contains("Checking subscription"), "{}", h.app.text());
     };
+    // Hold the fake server across multi-interval jumps so `TestApp::advance` cannot drain a finished poll on an
+    // unrelated timer tick (such as devtools' 2s sampler) and re-arm extra polls before the jump ends.
+    let jump = |secs| {
+        let _hold = state.lock().unwrap();
+        h.app.advance(Duration::from_secs(secs));
+    };
     h.app.press("return");
     h.wait_for("Waiting for OpenCode Go");
     let start = polls();
@@ -142,13 +148,13 @@ fn backs_off_polling_pauses_after_ten_minutes_and_restarts_on_r() {
     h.app.advance(Duration::from_secs(1));
     assert!(h.app.wait_until(WAIT, || polls() == start + 1 && h.app.text().contains("Checking automatically")));
 
-    h.app.advance(Duration::from_secs(120));
+    jump(120);
     assert!(h.app.wait_until(WAIT, || polls() == start + 2 && h.app.text().contains("Checking automatically")));
     quiet(10);
     h.app.advance(Duration::from_secs(5));
     assert!(h.app.wait_until(WAIT, || polls() == start + 3 && h.app.text().contains("Checking automatically")));
 
-    h.app.advance(Duration::from_secs(8 * 60));
+    jump(8 * 60);
     h.wait_for("Automatic checks paused. Press r to check again.");
     let paused = polls();
     quiet(30);
