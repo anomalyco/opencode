@@ -1,0 +1,480 @@
+/// Sans-I/O wire-v4 (`mux-v1`) binary channel multiplexer frame codec.
+///
+/// 5-byte BE header: `[u8 (kind<<4)|flags][u32 BE channel_id][payload]`
+/// `kind` in `1..=7` (`0x10..=0x7F`), disjoint from v3 `0x00`/`0x01`.
+namespace worker_proto
+
+pub const MUX_HEADER_LEN: u64 = 5u64
+pub const MUX_MAX_PAYLOAD: u64 = NOISE_MAX_MESSAGE - NOISE_TAGLEN - MUX_HEADER_LEN // 65,514
+/// Max `mux-v1` payload on `blood-p2p` (`65,497 - 16 - 5 = 65,476`).
+pub const MUX_MAX_PAYLOAD_P2P: u64 = P2P_MAX_CARRIER - NOISE_TAGLEN - MUX_HEADER_LEN
+pub const MUX_CONTROL_CHANNEL: u32 = 1u32
+pub const MUX_MAX_CONTROL_MESSAGE: u64 = 16u64 * 1024u64 * 1024u64
+pub const MUX_INITIAL_CONTROL_CREDIT: u32 = 256u32 * 1024u32
+pub const MUX_DEFAULT_CONTROL_CREDIT: u32 = 512u32 * 1024u32
+pub const MUX_DEFAULT_BULK_CREDIT: u32 = 4u32 * 1024u32 * 1024u32
+pub const MUX_PER_CHANNEL_BULK_CREDIT: u32 = 1024u32 * 1024u32
+pub const MUX_RELAYED_BULK_PAYLOAD: u32 = 16u32 * 1024u32
+pub const MUX_MAX_REASON_BYTES: u64 = 512u64
+
+pub const MUX_FLAG_FIN: u8 = 0x01u8
+pub const MUX_FLAG_MSG_END: u8 = 0x02u8
+
+pub const MUX_KIND_SETTINGS: u8 = 1u8
+pub const MUX_KIND_OPEN: u8 = 2u8
+pub const MUX_KIND_OPEN_ACK: u8 = 3u8
+pub const MUX_KIND_DATA: u8 = 4u8
+pub const MUX_KIND_WINDOW_UPDATE: u8 = 5u8
+pub const MUX_KIND_RESET: u8 = 6u8
+pub const MUX_KIND_GOAWAY: u8 = 7u8
+
+@derive(std.Eq, std.Show, Copy)
+pub enum MuxError {
+    BadFrame,
+    TooLong,
+    FlowControl,
+    GoingAway,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ResetCode {
+    Cancel,
+    ProtocolError,
+    FlowControl,
+    Unsupported,
+    IoError,
+    Denied,
+    Superseded,
+}
+
+pub fn ResetCode.to_u8(c: ResetCode) -> u8 {
+    match c {
+        .Cancel => 0u8,
+        .ProtocolError => 1u8,
+        .FlowControl => 2u8,
+        .Unsupported => 3u8,
+        .IoError => 4u8,
+        .Denied => 5u8,
+        .Superseded => 6u8,
+    }
+}
+
+pub fn ResetCode.from_u8(v: u8) -> Option<ResetCode> {
+    if v == 0u8 { return .Some(.Cancel) }
+    if v == 1u8 { return .Some(.ProtocolError) }
+    if v == 2u8 { return .Some(.FlowControl) }
+    if v == 3u8 { return .Some(.Unsupported) }
+    if v == 4u8 { return .Some(.IoError) }
+    if v == 5u8 { return .Some(.Denied) }
+    if v == 6u8 { return .Some(.Superseded) }
+    .None
+}
+
+@derive(std.Eq, std.Show)
+pub struct MuxSettings {
+    pub version: u32,
+    pub control_credit: u32,
+    pub max_bulk_payload: Option<u32>,
+    pub channels: Vec<str>,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct BulkRange {
+    pub offset: u64,
+    pub length: u64,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum BulkWriteMode {
+    Write,
+    Append,
+}
+
+@derive(std.Eq, std.Show)
+pub enum OpenPayload {
+    BulkRead {
+        path: str,
+        range: Option<BulkRange>,
+        initial_credit: u32,
+    },
+    BulkWrite {
+        path: str,
+        mode: BulkWriteMode,
+        initial_credit: u32,
+    },
+}
+
+@derive(std.Eq, std.Show)
+pub enum OpenAckPayload {
+    Ok {
+        initial_credit: u32,
+        info: Option<FileInfo>,
+    },
+    Err {
+        code: u8,
+        message: str,
+        fs_error: Option<FsError>,
+    },
+}
+
+@derive(std.Eq, std.Show)
+pub enum MuxFrame {
+    Settings { settings: MuxSettings },
+    Open { channel_id: u32, open: OpenPayload },
+    OpenAck { channel_id: u32, ack: OpenAckPayload },
+    Data { channel_id: u32, fin: bool, msg_end: bool, payload: Vec<u8> },
+    WindowUpdate { channel_id: u32, increment: u32 },
+    Reset { channel_id: u32, code: ResetCode, reason: Option<str> },
+    GoAway { last_channel_id: u32, code: ResetCode, reason: Option<str> },
+}
+
+pub fn is_mux_frame(plain: [u8]) -> bool {
+    if plain.len < MUX_HEADER_LEN { return false }
+    let kind = plain[0] >> 4
+    kind >= MUX_KIND_SETTINGS && kind <= MUX_KIND_GOAWAY
+}
+
+priv fn load_u32_be(b: [u8], off: u64) -> u32 {
+    let b0 = b[off].to_u32() << 24
+    let b1 = b[off + 1u64].to_u32() << 16
+    let b2 = b[off + 2u64].to_u32() << 8
+    let b3 = b[off + 3u64].to_u32()
+    b0 | b1 | b2 | b3
+}
+
+priv fn pack_mux(kind: u8, flags: u8, ch: u32, payload: [u8]) -> Vec<u8> fails { MuxError } {
+    if payload.len > MUX_MAX_PAYLOAD { fail MuxError.TooLong }
+    let out = std.bytes.Bytes.with_capacity(MUX_HEADER_LEN + payload.len)
+    out.push_byte(((kind & 0x0fu8) << 4) | (flags & 0x0fu8))
+    out.push_u32_be(ch)
+    if payload.len > 0u64 { out.push_bytes(payload) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn json_push_escaped(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8) // "
+    let n = s.len()
+    for i: u64 in 0u64..n {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            let hex = "0123456789abcdef"
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15u8).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34u8)
+}
+
+priv fn encode_settings_json(s: MuxSettings) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("{\"version\":")
+    out.push_u64(s.version.to_u64())
+    out.push_str(",\"controlCredit\":")
+    out.push_u64(s.control_credit.to_u64())
+    if s.max_bulk_payload is .Some(mbp) {
+        out.push_str(",\"maxBulkPayload\":")
+        out.push_u64(mbp.to_u64())
+    }
+    out.push_str(",\"channels\":[")
+    for i: u64 in 0u64..s.channels.len() {
+        if i > 0u64 { out.push_byte(44u8) }
+        json_push_escaped(mut out, s.channels[i])
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_open_json(o: OpenPayload) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128)
+    match o {
+        .BulkRead { path, range, initial_credit } => {
+            out.push_str("{\"kind\":\"bulk-read\",\"path\":")
+            json_push_escaped(mut out, path)
+            if range is .Some(r) {
+                out.push_str(",\"range\":{\"offset\":")
+                out.push_u64(r.offset)
+                out.push_str(",\"length\":")
+                out.push_u64(r.length)
+                out.push_byte(125u8)
+            }
+            out.push_str(",\"initialCredit\":")
+            out.push_u64(initial_credit.to_u64())
+            out.push_byte(125u8)
+        }
+        .BulkWrite { path, mode, initial_credit } => {
+            out.push_str("{\"kind\":\"bulk-write\",\"path\":")
+            json_push_escaped(mut out, path)
+            out.push_str(",\"mode\":")
+            let mstr = match mode { .Write => "write", .Append => "append" }
+            json_push_escaped(mut out, mstr)
+            out.push_str(",\"initialCredit\":")
+            out.push_u64(initial_credit.to_u64())
+            out.push_byte(125u8)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_open_ack_json(ack: OpenAckPayload) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128)
+    match ack {
+        .Ok { initial_credit, info } => {
+            out.push_str("{\"ok\":true,\"initialCredit\":")
+            out.push_u64(initial_credit.to_u64())
+            if info is .Some(fi) {
+                out.push_str(",\"info\":")
+                push_file_info_json(mut out, fi)
+            }
+            out.push_byte(125u8)
+        }
+        .Err { code, message, fs_error } => {
+            out.push_str("{\"ok\":false,\"code\":")
+            out.push_u64(code.to_u64())
+            out.push_str(",\"message\":")
+            json_push_escaped(mut out, message)
+            if fs_error is .Some(fe) {
+                out.push_str(",\"fsError\":")
+                push_fs_error_json(mut out, fe)
+            }
+            out.push_byte(125u8)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn mux_encode(frame: MuxFrame) -> Vec<u8> fails { MuxError } {
+    match frame {
+        .Settings { settings } => {
+            if settings.version != 1u32 || settings.control_credit < MUX_INITIAL_CONTROL_CREDIT { fail MuxError.BadFrame }
+            if settings.max_bulk_payload is .Some(m) {
+                if m < 1024u32 || m.to_u64() > MUX_MAX_PAYLOAD { fail MuxError.BadFrame }
+            }
+            let body = encode_settings_json(settings)
+            pack_mux(MUX_KIND_SETTINGS, 0u8, 0u32, body.view_of())?
+        }
+        .Open { channel_id, open } => {
+            if channel_id < 2u32 { fail MuxError.BadFrame }
+            let body = encode_open_json(open)
+            pack_mux(MUX_KIND_OPEN, 0u8, channel_id, body.view_of())?
+        }
+        .OpenAck { channel_id, ack } => {
+            if channel_id < 2u32 { fail MuxError.BadFrame }
+            let body = encode_open_ack_json(ack)
+            pack_mux(MUX_KIND_OPEN_ACK, 0u8, channel_id, body.view_of())?
+        }
+        .Data { channel_id, fin, msg_end, payload } => {
+            if channel_id == 0u32 { fail MuxError.BadFrame }
+            if channel_id == MUX_CONTROL_CHANNEL && fin { fail MuxError.BadFrame }
+            let flags: u8 = (if fin { MUX_FLAG_FIN } else { 0u8 }) | (if msg_end { MUX_FLAG_MSG_END } else { 0u8 })
+            pack_mux(MUX_KIND_DATA, flags, channel_id, payload.view_of())?
+        }
+        .WindowUpdate { channel_id, increment } => {
+            if channel_id == 0u32 || increment == 0u32 { fail MuxError.BadFrame }
+            let b = std.bytes.Bytes.with_capacity(4)
+            b.push_u32_be(increment)
+            pack_mux(MUX_KIND_WINDOW_UPDATE, 0u8, channel_id, b.view_of())?
+        }
+        .Reset { channel_id, code, reason } => {
+            if channel_id < 2u32 { fail MuxError.BadFrame }
+            let b = std.bytes.Bytes.with_capacity(64)
+            b.push_byte(code.to_u8())
+            if reason is .Some(r) {
+                if r.len() > MUX_MAX_REASON_BYTES { fail MuxError.TooLong }
+                b.push_str(r)
+            }
+            pack_mux(MUX_KIND_RESET, 0u8, channel_id, b.view_of())?
+        }
+        .GoAway { last_channel_id, code, reason } => {
+            let b = std.bytes.Bytes.with_capacity(64)
+            b.push_u32_be(last_channel_id)
+            b.push_byte(code.to_u8())
+            if reason is .Some(r) {
+                if r.len() > MUX_MAX_REASON_BYTES { fail MuxError.TooLong }
+                b.push_str(r)
+            }
+            pack_mux(MUX_KIND_GOAWAY, 0u8, 0u32, b.view_of())?
+        }
+    }
+}
+
+priv fn parse_json_doc(bytes: [u8]) -> std.json.Value fails { MuxError } {
+    let s = try { std.text.from_utf8_slice(bytes)? } catch { _ => { fail MuxError.BadFrame } }
+    try { std.json.decode<std.json.Value>(s)? } catch { _ => { fail MuxError.BadFrame } }
+}
+
+priv fn jv_u64(v: std.json.Value, key: str) -> u64 fails { MuxError } {
+    let .Some(fv) = v.get_view(key) else { fail MuxError.BadFrame }
+    let .Some(n) = fv.as_u64() else { fail MuxError.BadFrame }
+    n
+}
+
+priv fn jv_i64(v: std.json.Value, key: str) -> i64 fails { MuxError } {
+    let .Some(fv) = v.get_view(key) else { fail MuxError.BadFrame }
+    let .Some(n) = fv.as_i64() else { fail MuxError.BadFrame }
+    n
+}
+
+priv fn jv_str(v: std.json.Value, key: str) -> str fails { MuxError } {
+    let .Some(fv) = v.get_view(key) else { fail MuxError.BadFrame }
+    let .Some(s) = fv.as_str() else { fail MuxError.BadFrame }
+    s.clone()
+}
+
+priv fn jv_bool(v: std.json.Value, key: str) -> bool fails { MuxError } {
+    let .Some(fv) = v.get_view(key) else { fail MuxError.BadFrame }
+    let .Some(b) = fv.as_bool() else { fail MuxError.BadFrame }
+    b
+}
+
+priv fn parse_file_info_jv(v: std.json.Value) -> FileInfo fails { MuxError } {
+    let ts = jv_str(v, "type")?
+    let .Some(kind) = FileType.from_str(ts) else { fail MuxError.BadFrame }
+    let size = jv_u64(v, "size")?
+    let mtime_ms = jv_i64(v, "mtimeMs")?
+    FileInfo { kind, size, mtime_ms }
+}
+
+priv fn parse_fs_error_jv(v: std.json.Value) -> FsError fails { MuxError } {
+    let ks = jv_str(v, "kind")?
+    let .Some(kind) = FsErrorKind.from_str(ks) else { fail MuxError.BadFrame }
+    let message = jv_str(v, "message")?
+    let actual: Option<FileType> = if v.get_view("actual") is .Some(av) {
+        let .Some(as_s) = av.as_str() else { fail MuxError.BadFrame }
+        let .Some(ft) = FileType.from_str(as_s) else { fail MuxError.BadFrame }
+        .Some(ft)
+    } else {
+        .None
+    }
+    FsError { kind, message, actual }
+}
+
+pub fn mux_decode(plain: [u8]) -> MuxFrame fails { MuxError } {
+    if plain.len < MUX_HEADER_LEN { fail MuxError.BadFrame }
+    let kind = plain[0] >> 4
+    let flags = plain[0] & 0x0fu8
+    let ch = load_u32_be(plain, 1u64)
+    let payload = plain[MUX_HEADER_LEN..plain.len]
+    if payload.len > MUX_MAX_PAYLOAD { fail MuxError.TooLong }
+
+    if kind == MUX_KIND_SETTINGS {
+        if flags != 0u8 || ch != 0u32 { fail MuxError.BadFrame }
+        let doc = parse_json_doc(payload)?
+        let version = jv_u64(doc, "version")?.to_u32()
+        let control_credit = jv_u64(doc, "controlCredit")?.to_u32()
+        if version != 1u32 || control_credit < MUX_INITIAL_CONTROL_CREDIT { fail MuxError.BadFrame }
+        let max_bulk_payload: Option<u32> = if doc.get_view("maxBulkPayload") is .Some(mv) {
+            let .Some(n) = mv.as_u64() else { fail MuxError.BadFrame }
+            if n < 1024u64 || n > MUX_MAX_PAYLOAD { fail MuxError.BadFrame }
+            .Some(n.to_u32())
+        } else {
+            .None
+        }
+        let channels = Vec.new<str>()
+        let .Some(chv) = doc.get_view("channels") else { fail MuxError.BadFrame }
+        for i: u64 in 0u64..chv.len() {
+            let .Some(item) = chv.at_view(i) else { fail MuxError.BadFrame }
+            let .Some(s) = item.as_str() else { fail MuxError.BadFrame }
+            channels.push(s.clone())
+        }
+        return MuxFrame.Settings { settings: MuxSettings { version, control_credit, max_bulk_payload, channels } }
+    }
+    if kind == MUX_KIND_OPEN {
+        if flags != 0u8 || ch < 2u32 { fail MuxError.BadFrame }
+        let doc = parse_json_doc(payload)?
+        let k = jv_str(doc, "kind")?
+        let path = jv_str(doc, "path")?
+        let initial_credit = jv_u64(doc, "initialCredit")?.to_u32()
+        if k == "bulk-read" {
+            let range: Option<BulkRange> = if doc.get_view("range") is .Some(rv) {
+                .Some(BulkRange { offset: jv_u64(rv, "offset")?, length: jv_u64(rv, "length")? })
+            } else {
+                .None
+            }
+            return MuxFrame.Open { channel_id: ch, open: OpenPayload.BulkRead { path, range, initial_credit } }
+        }
+        if k == "bulk-write" {
+            let ms = jv_str(doc, "mode")?
+            let mode = if ms == "write" { BulkWriteMode.Write }
+                else if ms == "append" { BulkWriteMode.Append }
+                else { fail MuxError.BadFrame }
+            return MuxFrame.Open { channel_id: ch, open: OpenPayload.BulkWrite { path, mode, initial_credit } }
+        }
+        fail MuxError.BadFrame
+    }
+    if kind == MUX_KIND_OPEN_ACK {
+        if flags != 0u8 || ch < 2u32 { fail MuxError.BadFrame }
+        let doc = parse_json_doc(payload)?
+        let ok = jv_bool(doc, "ok")?
+        if ok {
+            let initial_credit = jv_u64(doc, "initialCredit")?.to_u32()
+            let info: Option<FileInfo> = if doc.get_view("info") is .Some(iv) {
+                .Some(parse_file_info_jv(iv)?)
+            } else {
+                .None
+            }
+            return MuxFrame.OpenAck { channel_id: ch, ack: OpenAckPayload.Ok { initial_credit, info } }
+        } else {
+            let code = jv_u64(doc, "code")?.to_u8()
+            let .Some(_) = ResetCode.from_u8(code) else { fail MuxError.BadFrame }
+            let message = jv_str(doc, "message")?
+            let fs_error: Option<FsError> = if doc.get_view("fsError") is .Some(fv) {
+                .Some(parse_fs_error_jv(fv)?)
+            } else {
+                .None
+            }
+            return MuxFrame.OpenAck { channel_id: ch, ack: OpenAckPayload.Err { code, message, fs_error } }
+        }
+    }
+    if kind == MUX_KIND_DATA {
+        if ch == 0u32 { fail MuxError.BadFrame }
+        if (flags & ~(MUX_FLAG_FIN | MUX_FLAG_MSG_END)) != 0u8 { fail MuxError.BadFrame }
+        let fin = (flags & MUX_FLAG_FIN) != 0u8
+        let msg_end = (flags & MUX_FLAG_MSG_END) != 0u8
+        if ch == MUX_CONTROL_CHANNEL && fin { fail MuxError.BadFrame }
+        let copy = Vec.with_capacity<u8>(payload.len)
+        for i: u64 in 0u64..payload.len { copy.push(payload[i]) }
+        return MuxFrame.Data { channel_id: ch, fin, msg_end, payload: copy }
+    }
+    if kind == MUX_KIND_WINDOW_UPDATE {
+        if flags != 0u8 || ch == 0u32 || payload.len != 4u64 { fail MuxError.BadFrame }
+        let inc = load_u32_be(payload, 0u64)
+        if inc == 0u32 { fail MuxError.BadFrame }
+        return MuxFrame.WindowUpdate { channel_id: ch, increment: inc }
+    }
+    if kind == MUX_KIND_RESET {
+        if flags != 0u8 || ch < 2u32 || payload.len < 1u64 { fail MuxError.BadFrame }
+        let .Some(code) = ResetCode.from_u8(payload[0]) else { fail MuxError.BadFrame }
+        let reason: Option<str> = if payload.len > 1u64 {
+            let rlen = payload.len - 1u64
+            if rlen > MUX_MAX_REASON_BYTES { fail MuxError.TooLong }
+            let s = try { std.text.from_utf8_slice(payload[1..payload.len])? } catch { _ => { fail MuxError.BadFrame } }
+            .Some(s)
+        } else {
+            .None
+        }
+        return MuxFrame.Reset { channel_id: ch, code, reason }
+    }
+    if kind == MUX_KIND_GOAWAY {
+        if flags != 0u8 || ch != 0u32 || payload.len < 5u64 { fail MuxError.BadFrame }
+        let last_ch = load_u32_be(payload, 0u64)
+        let .Some(code) = ResetCode.from_u8(payload[4]) else { fail MuxError.BadFrame }
+        let reason: Option<str> = if payload.len > 5u64 {
+            let rlen = payload.len - 5u64
+            if rlen > MUX_MAX_REASON_BYTES { fail MuxError.TooLong }
+            let s = try { std.text.from_utf8_slice(payload[5..payload.len])? } catch { _ => { fail MuxError.BadFrame } }
+            .Some(s)
+        } else {
+            .None
+        }
+        return MuxFrame.GoAway { last_channel_id: last_ch, code, reason }
+    }
+    fail MuxError.BadFrame
+}

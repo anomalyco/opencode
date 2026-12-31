@@ -26,7 +26,8 @@ export const registry = {
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
-  machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
+  devices:
+    "Pair workers and clients with four-word codes over P2P, manage paired devices under /api/experimental/device, and let tool paths name a worker device, as in gpu:/work/train.py.",
   home_memory:
     "Give sessions a shared global memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads recent conversations across projects.",
   project_overlay:
@@ -57,6 +58,7 @@ export const ui: readonly Key[] = [
   "sidebar_multi_select",
   "side_threads",
   "remote_gui_plugins",
+  "devices",
 ]
 
 /** Flags that default to on in every build, including releases. */

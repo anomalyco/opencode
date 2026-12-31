@@ -30,8 +30,9 @@ import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
+import { makeDevice } from "./device"
 import { makeJob } from "./job"
-import { makeMachine, makeMachineLink } from "./machine"
+import { makeDeviceLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
@@ -67,8 +68,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const mediaGet = yield* makeMediaGet
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
-    const machine = yield* makeMachine
-    const machineLink = yield* makeMachineLink
+    const device = yield* makeDevice
+    const deviceLink = yield* makeDeviceLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
 
@@ -85,14 +86,16 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handleRaw("browser.tunnel", (ctx) => browserTunnel.connect(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
       .handle("job.cancel", (ctx) => job.cancel(ctx.params.id, ctx.query))
-      .handleRaw("machine.link", (ctx) => machineLink(ctx.request))
-      .handle("machine.list", () => machine.list())
-      .handle("machine.add", (ctx) => machine.add(ctx.payload))
-      .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
-      .handle("machine.update", (ctx) => machine.update(ctx.params.name, ctx.payload))
-      .handle("machine.file.ticket", (ctx) => machine.fileTicket(ctx.query.path))
-      .handleRaw("machine.file.read", (ctx) => machine.fileRead(ctx.query.path, ctx.request, ctx.query.ticket))
-      .handle("machine.file.list", (ctx) => machine.fileList(ctx.query.path))
+      .handleRaw("device.link", (ctx) => deviceLink(ctx.request))
+      .handle("device.list", (ctx) => device.list(ctx.request))
+      .handle("device.remove", (ctx) => device.remove(ctx.params.id))
+      .handle("device.add", (ctx) => device.add(ctx.payload))
+      .handle("device.update", (ctx) => device.update(ctx.params.id, ctx.payload))
+      .handle("pair.cancel", (ctx) => device.pairCancel(ctx.params.id))
+      .handle("pair.status", (ctx) => device.pairStatus(ctx.params.id))
+      .handle("device.file.ticket", (ctx) => device.fileTicket(ctx.query.path, ctx.request))
+      .handleRaw("device.file.read", (ctx) => device.fileRead(ctx.query.path, ctx.request, ctx.query.ticket))
+      .handle("device.file.list", (ctx) => device.fileList(ctx.query.path))
       .handle("push.get", () => push.get())
       .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
       .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))

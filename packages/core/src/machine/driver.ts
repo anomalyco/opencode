@@ -505,8 +505,8 @@ export const make = (id: Environment.ID): Interface => {
       state = { _tag: "Connected", link: current }
       report()
       // The worker kept links this home ended while it was away: they close here, in the same step the connection is
-      // served, so a removal or a re-pair it missed leaves no Iroh link behind. Any `peer` reply is final (a pending
-      // or absent link sends no `peer-closed`, and a worker built without Iroh replies `ok: false`), so forget it then.
+      // served, so a removal or a re-pair it missed leaves no P2P link behind. Any `peer` reply is final (a pending
+      // or absent link sends no `peer-closed`, and a worker without P2P replies `ok: false`), so forget it then.
       for (const stale of ended) {
         const closeReq = ++req
         current.pending.set(closeReq, {
@@ -1037,7 +1037,7 @@ export const make = (id: Environment.ID): Interface => {
 
   const isRelayedLink = (current: Link) => {
     const desc = current.describe?.()
-    return desc?.type === "iroh" && desc.route?.path === "relayed"
+    return desc?.type === "blood-p2p" && desc.route?.path === "relayed"
   }
 
   function mapChannelError(path: string, error: Mux.ChannelError): Failed

@@ -1,5 +1,6 @@
 // Lazily loaded controller for the Pairing plugin's window half: manages machine state,
-// timers, app-half contract calls, local-server polling/watches, and copy-link state.
+// timers, app-half contract calls, local-server polling/watches, pairing status polling/SSE,
+// unified devices list + removal, and copy-link / copy-words state.
 // Loaded on first Settings > Pairing render or dialog dismissal so startup only parses `init.js`.
 
 let _machine = null;
@@ -41,6 +42,36 @@ function serverPid(info) {
     return info && typeof info.pid === "number" && info.pid > 0 ? info.pid : null;
 }
 
+// Pulls a human-readable message out of an error HTTP response instead of discarding `answer.json`.
+function extractErrorMessage(answer) {
+    if (!answer || typeof answer !== "object") {
+        return null;
+    }
+    const j = answer.json;
+    if (j && typeof j === "object") {
+        if (typeof j.message === "string" && j.message.trim().length > 0) {
+            return j.message.trim();
+        }
+        if (j.error && typeof j.error === "object" && typeof j.error.message === "string" && j.error.message.trim().length > 0) {
+            return j.error.message.trim();
+        }
+        if (typeof j.error === "string" && j.error.trim().length > 0) {
+            return j.error.trim();
+        }
+    }
+    if (typeof answer.error === "string" && answer.error.trim().length > 0) {
+        return answer.error.trim();
+    }
+    return null;
+}
+
+function urlsSignature(urls) {
+    if (!Array.isArray(urls)) {
+        return "";
+    }
+    return urls.filter((u) => typeof u === "string").join("|");
+}
+
 function create(deps) {
     const {
         I18n,
@@ -55,6 +86,13 @@ function create(deps) {
         addressEditor,
     } = deps;
     const uiState = { editing: false, invalid: false, lastKind: "" };
+    const devicesState = {
+        status: "idle",
+        items: [],
+        error: null,
+        removeError: null,
+        removing: {},
+    };
 
     function savedAddress() {
         const v = addressStore.Get();
@@ -71,6 +109,7 @@ function create(deps) {
     // The page's state, made when the page first draws, as Desktop's page mounts.
     let state = null;
     let copyState = null;
+    let wordsCopyState = null;
 
     function getCopyState() {
         if (copyState === null) {
@@ -78,10 +117,19 @@ function create(deps) {
         }
         return copyState;
     }
+
+    function getWordsCopyState() {
+        if (wordsCopyState === null) {
+            wordsCopyState = getCopy().create();
+        }
+        return wordsCopyState;
+    }
+
     // Each attempt's timer, and the app half call it waits on with the event its answer makes.
     const timers = {};
     const calls = {};
     let copyTimer = null;
+    let wordsCopyTimer = null;
     let ticker = null;
     let tickerGen = 0;
     let main = "";
@@ -89,8 +137,13 @@ function create(deps) {
     let lastRemote = null;
     let checkGen = 1;
     let checkInFlightGen = 0;
+    let pairPollInFlight = false;
+    let devicesReqGen = 0;
+    let flagReqGen = 0;
     let connectedSub = null;
     let serversSub = null;
+    let pairingEventSub = null;
+    let deviceEventSub = null;
     let dialogSeenOpen = false;
     let lastLocalHealthy = null;
     let lastLocalSig = null;
@@ -181,14 +234,20 @@ function create(deps) {
             ? await Server.RequestAsync(method, path, null, options)
             : await Server.RequestAsync(method, path);
         if (answer && !answer.ok && answer.error === NO_LOCAL_SERVER) {
-            return [null, true, 0];
+            return [null, true, 0, NO_LOCAL_SERVER];
         }
         const status = answer && typeof answer.status === "number" ? answer.status : 0;
-        if (!answer || !answer.ok || !answer.json || typeof answer.json !== "object") {
-            return [null, false, status];
+        if (!answer || !answer.ok) {
+            return [null, false, status, extractErrorMessage(answer)];
+        }
+        if (status === 204 || answer.json == null) {
+            return [{}, false, status, null];
+        }
+        if (typeof answer.json !== "object") {
+            return [null, false, status, null];
         }
         const json = answer.json;
-        return [json.data && typeof json.data === "object" ? json.data : json, false, status];
+        return [json.data !== undefined ? json.data : json, false, status, null];
     }
 
     // Explicit timeout routes through `plugin_request` without 503 retry backoff so stopping or
@@ -197,10 +256,246 @@ function create(deps) {
         return serverRequest("GET", "local:/api/info", { timeout: Math.max(1, Math.min(timeout, 10)) });
     }
 
+    function refreshFlag() {
+        flagReqGen += 1;
+        const gen = flagReqGen;
+        task.spawn(async () => {
+            const [flags, noServer] = await serverRequest("GET", "local:/api/experimental/flag", { timeout: 5 });
+            if (gen !== flagReqGen || !state) {
+                return;
+            }
+            if (noServer) {
+                dispatch({ type: "server.changed", available: false });
+                return;
+            }
+            const enabled = !!(flags && typeof flags === "object" && flags.devices === true);
+            const wasEnabled = state.devices === true;
+            dispatch({ type: "devices.flag", enabled });
+            if (enabled) {
+                ensureDeviceEventSubs();
+                if (!wasEnabled || devicesState.status === "idle") {
+                    refreshDevices();
+                }
+            }
+        });
+    }
+
+    function refreshDevices() {
+        if (!state || !state.devices) {
+            return;
+        }
+        devicesReqGen += 1;
+        const gen = devicesReqGen;
+        if (devicesState.status === "idle" || devicesState.status === "error") {
+            devicesState.status = "loading";
+            devicesState.error = null;
+            rev.Fire();
+        }
+        task.spawn(async () => {
+            const [data, noServer, status, errorMessage] = await serverRequest(
+                "GET",
+                "local:/api/experimental/device",
+                { timeout: 10 }
+            );
+            if (gen !== devicesReqGen || !state) {
+                return;
+            }
+            if (noServer) {
+                devicesState.status = "error";
+                devicesState.error = I18n.T("pair.unavailable");
+                dispatch({ type: "server.changed", available: false });
+                return;
+            }
+            if (Array.isArray(data)) {
+                devicesState.status = "ready";
+                devicesState.items = data;
+                devicesState.error = null;
+                rev.Fire();
+                return;
+            }
+            devicesState.status = "error";
+            devicesState.error = errorMessage || (status === 403 ? I18n.T("devices.policyDenied") : I18n.T("devices.error"));
+            rev.Fire();
+        });
+    }
+
+    function deviceDisplayName(device) {
+        if (!device || typeof device !== "object") {
+            return I18n.T("devices.unnamed");
+        }
+        if (typeof device.name === "string" && device.name.trim().length > 0) {
+            return device.name.trim();
+        }
+        if (device.kind === "worker" && typeof device.id === "string" && device.id.length > 0) {
+            return device.id;
+        }
+        return I18n.T("devices.unnamed");
+    }
+
+    function removeDevice(device) {
+        if (!device || typeof device.id !== "string" || devicesState.removing[device.id]) {
+            return;
+        }
+        const id = device.id;
+        const name = deviceDisplayName(device);
+        const running = typeof device.runningProcesses === "number" ? device.runningProcesses : 0;
+        let body = I18n.T("devices.removeConfirm.body");
+        if (device.current === true) {
+            body = I18n.T("devices.removeConfirm.currentBody");
+        } else if ((device.role === "worker" || device.kind === "worker") && running > 0) {
+            body =
+                running === 1
+                    ? I18n.T("devices.removeConfirm.workerProcessesBodyOne")
+                    : I18n.T("devices.removeConfirm.workerProcessesBody", { count: running });
+        } else if (device.kind === "legacy") {
+            body = I18n.T("devices.removeConfirm.legacyBody");
+        }
+
+        task.spawn(async () => {
+            let confirmed = false;
+            try {
+                confirmed = await Dialog.ConfirmAsync({
+                    title: I18n.T("devices.removeConfirm.title", { name }),
+                    body,
+                    confirmLabel: I18n.T("devices.remove"),
+                    cancelLabel: I18n.T("common.cancel"),
+                    destructive: true,
+                });
+            } catch {
+                confirmed = false;
+            }
+            if (!confirmed || !state) {
+                return;
+            }
+            devicesState.removing[id] = true;
+            devicesState.removeError = null;
+            rev.Fire();
+            const encoded = typeof Server.EncodeUri === "function" ? Server.EncodeUri(id) : encodeURIComponent(id);
+            const [res, , , errorMessage] = await serverRequest(
+                "DELETE",
+                `local:/api/experimental/device/${encoded}`,
+                { timeout: 15 }
+            );
+            delete devicesState.removing[id];
+            if (res !== null) {
+                devicesState.items = devicesState.items.filter((item) => item && item.id !== id);
+                devicesState.removeError = null;
+                rev.Fire();
+                refreshDevices();
+            } else {
+                devicesState.removeError = errorMessage || I18n.T("devices.removeError");
+                rev.Fire();
+            }
+        });
+    }
+
+    function cancelPairRemote(id) {
+        if (typeof id !== "string" || id.length === 0) {
+            return;
+        }
+        const encoded = typeof Server.EncodeUri === "function" ? Server.EncodeUri(id) : encodeURIComponent(id);
+        task.spawn(async () => {
+            await serverRequest("DELETE", `local:/api/experimental/pair/${encoded}`, { timeout: 5 });
+        });
+    }
+
+    function pollPairStatus() {
+        if (!state || !state.devices || pairPollInFlight) {
+            return;
+        }
+        const d = state.dialog;
+        if (d.status !== "ready" || typeof d.id !== "string" || d.id.length === 0) {
+            return;
+        }
+        const id = d.id;
+        pairPollInFlight = true;
+        const encoded = typeof Server.EncodeUri === "function" ? Server.EncodeUri(id) : encodeURIComponent(id);
+        task.spawn(async () => {
+            try {
+                const [statusData, noServer, statusCode, errorMessage] = await serverRequest(
+                    "GET",
+                    `local:/api/experimental/pair/${encoded}`,
+                    { timeout: 5 }
+                );
+                if (!state || state.dialog.status !== "ready" || state.dialog.id !== id) {
+                    return;
+                }
+                if (noServer) {
+                    dispatch({ type: "server.changed", available: false });
+                    return;
+                }
+                if (statusCode === 403) {
+                    dispatch({ type: "pair.cancelled", id, reason: "policy", message: errorMessage });
+                    return;
+                }
+                if (!statusData || typeof statusData !== "object") {
+                    return;
+                }
+                const st = statusData.status;
+                if (st === "paired") {
+                    dispatch({ type: "pair.completed", id, device: statusData.device || null });
+                } else if (st === "guess_limit" || st === "cancelled" || st === "policy" || st === "expired") {
+                    dispatch({ type: "pair.cancelled", id, reason: st, message: statusData.message || null });
+                }
+            } finally {
+                pairPollInFlight = false;
+            }
+        });
+    }
+
     function disconnect(handle) {
         if (handle != null && typeof handle.Disconnect === "function") {
             handle.Disconnect();
         }
+    }
+
+    function ensureDeviceEventSubs() {
+        if (typeof Server.OnEvent !== "function") {
+            return;
+        }
+        if (pairingEventSub == null) {
+            try {
+                pairingEventSub = Server.OnEvent("pairing.", { server: "local" }).Connect((event) => {
+                    if (!state || !state.devices || !event || typeof event !== "object") {
+                        return;
+                    }
+                    const data = event.data && typeof event.data === "object" ? event.data : {};
+                    const id = typeof data.id === "string" ? data.id : null;
+                    if (event.type === "pairing.completed") {
+                        dispatch({ type: "pair.completed", id, device: data.device || null });
+                    } else if (event.type === "pairing.cancelled") {
+                        dispatch({
+                            type: "pair.cancelled",
+                            id,
+                            reason: typeof data.reason === "string" ? data.reason : "cancelled",
+                            message: typeof data.message === "string" ? data.message : null,
+                        });
+                    }
+                });
+            } catch {
+                pairingEventSub = null;
+            }
+        }
+        if (deviceEventSub == null) {
+            try {
+                deviceEventSub = Server.OnEvent("device.", { server: "local" }).Connect(() => {
+                    if (state && state.devices) {
+                        refreshDevices();
+                    }
+                });
+            } catch {
+                deviceEventSub = null;
+            }
+        }
+    }
+
+    function stopDeviceEventSubs() {
+        const p = pairingEventSub;
+        const d = deviceEventSub;
+        pairingEventSub = null;
+        deviceEventSub = null;
+        disconnect(p);
+        disconnect(d);
     }
 
     function stopWatch() {
@@ -212,6 +507,15 @@ function create(deps) {
         lastLocalSig = null;
         disconnect(c);
         disconnect(s);
+    }
+
+    function resetCopies() {
+        if (copyState !== null && copyState.status !== "idle") {
+            dispatchCopy({ type: "reset" });
+        }
+        if (wordsCopyState !== null && wordsCopyState.status !== "idle") {
+            dispatchWordsCopy({ type: "reset" });
+        }
     }
 
     // Reconciles local state when the host replaced or closed the dialog without firing `onDismiss`.
@@ -228,9 +532,7 @@ function create(deps) {
         uiState.editing = false;
         uiState.invalid = false;
         dispatch({ type: "dialog.closed" });
-        if (copyState !== null && copyState.status !== "idle") {
-            dispatchCopy({ type: "reset" });
-        }
+        resetCopies();
         return true;
     }
 
@@ -259,7 +561,8 @@ function create(deps) {
         const code = d.status === "ready" ? d.code : null;
         const attempt = d.status === "code" ? d.attempt : null;
         const expectedPid = d.pid ?? null;
-        const expectedTunnel = state.address == null ? d.address : null;
+        const expectedTunnel = !state.devices && state.address == null ? d.address : null;
+        const expectedUrlsSig = state.devices && d.status === "ready" ? urlsSignature(d.urls) : null;
         checkInFlightGen = gen;
         task.spawn(async () => {
             try {
@@ -288,9 +591,13 @@ function create(deps) {
                 }
                 const pid = serverPid(info);
                 const tunnel = remoteAddress(info.urls);
+                const orderedSig = state.devices
+                    ? urlsSignature(getMachine().orderUrls(info.urls, state.address))
+                    : null;
                 if (
                     (expectedPid != null && pid != null && pid !== expectedPid) ||
-                    (expectedTunnel != null && tunnel !== expectedTunnel)
+                    (expectedTunnel != null && tunnel !== expectedTunnel) ||
+                    (expectedUrlsSig != null && orderedSig !== expectedUrlsSig)
                 ) {
                     dispatch({ type: "service.restarted", pid, delayed: false });
                 }
@@ -312,7 +619,14 @@ function create(deps) {
     }
 
     function needsWatch(status) {
-        return status !== "closed" && status !== "failed" && status !== "code-error" && status !== "unavailable";
+        return (
+            status !== "closed" &&
+            status !== "failed" &&
+            status !== "code-error" &&
+            status !== "unavailable" &&
+            status !== "paired" &&
+            status !== "cancelled"
+        );
     }
 
     function ensureWatch() {
@@ -331,6 +645,7 @@ function create(deps) {
                 dispatch({ type: "service.restarted", pid: null, delayed: true });
             } else {
                 checkServer();
+                refreshFlag();
             }
         });
         serversSub = Servers.Changed.Connect(() => {
@@ -367,6 +682,10 @@ function create(deps) {
             Dialog.Open("pair");
         } else if (t === "store-address") {
             addressStore.Set({ url: effect.address ?? null });
+        } else if (t === "cancel-pair") {
+            cancelPairRemote(effect.id);
+        } else if (t === "devices.refresh") {
+            refreshDevices();
         } else if (t === "wait") {
             const kind = effect.kind;
             if (kind === "tunnel" || kind === "server") {
@@ -454,7 +773,7 @@ function create(deps) {
         } else if (t === "fetch-code") {
             timer(attempt, effect.timeout, { type: "code.failed", attempt });
             const expectedPid = effect.pid ?? null;
-            const expectedTunnel = effect.tunnel ? effect.address : null;
+            const expectedTunnel = !effect.devices && effect.tunnel ? effect.address : null;
             const probeTimeout = Math.min(effect.timeout, 5);
             task.spawn(async () => {
                 let pidBefore = expectedPid;
@@ -474,7 +793,7 @@ function create(deps) {
                     }
                     pidBefore = serverPid(infoBefore);
                 }
-                const [pairing, noServer, status] = await serverRequest("POST", "local:/api/pair");
+                const [pairing, noServer, status, errorMessage] = await serverRequest("POST", "local:/api/pair");
                 syncService();
                 if (!timers[attempt] || closeIfDismissedAfterOpen()) {
                     return;
@@ -487,7 +806,7 @@ function create(deps) {
                     if (status === 503 || status === 0) {
                         dispatch({ type: "code.stale", attempt, pid: null });
                     } else {
-                        dispatch({ type: "code.failed", attempt });
+                        dispatch({ type: "code.failed", attempt, status, message: errorMessage });
                     }
                     return;
                 }
@@ -513,7 +832,11 @@ function create(deps) {
                 dispatch({
                     type: "code.loaded",
                     attempt,
+                    id: typeof pairing.id === "string" ? pairing.id : null,
+                    words: pairing.words === true,
                     code: pairing.code,
+                    urls: Array.isArray(infoAfter.urls) ? infoAfter.urls : [],
+                    hostname: typeof infoAfter.hostname === "string" ? infoAfter.hostname : null,
                     expiresIn: typeof pairing.expires_in === "number" ? pairing.expires_in : 300,
                     now: System.Now(),
                     pid: pidAfter ?? pidBefore,
@@ -542,6 +865,9 @@ function create(deps) {
                     ticks += 1;
                     if (ticks % getMachine().ALIVE_CHECK_INTERVAL === 0) {
                         checkServer();
+                    }
+                    if (state && state.devices && ticks % getMachine().PAIR_POLL_INTERVAL === 0) {
+                        pollPairStatus();
                     }
                 }
             });
@@ -576,8 +902,8 @@ function create(deps) {
         } finally {
             draining = false;
         }
-        if (wasReady && state.dialog.status !== "ready" && copyState !== null && copyState.status !== "idle") {
-            dispatchCopy({ type: "reset" });
+        if (wasReady && state.dialog.status !== "ready") {
+            resetCopies();
         }
         const status = state.dialog.status;
         if (needsWatch(status)) {
@@ -626,6 +952,37 @@ function create(deps) {
         rev.Fire();
     }
 
+    function dispatchWordsCopy(event) {
+        const [nextState, effects] = getCopy().transition(getWordsCopyState(), event);
+        wordsCopyState = nextState;
+        for (const effect of effects) {
+            if (effect.type === "cancel-timer") {
+                cancel(wordsCopyTimer);
+                wordsCopyTimer = null;
+            } else if (effect.type === "schedule-feedback") {
+                const attempt = effect.attempt;
+                wordsCopyTimer = task.delay(effect.delay, () => {
+                    wordsCopyTimer = null;
+                    dispatchWordsCopy({ type: "feedback.ended", attempt });
+                });
+            } else if (effect.type === "write") {
+                const attempt = effect.attempt;
+                const text = effect.url;
+                task.spawn(() => {
+                    let ok = false;
+                    try {
+                        System.CopyText(text);
+                        ok = true;
+                    } catch {
+                        ok = false;
+                    }
+                    dispatchWordsCopy({ type: ok ? "copy.succeeded" : "copy.failed", attempt });
+                });
+            }
+        }
+        rev.Fire();
+    }
+
     // Follows the app half through its generations, and its pending and inactive states.
     function follow() {
         const status = live.State();
@@ -649,9 +1006,10 @@ function create(deps) {
         if (state) {
             return;
         }
-        state = getMachine().create(true, savedAddress());
+        state = getMachine().create(true, savedAddress(), false);
         follow();
         syncService();
+        refreshFlag();
         rev.Fire();
     }
 
@@ -664,13 +1022,17 @@ function create(deps) {
         rev,
         addressEditor,
         ui: uiState,
+        devices: devicesState,
         api,
         getState() {
             return state;
         },
         getMachine,
         copyView(url) {
-            return getCopy().view(getCopyState(), url);
+            return getCopy().view(getCopyState(), url, "copyLink");
+        },
+        wordsCopyView(words) {
+            return getCopy().view(getWordsCopyState(), words, "words.copy");
         },
         markDialogSeenOpen() {
             dialogSeenOpen = true;
@@ -683,6 +1045,12 @@ function create(deps) {
         },
         dispatch,
         dispatchCopy,
+        dispatchWordsCopy,
+        refreshFlag,
+        refreshDevices,
+        removeDevice,
+        deviceDisplayName,
+        pollPairStatus,
         ensure,
         onLiveChanged() {
             follow();
@@ -698,7 +1066,7 @@ function create(deps) {
             uiState.editing = false;
             uiState.invalid = false;
             dispatch({ type: "dialog.closed" });
-            dispatchCopy({ type: "reset" });
+            resetCopies();
         },
         renderPage(v) {
             return getView().render(v, ctrl);
@@ -710,16 +1078,24 @@ function create(deps) {
             return getDialog().render(v, ctrl);
         },
         dispose() {
+            if (state && state.devices && state.dialog.status === "ready" && state.dialog.id) {
+                cancelPairRemote(state.dialog.id);
+            }
             checkGen += 1;
+            devicesReqGen += 1;
+            flagReqGen += 1;
             stopWatch();
+            stopDeviceEventSubs();
             tickerGen += 1;
             cancel(ticker);
             ticker = null;
             cancel(copyTimer);
             copyTimer = null;
+            cancel(wordsCopyTimer);
+            wordsCopyTimer = null;
         },
     };
     return ctrl;
 }
 
-module.exports = { create };
+module.exports = { create, extractErrorMessage };

@@ -5,7 +5,7 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api"
 import { ForbiddenError, ServiceUnavailableError } from "../../errors.js"
-import { isWebSocketUpgrade } from "../machine.js"
+import { isWebSocketUpgrade } from "../device.js"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "../pty.js"
 
 export const BROWSER_TUNNEL_PATH = "/api/experimental/browser/tunnel"

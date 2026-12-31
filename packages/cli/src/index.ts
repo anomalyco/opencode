@@ -102,11 +102,11 @@ const Handlers = Runtime.handlers(Commands, {
   stats: () => import("./commands/handlers/stats"),
   mini: () => import("./commands/handlers/mini"),
   run: () => import("./commands/handlers/run"),
-  machine: {
-    add: () => import("./commands/handlers/machine/add"),
-    list: () => import("./commands/handlers/machine/list"),
-    remove: () => import("./commands/handlers/machine/remove"),
-    update: () => import("./commands/handlers/machine/update"),
+  device: {
+    add: () => import("./commands/handlers/device/add"),
+    list: () => import("./commands/handlers/device/list"),
+    remove: () => import("./commands/handlers/device/remove"),
+    update: () => import("./commands/handlers/device/update"),
   },
   pair: () => import("./commands/handlers/pair"),
   reload: () => import("./commands/handlers/reload"),

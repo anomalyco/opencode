@@ -564,35 +564,38 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       description: "Reload configuration",
       globalFlags: ServerFlags,
     }),
-    Spec.make("machine", {
-      description: "Manage remote machines",
+    Spec.make("device", {
+      description: "Manage paired devices",
       globalFlags: ServerFlags,
       commands: [
         Spec.make("add", {
-          description: "Add a machine and print a one-time join string",
+          description: "Add a worker device and print a four-word pairing code",
           params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the machine")),
-            url: serverURLFlag("Use an external HTTP(S) server URL in the join string"),
-            replace: Flag.Boolean("replace").pipe(
-              Flag.withDescription("Replace the key of an already-paired machine"),
+            name: Argument.String("name").pipe(Argument.withDescription("Name of the worker device")),
+          },
+        }),
+        Spec.make("list", {
+          description: "List paired devices",
+        }),
+        Spec.make("remove", {
+          description: "Remove a paired device",
+          params: {
+            id: Argument.String("id").pipe(Argument.withDescription("ID of the device to remove")),
+            yes: Flag.Boolean("yes").pipe(
+              Flag.withAlias("y"),
+              Flag.withDescription("Skip the confirmation prompt"),
               Flag.withDefault(false),
             ),
           },
         }),
-        Spec.make("list", {
-          description: "List machines",
-        }),
-        Spec.make("remove", {
-          description: "Remove a machine",
-          params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the machine")),
-          },
-        }),
         Spec.make("update", {
-          description: "Update a machine's worker",
+          description: "Update a worker device",
           params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the machine"), Argument.optional),
-            all: Flag.Boolean("all").pipe(Flag.withDescription("Update every online machine"), Flag.withDefault(false)),
+            name: Argument.String("name").pipe(Argument.withDescription("Name of the worker device"), Argument.optional),
+            all: Flag.Boolean("all").pipe(
+              Flag.withDescription("Update every online worker device"),
+              Flag.withDefault(false),
+            ),
             to: Flag.String("to").pipe(
               Flag.withDescription(
                 "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
@@ -604,7 +607,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDefault(false),
             ),
             wait: Flag.Boolean("wait").pipe(
-              Flag.withDescription("Wait until each machine reconnects on the new version"),
+              Flag.withDescription("Wait until each worker reconnects on the new version"),
               Flag.withDefault(false),
             ),
           },
@@ -612,7 +615,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("pair", {
-      description: "Print one-time links to connect a browser or app",
+      description: "Print one-time links to pair a device",
       params: {
         url: serverURLFlag("Use an external HTTP(S) server URL in pairing links"),
         remote: Flag.Boolean("remote").pipe(

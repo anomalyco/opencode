@@ -206,7 +206,7 @@ const text = (value: Uint8Array) => new TextDecoder().decode(value)
 const bytes = (value: string) => new TextEncoder().encode(value)
 const slash = (value: string) => value.replaceAll("\\", "/")
 
-const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
+const on = testEffect(Layer.succeed(Flag.Overrides, "devices"))
 const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
 
 on.live("reads, writes and runs commands on a paired machine without requesting approval under default rules", () =>

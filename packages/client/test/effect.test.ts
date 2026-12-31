@@ -127,7 +127,7 @@ test("session instructions methods use the public HTTP contract", async () => {
   ])
 })
 
-test("machine.update encodes omitted optional fields cleanly", async () => {
+test("device.update encodes omitted optional fields cleanly", async () => {
   const requests: Array<{ method: string; url: string; body?: unknown }> = []
   const httpClient = HttpClient.make((request) => {
     const body =
@@ -139,7 +139,7 @@ test("machine.update encodes omitted optional fields cleanly", async () => {
         request,
         Response.json({
           data: {
-            machine: "gpu",
+            device: "gpu",
             version: full ? "0.3.0" : "0.2.0",
             state: full ? "downloading" : "up-to-date",
             ...(full ? { runningProcesses: 1, activeForwards: 0 } : {}),
@@ -150,26 +150,26 @@ test("machine.update encodes omitted optional fields cleanly", async () => {
   })
   const results = await Effect.gen(function* () {
     const client = yield* OpenCode.make({ baseUrl: "http://localhost:3000" })
-    const defaults = yield* client.experimental.machine.update({ name: "gpu" })
-    const forced = yield* client.experimental.machine.update({ name: "gpu", mode: "force" })
-    const targeted = yield* client.experimental.machine.update({ name: "gpu", version: "0.3.0" })
-    const explicit = yield* client.experimental.machine.update({ name: "gpu", version: "0.3.0", mode: "force" })
+    const defaults = yield* client.experimental.device.update({ id: "gpu" })
+    const forced = yield* client.experimental.device.update({ id: "gpu", mode: "force" })
+    const targeted = yield* client.experimental.device.update({ id: "gpu", version: "0.3.0" })
+    const explicit = yield* client.experimental.device.update({ id: "gpu", version: "0.3.0", mode: "force" })
     return { defaults, forced, targeted, explicit }
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
 
   expect(results).toEqual({
-    defaults: { machine: "gpu", version: "0.2.0", state: "up-to-date" },
-    forced: { machine: "gpu", version: "0.2.0", state: "up-to-date" },
-    targeted: { machine: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
-    explicit: { machine: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
+    defaults: { device: "gpu", version: "0.2.0", state: "up-to-date" },
+    forced: { device: "gpu", version: "0.2.0", state: "up-to-date" },
+    targeted: { device: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
+    explicit: { device: "gpu", version: "0.3.0", state: "downloading", runningProcesses: 1, activeForwards: 0 },
   })
   expect(requests).toEqual([
-    { method: "POST", url: "http://localhost:3000/api/experimental/machine/gpu/update", body: {} },
-    { method: "POST", url: "http://localhost:3000/api/experimental/machine/gpu/update", body: { mode: "force" } },
-    { method: "POST", url: "http://localhost:3000/api/experimental/machine/gpu/update", body: { version: "0.3.0" } },
+    { method: "POST", url: "http://localhost:3000/api/experimental/device/gpu/update", body: {} },
+    { method: "POST", url: "http://localhost:3000/api/experimental/device/gpu/update", body: { mode: "force" } },
+    { method: "POST", url: "http://localhost:3000/api/experimental/device/gpu/update", body: { version: "0.3.0" } },
     {
       method: "POST",
-      url: "http://localhost:3000/api/experimental/machine/gpu/update",
+      url: "http://localhost:3000/api/experimental/device/gpu/update",
       body: { version: "0.3.0", mode: "force" },
     },
   ])

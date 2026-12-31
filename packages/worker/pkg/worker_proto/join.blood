@@ -1,0 +1,20 @@
+/// Four-word pairing code parsing (via `blood-p2p`'s `p2p_pair`) plus legacy `ocjoin_` check.
+namespace worker_proto
+
+@derive(std.Eq, std.Show)
+pub enum JoinInput {
+    Words { canonical: str },
+    LegacyOcJoin,
+}
+
+/// Parses a `join` input (four words separated by `-` or spaces, or a full `/auth/connect/<words>`
+/// URL) using `blood-p2p`'s canonical BIP-39 parser. Recognizes legacy `ocjoin_` strings cleanly
+/// so the CLI can show a helpful migration error instead of "unknown word".
+pub fn parse_join_input(raw: str) -> JoinInput fails { p2p_pair.PairErr } {
+    let trimmed = raw.trim()
+    if trimmed.starts_with("ocjoin_") {
+        return JoinInput.LegacyOcJoin
+    }
+    let canonical = p2p_pair.mp_parse_code(trimmed)?
+    JoinInput.Words { canonical }
+}

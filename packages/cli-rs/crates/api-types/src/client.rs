@@ -19,6 +19,9 @@ pub fn server_pair() -> Call<ServerPairOutput> {
 pub fn server_connect(input: &ServerConnectInput) -> Call<ServerConnectOutput> {
     let mut call = Call::new("GET", String::new(), Reply::Json, 200, &[400, 401, 403]);
     call.path = format!("/auth/connect/{}", call.param(&input.code));
+    if let Some(value) = &input.name {
+        call.query("name", value);
+    }
     call
 }
 
@@ -2068,6 +2071,96 @@ pub fn experimental_artifacts_view(input: &ExperimentalArtifactsViewInput) -> Ca
     call
 }
 
+/// `GET /api/experimental/device` (`device.list`)
+pub fn experimental_device_list() -> Call<ExperimentalDeviceListOutput> {
+    Call::new("GET", "/api/experimental/device".to_owned(), Reply::Data, 200, &[400, 401, 403])
+}
+
+/// `DELETE /api/experimental/device/:id` (`device.remove`)
+pub fn experimental_device_remove(input: &ExperimentalDeviceRemoveInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/device/{}", call.param(&input.id));
+    call
+}
+
+/// `POST /api/experimental/device/add` (`device.add`)
+pub fn experimental_device_add(input: &ExperimentalDeviceAddInput) -> Call<ExperimentalDeviceAddOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/device/add".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
+    call.object();
+    call.field("name", &input.name);
+    call
+}
+
+/// `POST /api/experimental/device/:id/update` (`device.update`)
+pub fn experimental_device_update(input: &ExperimentalDeviceUpdateInput) -> Call<ExperimentalDeviceUpdateOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409, 503]);
+    call.path = format!("/api/experimental/device/{}/update", call.param(&input.id));
+    call.object();
+    if let Some(value) = &input.version {
+        call.field("version", value);
+    }
+    if let Some(value) = &input.mode {
+        call.field("mode", value);
+    }
+    call
+}
+
+/// `DELETE /api/experimental/pair/:id` (`pair.cancel`)
+pub fn experimental_pair_cancel(input: &ExperimentalPairCancelInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/pair/{}", call.param(&input.id));
+    call
+}
+
+/// `GET /api/experimental/pair/:id` (`pair.status`)
+pub fn experimental_pair_status(input: &ExperimentalPairStatusInput) -> Call<ExperimentalPairStatusOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/experimental/pair/{}", call.param(&input.id));
+    call
+}
+
+/// `POST /api/experimental/device/file/ticket` (`device.file.ticket`)
+pub fn experimental_device_file_ticket(
+    input: &ExperimentalDeviceFileTicketInput,
+) -> Call<ExperimentalDeviceFileTicketOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/device/file/ticket".to_owned(), Reply::Data, 200, &[400, 401, 403]);
+    call.query("path", &input.path);
+    call
+}
+
+/// `GET /api/experimental/device/file/read` (`device.file.read`)
+pub fn experimental_device_file_read(input: &ExperimentalDeviceFileReadInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new(
+        "GET",
+        "/api/experimental/device/file/read".to_owned(),
+        Reply::Binary,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.query("path", &input.path);
+    if let Some(value) = &input.ticket {
+        call.query("ticket", value);
+    }
+    call
+}
+
+/// `GET /api/experimental/device/file/list` (`device.file.list`)
+pub fn experimental_device_file_list(
+    input: &ExperimentalDeviceFileListInput,
+) -> Call<ExperimentalDeviceFileListOutput> {
+    let mut call = Call::new(
+        "GET",
+        "/api/experimental/device/file/list".to_owned(),
+        Reply::Data,
+        200,
+        &[400, 401, 403, 404, 409, 503],
+    );
+    call.query("path", &input.path);
+    call
+}
+
 /// `GET /api/experimental/job` (`job.list`)
 pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<ExperimentalJobListOutput> {
     let mut call = Call::new("GET", "/api/experimental/job".to_owned(), Reply::Data, 200, &[400, 401, 404]);
@@ -2093,86 +2186,6 @@ pub fn experimental_job_cancel(input: &ExperimentalJobCancelInput) -> Call<()> {
     if let Some(value) = &input.quiet {
         call.query("quiet", value);
     }
-    call
-}
-
-/// `GET /api/experimental/machine` (`machine.list`)
-pub fn experimental_machine_list() -> Call<ExperimentalMachineListOutput> {
-    Call::new("GET", "/api/experimental/machine".to_owned(), Reply::Data, 200, &[400, 401, 403])
-}
-
-/// `POST /api/experimental/machine` (`machine.add`)
-pub fn experimental_machine_add(input: &ExperimentalMachineAddInput) -> Call<ExperimentalMachineAddOutput> {
-    let mut call =
-        Call::new("POST", "/api/experimental/machine".to_owned(), Reply::Data, 200, &[400, 401, 403, 404, 409]);
-    call.object();
-    call.field("name", &input.name);
-    call.field("reach", &input.reach);
-    if let Some(value) = &input.replace {
-        call.field("replace", value);
-    }
-    call
-}
-
-/// `DELETE /api/experimental/machine/:name` (`machine.remove`)
-pub fn experimental_machine_remove(input: &ExperimentalMachineRemoveInput) -> Call<()> {
-    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
-    call.path = format!("/api/experimental/machine/{}", call.param(&input.name));
-    call
-}
-
-/// `POST /api/experimental/machine/:name/update` (`machine.update`)
-pub fn experimental_machine_update(input: &ExperimentalMachineUpdateInput) -> Call<ExperimentalMachineUpdateOutput> {
-    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409, 503]);
-    call.path = format!("/api/experimental/machine/{}/update", call.param(&input.name));
-    call.object();
-    if let Some(value) = &input.version {
-        call.field("version", value);
-    }
-    if let Some(value) = &input.mode {
-        call.field("mode", value);
-    }
-    call
-}
-
-/// `POST /api/experimental/machine/file/ticket` (`machine.file.ticket`)
-pub fn experimental_machine_file_ticket(
-    input: &ExperimentalMachineFileTicketInput,
-) -> Call<ExperimentalMachineFileTicketOutput> {
-    let mut call =
-        Call::new("POST", "/api/experimental/machine/file/ticket".to_owned(), Reply::Data, 200, &[400, 401, 403]);
-    call.query("path", &input.path);
-    call
-}
-
-/// `GET /api/experimental/machine/file/read` (`machine.file.read`)
-pub fn experimental_machine_file_read(input: &ExperimentalMachineFileReadInput) -> Call<bytes::Bytes> {
-    let mut call = Call::new(
-        "GET",
-        "/api/experimental/machine/file/read".to_owned(),
-        Reply::Binary,
-        200,
-        &[400, 401, 403, 404, 409, 503],
-    );
-    call.query("path", &input.path);
-    if let Some(value) = &input.ticket {
-        call.query("ticket", value);
-    }
-    call
-}
-
-/// `GET /api/experimental/machine/file/list` (`machine.file.list`)
-pub fn experimental_machine_file_list(
-    input: &ExperimentalMachineFileListInput,
-) -> Call<ExperimentalMachineFileListOutput> {
-    let mut call = Call::new(
-        "GET",
-        "/api/experimental/machine/file/list".to_owned(),
-        Reply::Data,
-        200,
-        &[400, 401, 403, 404, 409, 503],
-    );
-    call.query("path", &input.path);
     call
 }
 
@@ -2625,7 +2638,9 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
     match name {
         "server.info" => Some((|| Ok(server_info().cast()))()),
         "server.pair" => Some((|| Ok(server_pair().cast()))()),
-        "server.connect" => Some((|| Ok(server_connect(&ServerConnectInput { code: field(input, "code")? }).cast()))()),
+        "server.connect" => Some((|| {
+            Ok(server_connect(&ServerConnectInput { code: field(input, "code")?, name: field(input, "name")? }).cast())
+        })()),
         "location.get" => {
             Some((|| Ok(location_get(&LocationGetInput { location: field(input, "location")? }).cast()))())
         }
@@ -3683,6 +3698,44 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
+        "experimental.device.list" => Some((|| Ok(experimental_device_list().cast()))()),
+        "experimental.device.remove" => {
+            Some(
+                (|| Ok(experimental_device_remove(&ExperimentalDeviceRemoveInput { id: field(input, "id")? }).cast()))(
+                ),
+            )
+        }
+        "experimental.device.add" => {
+            Some((|| Ok(experimental_device_add(&ExperimentalDeviceAddInput { name: field(input, "name")? }).cast()))())
+        }
+        "experimental.device.update" => Some((|| {
+            Ok(experimental_device_update(&ExperimentalDeviceUpdateInput {
+                id: field(input, "id")?,
+                version: field(input, "version")?,
+                mode: field(input, "mode")?,
+            })
+            .cast())
+        })()),
+        "experimental.pair.cancel" => {
+            Some((|| Ok(experimental_pair_cancel(&ExperimentalPairCancelInput { id: field(input, "id")? }).cast()))())
+        }
+        "experimental.pair.status" => {
+            Some((|| Ok(experimental_pair_status(&ExperimentalPairStatusInput { id: field(input, "id")? }).cast()))())
+        }
+        "experimental.device.file.ticket" => Some((|| {
+            Ok(experimental_device_file_ticket(&ExperimentalDeviceFileTicketInput { path: field(input, "path")? })
+                .cast())
+        })()),
+        "experimental.device.file.read" => Some((|| {
+            Ok(experimental_device_file_read(&ExperimentalDeviceFileReadInput {
+                path: field(input, "path")?,
+                ticket: field(input, "ticket")?,
+            })
+            .cast())
+        })()),
+        "experimental.device.file.list" => Some((|| {
+            Ok(experimental_device_file_list(&ExperimentalDeviceFileListInput { path: field(input, "path")? }).cast())
+        })()),
         "experimental.job.list" => Some((|| {
             Ok(experimental_job_list(&ExperimentalJobListInput {
                 session_id: field(input, "sessionID")?,
@@ -3698,40 +3751,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 quiet: field(input, "quiet")?,
             })
             .cast())
-        })()),
-        "experimental.machine.list" => Some((|| Ok(experimental_machine_list().cast()))()),
-        "experimental.machine.add" => Some((|| {
-            Ok(experimental_machine_add(&ExperimentalMachineAddInput {
-                name: field(input, "name")?,
-                reach: field(input, "reach")?,
-                replace: field(input, "replace")?,
-            })
-            .cast())
-        })()),
-        "experimental.machine.remove" => Some((|| {
-            Ok(experimental_machine_remove(&ExperimentalMachineRemoveInput { name: field(input, "name")? }).cast())
-        })()),
-        "experimental.machine.update" => Some((|| {
-            Ok(experimental_machine_update(&ExperimentalMachineUpdateInput {
-                name: field(input, "name")?,
-                version: field(input, "version")?,
-                mode: field(input, "mode")?,
-            })
-            .cast())
-        })()),
-        "experimental.machine.file.ticket" => Some((|| {
-            Ok(experimental_machine_file_ticket(&ExperimentalMachineFileTicketInput { path: field(input, "path")? })
-                .cast())
-        })()),
-        "experimental.machine.file.read" => Some((|| {
-            Ok(experimental_machine_file_read(&ExperimentalMachineFileReadInput {
-                path: field(input, "path")?,
-                ticket: field(input, "ticket")?,
-            })
-            .cast())
-        })()),
-        "experimental.machine.file.list" => Some((|| {
-            Ok(experimental_machine_file_list(&ExperimentalMachineFileListInput { path: field(input, "path")? }).cast())
         })()),
         "experimental.push.get" => Some((|| Ok(experimental_push_get().cast()))()),
         "experimental.push.device.register" => Some((|| {
