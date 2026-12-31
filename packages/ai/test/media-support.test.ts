@@ -203,6 +203,38 @@ describe("Media.supports", () => {
     expect(Media.supports(bedrock, "audio/x-wav")).toBe(true)
     expect(Media.supports(bedrock, "video/mov")).toBe(false)
   })
+  test("encoders accept parameterized MIME types that pass Media.supports", async () => {
+    const { Effect } = await import("effect")
+    const { ai } = await import("../src/effect.js")
+    const { compileRequest } = await import("../src/route/client.js")
+    const encode = (
+      api:
+        | typeof OpenAIChat.api
+        | typeof AnthropicMessages.api
+        | typeof BedrockConverse.api
+        | typeof GoogleInteractions.api
+        | typeof MistralChat.api,
+      mime: string,
+    ) =>
+      Effect.runPromise(
+        compileRequest(
+          ai.request({
+            model: languageModel({ id: "m", provider: "p", api: api.with({ baseURL: "https://example.test" }) }),
+            messages: [Message.user([MediaPart.make(Media.base64("aGk=", mime), { filename: "f" })])],
+          }),
+        ),
+      )
+
+    await expect(encode(AnthropicMessages.api, "text/plain; charset=utf-8")).resolves.toBeDefined()
+    await expect(encode(AnthropicMessages.api, "application/pdf; version=1.7")).resolves.toBeDefined()
+    await expect(encode(BedrockConverse.api, "text/plain; charset=utf-8")).resolves.toBeDefined()
+    await expect(encode(BedrockConverse.api, "text/csv; charset=utf-8")).resolves.toBeDefined()
+    await expect(encode(BedrockConverse.api, "application/pdf; version=1.7")).resolves.toBeDefined()
+    await expect(encode(GoogleInteractions.api, "text/csv; charset=utf-8")).resolves.toBeDefined()
+    await expect(encode(GoogleInteractions.api, "application/pdf; version=1.7")).resolves.toBeDefined()
+    await expect(encode(OpenAIChat.api, "application/pdf; version=1.7")).resolves.toBeDefined()
+    await expect(encode(MistralChat.api, "application/pdf; version=1.7")).resolves.toBeDefined()
+  })
 })
 
 describe("Media.replaceUnsupported", () => {

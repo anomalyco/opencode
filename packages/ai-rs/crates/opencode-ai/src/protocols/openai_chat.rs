@@ -1150,7 +1150,7 @@ fn lower_tool_result(
 }
 
 fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value> {
-    let mime = part.media.media_type.to_ascii_lowercase();
+    let mime = crate::schema::media::mime_essence(&part.media.media_type);
     if let Some(subtype) = mime.strip_prefix("audio/") {
         let data = if hooks.audio_data_url {
             part.media.inline_data_url()
@@ -1162,7 +1162,6 @@ fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value
                 "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
             )
         })?;
-        let subtype = subtype.split(';').next().unwrap_or_default().trim();
         let format = match subtype.strip_prefix("x-").unwrap_or(subtype) {
             "mpeg" => "mp3",
             "wave" | "vnd.wave" => "wav",

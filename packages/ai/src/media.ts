@@ -8,7 +8,7 @@ import { NativeMetadata } from "./schema/options.js"
 import { assetState, stateOf } from "./media-state.js"
 import type { Model } from "./model.js"
 import type { HttpMiddleware } from "./route/executor.js"
-import { detectMediaType } from "./utils/media-type.js"
+import { detectMediaType, mimeEssence } from "./utils/media-type.js"
 
 export { detectMediaType } from "./utils/media-type.js"
 
@@ -107,7 +107,6 @@ const MIME_ALIASES = new Map<string, string>([
   ["video/mpegs", "video/mpeg"],
 ])
 
-const mimeEssence = (value: string) => value.split(";", 1)[0].trim().toLowerCase()
 const canonicalMime = (essence: string) => MIME_ALIASES.get(essence) ?? essence
 
 const supportKind = (essence: string): SupportKind => {

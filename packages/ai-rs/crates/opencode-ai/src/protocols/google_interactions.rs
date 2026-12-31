@@ -715,7 +715,7 @@ pub(crate) fn execute_interactions_stream(
 
 pub(crate) fn lower_media_content(asset: &MediaAsset) -> Result<Value> {
     let mime = asset.media_type.as_str();
-    let lower_mime = mime.to_ascii_lowercase();
+    let lower_mime = crate::schema::media::mime_essence(mime);
     let media_type_kind = if lower_mime.starts_with("image/") {
         "image"
     } else if lower_mime.starts_with("audio/") {
@@ -740,18 +740,23 @@ pub(crate) fn lower_media_content(asset: &MediaAsset) -> Result<Value> {
         MediaSource::Ref { provider, id } if provider == "google" => Some(id.as_str()),
         _ => None,
     };
+    let wire_mime = if media_type_kind == "document" {
+        lower_mime.as_str()
+    } else {
+        mime
+    };
     if let Some(uri) = uri {
         return Ok(json!({
             "type": media_type_kind,
             "uri": uri,
-            "mime_type": mime,
+            "mime_type": wire_mime,
         }));
     }
     if let Some(b64) = asset.inline_base64() {
         return Ok(json!({
             "type": media_type_kind,
             "data": b64,
-            "mime_type": mime,
+            "mime_type": wire_mime,
         }));
     }
     let source_kind = match &asset.source {

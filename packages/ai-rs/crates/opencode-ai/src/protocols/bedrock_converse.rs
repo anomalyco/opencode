@@ -635,7 +635,7 @@ fn image_format(mime: &str) -> Option<&'static str> {
 }
 
 fn audio_format(mime: &str) -> Option<&'static str> {
-    lookup_format(&AUDIO_FORMATS, mime.split(';').next()?.trim())
+    lookup_format(&AUDIO_FORMATS, mime)
 }
 
 fn video_format(mime: &str) -> Option<&'static str> {
@@ -705,7 +705,7 @@ fn lower_media_blocks(
     part: &MediaPart,
     document_names: &mut HashSet<String>,
 ) -> Result<Vec<Value>> {
-    let mime = part.media.media_type.to_ascii_lowercase();
+    let mime = crate::schema::media::mime_essence(&part.media.media_type);
     if let Some(fmt) = image_format(&mime) {
         let b64 = inline_validated_base64(&part.media)?;
         return Ok(vec![json!({

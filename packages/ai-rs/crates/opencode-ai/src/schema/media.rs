@@ -151,7 +151,7 @@ pub struct UnsupportedMedia<'a> {
     pub filename: Option<&'a str>,
 }
 
-fn mime_essence(value: &str) -> String {
+pub(crate) fn mime_essence(value: &str) -> String {
     value
         .split(';')
         .next()
@@ -1608,5 +1608,47 @@ mod tests {
         assert!(gemini.supports_media("audio/mp4"));
         assert!(gemini.supports_media("image/jpg"));
         assert!(!gemini.supports_media("image/gif"));
+    }
+    #[cfg(feature = "all-providers")]
+    #[test]
+    fn encoders_accept_parameterized_mime_types() {
+        use crate::client::Client;
+        use crate::provider::Provider;
+        use crate::schema::messages::{MediaPart, Message, UserContentPart, UserMessage};
+        use crate::schema::request::TextRequest;
+
+        let client = Client::default();
+        let encode = |api: crate::api::Api, mime: &str| {
+            let model = Provider::builder("p")
+                .base_url("https://example.test")
+                .api(api)
+                .build()
+                .unwrap()
+                .try_model("m")
+                .unwrap();
+            let req = TextRequest::messages(
+                model,
+                vec![Message::User(UserMessage::new(vec![
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_base64("aGk=", mime))),
+                ]))],
+            );
+            client.compile_request(&req)
+        };
+
+        assert!(encode(crate::apis::messages(), "text/plain; charset=utf-8").is_ok());
+        assert!(encode(crate::apis::messages(), "application/pdf; version=1.7").is_ok());
+        assert!(encode(crate::apis::converse(), "text/plain; charset=utf-8").is_ok());
+        assert!(encode(crate::apis::converse(), "text/csv; charset=utf-8").is_ok());
+        assert!(encode(crate::apis::converse(), "application/pdf; version=1.7").is_ok());
+        assert!(encode(crate::apis::interactions(), "text/csv; charset=utf-8").is_ok());
+        assert!(encode(crate::apis::interactions(), "application/pdf; version=1.7").is_ok());
+        assert!(
+            encode(
+                crate::apis::chat_completions(),
+                "application/pdf; version=1.7"
+            )
+            .is_ok()
+        );
+        assert!(encode(crate::apis::mistral_chat(), "application/pdf; version=1.7").is_ok());
     }
 }

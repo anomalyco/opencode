@@ -18,6 +18,7 @@ import {
 import { reportedCode } from "../utils/provider-codes.js"
 import { foldTools, type ToolUpdateEncoding } from "../tool-updates.js"
 import { Media } from "../media.js"
+import { mimeEssence } from "../utils/media-type.js"
 import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, knownString, lenient, optionalNull, ProviderShared } from "./shared.js"
@@ -261,13 +262,14 @@ const OFFICE_DOCUMENT_MIME_TYPES = new Set([
 ])
 
 export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
+  const mime = mimeEssence(asset.mediaType)
   if (
     asset.kind !== "image" &&
     asset.kind !== "audio" &&
     asset.kind !== "video" &&
-    asset.mediaType !== "application/pdf" &&
-    asset.mediaType !== "text/csv" &&
-    !OFFICE_DOCUMENT_MIME_TYPES.has(asset.mediaType)
+    mime !== "application/pdf" &&
+    mime !== "text/csv" &&
+    !OFFICE_DOCUMENT_MIME_TYPES.has(mime)
   )
     return yield* ProviderShared.invalidRequest(
       `Google Interactions does not support ${asset.mediaType} document input`,
@@ -278,9 +280,9 @@ export const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset) {
     asset.kind === "video" && asset.source.type === "url" && /^https?:\/\//i.test(asset.source.url)
       ? asset.source.url
       : MediaInput.refID(asset, ProviderID.make("google"))
-  if (uri !== undefined) return { type, uri, mime_type: asset.mediaType }
+  if (uri !== undefined) return { type, uri, mime_type: type === "document" ? mime : asset.mediaType }
   const inline = yield* ProviderShared.requireInlineMedia("Google Interactions", asset)
-  return { type, data: inline.base64, mime_type: inline.mediaType }
+  return { type, data: inline.base64, mime_type: type === "document" ? mime : inline.mediaType }
 })
 
 const signature = (metadata: NativeMetadata | undefined, key: string) => {
