@@ -31,6 +31,13 @@ const GATE_KEY: &str = "rune.bannerGate";
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(120);
 const CONNECTED_SHOW: Duration = Duration::from_secs(4);
 const STATUS_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const CHECK_RETRY_DELAYS: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
 
 /// Authoritative persisted sequence gate shared between Rust (`bars.rs`) and JS
 /// (`plugins/browser/tabs.js` via `Store.Value("rune.bannerGate", "browse")`).
@@ -131,7 +138,13 @@ pub struct DetectedBrowser {
 pub enum PairingState {
     #[default]
     Hidden,
-    Checking,
+    Checking {
+        attempt: u8,
+    },
+    RetryCheck {
+        retry_at: Instant,
+        attempt: u8,
+    },
     Offer {
         firefox: bool,
         browser_name: Option<&'static str>,
@@ -160,6 +173,7 @@ impl PairingState {
 
     pub fn next_wake(&self) -> Option<Instant> {
         match *self {
+            Self::RetryCheck { retry_at, .. } => Some(retry_at),
             Self::Pairing { deadline, .. } => Some(deadline),
             Self::Connected { dismiss_at } => Some(dismiss_at),
             _ => None,
@@ -174,6 +188,7 @@ pub enum PairingEvent {
         firefox: bool,
         browser_name: Option<&'static str>,
     },
+    CheckUnavailable { now: Instant },
     Connect { now: Instant },
     PairSucceeded { now: Instant },
     PairFailed,
@@ -201,17 +216,31 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
             if !matches!(*state, PairingState::Hidden) {
                 return PairingEffect::None;
             }
-            *state = PairingState::Checking;
+            *state = PairingState::Checking { attempt: 0 };
             PairingEffect::SpawnCheck
         }
         PairingEvent::CheckDone { eligible, firefox, browser_name } => {
-            if !matches!(*state, PairingState::Checking) {
+            if !matches!(*state, PairingState::Checking { .. }) {
                 return PairingEffect::None;
             }
             if eligible {
                 *state = PairingState::Offer { firefox, browser_name };
                 PairingEffect::None
             } else {
+                *state = PairingState::Dismissed;
+                PairingEffect::GateIneligible
+            }
+        }
+        PairingEvent::CheckUnavailable { now } => {
+            let PairingState::Checking { attempt } = *state else {
+                return PairingEffect::None;
+            };
+            if let Some(&delay) = CHECK_RETRY_DELAYS.get(usize::from(attempt)) {
+                *state = PairingState::RetryCheck { retry_at: now + delay, attempt: attempt + 1 };
+                PairingEffect::None
+            } else {
+                // Relay stayed unreachable; fail closed instead of offering pairing to an
+                // already-paired user, and unblock the cookie-import banner.
                 *state = PairingState::Dismissed;
                 PairingEffect::GateIneligible
             }
@@ -239,6 +268,10 @@ pub fn step_pairing(state: &mut PairingState, event: PairingEvent) -> PairingEff
             PairingEffect::None
         }
         PairingEvent::Tick { now } => match *state {
+            PairingState::RetryCheck { retry_at, attempt } if now >= retry_at => {
+                *state = PairingState::Checking { attempt };
+                PairingEffect::SpawnCheck
+            }
             PairingState::Pairing { firefox, deadline } if now >= deadline => {
                 *state = PairingState::Failed { firefox };
                 PairingEffect::None
@@ -265,6 +298,7 @@ pub(crate) enum PairingMsg {
         firefox: bool,
         browser_name: Option<&'static str>,
     },
+    CheckUnavailable,
     PairDone { ok: bool },
 }
 
@@ -419,18 +453,22 @@ pub(super) fn poll(app: &mut dyn BrowserSurfaceHost, now: Instant) -> bool {
         return false;
     }
     let mut gate_event = None;
+    let mut retry_check = false;
     let before = app.prompts_untracked().pairing.state.clone();
-    {
-        let st = &mut app.prompts_mut().pairing.state;
+    let tx = {
+        let p = &mut app.prompts_mut().pairing;
         for msg in msgs {
             let eff = match msg {
                 PairingMsg::CheckDone { eligible, firefox, browser_name } => {
-                    step_pairing(st, PairingEvent::CheckDone { eligible, firefox, browser_name })
+                    step_pairing(&mut p.state, PairingEvent::CheckDone { eligible, firefox, browser_name })
+                }
+                PairingMsg::CheckUnavailable => {
+                    step_pairing(&mut p.state, PairingEvent::CheckUnavailable { now })
                 }
                 PairingMsg::PairDone { ok: true } => {
-                    step_pairing(st, PairingEvent::PairSucceeded { now })
+                    step_pairing(&mut p.state, PairingEvent::PairSucceeded { now })
                 }
-                PairingMsg::PairDone { ok: false } => step_pairing(st, PairingEvent::PairFailed),
+                PairingMsg::PairDone { ok: false } => step_pairing(&mut p.state, PairingEvent::PairFailed),
             };
             match eff {
                 PairingEffect::GateIneligible => gate_event = Some(GateEvent::BrowseIneligible),
@@ -438,9 +476,13 @@ pub(super) fn poll(app: &mut dyn BrowserSurfaceHost, now: Instant) -> bool {
                 _ => {}
             }
         }
-        if timer_due {
-            let _ = step_pairing(st, PairingEvent::Tick { now });
+        if timer_due && step_pairing(&mut p.state, PairingEvent::Tick { now }) == PairingEffect::SpawnCheck {
+            retry_check = true;
         }
+        retry_check.then(|| p.tx.clone())
+    };
+    if let Some(tx) = tx {
+        spawn_check(tx, app.raw_waker());
     }
     let gate_changed = gate_event.is_some_and(|ev| apply_gate_event(app, ev));
     let changed = gate_changed || app.prompts_untracked().pairing.state != before;
@@ -481,18 +523,24 @@ fn spawn_check(tx: Sender<PairingMsg>, waker: Option<Waker>) {
         .name("browse-pair-check".into())
         .spawn(move || {
             let detected = detect_default_browser();
-            let (eligible, firefox) = match detected.family {
-                DefaultBrowser::Safari => (false, false),
+            let msg = match detected.family {
+                DefaultBrowser::Safari => {
+                    PairingMsg::CheckDone { eligible: false, firefox: false, browser_name: detected.name }
+                }
                 DefaultBrowser::Chromium | DefaultBrowser::Firefox => {
-                    let already = read_relay_token().is_some_and(|token| {
-                        let port = resolve_relay_port();
-                        fetch_extension_status(port, &token, false)
-                            .is_ok_and(|s| s.external_paired_or_connected())
-                    });
-                    (!already, detected.family == DefaultBrowser::Firefox)
+                    let status = read_relay_token()
+                        .and_then(|token| fetch_extension_status(resolve_relay_port(), &token, false).ok());
+                    match status {
+                        Some(s) => PairingMsg::CheckDone {
+                            eligible: !s.external_paired_or_connected(),
+                            firefox: detected.family == DefaultBrowser::Firefox,
+                            browser_name: detected.name,
+                        },
+                        None => PairingMsg::CheckUnavailable,
+                    }
                 }
             };
-            tx.send(PairingMsg::CheckDone { eligible, firefox, browser_name: detected.name }).ok();
+            tx.send(msg).ok();
             if let Some(w) = waker {
                 w();
             }
