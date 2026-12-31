@@ -3,7 +3,7 @@
 
 use super::{SETTINGS_PAGES, SETTINGS_SCREEN};
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
+    ABOUT_NOTICES_OVERLAY_ID, DEVICE_PAIR_OVERLAY_ID, GO_USAGE_OVERLAY_ID, OVERLAY_ID, PROVIDER_REMOVAL_OVERLAY_ID, Scheme, Settings,
     THEME_PICKER_OVERLAY_ID, WORKTREE_DELETE_OVERLAY_ID, change_settings, pages, set_fold_user, set_scheme,
     set_show_agent,
 };
@@ -287,6 +287,14 @@ impl Feature<App> for SettingsFeature {
                 })
                 .above(crate::terminal::PASTE_OVERLAY_ID)
                 .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::AboutNotices)),
+        );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(DEVICE_PAIR_OVERLAY_ID)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
+                    split::render_overlay(s, cx, SettingsOverlay::DevicePair)
+                })
+                .above(crate::terminal::PASTE_OVERLAY_ID)
+                .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::DevicePair)),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new(WORKTREE_DELETE_OVERLAY_ID)

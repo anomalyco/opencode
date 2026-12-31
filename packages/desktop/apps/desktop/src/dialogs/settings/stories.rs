@@ -164,6 +164,9 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
     } else {
         RemovePhase::Idle
     };
+    if pair_tab.is_some() {
+        opencode_kernel::AppOverlays::on_overlay_opened(s, crate::settings::DEVICE_PAIR_OVERLAY_ID, None);
+    }
 }
 
 fn providers_with_accounts(s: &mut App) {

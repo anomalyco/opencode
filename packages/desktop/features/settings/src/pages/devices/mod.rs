@@ -1,5 +1,6 @@
 //! Settings › Devices: per-server paired workers, clients, and older devices (`GET /api/experimental/device`).
 
+pub mod dialog;
 pub mod machine;
 pub mod qr;
 pub mod requests;
@@ -13,6 +14,7 @@ use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
 use machine::{Effect, Event};
 
+pub use dialog::dialog;
 pub use machine::State;
 pub use view::view;
 
@@ -23,8 +25,12 @@ pub fn load(host: &mut dyn SettingsHost) {
 }
 
 pub fn leave(host: &mut dyn SettingsHost) {
+    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
     let server = host.settings_pages().server.key.clone();
     let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LeftPage { server });
+    if was_open {
+        host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
+    }
     run_effects_no_tx(host, effects);
 }
 
@@ -39,7 +45,14 @@ pub fn on_event(host: &mut dyn SettingsHost) {
 
 pub fn dispatch(host: &mut dyn SettingsHost, event: Event, tx: &mut Tx) {
     tx.instant();
+    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
     let effects = machine::step(&mut host.settings_pages_mut().devices, event);
+    let now_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
+    if !was_open && now_open {
+        host.on_overlay_opened(crate::DEVICE_PAIR_OVERLAY_ID, tx.focused().map(str::to_owned));
+    } else if was_open && !now_open {
+        host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
+    }
     for effect in effects {
         match effect {
             Effect::CopyText(text) => tx.copy(text),
