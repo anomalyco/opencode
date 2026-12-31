@@ -128,6 +128,10 @@ fn handle_key(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, na
         .workspaces
         .get(ws_key)
         .is_some_and(|ws| ws.plugin_stream);
+    if plugin {
+        // Remember where the keyboard went: paste has no viewport to ask (`paste_focused_terminal`).
+        *host.terminal_untracked().plugin_focus.borrow_mut() = Some((ws_key.to_owned(), tab_id.to_owned()));
+    }
     let target = if narrow || plugin { Some((ws_key, tab_id)) } else { None };
     side_ops::key_terminal_in(host, target, ev, tx)
 }
@@ -181,6 +185,18 @@ enum DragOutcome {
 
 fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
+    // A press on a plugin stream's viewport takes its keyboard, and paste has no viewport to
+    // ask: remember where the press went (`paste_focused_terminal` falls back to it).
+    if d.phase == Phase::Down
+        && host
+            .terminal_untracked()
+            .workspaces
+            .get(&input.ws_key)
+            .is_some_and(|ws| ws.plugin_stream)
+    {
+        *host.terminal_untracked().plugin_focus.borrow_mut() =
+            Some((input.ws_key.clone(), input.tab_id.clone()));
+    }
     let mods = tx.mods();
     let button = tx.button();
     let (already_focused, row_offset, reporting) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
