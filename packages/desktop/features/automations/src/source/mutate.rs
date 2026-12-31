@@ -264,6 +264,7 @@ fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &
     let key = entry_key(server, id);
     if op == Operation::Delete {
         st.recent_runs.remove(&key);
+        st.settled_runs.remove(&key);
         if st.selected.as_deref() == Some(key.as_str()) {
             st.selected = None;
             st.selected_run = None;
@@ -318,6 +319,7 @@ pub fn seed_fixture(s: &mut dyn AutomationsHost, rows: Vec<AutomationInfo>, offe
     st.selected_run = None;
     st.pending_reveal = None;
     st.recent_runs.clear();
+    st.settled_runs.clear();
     st.show_paused = false;
     st.show_done = false;
     st.folds = Default::default();

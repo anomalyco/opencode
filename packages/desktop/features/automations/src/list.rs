@@ -15,7 +15,7 @@ use rune::{Align, Color, Direction, El, Icon, Spring, TextStyle, Tx, col, el, ic
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
 
-use super::format::relative_time;
+use super::format::{relative_time, status_label};
 use super::parts::{SUB, SUB_TNUM};
 use super::source::{self, Entry, MutatePhase, Operation, RowGroup};
 use super::{AutomationsHost, RunTick};
@@ -457,7 +457,11 @@ fn status_slot(p: &Pal, info: &AutomationInfo, running: bool) -> (El, Option<&'s
     }
     let dot = |size: f32, fill: Color| el().size(size, size).radius(size * 0.5).fill(fill);
     if info.status != AutomationStatus::Done && info.last_outcome == Some(AutomationOutcome::Failed) {
-        let tip = t!("automations.note.failed");
+        let tip = if info.status == AutomationStatus::Paused {
+            status_label(info)
+        } else {
+            t!("automations.note.failed")
+        };
         return (slot.child(dot(6.0, p.danger)).help(tip).help_above(), Some(tip));
     }
     if info.status == AutomationStatus::Active {
@@ -487,6 +491,9 @@ fn smart_time(p: &Pal, info: &AutomationInfo, running: bool, now_ms: i64) -> (St
         return (t!("automations.status.running").to_owned(), p.text);
     }
     if info.status != AutomationStatus::Done && info.last_outcome == Some(AutomationOutcome::Failed) {
+        if info.status == AutomationStatus::Paused {
+            return (t!("automations.status.paused").to_owned(), p.danger);
+        }
         let label = info
             .last_run_at
             .map(|at| relative_time(at, now_ms))

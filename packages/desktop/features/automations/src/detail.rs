@@ -294,10 +294,15 @@ fn header(
             .child(opencode_ui::widgets::loader().size(11.0).build(&kit(p)).a11y_hidden())
             .child(text(t!("automations.status.running")).font(SUB).color(p.text).nowrap())
     } else if failed {
+        let label = if info.status == AutomationStatus::Paused {
+            status_label(info)
+        } else {
+            t!("automations.note.failed")
+        };
         let mut r = row()
             .gap(4.0)
             .center_y()
-            .child(text(t!("automations.note.failed")).font(SUB).color(p.danger).nowrap());
+            .child(text(label).font(SUB).color(p.danger).nowrap());
         if let Some(at) = info.last_run_at {
             r = r.child(text(relative_time(at, now_ms)).font(SUB_TNUM).color(p.danger).nowrap());
         }

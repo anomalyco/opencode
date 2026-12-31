@@ -8,7 +8,7 @@ use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use super::super::host::{AutomationsHost, ListedServer};
-use super::super::{DETAIL_STRIP_LEN, RunTick, edit};
+use super::super::{DETAIL_STRIP_LEN, RunTick, SettledRun, edit};
 use super::state::{FetchEffect, FetchEvent, step_fetch};
 use super::{BgResult, CmdOffer, MutatePhase, Operation, drop_server_runs, endpoint_live, entry_key};
 
@@ -42,15 +42,28 @@ pub(crate) fn tick_from_row(row: &AutomationInfo) -> Option<RunTick> {
     })
 }
 
-/// Appends a newly observed run when `(last_run_at, last_outcome, run_count)` changed (or a
-/// repeated `Skipped`/`Disabled`/`Failed` bumped `time.updated` without an edit), capped at
-/// [`DETAIL_STRIP_LEN`]. Returns how many oldest ticks were evicted so a pinned run index can shift.
+/// Appends a newly finished run when `(last_run_at, last_outcome, run_count)` changed since the
+/// last settled (non-running) snapshot, or when a repeated `Skipped`/`Disabled`/`Failed` bumped
+/// `time.updated` without an edit. In-flight rows (`next.running`) are skipped because shell runs
+/// advance `run_count` and `last_run_at` on launch while keeping the prior outcome until exit.
+/// Returns how many oldest ticks were evicted so a pinned run index can shift.
 fn record_row_run(
     key: &str,
     prev: Option<&AutomationInfo>,
     next: &AutomationInfo,
     recent: &mut HashMap<String, Vec<RunTick>>,
+    settled: &mut HashMap<String, SettledRun>,
 ) -> usize {
+    if next.running {
+        return 0;
+    }
+    let cur = SettledRun {
+        last_run_at: next.last_run_at,
+        last_outcome: next.last_outcome,
+        run_count: next.run_count,
+        updated: next.time.updated,
+    };
+    let prev_settled = settled.insert(key.to_owned(), cur);
     let Some(outcome) = next.last_outcome else {
         return 0;
     };
@@ -60,7 +73,7 @@ fn record_row_run(
         }
         return 0;
     };
-    let Some(old) = prev else {
+    let Some(old_s) = prev_settled else {
         if ticks.is_empty()
             && let Some(tick) = tick_from_row(next)
         {
@@ -68,21 +81,24 @@ fn record_row_run(
         }
         return 0;
     };
-    let tuple_changed = (old.last_run_at, old.last_outcome, old.run_count)
-        != (next.last_run_at, next.last_outcome, next.run_count);
+    let tuple_changed = (old_s.last_run_at, old_s.last_outcome, old_s.run_count)
+        != (cur.last_run_at, cur.last_outcome, cur.run_count);
     let repeated_non_run = !tuple_changed
         && matches!(
             outcome,
             AutomationOutcome::Skipped | AutomationOutcome::Disabled | AutomationOutcome::Failed
         )
-        && next.time.updated > old.time.updated
-        && old.name == next.name
-        && old.status == next.status
-        && old.trigger == next.trigger
-        && old.action == next.action
-        && old.expires == next.expires;
+        && cur.updated > old_s.updated
+        && prev.is_some_and(|old| {
+            next.time.updated > old.time.updated
+                && old.name == next.name
+                && old.status == next.status
+                && old.trigger == next.trigger
+                && old.action == next.action
+                && old.expires == next.expires
+        });
     if !tuple_changed && !repeated_non_run {
-        if old.last_output != next.last_output
+        if prev.is_some_and(|old| old.last_output != next.last_output)
             && let Some(last) = ticks.last_mut()
         {
             last.output = capped_output(next.last_output.as_deref());
@@ -129,13 +145,9 @@ fn shift_selected_run(
     }
 }
 
-fn prune_removed_runs(
-    server: &ServerKey,
-    rows: &[AutomationInfo],
-    recent: &mut HashMap<String, Vec<RunTick>>,
-) {
+fn prune_removed_runs<V>(server: &ServerKey, rows: &[AutomationInfo], map: &mut HashMap<String, V>) {
     let prefix = server.as_str();
-    recent.retain(|k, _| match k.split_once('\0') {
+    map.retain(|k, _| match k.split_once('\0') {
         Some((srv, id)) if srv == prefix => rows.iter().any(|r| r.id == id),
         _ => true,
     });
@@ -163,6 +175,7 @@ pub(super) fn apply(
                 if accept {
                     let st = s.automations_mut();
                     let recent = &mut st.recent_runs;
+                    let settled = &mut st.settled_runs;
                     let selected = st.selected.as_deref();
                     let selected_run = &mut st.selected_run;
                     if let Some(srv) = st.servers.get_mut(&server) {
@@ -187,10 +200,11 @@ pub(super) fn apply(
                                     for row in &rows {
                                         let prev = srv.rows.iter().find(|r| r.id == row.id);
                                         let key = entry_key(&server, &row.id);
-                                        let drained = record_row_run(&key, prev, row, recent);
+                                        let drained = record_row_run(&key, prev, row, recent, settled);
                                         shift_selected_run(selected, selected_run, &key, drained);
                                     }
                                     prune_removed_runs(&server, &rows, recent);
+                                    prune_removed_runs(&server, &rows, settled);
                                     srv.rows = rows;
                                 }
                                 st.rows_version = st.rows_version.wrapping_add(1);
@@ -199,6 +213,7 @@ pub(super) fn apply(
                             FetchEffect::ClearRows => {
                                 srv.rows.clear();
                                 drop_server_runs(recent, std::slice::from_ref(&server));
+                                drop_server_runs(settled, std::slice::from_ref(&server));
                                 st.rows_version = st.rows_version.wrapping_add(1);
                                 changed = true;
                             }
@@ -259,6 +274,7 @@ pub(super) fn apply(
                 match res {
                     Ok(updated) => {
                         let recent = &mut st.recent_runs;
+                        let settled = &mut st.settled_runs;
                         let selected = st.selected.as_deref();
                         let selected_run = &mut st.selected_run;
                         if let Some(srv) = st.servers.get_mut(&server) {
@@ -266,12 +282,13 @@ pub(super) fn apply(
                             if op == Operation::Delete {
                                 srv.rows.retain(|r| r.id != id);
                                 recent.remove(&key);
+                                settled.remove(&key);
                                 if selected == Some(key.as_str()) {
                                     *selected_run = None;
                                 }
                             } else if let Some(slot) = srv.rows.iter_mut().find(|r| r.id == id) {
                                 if let Some(row) = updated {
-                                    let drained = record_row_run(&key, Some(slot), &row, recent);
+                                    let drained = record_row_run(&key, Some(slot), &row, recent, settled);
                                     shift_selected_run(selected, selected_run, &key, drained);
                                     *slot = *row;
                                 } else if matches!(op, Operation::Pause | Operation::Resume) {

@@ -189,11 +189,11 @@ fn list_header_inner(
         130.0
     };
 
-    let lead = row()
-        .center_y()
+    let mut title_group = row()
+        .gap(10.0)
+        .items_baseline()
         .shrink()
         .min_w(0.0)
-        .child(s.collapsed_sidebar_slot())
         .child(
             text(t!("automations.title"))
                 .key("automations-title")
@@ -206,20 +206,11 @@ fn list_header_inner(
                 .truncate(),
         );
 
-    let mut bar = row()
-        .key("automations-header")
-        .w_full()
-        .h(52.0)
-        .px(20.0)
-        .gap(10.0)
-        .center_y()
-        .child(lead);
-
     if failing_count > 0 {
-        bar = bar.child(
+        title_group = title_group.child(
             row()
                 .gap(4.0)
-                .center_y()
+                .items_baseline()
                 .child(
                     text(opencode_i18n::integer(failing_count as i64))
                         .font(parts::SUB_TNUM)
@@ -229,6 +220,22 @@ fn list_header_inner(
                 .child(text(t!("automations.note.failed")).font(parts::SUB).color(p.danger).nowrap()),
         );
     }
+
+    let lead = row()
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(s.collapsed_sidebar_slot())
+        .child(title_group);
+
+    let mut bar = row()
+        .key("automations-header")
+        .w_full()
+        .h(52.0)
+        .px(20.0)
+        .gap(10.0)
+        .center_y()
+        .child(lead);
 
     // Only show the clear glyph when a query is present (packages/app/src/automations/route.tsx).
     let search = TextInput::new(&st.query)

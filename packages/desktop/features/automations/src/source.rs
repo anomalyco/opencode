@@ -96,11 +96,8 @@ fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
         && key.ends_with(id)
 }
 
-pub(super) fn drop_server_runs(
-    recent: &mut HashMap<String, Vec<super::RunTick>>,
-    keys: &[ServerKey],
-) {
-    recent.retain(|k, _| {
+pub(super) fn drop_server_runs<V>(map: &mut HashMap<String, V>, keys: &[ServerKey]) {
+    map.retain(|k, _| {
         !k.split_once('\0')
             .is_some_and(|(srv, _)| keys.iter().any(|mk| mk.as_str() == srv))
     });
@@ -238,6 +235,7 @@ pub fn forget_server(s: &mut dyn AutomationsHost, server: &ServerKey, permanent:
             }
         }
         drop_server_runs(&mut st.recent_runs, &matching_keys);
+        drop_server_runs(&mut st.settled_runs, &matching_keys);
         st.note_rows_changed();
         st.clear_entries_cache();
     }
@@ -578,6 +576,7 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
                 st.servers.remove(key);
             }
             drop_server_runs(&mut st.recent_runs, &unlisted_keys);
+            drop_server_runs(&mut st.settled_runs, &unlisted_keys);
             st.note_rows_changed();
             st.clear_entries_cache();
             changed = true;
@@ -607,6 +606,7 @@ pub fn poll(s: &mut dyn AutomationsHost, now: f64, tx: &mut Tx) -> bool {
                 srv.rows.clear();
                 srv.commands.clear();
                 drop_server_runs(&mut st.recent_runs, std::slice::from_ref(&item.key));
+                drop_server_runs(&mut st.settled_runs, std::slice::from_ref(&item.key));
                 st.rows_version = st.rows_version.wrapping_add(1);
                 changed = true;
             }

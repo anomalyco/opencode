@@ -63,6 +63,14 @@ pub struct RunTick {
     pub output: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SettledRun {
+    pub last_run_at: Option<i64>,
+    pub last_outcome: Option<AutomationOutcome>,
+    pub run_count: u64,
+    pub updated: i64,
+}
+
 pub struct State {
     pub servers: BTreeMap<ServerKey, ServerState>,
     pub fixture_mode: bool,
@@ -71,6 +79,9 @@ pub struct State {
     pub selected_run: Option<usize>,
     pub(crate) pending_reveal: Option<String>,
     pub recent_runs: HashMap<String, Vec<RunTick>>,
+    /// Last observed non-running snapshot per automation, so in-flight shell launches (which bump
+    /// `run_count` and `last_run_at` before the command exits) are recorded only once on exit.
+    pub(crate) settled_runs: HashMap<String, SettledRun>,
     pub show_paused: bool,
     pub show_done: bool,
     /// The long prompts, code and outputs the reader opened in the inspector.
@@ -124,6 +135,7 @@ impl Default for State {
             selected_run: None,
             pending_reveal: None,
             recent_runs: HashMap::new(),
+            settled_runs: HashMap::new(),
             show_paused: false,
             show_done: false,
             folds: fold::Folds::default(),
