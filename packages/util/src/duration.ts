@@ -4,6 +4,8 @@ export function duration(input: number) {
     return `${input}ms`
   }
   if (input < 60000) {
+    // 59950+ would round to "60.0s"; roll over to minutes instead.
+    if (input >= 59950) return "1m 0s"
     return `${(input / 1000).toFixed(1)}s`
   }
   if (input < 3600000) {
