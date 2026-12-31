@@ -14,7 +14,7 @@ import { PERSISTENT_PTY_CONNECT_PATH } from "@opencode/protocol/groups/persisten
 import { PTY_CONNECT_PATH, PTY_CONNECT_TICKET_QUERY } from "@opencode/protocol/groups/pty"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
 import { Authorization } from "@opencode/protocol/middleware/authorization"
-import { Effect, Layer, Option, Redacted } from "effect"
+import { Context, Effect, Layer, Option, Redacted } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ServerAuth } from "../auth"
@@ -78,6 +78,14 @@ export function p2pPrincipalFromRequest(
   return P2p.httpPrincipals.get(incoming.socket)
 }
 
+/** Maps an authenticated principal to the key used by `DeviceStreamTracker` and `PushList`. */
+export function principalKey(principal: ServerAuth.Principal): string {
+  if (principal.kind === "password") return ServerAuth.PASSWORD_PRINCIPAL_ID
+  if (principal.kind === "legacy_session") return principal.tokenHash
+  if (principal.kind === "worker") return principal.machineId
+  return principal.deviceId
+}
+
 /** Whether a principal ID encoded into a file ticket has been revoked or removed from the device registry. */
 export function isPrincipalRevoked(principalId: string, devices?: Devices.Interface): boolean {
   if (principalId === ServerAuth.PASSWORD_PRINCIPAL_ID) return false
@@ -130,6 +138,7 @@ export function resolvePrincipal(
   request: HttpServerRequest.HttpServerRequest,
   config: ServerAuth.Info,
   devicesOverride?: Devices.Interface,
+  devicesAllowed?: Effect.Effect<boolean>,
 ): Effect.Effect<ServerAuth.Principal | undefined> {
   return Effect.gen(function* () {
     const devices = devicesOverride ?? Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
@@ -138,6 +147,7 @@ export function resolvePrincipal(
     // `Authorization` header on the stream so a P2P client cannot escalate to the server password.
     const p2p = p2pPrincipalFromRequest(request)
     if (p2p !== undefined) {
+      if (devicesAllowed && !(yield* devicesAllowed)) return undefined
       if (!devices || !devices.ready()) return undefined
       const live = yield* devices.lookupByKey(p2p.key)
       if (!live || live.id !== p2p.id) return undefined
@@ -153,6 +163,7 @@ export function resolvePrincipal(
     }
 
     if (secret.startsWith("ocdev_")) {
+      if (devicesAllowed && !(yield* devicesAllowed)) return undefined
       if (!devices || !devices.ready()) return undefined
       const client = yield* devices.verifyClientToken(secret)
       if (!client) return undefined
@@ -180,8 +191,11 @@ export function authorizedRequest(
   request: HttpServerRequest.HttpServerRequest,
   config: ServerAuth.Info,
   devicesOverride?: Devices.Interface,
+  devicesAllowed?: Effect.Effect<boolean>,
 ) {
-  return resolvePrincipal(request, config, devicesOverride).pipe(Effect.map((principal) => principal !== undefined))
+  return resolvePrincipal(request, config, devicesOverride, devicesAllowed).pipe(
+    Effect.map((principal) => principal !== undefined),
+  )
 }
 
 /**
@@ -218,6 +232,11 @@ export const authorizationLayer = Layer.effect(
     const config = yield* ServerAuth.Config
     if (!ServerAuth.required(config)) return Authorization.of((effect) => effect)
     const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
+    const devicesFlag = Option.getOrUndefined(
+      yield* Effect.serviceOption(
+        Context.Service<unknown, { readonly enabled: Effect.Effect<boolean> }>("@opencode/DevicesFlag"),
+      ),
+    )
     return Authorization.of((effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest
@@ -260,7 +279,7 @@ export const authorizationLayer = Layer.effect(
         // Browser stream tunnel upgrades authenticate with a short-lived, single-use connection-bound ticket
         // in the x-opencode-browser-ticket header, consumed atomically by the handler.
         if (route.route.path === BROWSER_TUNNEL_PATH && hasBrowserTunnelUpgrade(request)) return yield* effect
-        if (yield* authorizedRequest(request, config, devices)) return yield* effect
+        if (yield* authorizedRequest(request, config, devices, devicesFlag?.enabled)) return yield* effect
         if (challengeRequest(request))
           yield* HttpEffect.appendPreResponseHandler((_request, response) =>
             Effect.succeed(HttpServerResponse.setHeader(response, "www-authenticate", WWW_AUTHENTICATE)),

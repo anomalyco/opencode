@@ -131,6 +131,8 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
+  /** Number of currently running processes tracked on worker `id`, or 0 when offline/unknown. */
+  readonly runningProcesses: (id: Environment.ID) => number
   /** Records whether this home's P2P endpoint uses public relays or custom relay servers. */
   readonly configureRelays: (mode: RelayMode) => void
   /**
@@ -533,6 +535,7 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
+      runningProcesses: (id) => instances.get(id)?.runningProcesses() ?? 0,
       configureRelays: (mode) => {
         relayMode = mode
       },

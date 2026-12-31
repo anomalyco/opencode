@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { randomBytes } from "node:crypto"
+import { createECDH, randomBytes } from "node:crypto"
 import { createServer } from "node:http"
 import { NodeHttpServer } from "@effect/platform-node"
 import { Devices } from "@opencode/core/device"
@@ -658,4 +658,106 @@ describe("Devices Phase 1 real Effect server integration", () => {
       }
     }).pipe(Effect.withTracer(tracer), Effect.scoped)
   })
+
+  it.live("removing a paired client closes its live /api/event SSE stream and deletes its push registration", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped("opencode-devices-sse-push-")
+      const server = yield* ServerProcess.start<never, never>({
+        hostname: "127.0.0.1",
+        port: 0,
+        password: PASSWORD,
+        app: { version: "test-sse-push" },
+        database: { path: ":memory:" },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+        config: { directory: tmp.path, project: false, content: JSON.stringify({ experimental: { devices: true } }) },
+      })
+      const base = HttpServer.formatAddress(server.address)
+      const adminHeaders = { authorization: `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}` }
+
+      const pairRes = yield* Effect.promise(() =>
+        fetch(new URL("/api/pair", base), { method: "POST", headers: adminHeaders }),
+      )
+      expect(pairRes.status).toBe(200)
+      const { code } = (yield* Effect.promise(() => pairRes.json())) as { code: string }
+
+      const connectRes = yield* Effect.promise(() =>
+        fetch(new URL(`/auth/connect/${code}?name=Pixel`, base), { headers: { accept: "application/json" } }),
+      )
+      expect(connectRes.status).toBe(200)
+      const { token } = (yield* Effect.promise(() => connectRes.json())) as { token: string }
+      expect(token.startsWith("ocdev_")).toBe(true)
+      const clientHeaders = { authorization: `Basic ${Buffer.from(`opencode:${token}`).toString("base64")}` }
+
+      const sseRes = yield* Effect.promise(() => fetch(new URL("/api/event", base), { headers: clientHeaders }))
+      expect(sseRes.status).toBe(200)
+      const reader = sseRes.body!.getReader()
+      const firstChunk = yield* Effect.promise(() => reader.read())
+      expect(firstChunk.done).toBe(false)
+      expect(new TextDecoder().decode(firstChunk.value)).toContain("server.connected")
+
+      const listBeforeRes = yield* Effect.promise(() =>
+        fetch(new URL("/api/experimental/device", base), { headers: adminHeaders }),
+      )
+      expect(listBeforeRes.status).toBe(200)
+      const listBefore = (yield* Effect.promise(() => listBeforeRes.json())) as {
+        data: Array<{ id: string; name: string | null; status: { type: string } }>
+      }
+      const paired = listBefore.data.find((d) => d.name === "Pixel")
+      expect(paired).toBeDefined()
+      expect(paired!.status.type).toBe("online")
+
+      const pushId = "12345678-1234-1234-1234-123456789abc"
+      const ecdh = createECDH("prime256v1")
+      ecdh.generateKeys()
+      const regRes = yield* Effect.promise(() =>
+        fetch(new URL(`/api/experimental/push/device/${pushId}`, base), {
+          method: "PUT",
+          headers: { ...clientHeaders, "content-type": "application/json" },
+          body: JSON.stringify({
+            callbackURL: "https://relay.example.com/v2/notify/sealed",
+            expiresAt: Date.now() + 86_400_000,
+            publicKey: ecdh.getPublicKey("base64"),
+            platform: "android",
+            name: "Pixel",
+            formats: [1],
+          }),
+        }),
+      )
+      expect(regRes.status).toBe(200)
+
+      const pushBeforeRes = yield* Effect.promise(() =>
+        fetch(new URL("/api/experimental/push", base), { headers: adminHeaders }),
+      )
+      const pushBefore = (yield* Effect.promise(() => pushBeforeRes.json())) as { data: { devices: Array<{ id: string }> } }
+      expect(pushBefore.data.devices.map((d) => d.id)).toEqual([pushId])
+
+      const delRes = yield* Effect.promise(() =>
+        fetch(new URL(`/api/experimental/device/${paired!.id}`, base), { method: "DELETE", headers: adminHeaders }),
+      )
+      expect(delRes.status).toBe(204)
+
+      const ended = yield* Effect.promise(async () => {
+        const deadline = Date.now() + 2_000
+        while (Date.now() < deadline) {
+          const chunk = await Promise.race([
+            reader.read(),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error("SSE stream stayed open")), 2_000)),
+          ])
+          if (chunk.done) return true
+        }
+        return false
+      })
+      expect(ended).toBe(true)
+
+      const pushAfterRes = yield* Effect.promise(() =>
+        fetch(new URL("/api/experimental/push", base), { headers: adminHeaders }),
+      )
+      const pushAfter = (yield* Effect.promise(() => pushAfterRes.json())) as { data: { devices: Array<{ id: string }> } }
+      expect(pushAfter.data.devices).toEqual([])
+
+      const afterRes = yield* Effect.promise(() => fetch(new URL("/api/info", base), { headers: clientHeaders }))
+      expect(afterRes.status).toBe(401)
+    }).pipe(Effect.scoped),
+  )
 })

@@ -34,27 +34,3 @@ export const DeviceLegacyTokenTable = sqliteTable(
   (table) => [uniqueIndex("device_legacy_token_hash_idx").on(table.token_hash)],
 )
 
-/** Idempotent DDL statements ensuring device tables exist prior to Drizzle schema regeneration. */
-export const DEVICE_TABLES_DDL: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS \`device_client\` (
-    \`id\` text PRIMARY KEY,
-    \`name\` text,
-    \`role\` text NOT NULL,
-    \`platform\` text,
-    \`key\` text,
-    \`token_hash\` text,
-    \`time_created\` integer NOT NULL,
-    \`time_last_seen\` integer NOT NULL
-  );`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS \`device_client_key_idx\` ON \`device_client\` (\`key\`);`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS \`device_client_token_hash_idx\` ON \`device_client\` (\`token_hash\`);`,
-  `CREATE TABLE IF NOT EXISTS \`device_legacy_token\` (
-    \`id\` text PRIMARY KEY,
-    \`token_hash\` text NOT NULL,
-    \`user_agent\` text,
-    \`first_seen\` integer NOT NULL,
-    \`last_seen\` integer NOT NULL,
-    \`revoked_at\` integer
-  );`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS \`device_legacy_token_hash_idx\` ON \`device_legacy_token\` (\`token_hash\`);`,
-]

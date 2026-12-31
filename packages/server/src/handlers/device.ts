@@ -8,7 +8,6 @@ import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
-import { ManagedPolicy } from "@opencode/core/managed-policy"
 import { describeRefusal, NotSent } from "@opencode/core/machine/driver"
 import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
@@ -76,6 +75,7 @@ const readBaseConfigEntries = (inlineContent?: string) =>
   Effect.gen(function* () {
     const global = yield* Global.Service
     const locations = yield* LocationServiceMap.Service
+    const fs = Option.getOrUndefined(yield* Effect.serviceOption(FSUtil.Service))
     const ref = Location.Ref.make({ directory: AbsolutePath.make(global.config) })
     const inline = readInlineConfigEntries(inlineContent)
     return Effect.gen(function* () {
@@ -96,7 +96,6 @@ const readBaseConfigEntries = (inlineContent?: string) =>
         const parsed = readInlineConfigEntries(envContent)
         if (parsed.length > 0) return parsed
       }
-      const fs = Option.getOrUndefined(yield* Effect.serviceOption(FSUtil.Service))
       if (fs) {
         for (const filename of ["opencode.jsonc", "opencode.json"]) {
           const text = yield* fs
@@ -122,19 +121,9 @@ const baseConfigDevicesEnabled = Effect.gen(function* () {
   })
 })
 
-function extractPolicyDenied(entries: ReadonlyArray<Entry>): string | undefined {
-  const policy = ManagedPolicy.match(ManagedPolicy.statements(entries), "experimental.server.pair", "*")
-  return policy?.effect === "deny" ? `${policy.message}: remote access is turned off` : undefined
-}
-
 const baseConfigDeviceRelays = Effect.gen(function* () {
   const readEntries = yield* readBaseConfigEntries()
   return Effect.map(readEntries, extractDeviceRelays)
-})
-
-const baseConfigPolicyDenied = Effect.gen(function* () {
-  const readEntries = yield* readBaseConfigEntries()
-  return Effect.map(readEntries, extractPolicyDenied)
 })
 
 /** Server-level `devices` flag provider. */
@@ -142,7 +131,6 @@ export namespace DevicesFlag {
   export interface Interface {
     readonly enabled: Effect.Effect<boolean>
     readonly relays?: Effect.Effect<ReadonlyArray<string> | false | undefined>
-    readonly policyDenied?: Effect.Effect<string | undefined>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/DevicesFlag") {}
@@ -162,7 +150,6 @@ export namespace DevicesFlag {
               return Flag.resolve({ entries, channel: app.channel, overrides }).devices.enabled
             }),
             relays: Effect.map(readEntries, extractDeviceRelays),
-            policyDenied: Effect.map(readEntries, extractPolicyDenied),
           })
         }),
       ),
@@ -205,12 +192,6 @@ const deviceRelays = Effect.gen(function* () {
   const flag = Option.getOrUndefined(yield* Effect.serviceOption(DevicesFlag.Service))
   if (flag?.relays) return flag.relays
   return yield* baseConfigDeviceRelays
-})
-
-const devicePolicyDenied = Effect.gen(function* () {
-  const flag = Option.getOrUndefined(yield* Effect.serviceOption(DevicesFlag.Service))
-  if (flag?.policyDenied) return flag.policyDenied
-  return yield* baseConfigPolicyDenied
 })
 
 function slugifyWorkerName(proposed: string | null): string {
@@ -292,7 +273,7 @@ export namespace DeviceP2p {
         const bus = yield* Bus.Service
         const enabled = yield* devicesEnabled
         const relaysConfig = yield* deviceRelays
-        const policyDenied = yield* devicePolicyDenied
+        const policyDenied = yield* RemoteAccess.make
 
         let handle: P2p.EndpointHandle | undefined
         let pairTable: PairTable | undefined
@@ -373,7 +354,6 @@ export namespace DeviceP2p {
           configuredRelays = yield* relaysConfig
 
           const isOn = yield* enabled
-          const deniedMsg = yield* policyDenied
 
           const bindIfAllowed = Effect.gen(function* () {
             if (handle) return
@@ -382,6 +362,8 @@ export namespace DeviceP2p {
 
             const binding = yield* Effect.promise(() => testing.load())
             if (!binding) return
+
+            configuredRelays = yield* relaysConfig
 
             const table = new binding.pair.PairTable(ServerPairing.MAX_ACTIVE_CODES)
             pairTable = table
@@ -541,7 +523,7 @@ export namespace DeviceP2p {
 
           const bindSerialized = bindLock.withPermits(1)(bindIfAllowed)
           ensureBound = bindSerialized
-          canBind = isOn && deniedMsg === undefined
+          canBind = isOn
 
           const hasPairedP2pDevices = Effect.gen(function* () {
             const pairedMachines = yield* machines.list().pipe(Effect.orElseSucceed(() => []))
@@ -872,6 +854,9 @@ export const makeDevice = Effect.gen(function* () {
           status = trackedActive || item.current === true ? { type: "online", connection: { type: "http" } } : { type: "offline" }
         }
 
+        const runningProcesses =
+          item.kind === "worker" ? machines.runningProcesses(Environment.ID.make(item.id)) : undefined
+
         return {
           id: item.id,
           name: item.name,
@@ -881,6 +866,7 @@ export const makeDevice = Effect.gen(function* () {
           pairedAt: item.pairedAt > 0 ? item.pairedAt : null,
           lastSeen: item.lastSeen > 0 ? item.lastSeen : null,
           current: item.current === true,
+          ...(runningProcesses !== undefined && runningProcesses > 0 ? { runningProcesses } : {}),
           status,
         }
       })

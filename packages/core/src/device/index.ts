@@ -15,7 +15,6 @@ export type {
   WorkerSummary,
 } from "./devices.js"
 export {
-  DEVICE_TABLES_DDL,
   DeviceClientTable,
   DeviceLegacyTokenTable,
 } from "./sql.js"

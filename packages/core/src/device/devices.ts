@@ -7,7 +7,7 @@ import { Clock, Context, Effect, Layer, Schema, Semaphore } from "effect"
 import { Database } from "../database/database.js"
 import { isUniqueViolation } from "../database/errors.js"
 import { MachineTable } from "../machine/sql.js"
-import { DEVICE_TABLES_DDL, DeviceClientTable, DeviceLegacyTokenTable } from "./sql.js"
+import { DeviceClientTable, DeviceLegacyTokenTable } from "./sql.js"
 
 const KEY_BYTES = 32
 const TOKEN_RANDOM_BYTES = 32
@@ -250,10 +250,6 @@ const layer = Layer.effect(
     const db = (yield* Database.Service).db
     const lock = Semaphore.makeUnsafe(1)
     let isReady = false
-
-    for (const stmt of DEVICE_TABLES_DDL) {
-      yield* db.run(stmt).pipe(Effect.orDie)
-    }
 
     const clientRows = yield* db.select().from(DeviceClientTable).all().pipe(Effect.orDie)
     const legacyRows = yield* db.select().from(DeviceLegacyTokenTable).all().pipe(Effect.orDie)

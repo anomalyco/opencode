@@ -286,16 +286,10 @@ export function isPermanentMissingBindingError(error: unknown): boolean {
   )
 }
 
-async function loadModule<T>(specifier: string, requireFn: NodeRequire): Promise<T> {
-  try {
-    return requireFn(specifier) as T
-  } catch (err) {
-    const code = err instanceof Error && "code" in err ? err.code : undefined
-    if (code === "ERR_REQUIRE_ESM" || code === "ERR_REQUIRE_ASYNC_MODULE") {
-      return (await import(specifier)) as T
-    }
-    throw err
-  }
+function loadModule<T>(specifier: string, requireFn: NodeRequire): T {
+  // Use createRequire only (Bun loads ESM via require natively); dynamic import(variable) fails Miniflare's
+  // workerd module analyzer with ERR_MODULE_DYNAMIC_SPEC.
+  return requireFn(specifier) as T
 }
 
 let cached: Promise<Binding | undefined> | undefined
@@ -312,10 +306,8 @@ export async function loadBinding(): Promise<Binding | undefined> {
     if (typeof import.meta.url !== "string" || import.meta.url.length === 0) return undefined
     try {
       const req = createRequire(import.meta.url)
-      const [bun, pair] = await Promise.all([
-        loadModule<BunBinding>(bunPackage, req),
-        loadModule<PairBinding>(pairPackage, req),
-      ])
+      const bun = loadModule<BunBinding>(bunPackage, req)
+      const pair = loadModule<PairBinding>(pairPackage, req)
       if (typeof bun?.bind !== "function" || typeof pair?.PairTable !== "function") return undefined
       return { bun, pair }
     } catch (error) {

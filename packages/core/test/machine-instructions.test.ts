@@ -34,6 +34,7 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
       Layer.mock(Machines.Service, {
         list: () => Effect.succeed(list()),
         caseInsensitive: () => undefined,
+        runningProcesses: () => 0,
         configureRelays: () => {},
         transferPolicy: () => ({
           relayed: () => false,
