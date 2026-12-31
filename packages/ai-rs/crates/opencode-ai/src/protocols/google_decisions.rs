@@ -23,11 +23,25 @@ pub const PATH: &str = "/decisions";
 
 /// Typed options for Google `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleDecisionOptions {
     /// Token budget for image and video inputs (`"low"`, `"medium"`, `"high"`, `"ultra_high"`).
     /// `"ultra_high"` applies to images only.
     #[serde(rename = "mediaResolution", skip_serializing_if = "Option::is_none")]
     pub media_resolution: Option<String>,
+}
+
+impl GoogleDecisionOptions {
+    /// Create a new `GoogleDecisionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set media resolution.
+    pub fn media_resolution(mut self, media_resolution: impl Into<String>) -> Self {
+        self.media_resolution = Some(media_resolution.into());
+        self
+    }
 }
 
 impl From<GoogleDecisionOptions> for NativeMap {

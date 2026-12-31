@@ -29,6 +29,7 @@ use crate::transport::{BoxFuture, ExecutedResponse};
 /// Requested timestamp granularity for transcription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum TranscriptionTimestamps {
     /// None variant.
     None,
@@ -51,6 +52,7 @@ impl TranscriptionTimestamps {
 
 /// Speaker-labelled or time-bounded transcript segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionSegment {
     /// Text content.
     pub text: String,
@@ -67,6 +69,7 @@ pub struct TranscriptionSegment {
 
 /// Word-level transcript timing and optional diarization/confidence metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionWord {
     /// Text content.
     pub text: String,
@@ -227,6 +230,7 @@ impl TranscriptionRequest {
 
 /// Completed transcription response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionResponse {
     /// Text content.
     pub text: String,
@@ -252,6 +256,7 @@ pub struct TranscriptionResponse {
 
 /// Terminal transcription stream event carrying the complete transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionFinishEvent {
     /// Text content.
     pub text: String,
@@ -376,6 +381,7 @@ impl Stream for TranscriptionEventStream {
 
 /// Execution kind of a transcription protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TranscriptionKind {
     /// Inline variant.
     Inline,

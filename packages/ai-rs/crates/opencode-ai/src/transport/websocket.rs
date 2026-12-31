@@ -44,6 +44,7 @@ const OVERSIZED_BODY_PREFIX: usize = 2000;
 /// - `Request`: falls back to HTTP for that request only and retries WebSocket next time.
 /// - `Never`: surfaces the WebSocket failure without falling back to HTTP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WebSocketFallback {
     /// Sticky variant.
     #[default]
@@ -56,6 +57,7 @@ pub enum WebSocketFallback {
 
 /// Lifecycle events emitted by [`WebSocketPool`] to `on_event`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WebSocketEventType {
     /// Connect variant.
     Connect,
@@ -108,6 +110,7 @@ impl WebSocketEventType {
 
 /// Event delivered to [`WebSocketPoolSettings::on_event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketEvent {
     /// Event type.
     pub event_type: WebSocketEventType,
@@ -119,6 +122,7 @@ pub struct WebSocketEvent {
 
 /// Context passed to pool hooks (`on_handshake`, `on_send`, `on_receive`).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WebSocketHookContext {
     /// Session.
     pub session: String,
@@ -140,6 +144,7 @@ pub type EventHook = Arc<dyn Fn(WebSocketEvent) + Send + Sync>;
 
 /// Configuration for [`WebSocketPool`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WebSocketPoolSettings {
     /// Connector used to open new sockets. Defaults to `TungsteniteConnector` when `websocket`
     /// feature is enabled.
@@ -341,6 +346,7 @@ impl WebSocketChannelExecution {
 
 /// Either a reusable session [`WebSocketPool`] or a direct [`WebSocketConnector`] (one socket per call).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum WebSocketSource {
     /// Pool variant.
     Pool(Arc<WebSocketPool>),

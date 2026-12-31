@@ -1488,7 +1488,7 @@ pub(crate) fn places_markers(request: &crate::schema::request::TextRequest) -> b
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
     };
-    let Some(explicit) = request.model.capabilities().explicit_cache() else {
+    let Some(explicit) = request.model.capabilities().effective_explicit_cache() else {
         return false;
     };
     let (mut tools, mut system, mut messages) = match &request.cache {

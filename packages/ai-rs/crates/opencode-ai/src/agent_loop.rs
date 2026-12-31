@@ -28,6 +28,7 @@ use crate::tool::{DispatchResult, PendingCall, Tool, ToolRuntime};
 use crate::transport::HttpMiddleware;
 
 /// State passed to [`LoopOptions::until`] after each step that produced tool calls.
+#[non_exhaustive]
 pub struct LoopState<'a> {
     /// Completed step responses in execution order.
     pub steps: &'a [TextResponse],
@@ -99,6 +100,7 @@ impl LoopOptions {
 /// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step
 /// of a `stream` or `agent_loop` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LoopResponse {
     /// The final step's assistant message (same one the terminal `finish` carries).
     pub message: AssistantMessage,

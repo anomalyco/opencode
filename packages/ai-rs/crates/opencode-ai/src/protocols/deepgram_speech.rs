@@ -24,6 +24,7 @@ pub const PATH: &str = "/v1/speak";
 
 /// Typed provider-native options for Deepgram Speech. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DeepgramSpeechOptions {
     /// Encoding.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +47,11 @@ pub struct DeepgramSpeechOptions {
 }
 
 impl DeepgramSpeechOptions {
+    /// Create a new `DeepgramSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set encoding.
     pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
         self.encoding = Some(encoding.into());
@@ -67,6 +73,18 @@ impl DeepgramSpeechOptions {
     /// Set bit rate.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
+        self
+    }
+
+    /// Set mip opt out.
+    pub fn mip_opt_out(mut self, mip_opt_out: bool) -> Self {
+        self.mip_opt_out = Some(mip_opt_out);
+        self
+    }
+
+    /// Set tag.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(tag.into());
         self
     }
 }

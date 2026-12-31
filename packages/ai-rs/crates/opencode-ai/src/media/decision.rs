@@ -25,6 +25,7 @@ use crate::transport::{HttpRequest, RequestExecutor};
 /// One input item submitted to a decision model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionPart {
     /// Text variant.
     Text {
@@ -198,6 +199,7 @@ impl ScoreLevel {
 /// Typed question posed to a decision model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionQuestion {
     /// Predicate variant.
     Predicate {
@@ -311,6 +313,7 @@ pub struct ScoreProbability {
 /// Why one question in a decision response has no answer while other answers succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionErrorReason {
     /// Refusal variant.
     Refusal,
@@ -454,6 +457,7 @@ impl DecisionRequest {
 
 /// Decision response with answers in question order plus optional usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionResponse {
     /// Answers returned in question/field order.
     pub answers: Vec<DecisionAnswer>,

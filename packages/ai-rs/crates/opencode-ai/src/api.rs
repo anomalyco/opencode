@@ -33,6 +33,7 @@ use crate::transport::{
 /// without altering `Api`, `Provider`, or `Model`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ApiKind {
     /// Language API modality.
     Language,
@@ -54,6 +55,7 @@ pub enum ApiKind {
 
 /// A compiled outbound language request before transport execution.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompiledRequest {
     /// Selected API name override.
     pub api: String,

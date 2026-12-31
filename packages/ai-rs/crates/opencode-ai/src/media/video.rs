@@ -148,6 +148,7 @@ impl VideoRequest {
 
 /// Completed video generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoResponse {
     /// Generated video assets.
     pub videos: Vec<MediaAsset>,
@@ -161,6 +162,7 @@ pub struct VideoResponse {
 
 /// Terminal metadata carried by [`VideoEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]

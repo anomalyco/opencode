@@ -30,6 +30,7 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///
 /// Returned to the model as a `ToolResultValue::Error` so it can adjust or recover.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ToolFailure {
     /// Human-readable message.
     pub message: String,
@@ -86,6 +87,7 @@ impl From<String> for ToolFailure {
 
 /// Execution context passed to a tool's `execute` handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToolExecuteContext {
     /// Unique identifier.
     pub id: String,
@@ -97,6 +99,7 @@ pub struct ToolExecuteContext {
 
 /// Input passed to a typed tool's `to_model_output` projection.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ToolModelOutputInput<I, O> {
     /// Unique identifier.
     pub id: String,

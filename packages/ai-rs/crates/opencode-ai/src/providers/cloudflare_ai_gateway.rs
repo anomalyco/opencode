@@ -20,6 +20,7 @@ use crate::secret::Secret;
 
 /// Configuration for Cloudflare AI Gateway.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareAiGatewayConfig {
     /// Account ID.
     pub account_id: Option<String>,

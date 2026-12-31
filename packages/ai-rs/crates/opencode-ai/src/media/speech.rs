@@ -23,6 +23,7 @@ use crate::transport::ExecutedResponse;
 
 /// Provider-native voice identifier: a voice name or ID string, or `{ id }` for OpenAI custom voices.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SpeechVoice {
     /// Name variant.
     Name(String),
@@ -95,6 +96,7 @@ impl<'de> Deserialize<'de> for SpeechVoice {
 
 /// One alignment timestamp entry (characters on ElevenLabs, words on Cartesia).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechTimestamp {
     /// Text content.
     pub text: String,
@@ -248,6 +250,7 @@ impl SpeechRequest {
 
 /// Completed speech generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechResponse {
     /// Audio asset payload.
     pub audio: MediaAsset,
@@ -264,6 +267,7 @@ pub struct SpeechResponse {
 
 /// Terminal speech stream event carrying the assembled audio clip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechFinishEvent {
     /// Audio asset payload.
     pub audio: MediaAsset,

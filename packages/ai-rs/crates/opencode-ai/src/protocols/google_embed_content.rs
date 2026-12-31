@@ -28,6 +28,7 @@ pub const MAX_BATCH: usize = 100;
 
 /// Typed options for Gemini `batchEmbedContents`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleEmbeddingOptions {
     /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
@@ -35,6 +36,25 @@ pub struct GoogleEmbeddingOptions {
     /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+impl GoogleEmbeddingOptions {
+    /// Create a new `GoogleEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
 }
 
 impl From<GoogleEmbeddingOptions> for NativeMap {

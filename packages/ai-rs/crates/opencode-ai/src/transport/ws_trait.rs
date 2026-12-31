@@ -15,6 +15,7 @@ pub type WsBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Where a WebSocket connects: URL, requested subprotocols, and handshake headers.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketHandshake {
     /// Target URL of the request or resource.
     pub url: String,
@@ -91,6 +92,7 @@ pub enum WebSocketFrame {
 
 /// Per-call WebSocket session options (e.g. OpenAI Responses WS session pooling).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketOptions {
     /// Session.
     pub session: String,
@@ -136,6 +138,7 @@ pub trait WebSocketStream: Send {
 }
 
 /// Split full-duplex WebSocket channel enabling concurrent background reads and writes.
+#[non_exhaustive]
 pub struct SplitWebSocketChannel {
     /// Sink.
     pub sink: Box<dyn WebSocketSink>,
@@ -143,6 +146,23 @@ pub struct SplitWebSocketChannel {
     pub stream: Box<dyn WebSocketStream>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: Option<HttpContext>,
+}
+
+impl SplitWebSocketChannel {
+    /// Create a new `SplitWebSocketChannel`.
+    pub fn new(sink: Box<dyn WebSocketSink>, stream: Box<dyn WebSocketStream>) -> Self {
+        Self {
+            sink,
+            stream,
+            http: None,
+        }
+    }
+
+    /// Attach HTTP handshake diagnostics.
+    pub fn http(mut self, http: HttpContext) -> Self {
+        self.http = Some(http);
+        self
+    }
 }
 
 /// One open WebSocket channel.

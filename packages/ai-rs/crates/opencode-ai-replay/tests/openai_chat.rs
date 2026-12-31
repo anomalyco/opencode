@@ -220,10 +220,8 @@ async fn replays_cerebras_and_deepinfra_with_small_sse_chunks() {
     .api_key("fixture")
     .model_with(
         "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
-            max_tokens_field: Some(MaxTokensField::MaxTokens),
-            ..Compatibility::default()
-        }),
+        opencode_ai::provider::ModelDefinition::default()
+            .compatibility(Compatibility::new().max_tokens_field(MaxTokensField::MaxTokens)),
     )
     .unwrap();
     let res = client
@@ -296,13 +294,13 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
                 );
                 let mut headers = BTreeMap::new();
                 headers.insert("content-type".into(), "text/event-stream".into());
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+                    Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
                         sse.as_bytes(),
                     ))])),
-                })
+                ))
             })
         }
     }

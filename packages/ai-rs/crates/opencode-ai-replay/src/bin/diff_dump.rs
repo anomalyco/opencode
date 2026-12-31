@@ -61,11 +61,11 @@ impl Transport for StubTransport {
         let (status, headers, body) = (self.status, self.headers.clone(), self.body.clone());
         Box::pin(async move {
             let chunks = (!body.is_empty()).then_some(Ok(body));
-            Ok(HttpResponse {
+            Ok(HttpResponse::new(
                 status,
                 headers,
-                body: Box::pin(futures_util::stream::iter(chunks)),
-            })
+                Box::pin(futures_util::stream::iter(chunks)),
+            ))
         })
     }
 }

@@ -130,6 +130,7 @@ impl ImageRequest {
 
 /// Completed image generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ImageResponse {
     /// Generated or input image assets.
     pub images: Vec<MediaAsset>,
@@ -146,6 +147,7 @@ pub struct ImageResponse {
 
 /// Terminal metadata carried by [`ImageEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ImageFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
