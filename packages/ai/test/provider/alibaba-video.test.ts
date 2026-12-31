@@ -409,6 +409,30 @@ describe("Alibaba Video", () => {
         },
         parameters: { resolution: "720P" },
       })
+      // Non-media shapes (and wan2.7-r2v standalone audio) reject inputs they cannot carry instead of dropping them.
+      const img = Media.url("https://example.test/a.png", { mediaType: "image/png" })
+      const aud = Media.url("https://example.test/a.mp3", { mediaType: "audio/mpeg" })
+      const untyped = Media.url("https://example.test/blob")
+      const rejected: ReadonlyArray<Parameters<typeof ai.video.start>[0]> = [
+        { model: provider.video("wan2.6-t2v"), prompt: "p", start: img },
+        { model: provider.video("wan2.6-t2v"), prompt: "p", end: img },
+        { model: provider.video("wan2.7-t2v"), prompt: "p", start: img },
+        { model: provider.video("wan2.7-t2v"), prompt: "p", references: [img] },
+        { model: provider.video("wan2.7-t2v"), prompt: "p", references: [untyped] },
+        { model: provider.video("wan2.7-t2v"), prompt: "p", references: [aud, aud] },
+        { model: provider.video("wan2.6-i2v"), prompt: "p", start: img, end: img },
+        { model: provider.video("wan2.6-i2v"), prompt: "p", start: img, references: [img] },
+        { model: provider.video("wan2.6-i2v"), prompt: "p", references: [untyped] },
+        { model: provider.video("wan2.6-i2v"), prompt: "p", start: img, references: [aud, aud] },
+        { model: provider.video("wan2.6-r2v"), prompt: "p", start: img, references: [img] },
+        { model: provider.video("wan2.6-r2v"), prompt: "p", end: img, references: [img] },
+        { model: provider.video("wan2.6-r2v"), prompt: "p", references: [aud] },
+        { model: provider.video("wan2.7-r2v"), prompt: "p", references: [img, aud] },
+      ]
+      for (const req of rejected) {
+        const err = yield* submit(req).pipe(Effect.flip)
+        expect(err.reason._tag).toBe("Unsupported")
+      }
     }),
   )
 })

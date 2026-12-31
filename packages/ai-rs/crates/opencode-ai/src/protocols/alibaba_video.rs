@@ -150,7 +150,7 @@ fn is_moderated(code: &str) -> bool {
 enum InputShape {
     Media {
         video: &'static str,
-        audio: &'static str,
+        audio: Option<&'static str>,
     },
     AudioUrl,
     LegacyI2v,
@@ -240,9 +240,18 @@ fn wire_shape(id: &str) -> WireShape {
         return WireShape {
             input: InputShape::Media {
                 video: "first_clip",
-                audio: "driving_audio",
+                audio: Some("driving_audio"),
             },
             sizing: Sizing::Resolution,
+        };
+    }
+    if id.starts_with("wan2.7-r2v") {
+        return WireShape {
+            input: InputShape::Media {
+                video: "reference_video",
+                audio: None,
+            },
+            sizing: Sizing::ResolutionRatio,
         };
     }
     if id.starts_with("wan2.7-t2v") {
@@ -255,7 +264,7 @@ fn wire_shape(id: &str) -> WireShape {
         return WireShape {
             input: InputShape::Media {
                 video: "video",
-                audio: "reference_audio",
+                audio: Some("reference_audio"),
             },
             sizing: if id.starts_with("happyhorse-") {
                 Sizing::Resolution
@@ -272,7 +281,7 @@ fn wire_shape(id: &str) -> WireShape {
     WireShape {
         input: InputShape::Media {
             video: "reference_video",
-            audio: "reference_audio",
+            audio: Some("reference_audio"),
         },
         sizing,
     }
@@ -302,8 +311,30 @@ fn encode_input_media(
     request: &VideoRequest,
     input: &mut Map<String, Value>,
 ) -> Result<()> {
+    let id = request.model.id().as_str();
     match shape {
         InputShape::LegacyR2v => {
+            if request.start.is_some() {
+                return Err(ROUTE.unsupported(
+                    "video.start",
+                    format!("{id} does not support a start frame"),
+                ));
+            }
+            if request.end.is_some() {
+                return Err(
+                    ROUTE.unsupported("video.end", format!("{id} does not support an end frame"))
+                );
+            }
+            if request
+                .references
+                .iter()
+                .any(|asset| asset.kind() == MediaKind::Audio)
+            {
+                return Err(ROUTE.unsupported(
+                    "video.references",
+                    format!("{id} only supports image and video references"),
+                ));
+            }
             if !request.references.is_empty() {
                 let urls = request
                     .references
@@ -314,16 +345,39 @@ fn encode_input_media(
             }
         }
         InputShape::AudioUrl | InputShape::LegacyI2v => {
+            if matches!(shape, InputShape::AudioUrl) && request.start.is_some() {
+                return Err(ROUTE.unsupported(
+                    "video.start",
+                    format!("{id} does not support a start frame"),
+                ));
+            }
+            if request.end.is_some() {
+                return Err(
+                    ROUTE.unsupported("video.end", format!("{id} does not support an end frame"))
+                );
+            }
+            if request
+                .references
+                .iter()
+                .any(|asset| asset.kind() != MediaKind::Audio)
+            {
+                return Err(ROUTE.unsupported(
+                    "video.references",
+                    format!("{id} only supports a single audio reference"),
+                ));
+            }
+            if request.references.len() > 1 {
+                return Err(ROUTE.unsupported(
+                    "video.references",
+                    format!("{id} supports at most one audio reference"),
+                ));
+            }
             if matches!(shape, InputShape::LegacyI2v)
                 && let Some(start) = &request.start
             {
                 input.insert("img_url".into(), Value::String(media_url(start)?));
             }
-            if let Some(audio) = request
-                .references
-                .iter()
-                .find(|asset| asset.kind() == MediaKind::Audio)
-            {
+            if let Some(audio) = request.references.first() {
                 input.insert("audio_url".into(), Value::String(media_url(audio)?));
             }
         }
@@ -338,13 +392,18 @@ fn encode_input_media(
                         .iter()
                         .map(|asset| media_item(asset, "last_frame")),
                 )
-                .chain(request.references.iter().map(|asset| {
-                    let kind = match asset.kind() {
-                        MediaKind::Video => video,
-                        MediaKind::Audio => audio,
-                        _ => "reference_image",
-                    };
-                    media_item(asset, kind)
+                .chain(request.references.iter().map(|asset| match asset.kind() {
+                    MediaKind::Video => media_item(asset, video),
+                    MediaKind::Audio => match audio {
+                        Some(kind) => media_item(asset, kind),
+                        None => Err(ROUTE.unsupported(
+                            "video.references",
+                            format!(
+                                "{id} does not support standalone audio references; set reference_voice via http.body"
+                            ),
+                        )),
+                    },
+                    _ => media_item(asset, "reference_image"),
                 }))
                 .collect::<Result<_>>()?;
             if !media.is_empty() {

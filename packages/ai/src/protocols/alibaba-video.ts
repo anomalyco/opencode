@@ -141,7 +141,7 @@ type InputShape =
   | {
       readonly kind: "media"
       readonly video: "reference_video" | "video" | "first_clip"
-      readonly audio: "reference_audio" | "driving_audio"
+      readonly audio: "reference_audio" | "driving_audio" | undefined
     }
   | { readonly kind: "audio-url" }
   | { readonly kind: "legacy-i2v" }
@@ -180,6 +180,8 @@ const wireShape = (id: string): WireShape => {
   }
   if (id.startsWith("wan2.7-i2v"))
     return { input: { kind: "media", video: "first_clip", audio: "driving_audio" }, sizing: "resolution" }
+  if (id.startsWith("wan2.7-r2v"))
+    return { input: { kind: "media", video: "reference_video", audio: undefined }, sizing: "resolution-ratio" }
   if (id.startsWith("wan2.7-t2v")) return { input: { kind: "audio-url" }, sizing: "resolution-ratio" }
   if (id.includes("video-edit") || id.includes("videoedit"))
     return {
@@ -197,27 +199,48 @@ const mediaUrl = (asset: Media.Asset) =>
 const mediaItem = (asset: Media.Asset, type: string) => mediaUrl(asset).pipe(Effect.map((url) => ({ type, url })))
 
 const encodeInputMedia = Effect.fn("AlibabaVideo.encodeInputMedia")(function* (shape: InputShape, request: Request) {
+  const id = request.model.id
   const references = request.references ?? []
   if (shape.kind === "legacy-r2v") {
+    if (request.start !== undefined)
+      return yield* route.unsupported("video.start", `${id} does not support a start frame`)
+    if (request.end !== undefined) return yield* route.unsupported("video.end", `${id} does not support an end frame`)
+    if (references.some((asset) => asset.kind === "audio"))
+      return yield* route.unsupported("video.references", `${id} only supports image and video references`)
     if (references.length === 0) return undefined
     return { reference_urls: yield* Effect.forEach(references, mediaUrl) }
   }
   if (shape.kind === "audio-url" || shape.kind === "legacy-i2v") {
-    const audio = references.find((asset) => asset.kind === "audio")
+    if (shape.kind === "audio-url" && request.start !== undefined)
+      return yield* route.unsupported("video.start", `${id} does not support a start frame`)
+    if (request.end !== undefined) return yield* route.unsupported("video.end", `${id} does not support an end frame`)
+    if (references.some((asset) => asset.kind !== "audio"))
+      return yield* route.unsupported("video.references", `${id} only supports a single audio reference`)
+    if (references.length > 1)
+      return yield* route.unsupported("video.references", `${id} supports at most one audio reference`)
     return mergeJsonRecords(
       shape.kind === "legacy-i2v" && request.start !== undefined ? { img_url: yield* mediaUrl(request.start) } : undefined,
-      audio === undefined ? undefined : { audio_url: yield* mediaUrl(audio) },
+      references[0] === undefined ? undefined : { audio_url: yield* mediaUrl(references[0]) },
     )
   }
-  const refType = (asset: Media.Asset) => {
-    if (asset.kind === "video") return shape.video
-    if (asset.kind === "audio") return shape.audio
-    return "reference_image"
-  }
+  const refItems = yield* Effect.forEach(references, (asset) => {
+    if (asset.kind === "video") return mediaItem(asset, shape.video)
+    if (asset.kind === "audio") {
+      if (shape.audio === undefined)
+        return Effect.fail(
+          route.unsupported(
+            "video.references",
+            `${id} does not support standalone audio references; set reference_voice via http.body`,
+          ),
+        )
+      return mediaItem(asset, shape.audio)
+    }
+    return mediaItem(asset, "reference_image")
+  })
   const media = [
     ...(request.start === undefined ? [] : [yield* mediaItem(request.start, "first_frame")]),
     ...(request.end === undefined ? [] : [yield* mediaItem(request.end, "last_frame")]),
-    ...(yield* Effect.forEach(references, (asset) => mediaItem(asset, refType(asset)))),
+    ...refItems,
   ]
   return media.length === 0 ? undefined : { media }
 })

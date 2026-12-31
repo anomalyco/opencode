@@ -3296,4 +3296,45 @@ fn alibaba_video_encodes_legacy_wan26_wan27_and_edit_wire_shapes() {
             "parameters": { "resolution": "720P" }
         })
     );
+    // Non-media shapes (and wan2.7-r2v standalone audio) reject inputs they cannot carry instead of dropping them.
+    let img = || MediaAsset::url_opt("https://example.test/a.png", Some("image/png"), None);
+    let aud = || MediaAsset::url_opt("https://example.test/a.mp3", Some("audio/mpeg"), None);
+    let untyped = || MediaAsset::from_url("https://example.test/blob");
+    let rejected = [
+        VideoRequest::new(provider.video("wan2.6-t2v"), "p").start(img()),
+        VideoRequest::new(provider.video("wan2.6-t2v"), "p").end(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").start(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").reference(img()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").reference(untyped()),
+        VideoRequest::new(provider.video("wan2.7-t2v"), "p").references([aud(), aud()]),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .end(img()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p").reference(untyped()),
+        VideoRequest::new(provider.video("wan2.6-i2v"), "p")
+            .start(img())
+            .references([aud(), aud()]),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p")
+            .start(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p")
+            .end(img())
+            .reference(img()),
+        VideoRequest::new(provider.video("wan2.6-r2v"), "p").reference(aud()),
+        VideoRequest::new(provider.video("wan2.7-r2v"), "p").references([img(), aud()]),
+    ];
+    for req in rejected {
+        let model_id = req.model.id().as_str().to_owned();
+        let err = AlibabaVideoProtocol
+            .encode_start(&req)
+            .expect_err(&format!("expected Unsupported for {model_id}"));
+        assert!(
+            matches!(err.reason(), AiErrorReason::Unsupported { .. }),
+            "expected Unsupported for {model_id}, got {:?}",
+            err.reason()
+        );
+    }
 }
