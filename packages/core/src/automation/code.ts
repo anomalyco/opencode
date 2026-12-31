@@ -5,7 +5,6 @@ import { Automation } from "@opencode/schema/automation"
 import { Array, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
-import { Flag } from "../flag.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
 import type { SessionMessage } from "../session/message.js"
@@ -174,7 +173,7 @@ const resolveCapabilities = Effect.fnUntraced(function* (scanned: ProgramScan) {
 function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeMode.scanProgram>>) {
   const actions = new Set<string>()
   if (scanned.globals.has("fetch")) actions.add("webfetch")
-  // Approve referenced file access even if the flag is off, so enabling it later doesn't grant it unattended.
+  // Code automations always enable the full Code Mode runtime, so approve referenced file access up front.
   const bun = scanned.globals.get("Bun") ?? []
   if (scanned.modules.has("bun") || bun.some((use) => use.member === undefined)) {
     actions.add("read")
@@ -249,7 +248,7 @@ export const run = Effect.fnUntraced(function* (
   const executed = yield* resolved.success.tools
     .check({
       code: action.code,
-      mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
+      mode: { full: true, agents: false },
       tools: scanned.success.tools,
       bindings: { ...bindings, input: bindings },
       policy,
