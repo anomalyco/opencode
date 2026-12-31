@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  list integrations and credentials
+  List integrations and credentials
 
 [1mUSAGE[0m
   [36mopencode auth list [flags][0m

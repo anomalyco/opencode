@@ -1,7 +1,6 @@
 import { Schema } from "effect"
-import { LLM } from "@opencode/schema/llm"
 
-export const FinishReason = LLM.FinishReason
+export const FinishReason = Schema.Literals(["stop", "length", "tool-calls", "content-filter", "error", "unknown"])
 export type FinishReason = Schema.Schema.Type<typeof FinishReason>
 
 /** Why a model call stopped: the normalized `reason`, a human-readable `detail`, and the provider's `raw` finish reason. */

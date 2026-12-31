@@ -57,6 +57,9 @@ pub struct Tab {
     /// A draft's directory is where its session will start; its title is unused.
     pub title: String,
     pub directory: String,
+    /// Whether the session was already archived when saved, so launch keeps deliberately opened
+    /// archived tabs and closes only those archived while the client was away.
+    pub archived: bool,
     /// Precomputed [`Tab::uid`] backing [`Tab::uid_str`] without per-commit `String` allocations.
     cached_uid: Arc<str>,
 }
@@ -75,6 +78,7 @@ impl PartialEq for Tab {
         self.identity == other.identity
             && self.title == other.title
             && self.directory == other.directory
+            && self.archived == other.archived
     }
 }
 
@@ -85,6 +89,7 @@ impl std::hash::Hash for Tab {
         self.identity.hash(state);
         self.title.hash(state);
         self.directory.hash(state);
+        self.archived.hash(state);
     }
 }
 
@@ -109,6 +114,7 @@ impl Tab {
             identity: TabIdentity { id, kind: TabKind::Session, server },
             title: title.into(),
             directory: directory.into(),
+            archived: false,
             cached_uid,
         }
     }
@@ -122,6 +128,7 @@ impl Tab {
             identity: TabIdentity { id, kind: TabKind::Draft, server },
             title: String::new(),
             directory: directory.into(),
+            archived: false,
             cached_uid,
         }
     }
@@ -220,7 +227,7 @@ impl Tab {
     pub fn to_doc(&self) -> (doc::Tab, doc::TabInfo) {
         let text = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         match self.kind {
-            TabKind::Session => (doc::Tab::Session(doc::SessionTab::new(self.server.clone(), &self.id)), doc::TabInfo { title: text(&self.title), directory: text(&self.directory), prompted: None }),
+            TabKind::Session => (doc::Tab::Session(doc::SessionTab::new(self.server.clone(), &self.id)), doc::TabInfo { title: text(&self.title), directory: text(&self.directory), prompted: None, archived: self.archived.then_some(true) }),
             TabKind::Draft => (doc::Tab::Draft(doc::DraftTab::new(&self.id, self.server.clone(), &self.directory)), doc::TabInfo::default()),
         }
     }
@@ -228,13 +235,18 @@ impl Tab {
     pub fn from_doc(tab: &doc::Tab, info: Option<&doc::TabInfo>) -> Tab {
         let field = |f: fn(&doc::TabInfo) -> &Option<String>| info.and_then(|i| f(i).clone()).unwrap_or_default();
         match tab {
-            doc::Tab::Session(t) => Tab::session_on(t.session_id.clone(), t.server.clone(), field(|i| &i.title), field(|i| &i.directory)),
+            doc::Tab::Session(t) => {
+                let mut out = Tab::session_on(t.session_id.clone(), t.server.clone(), field(|i| &i.title), field(|i| &i.directory));
+                out.archived = info.and_then(|i| i.archived).unwrap_or(false);
+                out
+            }
             doc::Tab::Draft(d) => {
                 let cached_uid = compute_uid(TabKind::Draft, &d.server, &d.draft_id);
                 Tab {
                     identity: TabIdentity { id: d.draft_id.clone(), kind: TabKind::Draft, server: d.server.clone() },
                     title: String::new(),
                     directory: d.directory.clone(),
+                    archived: false,
                     cached_uid,
                 }
             }

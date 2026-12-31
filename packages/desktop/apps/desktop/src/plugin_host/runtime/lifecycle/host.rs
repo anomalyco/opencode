@@ -22,7 +22,7 @@ use opencode_plugin_runtime::dormant::Record;
 use opencode_plugin_runtime::hot::Prepared;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::machines::{HotEffect, HotEvent};
-use opencode_plugin_runtime::machines::{LifeEffect, LifeEvent, LiveVm, TrustEvent};
+use opencode_plugin_runtime::machines::{LifeEffect, LifeEvent, LiveVm};
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
 use opencode_plugin_runtime::websocket::WsPayload;
 use opencode_plugin_spec::{DisposeReason, Manifest};
@@ -113,7 +113,7 @@ pub(in crate::plugin_host::runtime) struct FirstScreenPanes<'a> {
 /// Discriminant classification of a plugin's `Life` state without exposing `Box<dyn LiveVm>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::plugin_host::runtime) enum PluginLifeKind {
-    Discovered, Refused, AwaitingTrust, Disabled, Dormant, Loading, Running, Reloading,
+    Discovered, Refused, Disabled, Dormant, Loading, Running, Reloading,
     Errored { has_script: bool },
 }
 
@@ -127,8 +127,6 @@ impl PluginLifeKind {
 pub(in crate::plugin_host::runtime) struct PluginSummary {
     pub(in crate::plugin_host::runtime) tier: Tier,
     pub(in crate::plugin_host::runtime) life: PluginLifeKind,
-    pub(super) trust_allows: bool,
-    pub(super) trust_granting: bool,
     pub(in crate::plugin_host::runtime) has_app_manifest: bool,
     pub(super) has_stores: bool,
     pub(super) has_origin_dir: bool,
@@ -255,13 +253,9 @@ pub(in crate::plugin_host::runtime) enum HostAction<'a> {
     WakeDormantUse(&'a str),
     InsertDisabled(&'a str),
     RemoveDisabled(&'a str),
-    StepTrust { index: usize, event: TrustEvent },
-    StepTrustLocal { index: usize, event: TrustEvent },
     SetLifeDisabled(usize),
-    SetLifeAwaitingTrust(usize),
     CancelRestart(&'a str),
     RemovePlugin(usize),
-    #[cfg(not(target_arch = "wasm32"))] NotifyBrowserPluginChanged(&'a str),
     ClearPrecompiledAt(usize),
     RequestPackageReloadAt(usize),
     #[cfg(target_arch = "wasm32")] RequestEngineLoad,
@@ -471,7 +465,6 @@ pub(super) trait PluginLifecycleVmHost: PluginLifecycleHost {
     fn vm_run(&mut self, action: VmAction<'_>);
     fn vm_run_ro(&self, action: VmRoAction<'_>);
     fn half_id(&self, index: usize) -> &str;
-    fn plugin_id_and_dir_files(&self, index: usize) -> (String, Option<DirFiles>);
     fn adopt_dir_snapshot(&mut self, index: usize, files: DirFiles, manifest: Option<Manifest>) -> Result<(), String>;
     fn prepare_reload_sync(&self, index: usize) -> Result<Prepared, String>;
     fn spawn_dir_reload(&self, index: usize);

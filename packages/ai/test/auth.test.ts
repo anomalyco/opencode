@@ -128,6 +128,73 @@ describe("Auth", () => {
       expect(headers.authorization).toBe("Bearer sk-test")
     }),
   )
+
+  it.effect("rejects invalid credential header values without echoing the secret or raw cause", () =>
+    Effect.gen(function* () {
+      const cases = [
+        ["authorization", Auth.bearer("sk-test\nsecret")],
+        ["x-api-key", Auth.header("x-api-key", "sk-test\rsecret")],
+        ["api-key", Auth.header("api-key", "sk-test\0secret")],
+        ["x-goog-api-key", Auth.header("x-goog-api-key", "sk-test\u0100secret")],
+        [
+          "authorization",
+          Auth.custom((req) => Effect.succeed(Headers.set(req.headers, "authorization", "Bearer sk-test\nsecret"))),
+        ],
+      ] as const
+
+      for (const [name, definition] of cases) {
+        const error = yield* Auth.toEffect(definition)(input).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("Authentication")
+        expect(error.message).toBe(`Invalid header value for "${name}"`)
+        expect(error.reason.cause).toBeUndefined()
+        expect(error.message).not.toContain("sk-test")
+        expect(String(error.cause)).not.toContain("sk-test")
+        expect(String(error.cause)).not.toContain("secret")
+      }
+
+      const callerError = yield* Auth.toEffect(Auth.none)({
+        ...input,
+        headers: Headers.fromInput({ Authorization: "Bearer sk-test\nsecret" }),
+      }).pipe(Effect.flip)
+      expect(callerError.reason._tag).toBe("Authentication")
+      expect(callerError.message).toBe('Invalid header value for "authorization"')
+      expect(callerError.reason.cause).toBeUndefined()
+      expect(String(callerError.cause)).not.toContain("sk-test")
+
+      const gatewayError = yield* Auth.toEffect(Auth.none)({
+        ...input,
+        headers: Headers.fromInput({ "cf-aig-authorization": "Bearer sk-test\nsecret" }),
+      }).pipe(Effect.flip)
+      expect(gatewayError.reason._tag).toBe("InvalidRequest")
+      expect(gatewayError.message).toBe('Invalid header value for "cf-aig-authorization"')
+      expect(gatewayError.reason.cause).toBeUndefined()
+      expect(String(gatewayError.cause)).not.toContain("sk-test")
+
+      const bedrockModel = AmazonBedrock.amazonBedrock({
+        region: "us-east-1",
+        auth: "sigv4",
+        credentials: {
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+          sessionToken: "sk-test\nsecret",
+        },
+      }).model("anthropic.claude-sonnet-4-6")
+      const bedrockError = yield* ai
+        .generate({ model: bedrockModel, prompt: "hi" })
+        .pipe(Effect.provide(dynamicResponse((incoming) => Effect.succeed(incoming.respond("")))), Effect.flip)
+      expect(bedrockError.reason._tag).toBe("Authentication")
+      expect(bedrockError.message).toBe('Invalid header value for "x-amz-security-token"')
+      expect(bedrockError.reason.cause).toBeUndefined()
+      expect(String(bedrockError.cause)).not.toContain("sk-test")
+
+      // Fetch trims leading/trailing HTTP whitespace before validating, so do not be stricter than fetch.
+      const trailing = yield* Auth.toEffect(Auth.bearer("sk-test\n"))(input)
+      expect(trailing.authorization).toBe("Bearer sk-test\n")
+      const padded = yield* Auth.toEffect(Auth.header("x-api-key", " sk-test\t"))(input)
+      expect(padded["x-api-key"]).toBe(" sk-test\t")
+    }),
+  )
 })
 
 describe("caller http.headers precedence", () => {

@@ -365,14 +365,17 @@ fn bundled_providers_expose_expected_catalog_metadata() {
     assert_eq!(luna.api().name(), "responses");
     assert!(luna.capabilities().async_tools());
     assert_eq!(
-        luna.capabilities().tool_updates(),
+        luna.capabilities().effective_tool_updates(),
         &[
             ToolUpdateKind::Add,
             ToolUpdateKind::Remove,
             ToolUpdateKind::Replace
         ]
     );
-    assert_eq!(luna.capabilities().reasoning_updates(), Some(true));
+    assert_eq!(
+        luna.capabilities().effective_reasoning_updates(),
+        Some(true)
+    );
     assert_eq!(luna.capabilities().accepts_affinity(), Some(true));
     assert_eq!(luna.limits().and_then(|l| l.context), Some(1_050_000));
     assert!(luna.cost().is_some());
@@ -426,11 +429,7 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
     let custom_limits = provider
         .model_with(
             "gpt-5.4-mini",
-            ModelDefinition::default().limits(ModelLimits {
-                context: Some(200_000),
-                input: None,
-                output: None,
-            }),
+            ModelDefinition::default().limits(ModelLimits::new().context(200_000)),
         )
         .unwrap();
     assert_eq!(custom_limits.api().name(), "responses");

@@ -1128,7 +1128,7 @@ impl Transcript {
         let window = around.map_or(Window::First, Window::Around);
         let loaded = tui.data.read(|state| match &window {
             Window::Around(id) => state.message(&session, id).is_some(),
-            _ => !state.has_more_messages(&session),
+            _ => !has_more_history(state, &session),
         });
         self.0.model.borrow_mut().moves += 1;
         if loaded {
@@ -1896,7 +1896,8 @@ impl Inner {
         // inbox ID.
         let name = |state: &State, key: &RowKey| -> Option<(String, Option<String>)> {
             let session = model.session.as_ref()?;
-            let lookup = Messages { transcript: state.transcript(session), visible: state.messages(session) };
+            let lookup =
+                Messages { transcript: state.transcript(session), offset: 0, visible: state.messages(session) };
             match key {
                 RowKey::Group(id) => return Some((id.name(&lookup), None)),
                 RowKey::CompactionQueued(_) => {
@@ -2018,7 +2019,7 @@ impl Inner {
             {
                 let mut model = self.model.borrow_mut();
                 model.detached = state.has_newer_messages(&session);
-                model.older = state.has_more_messages(&session).then_some(visible.all.len());
+                model.older = has_more_history(state, &session).then_some(visible.all.len());
             }
             let mut plan = self.model.borrow().plan(state, &visible, &self.groups, layout, &self.around);
             place(&mut self.model.borrow_mut(), &mut plan, layout);
@@ -2361,7 +2362,7 @@ impl Inner {
         let oldest = tui.data.read(|state| {
             let transcript = state.transcript(&session)?;
             let items = transcript.items();
-            let room = state.has_more_messages(&session) && items.len() + PAGE_SIZE as usize <= MAX_MESSAGES;
+            let room = has_more_history(state, &session) && items.len() + PAGE_SIZE as usize <= MAX_MESSAGES;
             let mounted = transcript.position(transcript.key(&keep.as_ref()?.oldest)?)?;
             (room && turn_cut(items, mounted, legacy)).then(|| items.first().map(|item| item.id().to_owned())).flatten()
         });
@@ -2659,7 +2660,7 @@ impl Inner {
     /// [`opencode_store::MAX_MESSAGES`], the newest pages a page below the mounted rows drop.
     fn load_older(&self, tui: &Tui, prefetch: bool) -> bool {
         let Some(session) = self.model.borrow().session.clone() else { return false };
-        if !tui.data.read(|state| state.has_more_messages(&session)) {
+        if !tui.data.read(|state| has_more_history(state, &session)) {
             return false;
         }
         let keep = self.keep(tui);
@@ -2802,11 +2803,36 @@ impl Keys {
     }
 }
 
+/// The synthetic marker separating a `/btw` side thread's copied context from its own messages.
+pub fn is_side_thread_notice(message: &SessionMessageInfo) -> bool {
+    matches!(
+        message,
+        SessionMessageInfo::Synthetic(synthetic)
+            if synthetic
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("notice"))
+                .and_then(serde_json::Value::as_str)
+                == Some("side-thread")
+    )
+}
+
+/// Index of the first `side-thread` notice in `messages` (`sideThreadNoticeIndex`).
+pub fn side_thread_notice_index(messages: &[SessionMessageInfo]) -> Option<usize> {
+    messages.iter().position(is_side_thread_notice)
+}
+
+/// Whether older history remains to fetch for `session`: stops once a `side-thread` notice is loaded so copied
+/// parent context is never drained into view.
+pub fn has_more_history(state: &State, session: &SessionID) -> bool {
+    side_thread_notice_index(state.messages(session)).is_none() && state.has_more_messages(session)
+}
+
 struct Visible<'a> {
     session: &'a SessionID,
     info: Option<&'a SessionInfo>,
     all: &'a [SessionMessageInfo],
-    /// Visible messages before the revert boundary.
+    /// Visible messages after any `side-thread` notice and before the revert boundary.
     lookup: Messages<'a>,
 }
 
@@ -2814,19 +2840,22 @@ impl<'a> Visible<'a> {
     fn of(state: &'a State, session: &'a SessionID) -> Self {
         let all = state.messages(session);
         let info = state.session(session);
+        // A /btw side thread copies its parent's history for the model; only its own messages belong on screen.
+        let offset = side_thread_notice_index(all).map_or(0, |notice| notice + 1);
+        let own = &all[offset..];
         let messages = match info.and_then(|info| info.revert.as_ref()) {
             Some(revert) => {
                 let boundary = revert.message_id.as_str();
                 // IDs don't follow the transcript (queued prompts keep their admission ID, automation prompts are
                 // `msg_aut_*`), so hide from the boundary's place. Only a boundary that isn't loaded falls back to IDs.
-                let position = all.iter().position(|message| message.id() == boundary);
-                &all[..position
-                    .or_else(|| all.iter().position(|message| message.id() >= boundary))
-                    .unwrap_or(all.len())]
+                let position = own.iter().position(|message| message.id() == boundary);
+                &own[..position
+                    .or_else(|| own.iter().position(|message| message.id() >= boundary))
+                    .unwrap_or(own.len())]
             }
-            None => all,
+            None => own,
         };
-        let lookup = Messages { transcript: state.transcript(session), visible: messages };
+        let lookup = Messages { transcript: state.transcript(session), offset, visible: messages };
         Self { session, info, all, lookup }
     }
 }
@@ -2836,23 +2865,25 @@ impl<'a> Visible<'a> {
 pub struct Messages<'a> {
     /// `None` for messages outside the store, whose keys are their positions.
     transcript: Option<&'a opencode_store::Transcript>,
+    /// Where `visible` begins in `transcript` (past a `/btw` side-thread notice).
+    offset: usize,
     pub visible: &'a [SessionMessageInfo],
 }
 
 impl<'a> Messages<'a> {
     /// Messages outside the store, keyed by their positions.
     pub fn of(visible: &'a [SessionMessageInfo]) -> Self {
-        Self { transcript: None, visible }
+        Self { transcript: None, offset: 0, visible }
     }
 
     pub fn key_at(&self, position: usize) -> MessageKey {
-        self.transcript.map_or(MessageKey(position as u32), |transcript| transcript.keys()[position])
+        self.transcript.map_or(MessageKey(position as u32), |transcript| transcript.keys()[self.offset + position])
     }
 
     /// Where the message of `key` is, while it is visible.
     pub fn position(&self, key: MessageKey) -> Option<usize> {
         let position = match self.transcript {
-            Some(transcript) => transcript.position(key)?,
+            Some(transcript) => transcript.position(key)?.checked_sub(self.offset)?,
             None => key.0 as usize,
         };
         (position < self.visible.len()).then_some(position)
@@ -2918,7 +2949,9 @@ fn shape(message: &SessionMessageInfo) -> u64 {
         }
         SessionMessageInfo::Idle(idle) => idle.error.as_ref().map(error).hash(&mut hasher),
         SessionMessageInfo::Synthetic(synthetic) => {
-            synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()).hash(&mut hasher);
+            (is_side_thread_notice(message)
+                || synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()))
+            .hash(&mut hasher);
             grouping::instruction_paths(Some(message)).hash(&mut hasher);
         }
         SessionMessageInfo::Compaction(compaction) => {
@@ -3191,7 +3224,8 @@ pub fn reduce(messages: Messages<'_>, turn_tokens: bool) -> Vec<Spec> {
                 continue;
             }
             SessionMessageInfo::Synthetic(synthetic)
-                if synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()) =>
+                if is_side_thread_notice(message)
+                    || synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()) =>
             {
                 continue;
             }

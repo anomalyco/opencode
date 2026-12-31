@@ -16,7 +16,7 @@
   {"path":"/api/session/ses_a/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.11a/session-list-current/home"},
+  {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.11a/session-list-current/home"},
   {"keys":["ctrl+x","l"]},
   {"checkpoint":"list","until":"Write docs","fixture":"E.11a/session-list-current/list"},
   {"keys":["down"]},
@@ -31,6 +31,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_a"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_a/terminal","query":{},"status":200,"json":{"data":[]}},

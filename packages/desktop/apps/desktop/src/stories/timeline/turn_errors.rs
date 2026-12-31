@@ -185,8 +185,6 @@ fn foreground_script(s: &mut App, variant: usize) {
     use opencode_kit::model::{Assistant, Message, Part, ToolPayload, ToolStatus};
     let id = sid(s);
     s.running.remove(&id);
-    let dir = s.session(&id).map(|i| i.directory.clone());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     s.settings.new_code_mode_timeline = Some(!matches!(variant, 11 | 15));
     s.settings.timeline_detail = session_view::detail::PRESETS[if matches!(variant, 14 | 16) { 2 } else { 0 }].2;
     if variant == 16 {

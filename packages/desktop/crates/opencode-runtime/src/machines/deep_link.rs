@@ -91,20 +91,42 @@ pub fn jump(url: &str, own: &str) -> Option<Jump> {
     }
 }
 
-/// The window a `<own>://console/authorized?window=<id>` link names.
-pub fn console_return(url: &str, own: &str) -> Option<String> {
+/// A return link from OpenCode Console, carrying the originating window identifier from
+/// `?window=<id>` when present and valid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConsoleReturn {
+    /// `<own>://console/authorized` (optionally `?window=<id>`).
+    Authorized(Option<String>),
+    /// `<own>://go/activated` (optionally `?window=<id>`).
+    GoActivated(Option<String>),
+}
+
+/// Parses a `<own>://console/authorized` or `<own>://go/activated` return link, with or without
+/// `?window=<id>`. Missing or invalid `window` values (empty, over 256 bytes, or containing control
+/// characters) yield `None` so the caller falls back to the main window.
+pub fn console_return(url: &str, own: &str) -> Option<ConsoleReturn> {
     let (scheme, rest) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case(own) {
         return None;
     }
     let rest = rest.split_once('#').map_or(rest, |(before, _)| before);
-    let (path, query) = rest.split_once('?')?;
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let (host, tail) = path.split_once('/')?;
-    if !host.eq_ignore_ascii_case("console") || tail.trim_end_matches('/') != "authorized" {
-        return None;
-    }
-    let id = query.split('&').find_map(|pair| pair.strip_prefix("window=")).map(unpercent)?;
-    (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
+    let tail = tail.trim_end_matches('/');
+    let make: fn(Option<String>) -> ConsoleReturn =
+        if host.eq_ignore_ascii_case("console") && tail == "authorized" {
+            ConsoleReturn::Authorized
+        } else if host.eq_ignore_ascii_case("go") && tail == "activated" {
+            ConsoleReturn::GoActivated
+        } else {
+            return None;
+        };
+    let window = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("window="))
+        .map(unpercent)
+        .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control));
+    Some(make(window))
 }
 
 /// Whether a notification click id is a single non-empty, non-traversal identifier without path

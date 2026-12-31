@@ -1,0 +1,749 @@
+/// Child process manager built natively on Blood's `std.sys.spawn_io` (`IoChild`).
+///
+/// Structurally linear: every `IoChild`, `DiskOutput`, and `outputFile` `Fd` is guaranteed by
+/// Blood's linear type system to be closed/reaped on every exit path (zero leaked FDs or zombies).
+namespace worker_engine
+
+pub const MAX_PROCESS_BUFFER_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+pub const OUTPUT_FILE_CAP_BYTES: u64 = 128u64 * 1024u64 * 1024u64
+
+pub struct OutputChunk {
+    pub offset: u64,
+    pub stream: worker_proto.OutputStream,
+    pub data: Vec<u8>,
+}
+
+pub struct ManagedProcess {
+    pub id: str,
+    pub pid: u32,
+    pub child: Option<std.sys.IoChild>,
+    pub stdin_open: bool,
+    pub exited: bool,
+    pub exit_code: Option<i32>,
+    pub exit_signal: Option<str>,
+    pub total_bytes: u64,
+    pub buffered_bytes: u64,
+    pub chunks: Vec<OutputChunk>,
+    pub disk_output: Option<DiskOutput>,
+    pub attached: bool,
+    pub output_file_path: Option<str>,
+    pub output_file_fd: Option<std.os.Fd>,
+    pub output_lines: u64,
+    pub output_error: Option<str>,
+}
+
+priv fn close_opt_fd(move fd: Option<std.os.Fd>) needs { std.sys.Fs } {
+    match move fd {
+        .Some(f) => std.sys.Fs.close_quiet(move f),
+        .None => (),
+    }
+}
+
+priv fn close_opt_child(move child: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    match move child {
+        .Some(ch) => ch.abort(),
+        .None => (),
+    }
+}
+
+priv fn close_opt_disk_output(move disk: Option<DiskOutput>) needs { std.sys.Fs } {
+    match move disk {
+        .Some(d) => DiskOutput.cleanup(move d),
+        .None => (),
+    }
+}
+
+priv fn drop_managed(move p: ManagedProcess) needs { std.sys.Process, std.sys.Fs } {
+    let ManagedProcess { child, output_file_fd, disk_output, .. } = move p
+    close_opt_child(move child)
+    close_opt_fd(move output_file_fd)
+    close_opt_disk_output(move disk_output)
+}
+
+pub struct ProcessManager {
+    pub procs: Vec<ManagedProcess>,
+    pub output_dir: Option<str>,
+    pub disk_output_limit: u64,
+}
+
+/// Creates a process manager using in-memory output ring buffers (ephemeral / test mode).
+pub fn ProcessManager.new() -> ProcessManager {
+    ProcessManager {
+        procs: Vec.new<ManagedProcess>(),
+        output_dir: .None,
+        disk_output_limit: DISK_OUTPUT_MAX_BYTES,
+    }
+}
+
+/// Creates a process manager backed by 2-segment `DiskOutput` rings under `output_dir` (1 GiB default cap).
+pub fn ProcessManager.with_output_dir(output_dir: str) -> ProcessManager {
+    ProcessManager {
+        procs: Vec.new<ManagedProcess>(),
+        output_dir: .Some(output_dir.clone()),
+        disk_output_limit: DISK_OUTPUT_MAX_BYTES,
+    }
+}
+
+/// Creates a process manager backed by `DiskOutput` rings with a custom total byte cap per process.
+pub fn ProcessManager.with_output_dir_limit(output_dir: str, limit: u64) -> ProcessManager {
+    ProcessManager {
+        procs: Vec.new<ManagedProcess>(),
+        output_dir: .Some(output_dir.clone()),
+        disk_output_limit: limit,
+    }
+}
+
+pub fn ProcessManager.running_count(pm: ProcessManager) -> u64 {
+    let n: u64 = 0u64
+    for i: u64 in 0u64..pm.procs.len() {
+        if !pm.procs[i].exited { n += 1u64 }
+    }
+    n
+}
+
+priv fn find_proc(pm: ProcessManager, id: str) -> Option<u64> {
+    for i: u64 in 0u64..pm.procs.len() {
+        if pm.procs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn signal_name(num: u8) -> str {
+    if num == 2u8 { return "SIGINT" }
+    if num == 9u8 { return "SIGKILL" }
+    if num == 15u8 { return "SIGTERM" }
+    "SIG${num}"
+}
+
+priv fn signal_number(sig: worker_proto.Signal) -> i32 {
+    match sig {
+        .Int => std.os.SIGINT,
+        .Term => std.os.SIGTERM,
+        .Kill => std.sys.SIGKILL,
+    }
+}
+
+@derive(std.Eq, Copy)
+priv enum SignalDelivery {
+    Delivered,
+    AlreadyGone,
+    Failed,
+}
+
+priv fn deliver_signal(pid: u32, sig: i32) -> SignalDelivery needs { std.sys.Process } {
+    if pid == 0u32 { return SignalDelivery.Failed }
+    try {
+        std.sys.Process.kill(pid.to_u64(), sig)?
+        SignalDelivery.Delivered
+    } catch {
+        std.os.Errno { code } => {
+            if code == std.os.ESRCH { SignalDelivery.AlreadyGone } else { SignalDelivery.Failed }
+        }
+    }
+}
+
+priv fn open_output_file(path: str) -> std.Result<std.os.Fd, str> needs { std.sys.Fs } {
+    if std.path.parent_view(path) is .Some(parent) {
+        if !parent.is_empty() {
+            let dir_err: Option<str> = try {
+                std.sys.Fs.make_dir_all(parent.to_owned())?
+                .None
+            } catch {
+                std.sys.IoError { .. } => .Some("failed to create outputFile directory: ${parent}"),
+            }
+            if dir_err is .Some(msg) {
+                return std.Result.Err { error: msg }
+            }
+        }
+    }
+    try {
+        // 384 == 0o600
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 384u32)?
+        std.Result.Ok { value: move fd }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Exists {
+                std.Result.Err { error: "outputFile already exists: ${path}" }
+            } else {
+                std.Result.Err { error: "failed to create outputFile: ${path}" }
+            }
+        }
+    }
+}
+
+pub fn ProcessManager.start(
+    mut pm: ProcessManager,
+    id: str,
+    argv: Vec<str>,
+    cwd: str,
+    env: Vec<worker_proto.EnvEntry>,
+    want_stdin: bool,
+    output_file: Option<str>,
+) -> worker_proto.FromWorker needs { std.sys.Process, std.sys.Fs } {
+    if find_proc(pm, id) is .Some(_) {
+        return worker_proto.FromWorker.Failed {
+            id: id.clone(),
+            request: worker_proto.FailedRequest.Start,
+            message: "process id already exists",
+        }
+    }
+    if argv.is_empty() {
+        return worker_proto.FromWorker.Failed {
+            id: id.clone(),
+            request: worker_proto.FailedRequest.Start,
+            message: "empty argv",
+        }
+    }
+    let out_fd: Option<std.os.Fd> = if output_file is .Some(of_path) {
+        match open_output_file(of_path) {
+            .Ok { value: fd } => Option.Some(move fd),
+            .Err { error: msg } => {
+                return worker_proto.FromWorker.Failed {
+                    id: id.clone(),
+                    request: worker_proto.FailedRequest.Start,
+                    message: msg,
+                }
+            }
+        }
+    } else {
+        Option.None
+    }
+
+    let cmd = std.sys.command(argv[0].clone())
+    for i: u64 in 1u64..argv.len() {
+        cmd.args.push(argv[i].clone())
+    }
+    cmd.cwd = cwd.clone()
+    if !env.is_empty() {
+        let env_vec = Vec.with_capacity<str>(env.len())
+        for i: u64 in 0u64..env.len() {
+            env_vec.push("${env[i].key}=${env[i].value}")
+        }
+        cmd.env = .Some(env_vec)
+    }
+    let spawned: std.Result<std.sys.IoChild, str> = try {
+        std.Result.Ok { value: std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if kind is .NotFound {
+                std.Result.Err { error: "failed to spawn process: not found (${path})" }
+            } else if kind is .Denied {
+                std.Result.Err { error: "failed to spawn process: permission denied (${path})" }
+            } else {
+                std.Result.Err { error: "failed to spawn process: ${path}" }
+            }
+        }
+    }
+    match move spawned {
+        .Err { error: msg } => {
+            close_opt_fd(move out_fd)
+            if output_file is .Some(of_path) {
+                remove_file_if_present(of_path)
+            }
+            worker_proto.FromWorker.Failed {
+                id: id.clone(),
+                request: worker_proto.FailedRequest.Start,
+                message: msg,
+            }
+        }
+        .Ok { value: child } => {
+            let pid = child.pid()
+            if !want_stdin {
+                child.close_stdin()
+            }
+            let disk_output: Option<DiskOutput> = if output_file is .None {
+                if pm.output_dir is .Some(base_dir) {
+                    Option.Some(DiskOutput.new(std.path.join(base_dir, id), pm.disk_output_limit))
+                } else {
+                    Option.None
+                }
+            } else {
+                Option.None
+            }
+            let entry = ManagedProcess {
+                id: id.clone(),
+                pid,
+                child: Option.Some(move child),
+                stdin_open: want_stdin,
+                exited: false,
+                exit_code: .None,
+                exit_signal: .None,
+                total_bytes: 0u64,
+                buffered_bytes: 0u64,
+                chunks: Vec.new<OutputChunk>(),
+                disk_output: move disk_output,
+                attached: true,
+                output_file_path: output_file.clone(),
+                output_file_fd: move out_fd,
+                output_lines: 0u64,
+                output_error: .None,
+            }
+            pm.procs.push(move entry)
+            worker_proto.FromWorker.Started { id: id.clone(), pid }
+        }
+    }
+}
+
+pub fn ProcessManager.write_stdin(
+    mut pm: ProcessManager,
+    id: str,
+    req: u64,
+    data: Option<Vec<u8>>,
+) -> worker_proto.FromWorker needs { std.sys.Process } {
+    let .Some(idx) = find_proc(pm, id) else {
+        return worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("unknown process") }
+    }
+    let removed = std.Vec.try_remove(mut pm.procs, idx)
+    match move removed {
+        .None => worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("unknown process") },
+        .Some(proc) => {
+            let reply = if !proc.stdin_open {
+                worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("stdin closed") }
+            } else {
+                let ch_opt = std.mem.take(mut proc.child)
+                match move ch_opt {
+                    .Some(ch) => {
+                        let r = if data is .Some(bytes) {
+                            try {
+                                ch.write_all(bytes.view_of())?
+                                worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: true, message: .None }
+                            } catch {
+                                std.sys.IoError { kind, .. } => {
+                                    let msg = if kind is .BrokenPipe { "Broken pipe" } else { "stdin write failed" }
+                                    worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some(msg) }
+                                }
+                            }
+                        } else {
+                            ch.close_stdin()
+                            proc.stdin_open = false
+                            worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: true, message: .None }
+                        }
+                        close_opt_child(move std.mem.replace(mut proc.child, Option.Some(move ch)))
+                        r
+                    }
+                    .None => worker_proto.FromWorker.Stdin { id: id.clone(), req, ok: false, message: .Some("process exited") },
+                }
+            }
+            pm.procs.push(move proc)
+            reply
+        }
+    }
+}
+
+/// Sends `signal` (`SIGTERM`, `SIGINT`, `SIGKILL`) to the child's process group (`-pid`).
+///
+/// For `SIGTERM` and `SIGINT`, delivery is non-destructive so the child can handle graceful
+/// shutdown and exit naturally via `poll()` (returning `.None`). Only `SIGKILL` (or a signal
+/// delivery failure fallback) immediately aborts the child and returns `.Some(FromWorker.Exit)`.
+pub fn ProcessManager.kill(
+    mut pm: ProcessManager,
+    id: str,
+    signal: worker_proto.Signal,
+) -> Option<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs } {
+    let .Some(idx) = find_proc(pm, id) else {
+        return .Some(worker_proto.FromWorker.Failed {
+            id: id.clone(),
+            request: worker_proto.FailedRequest.Kill,
+            message: "unknown process",
+        })
+    }
+    let removed = std.Vec.try_remove(mut pm.procs, idx)
+    match move removed {
+        .None => .None,
+        .Some(proc) => {
+            if proc.exited || proc.child is .None {
+                pm.procs.push(move proc)
+                return .None
+            }
+            let sig_num = signal_number(signal)
+            let delivery = deliver_signal(proc.pid, sig_num)
+            if !(signal is .Kill) && !(delivery is .Failed) {
+                // Non-destructive signal delivered (or child already exited waiting to be reaped):
+                // let poll() drain remaining output and report the real exit outcome.
+                pm.procs.push(move proc)
+                return .None
+            }
+            let ch_opt = std.mem.take(mut proc.child)
+            match move ch_opt {
+                .Some(ch) => {
+                    ch.abort()
+                    proc.exited = true
+                    proc.stdin_open = false
+                    proc.exit_code = .None
+                    proc.exit_signal = .Some("SIGKILL")
+                }
+                .None => (),
+            }
+            close_opt_fd(move std.mem.take(mut proc.output_file_fd))
+            let exit_ev = worker_proto.FromWorker.Exit {
+                id: proc.id.clone(),
+                bytes: proc.total_bytes,
+                code: proc.exit_code,
+                signal: proc.exit_signal.clone(),
+                lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
+                output_error: proc.output_error.clone(),
+            }
+            pm.procs.push(move proc)
+            .Some(exit_ev)
+        }
+    }
+}
+
+pub fn ProcessManager.attach(
+    mut pm: ProcessManager,
+    id: str,
+    from: u64,
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Fs } {
+    let out = Vec.new<worker_proto.FromWorker>()
+    let .Some(idx) = find_proc(pm, id) else {
+        out.push(worker_proto.FromWorker.Failed {
+            id: id.clone(),
+            request: worker_proto.FailedRequest.Attach,
+            message: "unknown process",
+        })
+        return out
+    }
+    let removed = std.Vec.try_remove(mut pm.procs, idx)
+    match move removed {
+        .None => out,
+        .Some(proc) => {
+            proc.attached = true
+            let attach_failed = false
+            if proc.output_file_path is .None {
+                let disk_opt = std.mem.take(mut proc.disk_output)
+                match move disk_opt {
+                    .Some(disk) => {
+                        let cursor = from
+                        let end = disk.end_offset()
+                        if cursor < disk.first_offset() {
+                            out.push(worker_proto.FromWorker.Failed {
+                                id: proc.id.clone(),
+                                request: worker_proto.FailedRequest.Attach,
+                                message: "output before offset ${disk.first_offset()} was discarded (buffer limit exceeded)",
+                            })
+                            attach_failed = true
+                        } else {
+                            while cursor < end {
+                                let batch_res: std.Result<(Vec<OutputChunk>, u64), DiskOutputError> = try {
+                                    std.Result.Ok { value: disk.replay_batch(cursor, DISK_OUTPUT_REPLAY_BATCH)? }
+                                } catch {
+                                    e => std.Result.Err { error: e },
+                                }
+                                match batch_res {
+                                    .Ok { value: (batch, next_off) } => {
+                                        for i: u64 in 0u64..batch.len() {
+                                            out.push(worker_proto.FromWorker.Output {
+                                                id: proc.id.clone(),
+                                                offset: batch[i].offset,
+                                                stream: batch[i].stream,
+                                                data: batch[i].data.clone(),
+                                            })
+                                        }
+                                        if next_off <= cursor { break }
+                                        cursor = next_off
+                                    }
+                                    .Err { error: err } => {
+                                        let msg = match err {
+                                            .Discarded { first } => "output before offset ${first} was discarded (buffer limit exceeded)",
+                                            .Corrupt => "corrupt disk output segment",
+                                            .Io { message } => message,
+                                        }
+                                        out.push(worker_proto.FromWorker.Failed {
+                                            id: proc.id.clone(),
+                                            request: worker_proto.FailedRequest.Attach,
+                                            message: msg,
+                                        })
+                                        attach_failed = true
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        close_opt_disk_output(move std.mem.replace(mut proc.disk_output, Option.Some(move disk)))
+                    }
+                    .None => {
+                        for i: u64 in 0u64..proc.chunks.len() {
+                            let ck = proc.chunks[i]
+                            let ck_end = ck.offset + ck.data.len()
+                            if ck_end <= from { continue }
+                            let skip = if from > ck.offset { from - ck.offset } else { 0u64 }
+                            let slice_vec = Vec.with_capacity<u8>(ck.data.len() - skip)
+                            for j: u64 in skip..ck.data.len() { slice_vec.push(ck.data[j]) }
+                            out.push(worker_proto.FromWorker.Output {
+                                id: proc.id.clone(),
+                                offset: ck.offset + skip,
+                                stream: ck.stream,
+                                data: slice_vec,
+                            })
+                        }
+                    }
+                }
+            }
+            if !attach_failed && proc.exited {
+                out.push(worker_proto.FromWorker.Exit {
+                    id: proc.id.clone(),
+                    bytes: proc.total_bytes,
+                    code: proc.exit_code,
+                    signal: proc.exit_signal.clone(),
+                    lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
+                    output_error: proc.output_error.clone(),
+                })
+            }
+            pm.procs.push(move proc)
+            out
+        }
+    }
+}
+
+pub fn ProcessManager.release(mut pm: ProcessManager, id: str) needs { std.sys.Process, std.sys.Fs } {
+    let .Some(idx) = find_proc(pm, id) else { return () }
+    let removed = std.Vec.try_remove(mut pm.procs, idx)
+    match move removed {
+        .Some(proc) => drop_managed(move proc),
+        .None => (),
+    }
+}
+
+priv fn record_output(
+    mut proc: ManagedProcess,
+    stream: worker_proto.OutputStream,
+    bytes: [u8],
+    mut events: Vec<worker_proto.FromWorker>,
+) needs { std.sys.Fs } {
+    if bytes.len == 0u64 { return () }
+    let offset = proc.total_bytes
+    if proc.output_file_fd is .Some(fd) {
+        if proc.output_error is .None {
+            if proc.total_bytes + bytes.len > OUTPUT_FILE_CAP_BYTES {
+                proc.output_error = .Some("outputFile cap reached (128 MiB)")
+            } else {
+                for i: u64 in 0u64..bytes.len {
+                    if bytes[i] == 10u8 { proc.output_lines += 1u64 }
+                }
+                let write_err: Option<str> = try {
+                    std.sys.Fs.write_all(fd, bytes)?
+                    proc.total_bytes += bytes.len
+                    .None
+                } catch {
+                    std.sys.IoError { .. } => .Some("outputFile write failed"),
+                }
+                if write_err is .Some(msg) {
+                    proc.output_error = .Some(msg)
+                }
+            }
+        }
+        return ()
+    }
+
+    let disk_opt = std.mem.take(mut proc.disk_output)
+    match move disk_opt {
+        .Some(disk) => {
+            let _disk_err = disk.append(stream, bytes)
+            proc.total_bytes = disk.end_offset()
+            close_opt_disk_output(move std.mem.replace(mut proc.disk_output, Option.Some(move disk)))
+            if proc.attached {
+                let ev_copy = Vec.with_capacity<u8>(bytes.len)
+                for i: u64 in 0u64..bytes.len { ev_copy.push(bytes[i]) }
+                events.push(worker_proto.FromWorker.Output {
+                    id: proc.id.clone(),
+                    offset,
+                    stream,
+                    data: ev_copy,
+                })
+            }
+            return ()
+        }
+        .None => (),
+    }
+
+    proc.total_bytes += bytes.len
+    let copy = Vec.with_capacity<u8>(bytes.len)
+    for i: u64 in 0u64..bytes.len { copy.push(bytes[i]) }
+    if proc.attached {
+        let ev_copy = Vec.with_capacity<u8>(bytes.len)
+        for i: u64 in 0u64..bytes.len { ev_copy.push(bytes[i]) }
+        events.push(worker_proto.FromWorker.Output {
+            id: proc.id.clone(),
+            offset,
+            stream,
+            data: ev_copy,
+        })
+    }
+    proc.buffered_bytes += bytes.len
+    proc.chunks.push(OutputChunk { offset, stream, data: copy })
+    let drop_count: u64 = 0u64
+    while proc.buffered_bytes > MAX_PROCESS_BUFFER_BYTES && (proc.chunks.len() - drop_count) > 1u64 {
+        proc.buffered_bytes -= proc.chunks[drop_count].data.len()
+        drop_count += 1u64
+    }
+    if drop_count > 0u64 {
+        std.Vec.drop_front(mut proc.chunks, drop_count)
+    }
+}
+
+@derive(std.Eq, Copy)
+priv enum PipeReadStatus {
+    Bytes { count: u64 },
+    Eof,
+    Pending,
+}
+
+priv fn is_retryable_read_err(kind: std.sys.IoKind) -> bool {
+    if kind is .TimedOut || kind is .WouldBlock { return true }
+    if kind is .Other { code } {
+        if code == std.os.EINTR { return true }
+    }
+    false
+}
+
+priv fn poll_read_stdout(
+    mut ch: std.sys.IoChild,
+    mut buf: std.bytes.Bytes,
+    timeout_ns: u64,
+) -> PipeReadStatus {
+    try {
+        let n = ch.read_stdout_within(mut buf, timeout_ns)?
+        if n == 0u64 { PipeReadStatus.Eof } else { PipeReadStatus.Bytes { count: n } }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if is_retryable_read_err(kind) { PipeReadStatus.Pending } else { PipeReadStatus.Eof }
+        }
+    }
+}
+
+priv fn poll_read_stderr(
+    mut ch: std.sys.IoChild,
+    mut buf: std.bytes.Bytes,
+    timeout_ns: u64,
+) -> PipeReadStatus {
+    try {
+        let n = ch.read_stderr_within(mut buf, timeout_ns)?
+        if n == 0u64 { PipeReadStatus.Eof } else { PipeReadStatus.Bytes { count: n } }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if is_retryable_read_err(kind) { PipeReadStatus.Pending } else { PipeReadStatus.Eof }
+        }
+    }
+}
+
+priv fn poll_try_wait(mut ch: std.sys.IoChild) -> Option<std.sys.Exit> {
+    try {
+        ch.try_wait()?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn poll_wait_within(mut ch: std.sys.IoChild, timeout_ns: u64) -> Option<std.sys.Exit> {
+    try {
+        ch.wait_within(timeout_ns)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn poll_close_exit(move ch: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process } {
+    try {
+        ch.close_exit()?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Exit.Unknown,
+    }
+}
+
+pub fn ProcessManager.poll(mut pm: ProcessManager, slice_ns: u64) -> Vec<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs } {
+    let events = Vec.new<worker_proto.FromWorker>()
+    let old_procs = std.mem.replace(mut pm.procs, Vec.new<ManagedProcess>())
+    for proc in move old_procs {
+        if !proc.exited {
+            let ch_opt = std.mem.take(mut proc.child)
+            match move ch_opt {
+                .None => (),
+                .Some(ch) => {
+                    let buf = std.bytes.Bytes.with_capacity(16384)
+                    let r_out = poll_read_stdout(mut ch, mut buf, slice_ns)
+                    if r_out is .Bytes { .. } {
+                        record_output(mut proc, worker_proto.OutputStream.Stdout, buf.view_of(), mut events)
+                    }
+                    buf.clear()
+                    let r_err = poll_read_stderr(mut ch, mut buf, slice_ns)
+                    if r_err is .Bytes { .. } {
+                        record_output(mut proc, worker_proto.OutputStream.Stderr, buf.view_of(), mut events)
+                    }
+                    let wait_res = if r_out is .Eof && r_err is .Eof {
+                        poll_wait_within(mut ch, slice_ns)
+                    } else {
+                        poll_try_wait(mut ch)
+                    }
+                    if wait_res is .Some(ex) {
+                        let out_eof = r_out is .Eof
+                        let err_eof = r_err is .Eof
+                        for _drain: u64 in 0u64..32u64 {
+                            if out_eof && err_eof { break }
+                            if !out_eof {
+                                buf.clear()
+                                match poll_read_stdout(mut ch, mut buf, 10000000u64) {
+                                    .Bytes { .. } => record_output(mut proc, worker_proto.OutputStream.Stdout, buf.view_of(), mut events),
+                                    .Eof => { out_eof = true }
+                                    .Pending => (),
+                                }
+                            }
+                            if !err_eof {
+                                buf.clear()
+                                match poll_read_stderr(mut ch, mut buf, 10000000u64) {
+                                    .Bytes { .. } => record_output(mut proc, worker_proto.OutputStream.Stderr, buf.view_of(), mut events),
+                                    .Eof => { err_eof = true }
+                                    .Pending => (),
+                                }
+                            }
+                        }
+                        let _closed_ex = poll_close_exit(move ch)
+                        close_opt_fd(move std.mem.take(mut proc.output_file_fd))
+                        proc.exited = true
+                        proc.stdin_open = false
+                        match ex {
+                            .Code { code } => { proc.exit_code = .Some(code.to_i32()) }
+                            .Signal { number } => { proc.exit_signal = .Some(signal_name(number)) }
+                            .Unknown => ()
+                        }
+                        events.push(worker_proto.FromWorker.Exit {
+                            id: proc.id.clone(),
+                            bytes: proc.total_bytes,
+                            code: proc.exit_code,
+                            signal: proc.exit_signal.clone(),
+                            lines: if proc.output_file_path is .Some(_) { .Some(proc.output_lines) } else { .None },
+                            output_error: proc.output_error.clone(),
+                        })
+                    } else {
+                        close_opt_child(move std.mem.replace(mut proc.child, Option.Some(move ch)))
+                    }
+                }
+            }
+        }
+        pm.procs.push(move proc)
+    }
+    events
+}
+
+pub fn ProcessManager.snapshot(pm: ProcessManager) -> Vec<worker_proto.HelloProcess> {
+    let out = Vec.with_capacity<worker_proto.HelloProcess>(pm.procs.len())
+    for i: u64 in 0u64..pm.procs.len() {
+        let p = pm.procs[i]
+        out.push(worker_proto.HelloProcess {
+            id: p.id.clone(),
+            pid: p.pid,
+            state: if p.exited { worker_proto.ProcessState.Exited } else { worker_proto.ProcessState.Running },
+            bytes: p.total_bytes,
+            has_code: p.exited,
+            code: p.exit_code,
+            signal: p.exit_signal.clone(),
+        })
+    }
+    out
+}
+
+pub fn ProcessManager.shutdown_all(move pm: ProcessManager) needs { std.sys.Process, std.sys.Fs } {
+    let ProcessManager { procs, .. } = move pm
+    for p in move procs {
+        drop_managed(move p)
+    }
+}

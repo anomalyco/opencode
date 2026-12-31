@@ -681,4 +681,18 @@ describe("Google Vertex providers", () => {
       })
     }),
   )
+
+  it.effect("omits cacheControl when cache is none on Vertex Gemini", () =>
+    Effect.gen(function* () {
+      const model = GoogleVertex.googleVertex({
+        accessToken: "vertex-token",
+        location: "global",
+        project: "vertex-project",
+      }).model("gemini-2.5-flash")
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "none" }))
+
+      expect(prepared.body).not.toHaveProperty("cacheControl")
+      expect(prepared.body.generationConfig).toBeUndefined()
+    }),
+  )
 })

@@ -69,7 +69,8 @@ pub(crate) fn js_limit_arg(limit: u64) -> Option<f64> {
 /// - `Default` (omitted from `RequestInit`): content-addressed
 ///   `GET /api/experimental/media/<64-lowercase-hex>` responses
 ///   (`packages/protocol/src/groups/media.ts:5-11`), which are immutable.
-/// - `NoCache`: the unhashed same-origin `GET themes.json` catalog
+/// - `NoCache`: the unhashed same-origin `GET themes.json` catalog and
+///   `GET /api/experimental/plugin/<id>/gui/bundle` tar bundles
 ///   (`crates/opencode-ui/src/themes/web.rs`), matching `sw.js`, `scripts/web-serve.ts`, and
 ///   `packages/cli/src/services/web-ui.ts` (`Cache-Control: no-cache` + `ETag` conditional
 ///   revalidation) so repeat loads without an active service worker can take `304 Not Modified`
@@ -83,18 +84,31 @@ pub(crate) enum CacheMode {
     NoCache,
 }
 
-fn is_immutable_media_path(without_qf: &str) -> bool {
-    let path = match without_qf.split_once("://") {
+fn url_path(without_qf: &str) -> Option<&str> {
+    match without_qf.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => {
-            rest.find('/').map_or("", |i| &rest[i..])
+            Some(rest.find('/').map_or("", |i| &rest[i..]))
         }
-        None if without_qf.starts_with('/') => without_qf,
-        _ => return false,
-    };
-    let Some(hash) = path.strip_prefix("/api/experimental/media/") else {
+        None if without_qf.starts_with('/') => Some(without_qf),
+        _ => None,
+    }
+}
+
+fn is_immutable_media_path(without_qf: &str) -> bool {
+    let Some(hash) = url_path(without_qf).and_then(|p| p.strip_prefix("/api/experimental/media/")) else {
         return false;
     };
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_plugin_gui_bundle_path(without_qf: &str) -> bool {
+    let Some(id) = url_path(without_qf)
+        .and_then(|p| p.strip_prefix("/api/experimental/plugin/"))
+        .and_then(|r| r.strip_suffix("/gui/bundle"))
+    else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
 }
 
 pub(crate) fn cache_mode(method: &str, url: &str) -> CacheMode {
@@ -102,7 +116,9 @@ pub(crate) fn cache_mode(method: &str, url: &str) -> CacheMode {
         return CacheMode::NoStore;
     }
     let without_qf = url.split(['?', '#']).next().unwrap_or(url);
-    if matches!(without_qf, "themes.json" | "./themes.json" | "/themes.json") {
+    if matches!(without_qf, "themes.json" | "./themes.json" | "/themes.json")
+        || is_plugin_gui_bundle_path(without_qf)
+    {
         return CacheMode::NoCache;
     }
     if is_immutable_media_path(without_qf) {

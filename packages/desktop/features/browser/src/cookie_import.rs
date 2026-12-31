@@ -237,7 +237,7 @@ fn engine_status_label(status: &EngineStatus) -> &'static str {
 }
 
 fn log_import_event(persists: bool, stage: &'static str, reason: &'static str, status: Option<&EngineStatus>) {
-    super::rpc::diag_log::log_page_event(
+    super::diag_log::log_page_event(
         persists,
         "warn",
         "browser cookie import failed",
@@ -331,7 +331,7 @@ fn start_import_worker(
         })) {
             Ok(prepared) => prepared,
             Err(_) => {
-                super::rpc::diag_log::log_page_event(
+                super::diag_log::log_page_event(
                     persists,
                     "error",
                     "browser cookie import worker panicked",
@@ -585,7 +585,7 @@ fn pump_import(app: &mut dyn BrowserSurfaceHost) -> bool {
             Some(Err((f, os_status, source))) => {
                 let why = if job.browser { browser_reason(f) } else { reason(f) };
                 if let Some(source) = source {
-                    super::rpc::diag_log::log_page_event(
+                    super::diag_log::log_page_event(
                         persists, "warn", "browser cookie import failed", None,
                         serde_json::json!({ "source": source, "reason": why, "os_status": os_status }),
                     );

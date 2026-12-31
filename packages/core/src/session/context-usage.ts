@@ -177,16 +177,11 @@ const resolvePrompt = Effect.fnUntraced(function* (
     }
   }
 
-  const toolNames = sel
-    ? sel.tools.definitions.map((t) => t.name)
-    : Object.hasOwn(values, "core/codemode")
-      ? ["execute"]
-      : []
-  const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
+  const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.BASE_PROMPT
   const baseText =
     sel?.agent.info.system || !model
       ? rawBase
-      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
+      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family })
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase

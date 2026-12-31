@@ -10,10 +10,11 @@ use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
 use crate::protocols::openai_chat;
 use crate::protocols::regional_shared::{
-    fit_thinking_budget, parse_opt_bool, parse_opt_f64, parse_opt_i64, parse_opt_obj, parse_opt_str,
+    fit_thinking_budget, parse_opt_bool, parse_opt_obj, parse_opt_str,
 };
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::EventStream;
+use crate::schema::native_options::{AlibabaChatOptions, deserialize_options};
 use crate::schema::options::{
     CacheTarget, Capabilities, Compatibility, ExplicitCacheCapability, MaxTokensField,
 };
@@ -21,85 +22,6 @@ use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "alibaba-chat";
-
-struct AlibabaThinking<'a> {
-    kind: &'a str,
-}
-
-struct AlibabaResponseFormat<'a> {
-    kind: &'a str,
-    json_schema: Option<&'a Map<String, Value>>,
-}
-
-struct AlibabaSearchOptions<'a> {
-    forced_search: Option<bool>,
-    search_strategy: Option<&'a str>,
-    enable_search_extension: Option<bool>,
-}
-
-struct AlibabaChatOptions<'a> {
-    enable_thinking: Option<bool>,
-    thinking_budget: Option<i64>,
-    preserve_thinking: Option<bool>,
-    clear_thinking: Option<bool>,
-    thinking: Option<AlibabaThinking<'a>>,
-    tool_stream: Option<bool>,
-    parallel_tool_calls: Option<bool>,
-    repetition_penalty: Option<f64>,
-    response_format: Option<AlibabaResponseFormat<'a>>,
-    enable_search: Option<bool>,
-    search_options: Option<AlibabaSearchOptions<'a>>,
-}
-
-impl<'a> AlibabaChatOptions<'a> {
-    fn parse(native: &'a Map<String, Value>) -> Result<Self> {
-        let _reasoning_effort = parse_opt_str(native, "reasoningEffort")?;
-        let thinking = parse_opt_obj(native, "thinking")?
-            .map(|obj| {
-                let kind = parse_opt_str(obj, "type")?.ok_or_else(|| {
-                    AiError::invalid_request("Invalid option `thinking.type`: expected string")
-                })?;
-                Ok::<_, AiError>(AlibabaThinking { kind })
-            })
-            .transpose()?;
-        let response_format = parse_opt_obj(native, "responseFormat")?
-            .map(|obj| {
-                let kind = parse_opt_str(obj, "type")?.ok_or_else(|| {
-                    AiError::invalid_request(
-                        "Invalid option `responseFormat.type`: expected string",
-                    )
-                })?;
-                Ok::<_, AiError>(AlibabaResponseFormat {
-                    kind,
-                    json_schema: parse_opt_obj(obj, "json_schema")?,
-                })
-            })
-            .transpose()?;
-        let search_options = parse_opt_obj(native, "searchOptions")?
-            .map(|obj| {
-                Ok::<_, AiError>(AlibabaSearchOptions {
-                    forced_search: parse_opt_bool(obj, "forced_search")?,
-                    search_strategy: parse_opt_str(obj, "search_strategy")?,
-                    enable_search_extension: parse_opt_bool(obj, "enable_search_extension")?,
-                })
-            })
-            .transpose()?;
-
-        Ok(Self {
-            enable_thinking: parse_opt_bool(native, "enableThinking")?,
-            thinking_budget: parse_opt_i64(native, "thinkingBudget")?,
-            preserve_thinking: parse_opt_bool(native, "preserveThinking")?,
-            clear_thinking: parse_opt_bool(native, "clearThinking")?,
-            thinking,
-            tool_stream: parse_opt_bool(native, "toolStream")?,
-            parallel_tool_calls: parse_opt_bool(native, "parallelToolCalls")?,
-            repetition_penalty: parse_opt_f64(native, "repetitionPenalty")?,
-            response_format,
-            enable_search: parse_opt_bool(native, "enableSearch")?,
-            search_options,
-        })
-    }
-}
 
 pub fn compatibility() -> Compatibility {
     Compatibility {
@@ -136,7 +58,52 @@ impl LanguageProtocol for AlibabaChatProtocol {
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
-        let opts = AlibabaChatOptions::parse(&request.native_raw)?;
+        let opts: AlibabaChatOptions = deserialize_options(&request.native_raw, "Alibaba Chat")?;
+        let thinking = parse_opt_obj(&request.native_raw, "thinking")?
+            .map(|obj| {
+                let kind = parse_opt_str(obj, "type")?.ok_or_else(|| {
+                    AiError::invalid_request("Invalid option `thinking.type`: expected string")
+                })?;
+                Ok::<_, AiError>(
+                    std::iter::once(("type".to_owned(), Value::String(kind.to_owned()))).collect(),
+                )
+            })
+            .transpose()?;
+        let response_format = parse_opt_obj(&request.native_raw, "responseFormat")?
+            .map(|obj| {
+                let kind = parse_opt_str(obj, "type")?.ok_or_else(|| {
+                    AiError::invalid_request(
+                        "Invalid option `responseFormat.type`: expected string",
+                    )
+                })?;
+                let json_schema = parse_opt_obj(obj, "json_schema")?;
+                Ok::<_, AiError>(
+                    std::iter::once(("type".to_owned(), Value::String(kind.to_owned())))
+                        .chain(
+                            json_schema
+                                .map(|s| ("json_schema".to_owned(), Value::Object(s.clone()))),
+                        )
+                        .collect(),
+                )
+            })
+            .transpose()?;
+        let search_options = parse_opt_obj(&request.native_raw, "searchOptions")?
+            .map(|obj| {
+                Ok::<_, AiError>(
+                    [
+                        parse_opt_bool(obj, "forced_search")?
+                            .map(|v| ("forced_search".to_owned(), Value::Bool(v))),
+                        parse_opt_str(obj, "search_strategy")?
+                            .map(|v| ("search_strategy".to_owned(), Value::String(v.to_owned()))),
+                        parse_opt_bool(obj, "enable_search_extension")?
+                            .map(|v| ("enable_search_extension".to_owned(), Value::Bool(v))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                )
+            })
+            .transpose()?;
         let explicit_cache = request
             .model
             .id()
@@ -169,14 +136,8 @@ impl LanguageProtocol for AlibabaChatProtocol {
         if let Some(v) = opts.clear_thinking {
             body.insert("clear_thinking".into(), Value::Bool(v));
         }
-        if let Some(t) = opts.thinking {
-            body.insert(
-                "thinking".into(),
-                Value::Object(
-                    std::iter::once(("type".to_owned(), Value::String(t.kind.to_owned())))
-                        .collect(),
-                ),
-            );
+        if let Some(t) = thinking {
+            body.insert("thinking".into(), Value::Object(t));
         }
         if let Some(v) = opts.tool_stream {
             body.insert("tool_stream".into(), Value::Bool(v));
@@ -195,32 +156,14 @@ impl LanguageProtocol for AlibabaChatProtocol {
         if let Some(top_k) = request.top_k {
             body.insert("top_k".into(), Value::Number(top_k.into()));
         }
-        if let Some(rf) = opts.response_format {
-            let map: Map<String, Value> =
-                std::iter::once(("type".to_owned(), Value::String(rf.kind.to_owned())))
-                    .chain(
-                        rf.json_schema
-                            .map(|s| ("json_schema".to_owned(), Value::Object(s.clone()))),
-                    )
-                    .collect();
-            body.insert("response_format".into(), Value::Object(map));
+        if let Some(rf) = response_format {
+            body.insert("response_format".into(), Value::Object(rf));
         }
         if let Some(v) = opts.enable_search {
             body.insert("enable_search".into(), Value::Bool(v));
         }
-        if let Some(so) = opts.search_options {
-            let map: Map<String, Value> = [
-                so.forced_search
-                    .map(|v| ("forced_search".to_owned(), Value::Bool(v))),
-                so.search_strategy
-                    .map(|v| ("search_strategy".to_owned(), Value::String(v.to_owned()))),
-                so.enable_search_extension
-                    .map(|v| ("enable_search_extension".to_owned(), Value::Bool(v))),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            body.insert("search_options".into(), Value::Object(map));
+        if let Some(so) = search_options {
+            body.insert("search_options".into(), Value::Object(so));
         }
 
         Ok(body)

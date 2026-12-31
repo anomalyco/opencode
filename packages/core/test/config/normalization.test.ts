@@ -475,7 +475,7 @@ describe("ConfigNormalize", () => {
   ])("preserves codemode: false for legacy $type MCP servers", (server) => {
     const result = normalized({ mcp: { example: { ...server, codemode: false } } })
     expect(result.diagnostics).toEqual([])
-    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBe(false)
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example).toMatchObject({ codemode: false })
   })
 
   test.each([
@@ -484,7 +484,8 @@ describe("ConfigNormalize", () => {
   ])("leaves codemode unset for legacy $type MCP servers when omitted", (server) => {
     const result = normalized({ mcp: { example: server } })
     expect(result.diagnostics).toEqual([])
-    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
+    const example = Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example
+    expect(example && "type" in example ? example.codemode : undefined).toBeUndefined()
   })
 
   test.each([
@@ -493,7 +494,7 @@ describe("ConfigNormalize", () => {
   ])("preserves protocol for legacy $type MCP servers (#68432)", (server) => {
     const result = normalized({ mcp: { example: { ...server, protocol: "legacy" } } })
     expect(result.diagnostics).toEqual([])
-    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.protocol).toBe("legacy")
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example).toMatchObject({ protocol: "legacy" })
   })
 
   test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {

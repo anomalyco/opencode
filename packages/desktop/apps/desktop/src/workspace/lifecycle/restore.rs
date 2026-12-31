@@ -578,7 +578,7 @@ impl RestoreHost for App {
 
     fn before_close(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        crate::surfaces::browser::rpc::dispose_all(self);
+        crate::surfaces::browser::browse::dispose_window(self);
         self.tear_back();
         self.close_rune_mcp();
     }

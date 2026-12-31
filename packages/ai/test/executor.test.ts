@@ -100,6 +100,38 @@ describe("RequestExecutor", () => {
           responseHeaders: { "retry-after": "   " },
         }).reason,
       ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Negative retry-after-ms falls back to retry-after",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "-1", "retry-after": "60" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 60_000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Negative retry-after-ms alone",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "-1" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Non-finite retry-after-ms falls back to retry-after",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after-ms": "NaN", "retry-after": "60" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: 60_000 })
+      expect(
+        RequestExecutor.httpFailure({
+          message: "Negative retry-after seconds",
+          url: request.url,
+          status: 429,
+          responseHeaders: { "retry-after": "-5" },
+        }).reason,
+      ).toMatchObject({ _tag: "RateLimit", retryAfterMs: undefined })
     }),
   )
 
@@ -820,6 +852,58 @@ describe("RequestExecutor", () => {
         fixedResponse("provider echoed query-secret-123 and authorization header-secret-456", { status: 400 }),
       ),
     ),
+  )
+
+  it.effect("redacts api-key and x-goog-api-key alongside default headers inside middleware", () =>
+    Effect.gen(function* () {
+      const executor = yield* RequestExecutor.Service
+      const req = HttpClientRequest.post("https://provider.test/v1/chat").pipe(
+        HttpClientRequest.setHeaders({
+          authorization: "Bearer auth-secret",
+          "x-api-key": "x-api-secret",
+          "api-key": "azure-secret",
+          "x-goog-api-key": "goog-secret",
+          "x-custom-secret": "custom-secret",
+          "x-safe": "visible",
+        }),
+      )
+      const seen = yield* Ref.make<{
+        readonly json: string
+        readonly redacted: Record<string, string>
+      } | null>(null)
+
+      yield* executor
+        .execute(req, (incoming, handler) => {
+          const json = JSON.stringify(incoming.toJSON())
+          return Effect.gen(function* () {
+            const names = yield* Headers.CurrentRedactedNames
+            const redacted = Object.fromEntries(
+              Object.entries(Headers.redact(incoming.headers, names)).map(([k, v]) => [k, String(v)]),
+            )
+            yield* Ref.set(seen, { json, redacted })
+            return yield* handler(incoming)
+          })
+        })
+        .pipe(
+          Effect.provideService(Headers.CurrentRedactedNames, [
+            ...Headers.CurrentRedactedNames.defaultValue(),
+            "x-custom-secret",
+          ]),
+        )
+
+      const captured = yield* Ref.get(seen)
+      expect(captured).not.toBeNull()
+      const expected = {
+        authorization: "<redacted>",
+        "x-api-key": "<redacted>",
+        "api-key": "<redacted>",
+        "x-goog-api-key": "<redacted>",
+        "x-custom-secret": "<redacted>",
+        "x-safe": "visible",
+      }
+      expect(captured!.redacted).toEqual(expected)
+      expect(JSON.parse(captured!.json).headers).toEqual(expected)
+    }).pipe(Effect.provide(fixedResponse("ok"))),
   )
 
   it.effect("does not re-execute after a successful response reaches stream parsing", () =>

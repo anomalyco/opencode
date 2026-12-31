@@ -409,8 +409,16 @@ pub(crate) fn cancel_on_input_focus(s: &mut dyn SettingsHost, tx: &mut Tx) {
 /// Captures keys while recording or searching by keys before Rune's focus traversal (`Tab`,
 /// `Shift+Tab`, `Option+Tab`, `F6`) and button `Space` activation consume them, and lets `Escape`
 /// cancel an inline conflict bar without closing Settings.
+/// Renders the terminal leader key row for Settings › Terminal.
+pub(crate) fn terminal_leader_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::leader_row(s, p) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { Some(leader::leader_row::<H>(s, p)) }
+}
+
 pub(crate) fn preview_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.settings_pages().page != super::Page::Shortcuts {
+    if !matches!(s.settings_pages().page, super::Page::Shortcuts | super::Page::Terminal) {
         return false;
     }
     let capture = &s.settings_pages().shortcuts.capture;
@@ -422,7 +430,7 @@ pub(crate) fn preview_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) 
 
 /// Handles keys for active shortcut capture, key-search capture, and inline conflict dismissal.
 pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.settings_pages().page != super::Page::Shortcuts {
+    if !matches!(s.settings_pages().page, super::Page::Shortcuts | super::Page::Terminal) {
         return false;
     }
     #[cfg(target_arch = "wasm32")]

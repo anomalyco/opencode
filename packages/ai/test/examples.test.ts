@@ -12,9 +12,16 @@ import { exampleFiles, examplesDir, renderReadme, unusedExports } from "../scrip
 
 // Replay needs no keys, so stand-ins fill the ones that are unset or empty (CI sets some to ""); the recorder redacts
 // credentials either way. They go to a process of its own, since Effect reads `process.env` once per process.
-const KEYS = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "ASSEMBLYAI_API_KEY"]
+const KEYS = [
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "XAI_API_KEY",
+  "ASSEMBLYAI_API_KEY",
+  "DEEPGRAM_API_KEY",
+]
 const output = path.join(tmpdir(), `opencode-ai-examples-${crypto.randomUUID()}.json`)
-let results: Record<string, string | null> = {}
+let results: Record<string, { error: string | null; value?: unknown }> = {}
 
 // The runner gives each replayed example 10 seconds, so a hang fails that example; recording live takes as long as the
 // providers do.
@@ -40,7 +47,14 @@ afterAll(() => rm(output, { force: true }))
 describe("examples", () => {
   for (const file of exampleFiles())
     test(file, () => {
-      expect(results[file]).toBeNull()
+      expect(results[file].error).toBeNull()
+    })
+
+  for (const file of ["media/speech.ts", "media/speech.effect.ts"])
+    test(`${file} returns a whole file and streamed audio`, () => {
+      const value = results[file].value as { mediaType: string; received: number }
+      expect(value.mediaType).toBe("audio/mpeg")
+      expect(value.received).toBeGreaterThan(0)
     })
 
   test("tutorial.ts runs its offline example", async () => {

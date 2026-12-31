@@ -5,7 +5,13 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import type { Push } from "@opencode/schema/push"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
+import { Global } from "@opencode/util/global"
+import { Config } from "../config.js"
 import { KV } from "../kv.js"
+import { Location } from "../location.js"
+import { LocationServiceMap } from "../location-service-map.js"
+import { ManagedPolicy } from "../managed-policy.js"
+import { AbsolutePath } from "../schema.js"
 import { PushCrypto } from "./crypto.js"
 import { PushList } from "./list.js"
 
@@ -171,6 +177,28 @@ const layer = Layer.effect(
     const kv = yield* KV.Service
     const http = yield* HttpClient.HttpClient
     const scope = yield* Scope.Scope
+    const global = yield* Global.Service
+    const locations = yield* LocationServiceMap.Service
+
+    const isPairDenied = Effect.fn("PushSender.isPairDenied")(function* () {
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(global.config) })
+      if (locations.configEntries) {
+        const entries = yield* locations.configEntries(ref).pipe(Effect.catchCause(() => Effect.succeed([] as const)))
+        return ManagedPolicy.match(ManagedPolicy.statements(entries), "experimental.server.pair", "*")?.effect === "deny"
+      }
+      const entries = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const cached = yield* locations
+            .contextEffectOption(ref)
+            .pipe(Effect.catchCause(() => Effect.succeed(Option.none())))
+          if (Option.isNone(cached)) return [] as const
+          const config = Context.getOrUndefined(cached.value, Config.Service)
+          if (!config) return [] as const
+          return yield* config.entries()
+        }),
+      ).pipe(Effect.catchCause(() => Effect.succeed([] as const)))
+      return ManagedPolicy.match(ManagedPolicy.statements(entries), "experimental.server.pair", "*")?.effect === "deny"
+    })
 
     // The relay delivers a silent box without an alert: it only wakes the app.
     const post = (url: string, box: string, silent: boolean) =>
@@ -202,6 +230,7 @@ const layer = Layer.effect(
     })
 
     const deliver = Effect.fn("PushSender.deliver")(function* (notification: Notification) {
+      if (yield* isPairDenied()) return
       const targets = yield* list.targets()
       if (targets.settings.paused) return
       const devices = targets.devices.filter((device) => {
@@ -237,6 +266,7 @@ const layer = Layer.effect(
         if (sent) cleared.push({ id, ...sent })
       }
       if (cleared.length === 0) return
+      if (yield* isPairDenied()) return
       const targets = yield* list.targets()
       yield* Effect.forEach(
         cleared.flatMap((item) =>
@@ -267,4 +297,8 @@ const layer = Layer.effect(
   }),
 )
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [PushList.node, KV.node, httpClient] })
+export const node = makeGlobalNode({
+  service: Service,
+  layer,
+  deps: [PushList.node, KV.node, httpClient, Global.node, LocationServiceMap.node],
+})

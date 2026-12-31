@@ -88,7 +88,6 @@ pub(super) struct CachedHashHeader<'a> {
     pub(super) session_dir: Option<&'a str>,
     pub(super) detail: Detail,
     pub(super) springing: bool,
-    pub(super) full_codemode: bool,
     pub(super) flatten: bool,
     pub(super) after_changes: bool,
     pub(super) tag: (u8, u64),
@@ -127,7 +126,7 @@ pub(super) fn begin_cached_hash(h: &mut DefaultHasher, hdr: &CachedHashHeader<'_
     )
         .hash(h);
     shimmer_knobs.hash(h);
-    (hdr.full_codemode, hdr.flatten, hdr.after_changes, hdr.tag).hash(h);
+    (hdr.flatten, hdr.after_changes, hdr.tag).hash(h);
 }
 
 #[inline(never)]

@@ -16,7 +16,7 @@ use opencode_plugin_runtime::dormant::Record;
 use opencode_plugin_runtime::hot::Prepared;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::machines::{Hot, HotEffect, HotEvent};
-use opencode_plugin_runtime::machines::{Life, LifeEvent, LiveVm, Trust};
+use opencode_plugin_runtime::machines::{Life, LifeEvent, LiveVm};
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
 use opencode_plugin_runtime::websocket::WsPayload;
 use opencode_plugin_spec::{DisposeReason, Manifest};
@@ -31,7 +31,6 @@ use super::super::engine::{self, PollVmsArgs};
 use super::super::memory;
 #[cfg(target_arch = "wasm32")]
 use super::super::psbc_web;
-use super::super::trust::{step_trust, step_trust_local};
 use super::super::{app_half, dormant, dormant_sweep, hot, plugin, poll_state, precompile, sidecar, sources, vm};
 #[cfg(not(target_arch = "wasm32"))]
 use super::WindowDisposePhase;
@@ -116,13 +115,13 @@ pub(super) fn into_poll_vms_input(a: PollVmsArgs) -> PollVmsInput { map_poll_vms
 fn plugin_summary(p: &Plugin) -> PluginSummary {
     let life = match &p.life {
         Life::Discovered => PluginLifeKind::Discovered, Life::Refused(_) => PluginLifeKind::Refused,
-        Life::AwaitingTrust => PluginLifeKind::AwaitingTrust, Life::Disabled => PluginLifeKind::Disabled,
+        Life::Disabled => PluginLifeKind::Disabled,
         Life::Dormant => PluginLifeKind::Dormant, Life::Loading => PluginLifeKind::Loading,
         Life::Running(_) => PluginLifeKind::Running, Life::Reloading(_) => PluginLifeKind::Reloading,
         Life::Errored { script, .. } => PluginLifeKind::Errored { has_script: script.is_some() },
     };
     PluginSummary {
-        tier: p.tier, life, trust_allows: p.trust.allows(), trust_granting: matches!(p.trust, Trust::Granting { .. }),
+        tier: p.tier, life,
         has_app_manifest: p.manifest.app.is_some(), has_stores: !p.manifest.stores.is_empty(), has_origin_dir: p.origin.dir().is_some() && p.half.server.is_none(),
     }
 }
@@ -265,7 +264,6 @@ pub(in crate::plugin_host::runtime) fn on_native_loading_ready(app: &mut App, id
     if !matches!(p.life, Life::Loading) || !origin_key.matches(&p.origin) { return; }
     let can_start = !plugins.is_disabled(id)
         && !sync::has_pending_teardown(id)
-        && p.trust.allows()
         && (p.manifest.stores.is_empty() || stores::answers_for(&plugins.store_key(id)));
     if can_start {
         match precompile::arm_loading_wait(app, id, origin_key, rune::time::now()) {
@@ -390,13 +388,9 @@ impl PluginLifecycleHost for App {
             A::WakeDormantUse(id) => { let _ = dormant::wake(self, id, dormant::Why::Use); }
             A::InsertDisabled(id) => { let k = self.plugins.record_key(id).into_owned(); self.plugins.disabled.insert(k); }
             A::RemoveDisabled(id) => { let k = self.plugins.record_key(id).into_owned(); self.plugins.disabled.remove(&k); }
-            A::StepTrust { index, event } => step_trust(self, index, event),
-            A::StepTrustLocal { index, event } => step_trust_local(self, index, event),
             A::SetLifeDisabled(i) => self.plugins.list[i].life = Life::Disabled,
-            A::SetLifeAwaitingTrust(i) => self.plugins.list[i].life = Life::AwaitingTrust,
             A::CancelRestart(id) => self.plugins.restarts.due.retain(|(k, _)| k != id),
             A::RemovePlugin(i) => { self.plugins.list.remove(i); }
-            #[cfg(not(target_arch = "wasm32"))] A::NotifyBrowserPluginChanged(id) => if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(self); },
             A::ClearPrecompiledAt(i) => { let h: &mut PluginHost = &mut self.plugins; h.list[i].precompiled = None; h.dormant.precompile.clear(&h.list[i].manifest.id); }
             A::RequestPackageReloadAt(i) => { let p = &self.plugins.list[i]; let (id, dir) = (p.manifest.id.clone(), p.origin.dir().map(Path::to_path_buf)); sidecar::request_package_reload(self, &id, dir); }
             #[cfg(target_arch = "wasm32")] A::RequestEngineLoad => engine::request_load(self, None),
@@ -452,7 +446,7 @@ impl PluginLifecycleHost for App {
                 if !pending.is_empty() { services::images::wait_for_decodes(&pending); }
             }
             #[cfg(feature = "alloc-sites")] R::PublishMemoryVms => memory::publish_vms(self),
-            R::SaveRecord(id) => save_record(self, id, None),
+            R::SaveRecord(id) => save_record(self, id),
             R::InvalidateLocalOptions => services::app_meta::invalidate_local_options(),
             R::SetStore { ns, key, json } => { stores::set(ns, key, json.to_owned()); }
         }
@@ -479,7 +473,7 @@ impl PluginLifecycleHost for App {
             FindPlugin::Package(id) => list.iter().position(|p| p.manifest.id == id && p.tier == Tier::Package),
             #[cfg(not(target_arch = "wasm32"))] FindPlugin::Dir { id, dir } => list.iter().position(|p| p.manifest.id == id && !matches!(p.life, Life::Refused(_)) && p.origin.dir() == Some(dir)),
             FindPlugin::Instance { id, half_instance, origin_dir } => list.iter().position(|p| p.manifest.id == id && p.half.instance_id == half_instance && !matches!(p.life, Life::Refused(_)) && p.origin.dir() == origin_dir),
-            #[cfg(not(target_arch = "wasm32"))] FindPlugin::PackageInstance { id, half_instance, origin_dir } => list.iter().position(|p| p.manifest.id == id && p.tier == Tier::Package && p.half.instance_id == half_instance && p.running() && p.trust.allows() && p.origin.dir() == origin_dir),
+            #[cfg(not(target_arch = "wasm32"))] FindPlugin::PackageInstance { id, half_instance, origin_dir } => list.iter().position(|p| p.manifest.id == id && p.tier == Tier::Package && p.half.instance_id == half_instance && p.running() && p.origin.dir() == origin_dir),
         }
     }
     fn plugin_id(&self, index: usize) -> &str { &self.plugins.list[index].manifest.id }
@@ -685,11 +679,6 @@ impl PluginLifecycleVmHost for App {
         }
     }
     fn half_id(&self, index: usize) -> &str { &self.plugins.list[index].half.id }
-    fn plugin_id_and_dir_files(&self, index: usize) -> (String, Option<DirFiles>) {
-        let p = &self.plugins.list[index];
-        let files = match &p.origin { Origin::Dir { files, .. } => Some(files.clone()), Origin::Embedded { .. } => None };
-        (p.manifest.id.clone(), files)
-    }
     fn adopt_dir_snapshot(&mut self, index: usize, files: DirFiles, manifest: Option<Manifest>) -> Result<(), String> { self.plugins.list[index].adopt_dir_snapshot(files, manifest) }
     fn prepare_reload_sync(&self, index: usize) -> Result<Prepared, String> {
         let p = &self.plugins.list[index];

@@ -147,7 +147,8 @@ fn current_mounted(s: &App) -> Option<MountedRef<'_>> {
         Route::Home | Route::Automations => return None,
     };
     let debug = if *Tracked::untracked(&s.diag.debug) { 4 } else { 0 };
-    Some(MountedRef { server, id, kind: base | debug })
+    let floating = if crate::shell::focus_mode::is_active_untracked(s) { 8 } else { 0 };
+    Some(MountedRef { server, id, kind: base | debug | floating })
 }
 
 /// Captures the outgoing composer's scroll offset and restores the incoming one on transition.

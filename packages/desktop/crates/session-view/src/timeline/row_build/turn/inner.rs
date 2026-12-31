@@ -165,7 +165,7 @@ pub(super) fn memo_turn_row(
     let block = row.block as usize;
     let (end, turn_live) = c.proj.turn_bounds(start, end, row.live);
     let live = turn_live && row.live;
-    let flat_exec = c.ctx.script_diffs && !c.ctx.flatten_cm;
+    let flat_exec = !c.ctx.flatten_cm;
     let turn_cx = c.ctx.turn(c.cx.base);
     match &row.kind {
         TurnRowKind::Group { after_changes, group, fold } => memo_group_row(
@@ -219,7 +219,7 @@ fn memo_group_row(
 ) -> Option<El> {
     let TurnSpan { start, pt, .. } = c.span;
     let fade = c.ctx.fade;
-    let (detail, script_diffs) = (c.ctx.detail, c.ctx.script_diffs);
+    let detail = c.ctx.detail;
     let expanded = s.expanded();
     let disclosure = c.spec.disclosure();
     let open = disc_open(
@@ -244,7 +244,7 @@ fn memo_group_row(
     };
     // A thought-only or work-only group draws its own disclosure, not a virtual list.
     let special = if mounted && g.has_fold && !g.group.is_empty() {
-        steps_from_locs(g.group, &c.t.messages[start..range.end], script_diffs)
+        steps_from_locs(g.group, &c.t.messages[start..range.end])
     } else {
         None
     };
@@ -330,7 +330,7 @@ fn memo_group_row(
             }
             if !g.group.is_empty()
                 && let Some(steps) = special.or_else(|| {
-                    steps_from_locs(g.group, &c.t.messages[start..range.end], script_diffs)
+                    steps_from_locs(g.group, &c.t.messages[start..range.end])
                 })
             {
                 let extra_after = extra_after_for(&steps, after);
@@ -379,14 +379,14 @@ fn memo_events_row(
         && !expanded.any_shutting_parts(&c.spec.key, ":item-", "")
         && !expanded.any_shutting_parts(&c.spec.key, ":solo:", "")
         && !c.t.messages.get(start..range.end).is_none_or(|m| {
-            super::super::super::group_hash::has_started_shell(m, group, c.ctx.script_diffs)
+            super::super::super::group_hash::has_started_shell(m, group)
         })
     {
         s.store_plain(c, StorePlain { write, ver_hash, dep_end: range.end, math: false }, None);
     }
     Some(c.spec.memo_row_hashed(p, c.shell, ver_hash, || {
         let Some(steps) =
-            steps_from_locs(group, &c.t.messages[start..range.end], c.ctx.script_diffs)
+            steps_from_locs(group, &c.t.messages[start..range.end])
         else {
             return s.wrap(c.spec, col());
         };
@@ -403,7 +403,7 @@ fn memo_subagent_row(
     (block, turn_live): (usize, bool),
 ) -> Option<El> {
     let TurnSpan { start, pt, .. } = c.span;
-    let (mi, Some(step)) = hash::step_at(c.t, start, at, c.ctx.script_diffs) else {
+    let (mi, Some(step)) = hash::step_at(c.t, start, at) else {
         return None;
     };
     let detail_h = s.slice_hash(c, true, false, mi..mi + 1);
@@ -428,7 +428,7 @@ fn memo_question_row(
 ) -> Option<El> {
     let TurnSpan { start, pt, .. } = c.span;
     let (mi, Some(Step::Tool { id, status, payload, .. })) =
-        hash::step_at(c.t, start, at, c.ctx.script_diffs)
+        hash::step_at(c.t, start, at)
     else {
         return None;
     };
@@ -468,7 +468,7 @@ fn memo_thought_row(
     let range = start + first.entry as usize..start + last.entry as usize + 1;
     let slice = &c.t.messages[start..range.end];
     let default_open = c.ctx.detail.expanded(Category::Thinking);
-    let steps = steps_from_locs(group, slice, c.ctx.script_diffs)?;
+    let steps = steps_from_locs(group, slice)?;
     let Some(Step::Thought { msg, index, .. }) = steps.first() else {
         return None;
     };
@@ -644,7 +644,7 @@ fn memo_calls_row(
     let hi_entry = m.script_loc.map_or(last.entry, |sl| sl.entry.max(last.entry));
     let range = start + lo_entry as usize..start + hi_entry as usize + 1;
     let slice = &c.t.messages[start..range.end];
-    let steps = steps_from_locs(m.group, slice, c.ctx.script_diffs)?;
+    let steps = steps_from_locs(m.group, slice)?;
     let after = m.flat_exec && m.after_changes;
     let eff_script = m.script_loc.filter(|_| m.flat_exec);
     let aux = s.tools_aux(c.cx, &steps);
@@ -684,7 +684,7 @@ fn memo_calls_row(
         s.store_calls(c, StoreCalls { write, ver_hash, dep_end, script_file_ver }, &steps);
     }
     Some(c.spec.memo_row_hashed(p, c.shell, ver_hash, || {
-        hash::with_calls_output_after(eff_script, slice, c.ctx.script_diffs, &steps, |out_after| {
+        hash::with_calls_output_after(eff_script, slice, &steps, |out_after| {
             s.build_calls(
                 c,
                 p,

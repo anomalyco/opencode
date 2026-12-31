@@ -2,6 +2,7 @@
 
 mod frame;
 mod slot;
+mod transition;
 
 #[cfg(target_arch = "wasm32")]
 use std::any::Any;
@@ -29,7 +30,6 @@ use crate::split_bridge::{
     OpenSideBodyCall, OpenSideBodyFn, PaneChromeRegistrar, RegionChromeProvider, SideLayoutQuery,
     StoryCardFn,
 };
-use crate::state::flight::PaneFlight;
 use crate::state::{ResolvedEntry, ResolvedRegion, side_mounted};
 
 /// Keep a slot subscribed only until its own live width or height settles.
@@ -102,8 +102,14 @@ pub(crate) fn apply_slot_height<H: PanelsHost + 'static>(
     apply_slot(host, node, SlotAxis::Height, slot, motion, target, animate, dragging)
 }
 
-/// The chat header is built before the side region consumes the pending flight.
-pub fn header_slot_width<H: PanelsHost + 'static>(host: &H, reserve: bool, node: El) -> El {
+/// Sizes the chat header's trailing toggle slot. `animate` must be captured before
+/// `side_region` consumes `pane_flight`, because `session-header-retained` expands after it.
+pub fn header_slot_width<H: PanelsHost + 'static>(
+    host: &H,
+    reserve: bool,
+    animate: bool,
+    node: El,
+) -> El {
     let side = host.side_untracked();
     apply_slot_width(
         host,
@@ -111,7 +117,7 @@ pub fn header_slot_width<H: PanelsHost + 'static>(host: &H, reserve: bool, node:
         &side.live_size.header_slot_w,
         &side.live_size.header_motion,
         if reserve { 36.0 } else { 0.0 },
-        side.pane_flight.get() == PaneFlight::Owed,
+        animate,
         false,
     )
 }
@@ -272,7 +278,7 @@ impl<H: PanelsHost + 'static> SideOps for HostSideOps<'_, H> {
                     col_open: prep.col_open,
                     sliding: meta.sliding,
                     resizing_w: prep.resizing_w,
-                    compact: prep.w <= 88.0,
+                    compact: prep.effective.w <= 88.0,
                 },
             )
         }
@@ -320,7 +326,25 @@ fn side_region_inner(
     );
     let side_phase = side.live_size.side_motion.phase.get();
     let sliding = matches!(side_phase, SlotPhase::Arming(_) | SlotPhase::Flying(_));
-    if prep.col_open && prep.sidebar_flying {
+    let mut state = side.transition.get();
+    let effective = transition::step(
+        &mut state,
+        transition::TransitionInput {
+            col_open: prep.col_open,
+            sliding,
+            resizing_w: prep.resizing_w,
+            w: prep.w,
+            expanded: prep.expanded,
+            foot: prep.foot,
+            bottom_reserve,
+        },
+    );
+    side.transition.set(state);
+    prep.effective = effective;
+    prep.sliding = sliding;
+    if !effective.allow_follow_sidebar {
+        prep.follow_sidebar = false;
+    } else if prep.col_open && prep.sidebar_flying {
         prep.follow_sidebar |= matches!(
             side_phase,
             SlotPhase::Arming(f) | SlotPhase::Flying(f) if f.from > SLOT_EPS
@@ -336,12 +360,17 @@ fn side_region_inner(
             && let Some(body) = side_ops.open_side_body(
                 p,
                 &prep,
-                OpenBodyFrame { zoomed_w, bottom_reserve, scale, sliding },
+                OpenBodyFrame {
+                    zoomed_w,
+                    bottom_reserve: effective.bottom_reserve,
+                    scale,
+                    sliding,
+                },
             )
         {
             card = card.child(body);
         }
-        finish_side_card(card, prep.col_open, shown)
+        finish_side_card(card, prep.col_open)
     });
     #[cfg(target_arch = "wasm32")]
     if crate::split_bridge::tracks_reopen()
@@ -349,7 +378,7 @@ fn side_region_inner(
     {
         crate::split_bridge::arm_reopen();
     }
-    finish_side_region(host, p, &prep, outer, card, bottom_reserve, main)
+    finish_side_region(host, p, &prep, outer, card, main)
 }
 
 #[inline(never)]
@@ -365,12 +394,30 @@ fn build_open_side_body(
     let side = host.side();
     let measured = if !prep.col_open {
         side.col_drag_win_h.set(None);
-        side.col_drag_h.get()
+        side.col_drag_h.get().or_else(|| {
+            let win_h = layout.window_height();
+            (win_h.is_finite() && win_h > 0.0).then(|| {
+                (win_h - prep.top - prep.effective.col_bottom - bottom_reserve).max(1.0)
+            })
+        })
     } else if prep.resizing_bottom {
         side.col_drag_win_h.set(None);
         None
+    } else if (prep.expanded
+        || prep.effective.expanded
+        || matches!(side.transition.get(), crate::state::SideTransition::ModeSwitch { .. }))
+        && layout.window_height().is_finite()
+        && layout.window_height() > 0.0
+    {
+        // `Cx::window_height()` is already in zoomed logical view points (minus any system
+        // headerbar), so deriving the column height directly avoids the 2-pass `+8 pt`
+        // `side-column` relayout across `Split <-> Expanded`. Keep `column_height()` in normal
+        // Split view so `window.bottom` slots, `touch_bar`, and `web-root` padding stay exact.
+        let avail_h = layout.window_height() - prep.top - prep.effective.col_bottom;
+        side.col_drag_win_h.set(Some(avail_h));
+        Some((avail_h - bottom_reserve).max(1.0))
     } else {
-        let avail_h = layout.window_height() - prep.top - prep.col_bottom;
+        let avail_h = layout.window_height() - prep.top - prep.effective.col_bottom;
         let held = (prep.resizing_w
             && avail_h.is_finite()
             && side
@@ -404,11 +451,7 @@ fn build_open_side_body(
                     .get()
                     .map(|base| (base - bottom_reserve).max(0.0))
                     .or_else(|| side.col_drag_h.get())
-                    .or_else(|| {
-                        layout
-                            .column_height()
-                            .map(|m| (m - bottom_reserve).max(0.0))
-                    })
+                    .or_else(|| layout.column_height().map(|m| (m - bottom_reserve).max(0.0)))
             } else {
                 layout.column_height()
             };

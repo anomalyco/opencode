@@ -189,6 +189,7 @@ pub struct TabInfo {
     pub title: Option<String>,
     pub directory: Option<String>,
     pub prompted: Option<bool>,
+    pub archived: Option<bool>,
 }
 
 impl TabInfo {
@@ -207,11 +208,14 @@ impl TabInfo {
         if let Some(p) = self.prompted {
             v["prompted"] = json!(p);
         }
+        if let Some(a) = self.archived {
+            v["archived"] = json!(a);
+        }
         v
     }
 
     pub fn from_json(v: &Value) -> TabInfo {
-        TabInfo { title: v["title"].as_str().map(str::to_owned), directory: v["directory"].as_str().map(str::to_owned), prompted: v["prompted"].as_bool() }
+        TabInfo { title: v["title"].as_str().map(str::to_owned), directory: v["directory"].as_str().map(str::to_owned), prompted: v["prompted"].as_bool(), archived: v["archived"].as_bool() }
     }
 }
 
@@ -376,6 +380,7 @@ impl<'de> Deserialize<'de> for StrictOptTabInfo {
                         "title" => info.title = map.next_value::<StrictLenientString>()?.0,
                         "directory" => info.directory = map.next_value::<StrictLenientString>()?.0,
                         "prompted" => info.prompted = map.next_value::<StrictLenientBool>()?.0,
+                        "archived" => info.archived = map.next_value::<StrictLenientBool>()?.0,
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }
