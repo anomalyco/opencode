@@ -56,6 +56,18 @@ const DENIED: &[&str] = &[
 /// (`"%1"` substitution), `/usr/bin/open`, or `xdg-open` can ever break out of quotes or inject
 /// command-line flags. Applies uniformly to EVERY scheme — including `mailto:`.
 pub fn is_strict_rfc3986_uri(value: &str) -> bool {
+    is_rfc3986_uri(value, false)
+}
+
+/// [`is_strict_rfc3986_uri`] for an `http:`/`https:` URL handed to the OS browser, which also
+/// accepts percent-encoded control bytes (`%0A` in a prefilled multiline `body=` query): encoded,
+/// they are inert URL data. Raw controls, spaces, quotes, `\` and non-ASCII stay refused, since
+/// those are what could break out of the `ShellExecuteExW`/`open`/`xdg-open` argument.
+fn is_web_rfc3986_uri(value: &str) -> bool {
+    is_rfc3986_uri(value, true)
+}
+
+fn is_rfc3986_uri(value: &str, encoded_controls: bool) -> bool {
     if value.is_empty() || value.len() > 2048 {
         return false;
     }
@@ -74,7 +86,7 @@ pub fn is_strict_rfc3986_uri(value: &str) -> bool {
                 return false;
             };
             let decoded = ((hi << 4) | lo) as u8;
-            if decoded <= 0x1f || decoded == 0x7f {
+            if !encoded_controls && (decoded <= 0x1f || decoded == 0x7f) {
                 return false;
             }
             i += 3;
@@ -175,13 +187,16 @@ pub fn is_page_only_app_scheme(value: &str) -> bool {
 /// `System:OpenExternal`): strictly RFC 3986 credential-free `http:`/`https:` or RFC 6068
 /// allow-listed `mailto:`. Nothing outside this allow-list may reach the OS unconfirmed.
 pub fn is_safe_os_external_url(value: &str) -> bool {
-    if !is_strict_rfc3986_uri(value) || has_unsafe_chars(value) {
+    if has_unsafe_chars(value) {
         return false;
     }
     let is_http = value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
         || value.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"));
     if is_http {
-        return crate::destination_origin(value).is_some();
+        return is_web_rfc3986_uri(value) && crate::destination_origin(value).is_some();
+    }
+    if !is_strict_rfc3986_uri(value) {
+        return false;
     }
     if value.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) {
         return classify_app_link(value, AppSchemeSource::Conversation) == Some(AppSchemeAction::Mail);
