@@ -100,6 +100,7 @@ it.live("authenticates API requests behind the frontend transform while allowing
       }),
     )
     expect(event.status).toBe(200)
+    expect(event.headers.get("cache-control")).toBe("no-store, no-transform")
     expect(event.headers.get("content-encoding")).toBeNull()
     expect(event.headers.get("vary")?.toLowerCase()).toContain("accept-encoding")
     const body = event.body
