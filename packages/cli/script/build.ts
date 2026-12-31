@@ -2,6 +2,7 @@
 
 import { $ } from "bun"
 import { createHash } from "node:crypto"
+import { createRequire } from "node:module"
 import { mkdir, rm } from "fs/promises"
 import path from "path"
 import { Script } from "@opencode/script"
@@ -184,26 +185,61 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     },
   }
   // The blood-p2p binding: targets with prebuilt `@anomaly/p2p-<os>-<arch>` binaries (darwin-arm64, darwin-x64,
-  // linux-x64 glibc, linux-arm64 glibc, win32-x64) embed the native library and bundle `@anomaly/p2p/bun` +
-  // `@anomaly/p2p/pair`. Targets without a native build (musl, win32-arm64) resolve to `undefined` cleanly.
-  const p2pNativeFile =
-    item.abi === "musl" || (item.os === "win32" && item.arch === "arm64")
-      ? undefined
-      : `@anomaly/p2p-${item.os}-${item.arch}/${item.os === "win32" ? "blood_p2p.dll" : item.os === "darwin" ? "libblood_p2p.dylib" : "libblood_p2p.so"}`
+  // linux-x64 glibc, linux-arm64 glibc, win32-x64) embed the native shared library, extract it to a private
+  // SHA-256-verified cache file on first use (so dlopen gets a real OS path instead of /$bunfs), and bundle
+  // `@anomaly/p2p/bun` + `@anomaly/p2p/pair`. Targets without a native build (musl, win32-arm64) return `undefined`.
+  const p2pLibFilename =
+    item.os === "win32" ? "blood_p2p.dll" : item.os === "darwin" ? "libblood_p2p.dylib" : "libblood_p2p.so"
+  const p2pAsset = await (async () => {
+    if (item.abi === "musl" || (item.os === "win32" && item.arch === "arm64")) return undefined
+    const coreReq = createRequire(path.resolve(dir, "../core/package.json"))
+    const p2pReq = createRequire(coreReq.resolve("@anomaly/p2p/package.json"))
+    const source = p2pReq.resolve(`@anomaly/p2p-${item.os}-${item.arch}/${p2pLibFilename}`).replaceAll("\\", "/")
+    const bytes = new Uint8Array(await Bun.file(source).arrayBuffer())
+    const sha256 = createHash("sha256").update(bytes).digest("hex")
+    return { source, filename: p2pLibFilename, version: corePkg.dependencies["@anomaly/p2p"], sha256 }
+  })()
   const p2pBindingPlugin: BunPlugin = {
     name: "p2p-binding",
     setup(build) {
       build.onLoad({ filter: /machine[/\\]p2p-binding\.ts$/ }, async (args) => {
         const source = await Bun.file(args.path).text()
-        const cut = source.indexOf("async function loadModule")
+        const cut = source.indexOf("function loadModule")
         if (cut === -1) throw new Error(`Unexpected p2p-binding.ts structure at ${args.path}`)
         const prefix = source.slice(0, cut).replace(/^import \{ createRequire \} from "node:module"\r?\n\r?\n?/, "")
-        const loader = p2pNativeFile
-          ? `import p2pLibFile from ${JSON.stringify(p2pNativeFile)} with { type: "file" }
+        const loader = p2pAsset
+          ? `import { readFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { privateDirectory, sha256, write } from "../util/private-executable.js"
+import p2pLibFile from ${JSON.stringify(p2pAsset.source)} with { type: "file" }
 import * as p2pBun from "@anomaly/p2p/bun"
 import * as p2pPair from "@anomaly/p2p/pair"
+
+let extracted: Promise<string> | undefined
+async function extractP2pLib(): Promise<string> {
+  const expected = ${JSON.stringify(p2pAsset.sha256)}
+  const filename = ${JSON.stringify(p2pAsset.filename)}
+  const uid = typeof process.getuid === "function" ? String(process.getuid()) : "user"
+  const root = path.join(os.tmpdir(), \`opencode-blood-p2p-\${uid}\`)
+  await privateDirectory(root, "blood-p2p")
+  const directory = path.join(root, \`${p2pAsset.version}-\${expected.slice(0, 16)}\`)
+  await privateDirectory(directory, "blood-p2p")
+  const destination = path.join(directory, filename)
+  const valid = await readFile(destination)
+    .then((bytes) => sha256(bytes) === expected)
+    .catch(() => false)
+  if (valid) return destination
+  const bytes = new Uint8Array(await Bun.file(p2pLibFile).arrayBuffer())
+  if (sha256(bytes) !== expected) throw new Error("Embedded blood-p2p library checksum mismatch")
+  return write({ directory, destination, name: filename, bytes, sha256: expected })
+}
+
 export async function loadBinding(): Promise<Binding | undefined> {
-  process.env.BLOOD_P2P_LIB ??= p2pLibFile
+  if (!process.env.BLOOD_P2P_LIB) {
+    extracted ??= extractP2pLib()
+    process.env.BLOOD_P2P_LIB = await extracted
+  }
   return { bun: p2pBun as unknown as BunBinding, pair: p2pPair as unknown as PairBinding }
 }
 export default loadBinding
