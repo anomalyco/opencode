@@ -261,8 +261,9 @@ export const make = Effect.fnUntraced(function* (
               // A stop belongs to the step that made the call, so it no longer reaches a script in the background.
               cancel: context.cancel
                 ? Effect.raceFirst(
-                    Effect.as(context.cancel, true),
+                    // First, so it also wins when the script starts listening only after the stop.
                     Deferred.await(detached).pipe(Effect.as(false)),
+                    Effect.as(context.cancel, true),
                   ).pipe(Effect.flatMap((stopped) => (stopped ? Effect.void : Effect.never)))
                 : undefined,
               progress: (update) =>
