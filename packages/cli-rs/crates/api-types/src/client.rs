@@ -1819,9 +1819,32 @@ pub fn experimental_blob_remove(input: &ExperimentalBlobRemoveInput) -> Call<()>
     call
 }
 
-/// `GET /api/experimental/browser/tunnel` (`browser.tunnel`)
-pub fn experimental_browser_tunnel() -> Call<ExperimentalBrowserTunnelOutput> {
-    Call::new("GET", "/api/experimental/browser/tunnel".to_owned(), Reply::Json, 200, &[400, 401, 403])
+/// `POST /api/experimental/browser/tunnel/token` (`browser.tunnel.token`)
+pub fn experimental_browser_tunnel_token(
+    input: &ExperimentalBrowserTunnelTokenInput,
+) -> Call<ExperimentalBrowserTunnelTokenOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/browser/tunnel/token".to_owned(), Reply::Json, 200, &[400, 401, 403, 503]);
+    call.object();
+    if let Some(value) = &input.x_opencode_ticket {
+        call.header("x-opencode-ticket", value);
+    }
+    call.field("connectionID", &input.connection_id);
+    call.field("protocol", &input.protocol);
+    call
+}
+
+/// `POST /api/experimental/browser/tunnel/grant` (`browser.tunnel.grant`)
+pub fn experimental_browser_tunnel_grant(input: &ExperimentalBrowserTunnelGrantInput) -> Call<()> {
+    let mut call =
+        Call::new("POST", "/api/experimental/browser/tunnel/grant".to_owned(), Reply::Empty, 204, &[400, 401, 403]);
+    call.object();
+    call.field("connectionID", &input.connection_id);
+    call.field("target", &input.target);
+    if let Some(value) = &input.ports {
+        call.field("ports", value);
+    }
+    call
 }
 
 /// `POST /api/experimental/automation` (`automation.create`)
@@ -3523,7 +3546,22 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.blob.remove" => Some((|| {
             Ok(experimental_blob_remove(&ExperimentalBlobRemoveInput { blob_id: field(input, "blobID")? }).cast())
         })()),
-        "experimental.browser.tunnel" => Some((|| Ok(experimental_browser_tunnel().cast()))()),
+        "experimental.browser.tunnel.token" => Some((|| {
+            Ok(experimental_browser_tunnel_token(&ExperimentalBrowserTunnelTokenInput {
+                x_opencode_ticket: field(input, "x-opencode-ticket")?,
+                connection_id: field(input, "connectionID")?,
+                protocol: field(input, "protocol")?,
+            })
+            .cast())
+        })()),
+        "experimental.browser.tunnel.grant" => Some((|| {
+            Ok(experimental_browser_tunnel_grant(&ExperimentalBrowserTunnelGrantInput {
+                connection_id: field(input, "connectionID")?,
+                target: field(input, "target")?,
+                ports: field(input, "ports")?,
+            })
+            .cast())
+        })()),
         "experimental.automation.create" => Some((|| {
             Ok(experimental_automation_create(&ExperimentalAutomationCreateInput {
                 session_id: field(input, "sessionID")?,

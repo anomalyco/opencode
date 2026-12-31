@@ -92,6 +92,7 @@ test("AIError encodes and decodes its partial", () => {
 describe("AIError.partial from the promise client", () => {
   test("rejects with the root-exported AIError carrying partial", async () => {
     const client = AI.make({
+      retry: false,
       fetch: handlerFetch((input) =>
         Effect.succeed(
           input.respond(

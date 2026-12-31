@@ -140,7 +140,11 @@ async fn retains_response_body_http_and_decode_cause_across_image_providers() {
                 h.insert("x-image-trace".into(), "trace-1".into());
                 resp_with_headers(200, h, body_owned.as_bytes().to_vec())
             });
-            let client = Client::builder().transport(Arc::new(t)).build().unwrap();
+            let client = Client::builder()
+                .transport(Arc::new(t))
+                .no_retry()
+                .build()
+                .unwrap();
             let err = client
                 .image()
                 .generate(ImageRequest::new(model.clone(), "hello"))
@@ -912,6 +916,7 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
     });
     let c_err = Client::builder()
         .transport(Arc::new(t_err))
+        .no_retry()
         .build()
         .unwrap();
     let e1 = c_err
@@ -1666,6 +1671,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
         });
         let c_code = Client::builder()
             .transport(Arc::new(t_code))
+            .no_retry()
             .build()
             .unwrap();
         let err = c_code
@@ -1701,6 +1707,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
     });
     let c_blk = Client::builder()
         .transport(Arc::new(t_blk))
+        .no_retry()
         .build()
         .unwrap();
     assert!(matches!(

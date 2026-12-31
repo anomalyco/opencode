@@ -438,6 +438,13 @@ export type PersistentPtyHandoff = { directory: string; instanceID: string; tick
 
 export type BlobListCursor = string
 
+export type BrowserTunnelToken = {
+  ticket: string
+  expiresIn: number
+  protocol: 1
+  path: "/api/experimental/browser/tunnel"
+}
+
 export type AutomationID = string
 
 export type AutomationTriggerAt = { type: "at"; at: string; tz?: string }
@@ -1201,7 +1208,6 @@ export type JobImage = {
   progress?: JobProgress
   path: string
   model: string
-  callID?: string
 }
 
 export type JobVideo = {
@@ -1213,7 +1219,6 @@ export type JobVideo = {
   time: JobTime
   progress?: JobProgress
   path: string
-  callID?: string
 }
 
 export type JobCodeMode = {
@@ -3158,7 +3163,6 @@ export type ConfigEntry =
           console_watches?: boolean
           model_promotions?: boolean
           model_speeds?: boolean
-          full_codemode?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
           machines?: boolean
@@ -3167,12 +3171,12 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
-          browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
           side_threads?: boolean
           remote_gui_plugins?: boolean
+          full_codemode?: boolean | { [x: string]: boolean }
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -5475,7 +5479,21 @@ export type ExperimentalBlobRemoveInput = { readonly blobID: string }
 
 export type ExperimentalBlobRemoveOutput = void
 
-export type ExperimentalBrowserTunnelOutput = boolean
+export type ExperimentalBrowserTunnelTokenInput = {
+  readonly "x-opencode-ticket"?: string | undefined
+  readonly connectionID: string
+  readonly protocol: 1
+}
+
+export type ExperimentalBrowserTunnelTokenOutput = BrowserTunnelToken
+
+export type ExperimentalBrowserTunnelGrantInput = {
+  readonly connectionID: string
+  readonly target: { readonly host: string; readonly port: number }
+  readonly ports?: ReadonlyArray<number> | undefined
+}
+
+export type ExperimentalBrowserTunnelGrantOutput = void
 
 export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: string | undefined

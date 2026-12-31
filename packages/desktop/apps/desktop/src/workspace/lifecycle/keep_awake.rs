@@ -95,7 +95,6 @@ mod imp {
         checkout: (u64, u64),
         server_links: (u64, u64),
         parked_rpc: u64,
-        browser_rpc_ver: u64,
     }
 
     #[inline]
@@ -231,7 +230,6 @@ mod imp {
                 checkout: (0, 0),
                 server_links: (0, 0),
                 parked_rpc: 0,
-                browser_rpc_ver: 0,
             };
         }
         let (running, requests) = if active_local {
@@ -251,7 +249,6 @@ mod imp {
             checkout: cell(s.checkout.tracked()),
             server_links: cell(&s.services.server_links),
             parked_rpc: s.checkout.parked_browser_rpc_stamp(),
-            browser_rpc_ver: s.kernel.slots.version(&crate::surfaces::browser::rpc::BROWSER_RPC),
         }
     }
 
@@ -309,7 +306,7 @@ mod imp {
         }) {
             return true;
         }
-        crate::surfaces::browser::rpc::has_active_rpc_work(s)
+        false
     }
 
     #[derive(Default)]

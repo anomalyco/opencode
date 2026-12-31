@@ -355,7 +355,10 @@ async fn replays_openai_responses_cache_gpt_6_2_sol() {
         .system(large_cacheable_system())
         .max_tokens(64)
         .affinity("recorded-cache-test-gpt-6-2")
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(
+            openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        );
 
     let first = client.generate(req.clone()).await.unwrap();
     assert!(
@@ -408,7 +411,10 @@ fn async_request(model: opencode_ai::Model, messages: Vec<Message>) -> TextReque
         .system(ASYNC_SYSTEM)
         .tools([async_weather_tool()])
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low)
+        .native(
+            openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
 }
 
 #[tokio::test]
@@ -585,7 +591,10 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
         TextRequest::prompt(model.clone(), "What's the weather in Paris? Use the tool.")
             .tools([async_weather_tool()])
             .max_tokens(2048)
-            .reasoning(opencode_ai::ReasoningEffort::Low);
+            .native(
+                openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            );
 
     let first = client.generate(first_req).await.unwrap();
     let calls = first.message.tool_calls();
@@ -608,7 +617,10 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
             TextRequest::messages(model, history)
                 .tools([async_weather_tool()])
                 .max_tokens(2048)
-                .reasoning(opencode_ai::ReasoningEffort::Low),
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                ),
         )
         .await
         .unwrap();
@@ -727,7 +739,10 @@ async fn replays_openai_responses_hosted_video_read_and_follow_up() {
         .generate(
             TextRequest::messages(model.clone(), [video.clone()])
                 .tools([openai::video_read()])
-                .reasoning(opencode_ai::ReasoningEffort::Low),
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                ),
         )
         .await
         .unwrap();
@@ -754,7 +769,10 @@ async fn replays_openai_responses_hosted_video_read_and_follow_up() {
                 ],
             )
             .tools([openai::video_read()])
-            .reasoning(opencode_ai::ReasoningEffort::Low),
+            .native(
+                openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            ),
         )
         .await
         .unwrap();

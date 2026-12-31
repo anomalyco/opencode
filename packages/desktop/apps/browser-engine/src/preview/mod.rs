@@ -236,6 +236,64 @@ impl PreviewGrant {
         Some(out)
     }
 
+    /// Resolves `spec` to an internal `oc-preview://<grant_host>/...` URL when it stays strictly
+    /// within this live grant's root and anchor document scope (preserving tab history without
+    /// widening access or reusing the one-shot hidden-entry token).
+    pub fn same_grant_url(&self, spec: &PreviewSpec) -> Option<String> {
+        if self.is_revoked() {
+            return None;
+        }
+        let same_root = |a: &str, b: &str| {
+            let na = a.replace('\\', "/");
+            let nb = b.replace('\\', "/");
+            let ta = na.trim_end_matches('/');
+            let tb = nb.trim_end_matches('/');
+            if root_is_windows(a) { ta.eq_ignore_ascii_case(tb) } else { ta == tb }
+        };
+        match (&self.kind, spec) {
+            (
+                PreviewKind::Local { root, document, home, .. },
+                PreviewSpec::Local { root: next_root, document: next_doc },
+            ) if same_root(root, next_root) => {
+                let doc = next_doc.replace('\\', "/").trim_start_matches('/').to_owned();
+                if !preview_path_valid(&doc, cfg!(windows))
+                    || !preview_allowed(root, document, &doc, false, home.as_deref())
+                {
+                    return None;
+                }
+                Some(preview_url(&self.grant_host, &doc, ""))
+            }
+            (
+                PreviewKind::Remote { root, session_prefix, document },
+                PreviewSpec::Remote { root: next_root, session_prefix: next_prefix, document: next_doc },
+            ) if same_root(root, next_root) && session_prefix.eq_ignore_ascii_case(next_prefix) => {
+                let doc = next_doc.replace('\\', "/").trim_start_matches('/').to_owned();
+                if !preview_path_valid(&doc, root_is_windows(root))
+                    || !preview_allowed(root, document, &doc, false, None)
+                {
+                    return None;
+                }
+                Some(preview_url(&self.grant_host, &doc, ""))
+            }
+            (
+                PreviewKind::Artifact { artifact_id },
+                PreviewSpec::Artifact { artifact_id: next_id, path },
+            ) if artifact_id == next_id => {
+                let clean = path.trim_start_matches('/');
+                let encoded = if clean.is_empty() {
+                    String::new()
+                } else {
+                    if !preview_path_valid(clean, true) {
+                        return None;
+                    }
+                    encode_rel_path(clean)
+                };
+                Some(format!("{}://{}/{encoded}", scheme::PREVIEW_SCHEME, self.grant_host))
+            }
+            _ => None,
+        }
+    }
+
     /// Whether a main-frame navigation to `raw_url` is allowed to stay inside this preview tab.
     pub fn allows_main_navigation(&self, raw_url: &str) -> bool {
         !self.is_revoked()

@@ -156,7 +156,7 @@ const testModel = (id: string, limit: ModelLimit = defaultModelLimit): AIModel =
   })
 }
 const model = testModel("fake-model")
-const defaultSystem = SessionSystemPrompt.make([])
+const defaultSystem = SessionSystemPrompt.BASE_PROMPT
 const identity = (providerID: string, id: string) =>
   ["# Your Model", `- Name: ${id}`, `- Provider ID: ${providerID}`, `- Model ID: ${id}`].join("\n")
 const fakeIdentity = identity("fake", "fake-model")
@@ -2660,7 +2660,7 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests.at(-1)?.system.map((part) => part.text)).toEqual([
       expect.stringContaining("# Delegation"),
       gptIdentity,
-      "Initial context",
+      expect.stringMatching(/Initial context$/),
     ])
   })
 
@@ -2685,7 +2685,7 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests.at(-1)?.system.map((part) => part.text)).toEqual([
       expect.stringContaining("# Delegation"),
       gptIdentity,
-      "Initial context",
+      expect.stringMatching(/Initial context$/),
     ])
   })
 

@@ -184,13 +184,8 @@ impl Client {
     endpoint!(" `GET /api/experimental/blob/:blobID/content` (`blob.content`)", experimental_blob_content, experimental_blob_content_call, binary, bytes::Bytes, input: ExperimentalBlobContentInput);
     endpoint!(" `PATCH /api/experimental/blob/:blobID` (`blob.update`)", experimental_blob_update, experimental_blob_update_call, data, ExperimentalBlobUpdateOutput, input: ExperimentalBlobUpdateInput);
     endpoint!(" `DELETE /api/experimental/blob/:blobID` (`blob.remove`)", experimental_blob_remove, experimental_blob_remove_call, empty, (), input: ExperimentalBlobRemoveInput);
-    endpoint!(
-        " `GET /api/experimental/browser/tunnel` (`browser.tunnel`)",
-        experimental_browser_tunnel,
-        experimental_browser_tunnel_call,
-        json,
-        ExperimentalBrowserTunnelOutput
-    );
+    endpoint!(" `POST /api/experimental/browser/tunnel/token` (`browser.tunnel.token`)", experimental_browser_tunnel_token, experimental_browser_tunnel_token_call, json, ExperimentalBrowserTunnelTokenOutput, input: ExperimentalBrowserTunnelTokenInput);
+    endpoint!(" `POST /api/experimental/browser/tunnel/grant` (`browser.tunnel.grant`)", experimental_browser_tunnel_grant, experimental_browser_tunnel_grant_call, empty, (), input: ExperimentalBrowserTunnelGrantInput);
     endpoint!(" `POST /api/experimental/automation` (`automation.create`)", experimental_automation_create, experimental_automation_create_call, data, ExperimentalAutomationCreateOutput, input: ExperimentalAutomationCreateInput);
     endpoint!(" `GET /api/experimental/automation` (`automation.list`)", experimental_automation_list, experimental_automation_list_call, data, ExperimentalAutomationListOutput, input: ExperimentalAutomationListInput);
     endpoint!(" `GET /api/experimental/automation/:automationID` (`automation.get`)", experimental_automation_get, experimental_automation_get_call, data, ExperimentalAutomationGetOutput, input: ExperimentalAutomationGetInput);

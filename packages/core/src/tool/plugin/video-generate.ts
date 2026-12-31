@@ -8,7 +8,6 @@ import type { VideoID } from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { toolFailure } from "../runtime.js"
-import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -115,7 +114,6 @@ export const track = Effect.fnUntraced(function* (input: {
   readonly videoID: VideoID
   readonly path: string
   readonly title?: string
-  readonly callID: string
   readonly authorization?: TrackAuthorization
 }) {
   const auth = input.authorization
@@ -179,13 +177,12 @@ export const track = Effect.fnUntraced(function* (input: {
     notificationID: input.notificationID,
     type: name,
     title: input.title ?? input.path,
-    metadata: { sessionID: input.sessionID, path: input.path, callID: input.callID },
+    metadata: { sessionID: input.sessionID, path: input.path },
     recovery: {
       kind: "video",
       sessionID: input.sessionID,
       path: input.path,
       videoID: input.videoID,
-      callID: input.callID,
       ...(auth
         ? {
             target: {
@@ -405,7 +402,6 @@ export const Plugin = {
                 videoID: id,
                 path: file,
                 title: input.prompt,
-                callID: (yield* CodeModeTool.Parent) ?? context.id,
                 ...(target && sibling && base
                   ? {
                       authorization: {

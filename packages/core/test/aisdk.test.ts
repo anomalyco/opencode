@@ -92,7 +92,7 @@ class Sent {
 const recorder: LanguageModelV3 = { ...streamModel([]), doStream: (options) => Promise.reject(new Sent(options)) }
 
 const sentOptions = (request: TextRequest) =>
-  ai.stream(request).pipe(
+  ai.stream(request, { retry: false }).pipe(
     Stream.runDrain,
     Effect.flip,
     Effect.provide(client),
@@ -865,7 +865,9 @@ it.effect("fails with a retryable transport error when response headers time out
       { preconnect: fetch.preconnect },
     )
     const request = yield* compatibleRequest(customFetch, { headerTimeout: 25 })
-    const failed = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip, Effect.forkChild)
+    const failed = yield* ai
+      .generate(request, { retry: false })
+      .pipe(Effect.provide(client), Effect.flip, Effect.forkChild)
     yield* Effect.promise(() => sending.promise)
     yield* TestClock.adjust("25 millis")
     const error = yield* Fiber.join(failed)
@@ -993,7 +995,7 @@ const streamFailure = (failure: unknown, streamed = false) =>
     })
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
     return yield* ai
-      .generate(ai.request({ model: resolved, prompt: "Hello" }))
+      .generate(ai.request({ model: resolved, prompt: "Hello" }), { retry: false })
       .pipe(Effect.provide(client), Effect.flip)
   })
 
@@ -1083,7 +1085,7 @@ it.effect("classifies a failed response the AI SDK got like a built-in API's", (
         preconnect: fetch.preconnect,
       }),
     )
-    const error = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip)
+    const error = yield* ai.generate(request, { retry: false }).pipe(Effect.provide(client), Effect.flip)
     expect(error.reason).toMatchObject({ _tag: "RateLimit", message: "Slow down", retryAfterMs: 7000, body })
     expect(error.reason.http?.status).toBe(429)
   }),
@@ -1099,7 +1101,7 @@ it.effect("keeps the code of a host name that didn't resolve", () =>
         { preconnect: fetch.preconnect },
       ),
     )
-    const error = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip)
+    const error = yield* ai.generate(request, { retry: false }).pipe(Effect.provide(client), Effect.flip)
     expect(error.reason).toMatchObject({ _tag: "Network", operation: "request", code: "ENOTFOUND" })
     expect(ModelRetry.isUnreachable(error)).toBeTrue()
   }),
