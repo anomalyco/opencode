@@ -320,5 +320,40 @@
     "name": "statusless unrecognized error stays unknown retryable",
     "body": "{\"error\":{\"message\":\"Something unexpected happened\"}}",
     "expected": { "reason": "Provider", "problem": "unknown", "retryable": true }
+  },
+  {
+    "name": "gateway media processing failure is transient",
+    "status": 422,
+    "body": "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream request failed: [422102] The image or video could not be retrieved or processed. Please check that the media URL is accessible and try again later.\"}}",
+    "message": "Upstream request failed: [422102] The image or video could not be retrieved or processed. Please check that the media URL is accessible and try again later.",
+    "expected": {
+      "reason": "Provider",
+      "problem": "internal",
+      "retryable": true,
+      "code": "invalid_request_error"
+    }
+  },
+  {
+    "name": "gateway media processing failure in a Responses stream error is transient",
+    "status": 422,
+    "body": "{\"type\":\"error\",\"sequence_number\":0,\"status\":422,\"code\":\"server_error\",\"message\":\"Upstream request failed: [422102] The image or video could not be retrieved or processed. Please check that the media URL is accessible and try again later.\",\"param\":null,\"error\":{\"type\":\"invalid_request_error\",\"code\":\"server_error\",\"message\":\"Upstream request failed: [422102] The image or video could not be retrieved or processed. Please check that the media URL is accessible and try again later.\",\"param\":null}}",
+    "message": "server_error: Upstream request failed: [422102] The image or video could not be retrieved or processed. Please check that the media URL is accessible and try again later.",
+    "expected": {
+      "reason": "Provider",
+      "problem": "internal",
+      "retryable": true,
+      "code": "server_error"
+    }
+  },
+  {
+    "name": "other gateway 422 rejection stays an invalid request",
+    "status": 422,
+    "body": "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream request failed: [422001] The request parameters are invalid.\"}}",
+    "message": "Upstream request failed: [422001] The request parameters are invalid.",
+    "expected": {
+      "reason": "InvalidRequest",
+      "retryable": false,
+      "code": "invalid_request_error"
+    }
   }
 ]

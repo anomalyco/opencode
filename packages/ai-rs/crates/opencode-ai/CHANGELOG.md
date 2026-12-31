@@ -63,6 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **OpenCode error classification:** classify the gateway's intermittent `[422102]` media processing failure as a retryable `Provider` error instead of `InvalidRequest`.
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
 - **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.

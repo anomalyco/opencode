@@ -149,8 +149,10 @@ static MEDIA_NON_COUNT_OR_SIZE_FOLLOW: LazyLock<Option<Regex>> = LazyLock::new(|
     compile_regex(r"(?i)^\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?)\b")
 });
 
+// OpenCode's gateway keeps the upstream code as a `[code]` label at the start of the rewritten message.
+// Responses errors put their own `code: ` before it.
 static GATEWAY_CODE_LABEL: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile_regex(r"^[^:\n]+: \[([A-Za-z0-9_.-]+)\]"));
+    LazyLock::new(|| compile_regex(r"^(?:[^:\n]+: ){1,2}\[([A-Za-z0-9_.-]+)\]"));
 static AUTH_TEXT: LazyLock<Option<Regex>> =
     LazyLock::new(|| compile_regex(r"(?i)incorrect api key provided"));
 static RATE_LIMIT_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
@@ -215,6 +217,9 @@ const SERVER_CODES: &[&str] = &[
     "slow_down",
     "serviceunavailableexception",
 ];
+// OpenCode's gateway relays an upstream's failure to load or decode request media as a 422 labelled `[422102]`,
+// typed `invalid_request_error`. It is intermittent: the same media is accepted when the request is sent again.
+const TRANSIENT_MEDIA_CODE: &str = "422102";
 const INVALID_REQUEST_CODES: &[&str] = &[
     "model_not_found",
     "invalid_prompt",
@@ -814,6 +819,7 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
             rate_limit: input.rate_limit,
         }
     } else if matches!(input.status, Some(408) | Some(409))
+        || has_code(TRANSIENT_MEDIA_CODE)
         || input.status.is_some_and(|s| s >= 500)
         || (input.status.is_none_or(|s| s < 400)
             && ((!any_in(INVALID_REQUEST_CODES)

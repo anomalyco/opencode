@@ -130,6 +130,9 @@ const SERVER_CODES = new Set([
   "slow_down",
   "serviceunavailableexception",
 ])
+// OpenCode's gateway relays an upstream's failure to load or decode request media as a 422 labelled `[422102]`,
+// typed `invalid_request_error`. It is intermittent: the same media is accepted when the request is sent again.
+const TRANSIENT_MEDIA_CODE = "422102"
 // `invalid_request` is the Vercel AI Gateway's code for an upstream request rejection.
 const INVALID_REQUEST_CODES = new Set([
   "model_not_found",
@@ -164,8 +167,8 @@ const CONTENT_POLICY_CODES = new Set([
   "sensitive_words_detected",
 ])
 // OpenCode Zen replaces upstream codes outside its allow-list but keeps the original
-// as a `[code]` label at the start of the rewritten message.
-const GATEWAY_CODE_LABEL = /^[^:\n]+: \[([A-Za-z0-9_.-]+)\]/
+// as a `[code]` label at the start of the rewritten message. Responses errors put their own `code: ` before it.
+const GATEWAY_CODE_LABEL = /^(?:[^:\n]+: ){1,2}\[([A-Za-z0-9_.-]+)\]/
 // xAI reports an invalid API key as HTTP 400 with the generic `invalid-argument` code.
 const AUTH_TEXT = /incorrect api key provided/i
 const RATE_LIMIT_TEXT = /rate increased too quickly|rate[-_\s]?limit|too[_\s]?many[_\s]?requests/i
@@ -376,6 +379,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   if (
     input.status === 408 ||
     input.status === 409 ||
+    codes.includes(TRANSIENT_MEDIA_CODE) ||
     (input.status !== undefined && input.status >= 500) ||
     // Server codes and phrasing only decide when no HTTP status contradicts them:
     // gateways such as OpenCode Zen substitute `server_error` for codes they do
