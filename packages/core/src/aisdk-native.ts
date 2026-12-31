@@ -174,6 +174,7 @@ const HOSTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "minimax-cn-coding-plan": protocols("minimax"),
   moonshotai: protocols("moonshot"),
   "moonshotai-cn": protocols("moonshot"),
+  "qwencloud-token-plan-personal": protocols("alibaba"),
   zai: { "@ai-sdk/openai-compatible": "@opencode/ai/providers/zai/chat" },
   "zai-coding-plan": protocols("zai-coding-plan"),
   zhipuai: { "@ai-sdk/openai-compatible": "@opencode/ai/providers/zai/chat" },
