@@ -186,6 +186,39 @@ describe.concurrent("RepositoryCache", () => {
     ),
   )
 
+  it.live("keeps port-qualified hosts separate from numeric path namespaces", () =>
+    withRemote((first) =>
+      withRemote((second) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(() => commit(first.source, "port\n", "port remote"))
+          yield* Effect.promise(() => commit(second.source, "namespace\n", "namespace remote"))
+
+          const cache = yield* RepositoryCache.Service
+          const portRef = {
+            ...Repository.parseRemote("https://git.example.com:8443/team/repo.git"),
+            remote: first.remote,
+          }
+          const namespaceRef = {
+            ...Repository.parseRemote("git@git.example.com:8443/team/repo.git"),
+            remote: second.remote,
+          }
+
+          const portCheckout = yield* cache.ensure({ reference: portRef, refresh: "daily" })
+          const namespaceCheckout = yield* cache.ensure({ reference: namespaceRef, refresh: "daily" })
+          const portAgain = yield* cache.ensure({ reference: portRef, refresh: "daily" })
+
+          expect(portCheckout.status).toBe("cloned")
+          expect(namespaceCheckout.status).toBe("cloned")
+          expect(portCheckout.localPath).not.toBe(namespaceCheckout.localPath)
+          expect(yield* read(path.join(portCheckout.localPath, "README.md"))).toBe("port\n")
+          expect(yield* read(path.join(namespaceCheckout.localPath, "README.md"))).toBe("namespace\n")
+          expect(portAgain.status).toBe("cached")
+          expect(portAgain.localPath).toBe(portCheckout.localPath)
+        }).pipe(Effect.provide(cacheLayer(first.root))),
+      ),
+    ),
+  )
+
   it.live("does not mistake an enclosing repository for the cache checkout", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {
