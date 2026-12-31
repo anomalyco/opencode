@@ -1581,7 +1581,14 @@ export const errorDetail = (event: Event) => {
 // visible; fall back to the raw frame rather than a generic message when neither decodes.
 export const providerFailure = (event: Event, fallback: string, body = ProviderShared.encodeJson(event)) => {
   const detail = errorDetail(event)
-  const summary = detail.message && detail.code ? `${detail.code}: ${detail.message}` : (detail.message ?? detail.code)
+  const incompleteReason =
+    detail.message === undefined && detail.code === undefined
+      ? asText(event.response?.incomplete_details?.reason)
+      : undefined
+  const summary =
+    detail.message && detail.code
+      ? `${detail.code}: ${detail.message}`
+      : (detail.message ?? detail.code ?? incompleteReason)
   const message = summary ?? (body === "{}" ? fallback : body)
   const status =
     typeof event.status === "number"
@@ -1596,7 +1603,12 @@ export const providerFailure = (event: Event, fallback: string, body = ProviderS
     summary === undefined &&
     status === undefined
       ? new AIError.Provider({ message, body, code: reportedCode(body, undefined), problem: "internal" })
-      : classifyProviderFailure({ message, status, rawBody: body })
+      : classifyProviderFailure({
+          message,
+          status,
+          rawBody: body,
+          data: incompleteReason === undefined ? undefined : { code: incompleteReason },
+        })
   return new AIError({ reason })
 }
 

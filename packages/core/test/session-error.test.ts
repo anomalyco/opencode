@@ -409,14 +409,14 @@ describe("toSessionError", () => {
     })
   })
 
-  test("retries rate limits, provider-internal, transport, and unrecognized failures", () => {
+  test("retries rate limits, provider-internal, and transport failures, not unrecognized ones", () => {
     const eligible = [
       llm(new AIError.RateLimit({ message: "rate" })),
       llm(new AIError.Provider({ problem: "internal", message: "internal" })),
       llm(new AIError.Network({ message: "transport", transport: "http", operation: "request" })),
-      llm(new AIError.Provider({ problem: "unknown", message: "unknown" })),
     ]
     const ineligible = [
+      llm(new AIError.Provider({ problem: "unknown", message: "unknown" })),
       llm(new AIError.Authentication({ message: "auth" })),
       llm(new AIError.QuotaExceeded({ message: "quota" })),
       llm(new AIError.ContentFilter({ message: "blocked" })),
@@ -425,8 +425,8 @@ describe("toSessionError", () => {
       llm(new AIError.Unsupported({ message: "unsupported", operation: "compact" })),
     ]
 
-    expect(eligible.map((error) => error.isRetryable)).toEqual([true, true, true, true])
-    expect(ineligible.map((error) => error.isRetryable)).toEqual([false, false, false, false, false, false])
+    expect(eligible.map((error) => error.isRetryable)).toEqual([true, true, true])
+    expect(ineligible.map((error) => error.isRetryable)).toEqual([false, false, false, false, false, false, false])
   })
 
   test("retries accepted transport reads but not accepted writes or rejected requests", () => {

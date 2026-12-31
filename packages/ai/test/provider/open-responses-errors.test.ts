@@ -92,6 +92,72 @@ it.effect("extracts error details from every shape and falls back to the raw fra
   }),
 )
 
+it.effect("does not retry response.failed with null or missing error and classifies incomplete_details.reason", () =>
+  Effect.gen(function* () {
+    for (const frame of [
+      {
+        type: "response.failed",
+        response: {
+          id: "resp_1",
+          status: "failed",
+          error: null,
+          access_programs: { cyber: "standard" },
+          content_filters: [{ blocked: false, source_type: "prompt" }],
+          output: [],
+        },
+      },
+      { type: "response.failed", response: { id: "resp_2", status: "failed" } },
+    ]) {
+      const raw = JSON.stringify(frame)
+      const event = yield* OpenResponses.decodeChannelEvent(raw)
+      const error = OpenResponses.providerFailure(event, "fallback", raw)
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "unknown", body: raw })
+      expect(error.isRetryable).toBe(false)
+    }
+
+    const serverFrame = {
+      type: "response.failed",
+      response: { id: "resp_3", error: { code: "server_error", message: "Internal error" } },
+    }
+    const serverRaw = JSON.stringify(serverFrame)
+    const serverError = OpenResponses.providerFailure(
+      yield* OpenResponses.decodeChannelEvent(serverRaw),
+      "fallback",
+      serverRaw,
+    )
+    expect(serverError.reason).toMatchObject({ _tag: "Provider", problem: "internal" })
+    expect(serverError.isRetryable).toBe(true)
+
+    const filteredFrame = {
+      type: "response.failed",
+      response: { id: "resp_4", error: null, incomplete_details: { reason: "content_filter" } },
+    }
+    const filteredRaw = JSON.stringify(filteredFrame)
+    const filtered = OpenResponses.providerFailure(
+      yield* OpenResponses.decodeChannelEvent(filteredRaw),
+      "fallback",
+      filteredRaw,
+    )
+    expect(filtered.reason).toMatchObject({ _tag: "ContentFilter", body: filteredRaw })
+    expect(filtered.message).toBe("content_filter")
+    expect(filtered.isRetryable).toBe(false)
+
+    const truncatedFrame = {
+      type: "response.failed",
+      response: { id: "resp_5", incomplete_details: { reason: "max_output_tokens" } },
+    }
+    const truncatedRaw = JSON.stringify(truncatedFrame)
+    const truncated = OpenResponses.providerFailure(
+      yield* OpenResponses.decodeChannelEvent(truncatedRaw),
+      "fallback",
+      truncatedRaw,
+    )
+    expect(truncated.reason).toMatchObject({ _tag: "Provider", problem: "unknown", body: truncatedRaw })
+    expect(truncated.message).toBe("max_output_tokens")
+    expect(truncated.isRetryable).toBe(false)
+  }),
+)
+
 for (const model of [
   OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.6-sol"),
   XAI.xai({ apiKey: "fixture" }).model("grok-4.6"),

@@ -21,6 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Unknown provider failures and Open Responses `response.failed`:** `AIError.Provider` with `problem: "unknown"` is no longer retryable by default (unless a failed HTTP response sets `x-should-retry: true`), stopping retry loops on `response.failed` events with `error: null` or missing `error`. When a failed Responses frame carries no error message or code, `response.incomplete_details.reason` (such as `content_filter`) is now preserved as the message and passed to error classification.
 - **Auth header errors and redaction:** validate credential header values with Fetch `Headers` before sending so malformed values fail with a sanitized `Authentication` error (`Invalid header value for "<name>"`) without echoing the raw value or `TypeError` cause, and include `api-key` and `x-goog-api-key` in Effect's `Headers.CurrentRedactedNames` during request execution.
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.

@@ -139,18 +139,19 @@ export class ContentFilter extends Schema.TaggedError<ContentFilter>("AI.Error.C
 }
 
 /**
- * The provider failed, and sending again may work. `problem` says how: a server error or overload (`internal`), a
- * stream that ended early (`incomplete-stream`) or a failure no classifier recognized (`unknown`).
+ * The provider failed. `problem` says how: a server error or overload (`internal`), a stream that ended early
+ * (`incomplete-stream`) or a failure no classifier recognized (`unknown`). `internal` and `incomplete-stream` retry by
+ * default; `unknown` does not unless a failed response sets `x-should-retry: true`.
  */
 export class Provider extends Schema.TaggedError<Provider>("AI.Error.Provider")("Provider", {
   ...ProviderReportFields,
   problem: Schema.Literals(["internal", "incomplete-stream", "unknown"]),
   retryAfterMs: Schema.optional(NonNegativeInt),
 }) {
-  // Unrecognized failures retry too: classification records affirmative deterministic evidence, and transient failures
-  // are exactly the ones that arrive in shapes no classifier anticipates.
+  // Unrecognized failures can be silent policy or terminal rejections (such as `response.failed` with `error: null`),
+  // so only retry them when a failed HTTP response explicitly asks via `x-should-retry: true`.
   get isRetryable(): boolean {
-    return retryHint(this.http) ?? true
+    return retryHint(this.http) ?? this.problem !== "unknown"
   }
 }
 

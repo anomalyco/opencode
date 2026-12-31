@@ -1007,7 +1007,7 @@ describe("AIError reason", () => {
     [new AIError.ContentFilter({ message }), false],
     [new AIError.Provider({ problem: "internal", message }), true],
     [new AIError.Provider({ problem: "incomplete-stream", message }), true],
-    [new AIError.Provider({ problem: "unknown", message }), true],
+    [new AIError.Provider({ problem: "unknown", message }), false],
     [new AIError.InvalidOutput({ message, route: "openai-chat" }), false],
     [transportTimeout("headers"), true],
     [transportTimeout("chunk"), true],
@@ -1083,6 +1083,16 @@ describe("AIError reason", () => {
 
     expect([failure(500, "false").isRetryable, failure(500, "true").isRetryable]).toEqual([false, true])
     expect(failure(200, "false").isRetryable).toBe(true)
+
+    const unknown = (status: number) =>
+      new AIError({
+        reason: new AIError.Provider({
+          problem: "unknown",
+          message: "failed",
+          http: new HttpContext({ url: "https://api.test/v1", status, headers: { "x-should-retry": "true" } }),
+        }),
+      })
+    expect([unknown(500).isRetryable, unknown(200).isRetryable]).toEqual([true, false])
   })
 
   test("retryAfterMs", () => {

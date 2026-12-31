@@ -194,6 +194,9 @@ pub enum AiErrorReason {
     /// Blocked by the provider's content policy.
     ContentFilter,
     /// Provider-side failure (`internal`, `incomplete-stream`, or unrecognized `unknown`).
+    ///
+    /// `internal` and `incomplete-stream` are retryable by default; `unknown` is not unless a
+    /// failed HTTP response sets `x-should-retry: true`.
     Provider {
         /// Specific provider failure category.
         problem: ProviderProblem,
@@ -453,8 +456,9 @@ impl AiError {
                 }
                 retry_hint(http).unwrap_or(false)
             }
-            AiErrorReason::RateLimit { .. } | AiErrorReason::Provider { .. } => {
-                retry_hint(http).unwrap_or(true)
+            AiErrorReason::RateLimit { .. } => retry_hint(http).unwrap_or(true),
+            AiErrorReason::Provider { problem, .. } => {
+                retry_hint(http).unwrap_or(*problem != ProviderProblem::Unknown)
             }
             AiErrorReason::Timeout { scope, .. } => {
                 retry_hint(http).unwrap_or(*scope != Some(TimeoutScope::Poll))

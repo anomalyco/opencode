@@ -2727,11 +2727,18 @@ pub(crate) fn error_detail(obj: &Map<String, Value>) -> (Option<String>, Option<
 
 pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &str) -> AiError {
     let (msg, code) = error_detail(obj);
+    let incomplete_reason = if msg.is_none() && code.is_none() {
+        obj.get("response")
+            .and_then(|r| r.get("incomplete_details"))
+            .and_then(|d| as_text(d.get("reason")))
+    } else {
+        None
+    };
     let summary = match (&code, &msg) {
         (Some(c), Some(m)) => Some(format!("{c}: {m}")),
         (None, Some(m)) => Some(m.clone()),
         (Some(c), None) => Some(c.clone()),
-        (None, None) => None,
+        (None, None) => incomplete_reason.clone(),
     };
     let message = summary.clone().unwrap_or_else(|| {
         if body.trim() == "{}" {
@@ -2767,7 +2774,7 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         message,
         status,
         raw_body: Some(body.to_owned()),
-        data: None,
+        data: incomplete_reason.map(|reason| json!({ "code": reason })),
         http: None,
         retry_after_ms: None,
         rate_limit: None,
@@ -3700,6 +3707,109 @@ mod tests {
         let raw = null_status.to_string();
         let err = provider_failure(null_status.as_object().unwrap(), "fallback", &raw);
         assert!(err.is_auth());
+    }
+
+    #[test]
+    fn response_failed_without_error_is_not_retryable_unless_hinted() {
+        use crate::error::HttpContext;
+        use std::collections::BTreeMap;
+
+        for frame in [
+            json!({
+                "type": "response.failed",
+                "response": {
+                    "id": "resp_1",
+                    "status": "failed",
+                    "error": null,
+                    "access_programs": { "cyber": "standard" },
+                    "content_filters": [{ "blocked": false, "source_type": "prompt" }],
+                    "output": []
+                }
+            }),
+            json!({
+                "type": "response.failed",
+                "response": { "id": "resp_2", "status": "failed" }
+            }),
+        ] {
+            let raw = frame.to_string();
+            let err = provider_failure(frame.as_object().unwrap(), "fallback", &raw);
+            assert!(matches!(
+                err.reason(),
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Unknown,
+                    ..
+                }
+            ));
+            assert!(!err.is_retryable());
+        }
+
+        let server_err = json!({
+            "type": "response.failed",
+            "response": {
+                "id": "resp_3",
+                "error": { "code": "server_error", "message": "Internal error" }
+            }
+        });
+        let raw = server_err.to_string();
+        let err = provider_failure(server_err.as_object().unwrap(), "fallback", &raw);
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                ..
+            }
+        ));
+        assert!(err.is_retryable());
+
+        let hinted = |status: u16| {
+            AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Unknown,
+                    retry_after: None,
+                },
+                "failed",
+            )
+            .with_http(Some(HttpContext {
+                url: "https://api.example/v1/responses".into(),
+                status,
+                headers: BTreeMap::from([("x-should-retry".into(), "true".into())]),
+            }))
+        };
+        assert!(hinted(500).is_retryable());
+        assert!(!hinted(200).is_retryable());
+
+        let filtered = json!({
+            "type": "response.failed",
+            "response": {
+                "id": "resp_4",
+                "error": null,
+                "incomplete_details": { "reason": "content_filter" }
+            }
+        });
+        let raw = filtered.to_string();
+        let err = provider_failure(filtered.as_object().unwrap(), "fallback", &raw);
+        assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
+        assert_eq!(err.message(), "content_filter");
+        assert!(!err.is_retryable());
+
+        let truncated = json!({
+            "type": "response.failed",
+            "response": {
+                "id": "resp_5",
+                "incomplete_details": { "reason": "max_output_tokens" }
+            }
+        });
+        let raw = truncated.to_string();
+        let err = provider_failure(truncated.as_object().unwrap(), "fallback", &raw);
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Unknown,
+                ..
+            }
+        ));
+        assert_eq!(err.message(), "max_output_tokens");
+        assert!(!err.is_retryable());
     }
 
     #[test]

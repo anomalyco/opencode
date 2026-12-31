@@ -413,7 +413,7 @@ describe("ChatGPTPlugin", () => {
             body: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
-        expect(cause.isRetryable).toBe(true)
+        expect(cause.isRetryable).toBe(code.endsWith("_unavailable"))
         const decision = yield* decide({
           cause,
           error: toSessionError(cause),
