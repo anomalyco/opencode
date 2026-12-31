@@ -1,4 +1,4 @@
-import type { RGBA } from "@opentui/core"
+import { RGBA } from "@opentui/core"
 
 type OklchColor = {
   l: number
@@ -86,4 +86,17 @@ export function contrast(first: RGBA, second: RGBA) {
   }
   const [lighter, darker] = [luminance(first), luminance(second)].sort((a, b) => b - a)
   return (lighter! + 0.05) / (darker! + 0.05)
+}
+
+/**
+ * The candidate that reads best on the background, if it reaches 4.5:1; otherwise black or white, one of which always
+ * does. A transparent color still carries the color it was made from, such as the terminal's background in the system
+ * theme, so candidates are compared and drawn opaque.
+ */
+export function readableOn(background: RGBA, candidates: readonly RGBA[]) {
+  const best = (colors: readonly RGBA[]) =>
+    colors.reduce((best, color) => (contrast(color, background) > contrast(best, background) ? color : best))
+  const chosen = best(candidates.map((color) => RGBA.fromValues(color.r, color.g, color.b, 1)))
+  if (contrast(chosen, background) >= 4.5) return chosen
+  return best([chosen, RGBA.fromInts(0, 0, 0), RGBA.fromInts(255, 255, 255)])
 }

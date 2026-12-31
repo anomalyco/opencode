@@ -16,6 +16,8 @@ export async function createAppFixture(
     reconnectDelay?: number
     state?: string
     config?: Config.Info
+    // Custom theme files by name, as a user would put them in the global config directory.
+    themes?: Record<string, unknown>
     args?: TuiInput["args"]
     fetch?: FetchHandler
     // A renderer whose owner already set up its terminal, such as the simulation renderer.
@@ -24,6 +26,8 @@ export async function createAppFixture(
 ) {
   const { run } = await import("../../src/app")
   const root = await tmpdir()
+  for (const [name, theme] of Object.entries(input.themes ?? {}))
+    await Bun.write(path.join(root.path, "config", "themes", `${name}.json`), JSON.stringify(theme))
   const setup =
     input.setup ??
     (await createTestRenderer({

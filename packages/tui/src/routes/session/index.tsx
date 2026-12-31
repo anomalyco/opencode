@@ -25,6 +25,7 @@ import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
 import { useTheme, useThemes } from "../../context/theme"
+import { readableOn } from "@opencode/theme/tui"
 import {
   BoxRenderable,
   ScrollBoxRenderable,
@@ -3063,6 +3064,16 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const mode = themes.mode
   const [hover, setHover] = createSignal(false)
   const color = createMemo(() => local.agent.color(data.session.get(ctx.sessionID)?.agent ?? "build"))
+  const badge = createMemo(() => {
+    const background = theme.hue.accent[mode() === "light" ? 300 : 200]
+    const raised = theme.background.raised.base
+    // A transparent panel color can't draw the label.
+    return {
+      bg: background,
+      fg: raised.a === 1 ? raised : readableOn(background, [raised, theme.text.base]),
+      bold: true,
+    }
+  })
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
   const dialog = useDialog()
   const renderer = useRenderer()
@@ -3137,15 +3148,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
               <For each={skills()}>
                 {(skill) => (
                   <text fg={theme.text.base}>
-                    <span
-                      style={{
-                        bg: theme.hue.accent[mode() === "light" ? 300 : 200],
-                        fg: theme.background.raised.base,
-                        bold: true,
-                      }}
-                    >
-                      {" skill "}
-                    </span>
+                    <span style={badge()}>{" skill "}</span>
                     <span style={{ bg: theme.decrease(theme.background.raised.base), fg: theme.text.muted }}>
                       {` ${skill.name} `}
                     </span>
@@ -3161,15 +3164,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
                   const label = file.mime === "application/x-directory" ? "dir" : "file"
                   return (
                     <text fg={theme.text.base}>
-                      <span
-                        style={{
-                          bg: theme.hue.accent[mode() === "light" ? 300 : 200],
-                          fg: theme.background.raised.base,
-                          bold: true,
-                        }}
-                      >
-                        {` ${label} `}
-                      </span>
+                      <span style={badge()}>{` ${label} `}</span>
                       <span style={{ bg: theme.decrease(theme.background.raised.base), fg: theme.text.muted }}>
                         {" "}
                         {file.name ?? (file.source.type === "uri" ? file.source.uri : "attachment")}{" "}
