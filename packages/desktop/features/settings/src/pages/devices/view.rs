@@ -202,11 +202,24 @@ fn is_loopback_url(url: &str) -> bool {
     url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]")
 }
 
-fn worker_install_command(version: Option<&str>) -> String {
-    let ver = version.filter(|v| !v.is_empty() && *v != "unknown").unwrap_or("latest");
-    format!(
-        "curl -fsSL \"https://opencode.ai/files/bin/{ver}/opencode-worker-$(uname -s | tr A-Z a-z)-$(uname -m)\" -o ~/.local/bin/opencode-worker && chmod +x ~/.local/bin/opencode-worker"
-    )
+fn is_published_version(v: &str) -> bool {
+    let mut parts = v.split('.');
+    let Some(major) = parts.next() else { return false };
+    let Some(minor) = parts.next() else { return false };
+    let Some(rest) = parts.next() else { return false };
+    !major.is_empty()
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && !minor.is_empty()
+        && minor.bytes().all(|b| b.is_ascii_digit())
+        && !rest.is_empty()
+        && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+}
+
+fn worker_install_command(version: Option<&str>) -> Option<String> {
+    let ver = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v))?;
+    Some(format!(
+        "mkdir -p ~/.local/bin && curl -fsSL \"https://opencode.ai/files/bin/{ver}/opencode-worker-$(uname -s | tr A-Z a-z)-$(uname -m)\" -o ~/.local/bin/opencode-worker && chmod +x ~/.local/bin/opencode-worker"
+    ))
 }
 
 fn pair_app_tab<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
@@ -284,46 +297,49 @@ fn pair_app_tab<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
 
 fn pair_worker_tab<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
     let install_cmd = worker_install_command(data.version.as_deref());
-    let join_cmd = format!("opencode-worker join {}", data.code);
-    col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(text(t!("rune.settings.devices.pair.workerTitle")).font(BODY_MED).color(p.text))
-                .child(text(t!("rune.settings.devices.pair.workerDesc")).font(META).color(p.muted).wrap()),
-        )
-        .child(
+    let join_cmd = if install_cmd.is_some() {
+        format!("~/.local/bin/opencode-worker join {}", data.code)
+    } else {
+        format!("opencode-worker join {}", data.code)
+    };
+    let mut out = col().w_full().gap(12.0).child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(text(t!("rune.settings.devices.pair.workerTitle")).font(BODY_MED).color(p.text))
+            .child(text(t!("rune.settings.devices.pair.workerDesc")).font(META).color(p.muted).wrap()),
+    );
+    if let Some(cmd) = install_cmd {
+        out = out.child(
             col()
                 .w_full()
                 .gap(6.0)
                 .child(text(t!("rune.settings.devices.pair.workerStep1")).font(STEP_LABEL).color(p.text))
                 .child(copy_box::<H>(
                     p,
-                    install_cmd,
+                    cmd,
                     MONO_CMD,
                     t!("rune.settings.devices.copyCommand"),
                     data.copied == Some(CopiedField::Install),
                     CopiedField::Install,
                 )),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .child(text(t!("rune.settings.devices.pair.workerStep2")).font(STEP_LABEL).color(p.text))
-                .child(copy_box::<H>(
-                    p,
-                    join_cmd,
-                    MONO_CMD,
-                    t!("rune.settings.devices.copyCommand"),
-                    data.copied == Some(CopiedField::Join),
-                    CopiedField::Join,
-                )),
-        )
-        .child(text(t!("rune.settings.devices.pair.workerNote")).font(META).color(p.muted).wrap())
+        );
+    }
+    out.child(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(text(t!("rune.settings.devices.pair.workerStep2")).font(STEP_LABEL).color(p.text))
+            .child(copy_box::<H>(
+                p,
+                join_cmd,
+                MONO_CMD,
+                t!("rune.settings.devices.copyCommand"),
+                data.copied == Some(CopiedField::Join),
+                CopiedField::Join,
+            )),
+    )
+    .child(text(t!("rune.settings.devices.pair.workerNote")).font(META).color(p.muted).wrap())
 }
 
 fn pair_panel<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {

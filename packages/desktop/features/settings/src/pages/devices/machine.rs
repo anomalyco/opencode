@@ -270,6 +270,9 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             state.touch();
         }
         Event::RemoveSettled { server, device_id, result } => {
+            if state.active_server() != Some(&server) {
+                return effects;
+            }
             match result {
                 Ok(()) => {
                     if let LoadPhase::Ready { server: s, devices } = &mut state.load
