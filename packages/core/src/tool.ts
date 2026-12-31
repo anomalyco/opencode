@@ -725,7 +725,7 @@ const layer = Layer.effect(
                 initial,
                 input.call.input,
                 initialCodemode ? { ...context, codemode: true } : context,
-              )
+              ).pipe(Effect.provideService(CodeModeTool.DirectOffers, (id) => direct.has(id)))
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
