@@ -91,6 +91,58 @@ test("searches settings globally and opens the matching setting", async () => {
   }
 })
 
+test("lists and runs palette commands of a layer without a mode", async () => {
+  let runs = 0
+
+  function Fixture() {
+    const dialog = useDialog()
+    Keymap.createLayer(() => ({
+      commands: [{ id: "fixture.report", title: "Fixture report", palette: true, bind: "f9", run: () => void runs++ }],
+    }))
+    onMount(() => dialog.replace(() => <CommandPaletteDialog />))
+    return null
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider config={createTuiResolvedConfig()}>
+          <Keymap.Provider>
+            <ThemeProvider mode="dark" source={emptyThemeSource}>
+              <ToastProvider>
+                <DialogProvider>
+                  <Fixture />
+                </DialogProvider>
+              </ToastProvider>
+            </ThemeProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  app.renderer.start()
+
+  try {
+    await app.waitForFrame(
+      (frame) => frame.includes("Fixture report") && app.renderer.currentFocusedEditor instanceof InputRenderable,
+    )
+    app.mockInput.pressKey("F9")
+    await app.mockInput.typeText("fixture report")
+    await app.waitForFrame((frame) => frame.includes("fixture report") && frame.includes("Fixture report"))
+    expect(runs).toBe(0)
+
+    app.mockInput.pressEnter()
+    await app.waitForFrame((frame) => !frame.includes("Commands"))
+    expect(runs).toBe(1)
+
+    app.mockInput.pressKey("F9")
+    await app.waitFor(() => runs === 2)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("navigates to a session looked up by its ID", async () => {
   const sessionID = "ses_dc99b02a4ffewLjRLvd2CpSsmr"
   const remote = { directory: "/tmp/opencode/remote", workspaceID: "ws_remote" }
