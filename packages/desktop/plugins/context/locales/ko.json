@@ -2,7 +2,7 @@
   "tab.title": "컨텍스트",
   "mobile.title": "사용량",
   "usage.tokens": "토큰",
-  "usage.usage": "사용량",
+  "usage.usage": "컨텍스트 사용량",
   "usage.cost": "비용",
   "usage.view": "컨텍스트 사용량 보기",
   "rawMessages.title": "원시 메시지",
