@@ -162,7 +162,6 @@ pub(super) fn compute_group_tail_window(
 pub(super) fn hash_group_rows_version(
     key: &str,
     keys: &[String],
-    flat: bool,
     flatten: bool,
     media_ver: Option<u64>,
     diagram_ver: Option<(Option<u64>, Option<u64>, u64, u32)>,
@@ -173,7 +172,6 @@ pub(super) fn hash_group_rows_version(
     (
         key,
         keys,
-        flat,
         flatten,
         media_ver,
         diagram_ver,
@@ -252,7 +250,7 @@ pub(super) fn build_planned_step_in_transcript(
     session: &str,
     group_key: &str,
     (skip, count, j): (usize, usize, usize),
-    (top, live, fade, script_diffs): (f32, bool, f32, bool),
+    (top, live, fade): (f32, bool, f32),
     build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El,
 ) -> Option<StepBuildResult> {
     let index = skip + j;
@@ -262,7 +260,7 @@ pub(super) fn build_planned_step_in_transcript(
     let steps: Vec<Step> = at
         .get(i..i + n)?
         .iter()
-        .map(|l| l.step(messages, script_diffs))
+        .map(|l| l.step(messages))
         .collect::<Option<_>>()?;
     let cx = crate::tools::Ctx {
         session,
@@ -474,7 +472,6 @@ pub(super) struct VirtualListArgs<'a> {
     pub(super) end: usize,
     pub(super) count: usize,
     pub(super) top: f32,
-    pub(super) script_diffs: bool,
 }
 
 pub(super) struct VirtualGroupRowArgs<'a> {
@@ -492,7 +489,6 @@ pub(super) struct VirtualGroupRowArgs<'a> {
     pub(super) top: f32,
     pub(super) live: bool,
     pub(super) fade: f32,
-    pub(super) script_diffs: bool,
 }
 
 pub(super) struct DrawGroupArgs<'a> {
@@ -515,7 +511,6 @@ pub(super) struct DrawGroupHooks<'a> {
     pub(super) smooth_timeline: &'a dyn Fn() -> bool,
     pub(super) reduced_motion: &'a dyn Fn() -> bool,
     pub(super) springing: &'a dyn Fn() -> bool,
-    pub(super) full_codemode: &'a dyn Fn() -> bool,
     pub(super) flatten_code_mode: &'a dyn Fn() -> bool,
     pub(super) diagram_open_id: &'a dyn Fn() -> Option<u64>,
     pub(super) diagram_width: &'a dyn Fn() -> f32,
@@ -554,7 +549,7 @@ fn hash_parent_script(ctx: &StepMemoCtx<'_>, id: &str, touched: bool, h: &mut De
     true
 }
 fn hash_codemode_call(ctx: &StepMemoCtx<'_>, id: &str, name: &str, script_error: bool, source_id: Option<&str>, h: &mut DefaultHasher) {
-    if ctx.full_codemode && !ctx.flatten && name == "execute" {
+    if !ctx.flatten && name == "execute" {
         (1u8, ctx.host.shown_calls(id)).hash(h);
     } else if (ctx.flatten || script_error) && let Some(sid) = source_id {
         (2u8, ctx.host.can_view_code(ctx.session, sid)).hash(h);
@@ -575,7 +570,7 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
     if crate::timeline::EAGER_ROWS.get() || flags & plan::RUN_SKIP_MEMO != 0 { return None; }
     let &(i, n) = items.runs.get(index)?;
     let (locs, row_key, is_last) = (items.at.get(i..i + n)?, items.keys.get(index)?.as_str(), j + 1 == count);
-    let (touched, (_, live, _, script_diffs)) = (!ctx.expanded.none_touched(), ctx.geom);
+    let (touched, (_, live, _)) = (!ctx.expanded.none_touched(), ctx.geom);
     let mut h = DefaultHasher::new();
     (ctx.env_hash, index, j == 0, flags & plan::RUN_TEXT != 0 && is_last, row_key, gap.to_bits(), flags).hash(&mut h);
     let mut thought_open = false;
@@ -634,11 +629,9 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
                     }
                     LocKind::FlattenedCall(idx) => {
                         let tool = flat_call.map_or("", |c| c.tool.as_ref());
-                        let script_err = !ctx.full_codemode && !ctx.flatten && tool == "execute"
-                            && loc.step(messages, script_diffs).is_some_and(|st| st.tool_ref().is_some_and(|tr| tr.summary().script_error()));
                         with_key(format_args!("{}:call:{idx}", t.id), |id| {
                             if !hash_tool_id(ctx, items, flags, id, &mut h) { return false; }
-                            hash_codemode_call(ctx, id, tool, script_err, parent_src, &mut h);
+                            hash_codemode_call(ctx, id, tool, false, parent_src, &mut h);
                             true
                         })
                     }
@@ -660,7 +653,7 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
                         LocKind::Direct if sum.shell_id().is_some() => hash_shell(ctx, &crate::tools::Call::from_payload(&t.id, &t.name, &t.status, &t.payload), &mut h),
                         LocKind::Change(_) if sum.shell_id().is_some() => hash_shell(ctx, &crate::tools::Call::from_payload(&t.id, "patch", &ToolStatus::Completed, &t.payload), &mut h),
                         LocKind::FlattenedCall(_) | LocKind::FlattenedError => {
-                            if let Some(st) = loc.step(messages, script_diffs) && let Some(tr) = st.tool_ref().filter(|tr| tr.summary().shell_id().is_some()) {
+                            if let Some(st) = loc.step(messages) && let Some(tr) = st.tool_ref().filter(|tr| tr.summary().shell_id().is_some()) {
                                 hash_shell(ctx, &crate::tools::Call::from_payload(tr.id, tr.name, tr.status, tr.payload), &mut h);
                             } else {
                                 false.hash(&mut h);
@@ -710,7 +703,7 @@ pub(super) fn build_virtual_group_row(a: VirtualGroupRowArgs<'_>, visit_transcri
     crate::style::set_sticky_top(a.top);
     let _marks = crate::recall::enter(std::rc::Rc::clone(a.group_marks));
     let _viewable_pass = crate::tools::enter_viewable_pass();
-    let ctx = StepMemoCtx::new(a.step_memo, a.pal, (a.session, a.group_key, std::rc::Rc::as_ptr(a.group_marks) as usize), (a.top, a.live, a.fade, a.script_diffs));
+    let ctx = StepMemoCtx::new(a.step_memo, a.pal, (a.session, a.group_key, std::rc::Rc::as_ptr(a.group_marks) as usize), (a.top, a.live, a.fade));
     let mut found = None;
     let has_t = visit_transcript(&mut |t| { if let Some(span) = resolve_group_span(t, a.span, a.start_id) { found = Some(render_planned_step(&ctx, &t.messages, a.items, span, (a.skip, a.count, a.j, false), build_step)); } });
     found.filter(|_| has_t).unwrap_or_else(|| group_step_row_wrap(ctx.knobs, planned_step_gap(a.items, a.skip, a.j), col(), (false, false, false, ctx.reduced_motion)))
@@ -731,7 +724,6 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
     let mut c = super::wrap_group_root(trigger_anchor, trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         let top = crate::style::sticky_top();
-        let script_diffs = (h.full_codemode)();
         let win = compute_group_tail_window((h.expanded)(), key, plan, open);
         let (skip, end) = (win.skip, win.end);
         let count = end - skip;
@@ -750,8 +742,8 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
                 script_file: plan.deps.fallback.then(h.script_file_version),
                 text: (h.text_stamp)(plan),
             };
-            let prep = super::prepare_open_group((h.expanded)(), (h.knobs)(), (h.ends)(), session, key, plan, &win, open, script_diffs, flatten, stamps);
-            (h.build_virtual_list)(VirtualListArgs { prep, plan, turn, start_id, skip, end, count, top, script_diffs })
+            let prep = super::prepare_open_group((h.expanded)(), (h.knobs)(), (h.ends)(), session, key, plan, &win, open, flatten, stamps);
+            (h.build_virtual_list)(VirtualListArgs { prep, plan, turn, start_id, skip, end, count, top })
         } else {
             let list_base = group_rows_list_base((h.knobs)(), win.settling_tail);
             if count == 0 {
@@ -759,7 +751,7 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
             } else {
                 crate::style::set_sticky_top(top);
                 let marks = (h.ends)().recall.marks(session);
-                let ctx = StepMemoCtx::new(h.step_memo, p, (session, key, std::rc::Rc::as_ptr(&marks) as usize), (top, live, fade, script_diffs));
+                let ctx = StepMemoCtx::new(h.step_memo, p, (session, key, std::rc::Rc::as_ptr(&marks) as usize), (top, live, fade));
                 let _marks = crate::recall::enter(marks);
                 let _viewable_pass = crate::tools::enter_viewable_pass();
                 let mut built_rows: Option<Vec<El>> = None;
