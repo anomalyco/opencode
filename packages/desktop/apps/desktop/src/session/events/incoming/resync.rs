@@ -769,6 +769,7 @@ pub(super) fn apply_pending_kind(
     let mut seen: Option<HashSet<String>> = (items.len() > 2 && s.pending.len() + items.len() > 16)
         .then(|| s.pending.iter().map(|p| p.id().to_owned()).collect());
     for p in items {
+        if s.request_reads.replied_after(p.id(), epoch) { continue; }
         if let Some(set) = seen.as_mut() {
             if set.contains(p.id()) {
                 if !s.kernel.slots.get(&crate::permission::PERMISSION_SENT).for_server(s.checkout.active_untracked()).replied(p.id()) {

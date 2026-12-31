@@ -651,17 +651,17 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let perm_failed = matches!(&permissions, Err(e) if !is_not_found(e));
             let form_failed = matches!(&forms, Err(e) if !is_not_found(e));
             let any_failed = perm_failed || form_failed;
-            s.settle_pending(&session, directory.as_deref(), epoch, any_failed, tx);
             let mut changed = false;
-            // Sync permissions and forms independently: a transient HTTP error on either endpoint
-            // never prunes cached items, and a delayed GET never deletes a request that arrived
-            // over SSE after `epoch` was stamped (`data.ts:2132,2182`).
+            // Sync permissions and forms independently before `settle_pending` prunes in-flight
+            // `sse_replied` stamps: a transient HTTP error never prunes cached items, and a
+            // delayed GET neither deletes a newer SSE arrival nor resurrects a replied one.
             if let Ok(items) = permissions {
                 changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, false, items);
             }
             if let Ok(items) = forms {
                 changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, true, items);
             }
+            s.settle_pending(&session, directory.as_deref(), epoch, any_failed, tx);
             resync::on_pending_landed(s, epoch, tx);
             return changed;
         }
