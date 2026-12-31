@@ -414,11 +414,30 @@ pub fn paste_focused_terminal(
     content: &rune::ClipboardContent,
     tx: &mut Tx,
 ) -> bool {
-    let Some((wk, id)) = terminal_focus(host) else { return false };
     let text = content.text();
     if text.is_empty() {
         return false;
     }
+    // A plugin stream's surface is not a side-strip key, so `terminal_focus` cannot resolve it;
+    // while the terminal's screen holds the keyboard, the last plugin viewport that took focus
+    // (a key or a press there) is the paste's target.
+    let focused = terminal_focus(host).or_else(|| {
+        if tx.focused() != Some(grid::SCREEN_KEY) {
+            return None;
+        }
+        let target = host.terminal_untracked().plugin_focus.borrow().clone();
+        // The record can outlive the stream (exit, reap, hot reload): paste only where the tab
+        // still is, else the paste falls through as it did before.
+        target.filter(|(wk, id)| {
+            host.terminal_untracked()
+                .workspaces
+                .get(wk)
+                .is_some_and(|ws| ws.tabs.iter().any(|t| t.id == *id))
+        })
+    });
+    let Some((wk, id)) = focused else {
+        return false;
+    };
     paste::paste_into_terminal(host, &wk, &id, text.to_owned(), tx);
     true
 }
