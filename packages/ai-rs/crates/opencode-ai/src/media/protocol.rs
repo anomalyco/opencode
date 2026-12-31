@@ -456,6 +456,11 @@ pub trait VideoRouteProtocol: Send + Sync {
 
     fn start_path(&self, request: &crate::media::video::VideoRequest) -> String;
 
+    /// Headers sent only on the submit POST, never on poll or cancel calls; caller headers win.
+    fn start_headers(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     fn encode_start(&self, request: &crate::media::video::VideoRequest) -> Result<MediaBody>;
 
     fn decode_start(
@@ -501,6 +506,9 @@ pub(crate) trait QueuedProtocol: Send + Sync {
     fn kind(&self) -> MediaProtocolKind;
     fn base_url_for(&self, model: &Model) -> Option<String>;
     fn start_path(&self, request: &Self::Request) -> String;
+    fn start_headers(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
     fn encode_start(&self, request: &Self::Request) -> Result<MediaBody>;
     fn decode_start(
         &self,
@@ -589,6 +597,9 @@ impl QueuedProtocol for dyn VideoRouteProtocol + '_ {
     fn start_path(&self, request: &Self::Request) -> String {
         VideoRouteProtocol::start_path(self, request)
     }
+    fn start_headers(&self) -> &'static [(&'static str, &'static str)] {
+        VideoRouteProtocol::start_headers(self)
+    }
     fn encode_start(&self, request: &Self::Request) -> Result<MediaBody> {
         VideoRouteProtocol::encode_start(self, request)
     }
@@ -647,7 +658,17 @@ pub(crate) async fn start_queued<P: QueuedProtocol + ?Sized + 'static>(
         crate::retry::RetryKind::Unexecuted,
         client.clock().as_ref(),
         || async {
-            let response = submit_media_body(client, model, &exchange, &path, &body).await?;
+            let url = join_url(&exchange.base_url, &path, &exchange.query)?;
+            let response = send_exchange(
+                client,
+                model,
+                &exchange,
+                "POST",
+                url,
+                Some(&body),
+                protocol.start_headers(),
+            )
+            .await?;
             protocol
                 .decode_start(
                     response,
@@ -868,7 +889,7 @@ pub(crate) async fn submit_media_body(
     body: &MediaBody,
 ) -> Result<ExecutedResponse> {
     let url = join_url(&exchange.base_url, path, &exchange.query)?;
-    send_exchange(client, model, exchange, "POST", url, Some(body)).await
+    send_exchange(client, model, exchange, "POST", url, Some(body), &[]).await
 }
 
 pub(crate) async fn call_followup(
@@ -879,7 +900,7 @@ pub(crate) async fn call_followup(
     path: &str,
 ) -> Result<ExecutedResponse> {
     let url = resolve_followup_url(&exchange.base_url, path, &exchange.query)?;
-    send_exchange(client, model, exchange, method, url, None).await
+    send_exchange(client, model, exchange, method, url, None, &[]).await
 }
 
 async fn send_exchange(
@@ -889,6 +910,7 @@ async fn send_exchange(
     method: &str,
     url: String,
     body: Option<&MediaBody>,
+    fixed_headers: &[(&str, &str)],
 ) -> Result<ExecutedResponse> {
     send_media_request(
         client.executor()?,
@@ -897,7 +919,7 @@ async fn send_exchange(
             method,
             url,
             body,
-            fixed_headers: &[],
+            fixed_headers,
             merged_http: &exchange.http,
             api_key: exchange.api_key.as_ref(),
             middlewares: &exchange.call_middlewares,
