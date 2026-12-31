@@ -240,7 +240,7 @@ export function Session(props: {
   if (!embedded()) {
     createEffect(() => {
       const title = Locale.truncate(session()?.title ?? "", 50)
-      epilogue.session({ title, sessionID: session()?.id })
+      epilogue.session({ title, sessionID: currentSessionID() })
     })
     onCleanup(() => epilogue.session())
   }
