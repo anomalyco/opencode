@@ -28,7 +28,10 @@ pub use split_bridge::{
 
 /// Each question's text, and its answer once the call has them (`None` before).
 pub fn answers(input: &Value, metadata: &Value) -> (Vec<String>, Option<Vec<String>>) {
-    let questions: Vec<String> = input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str().map(str::to_owned)).collect();
+    // A model may send `questions` as a JSON string. Core parses it to run the call
+    // (`tool-input-repair.ts`), but the stored input stays as the model sent it.
+    let parsed = input["questions"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let questions: Vec<String> = parsed.as_ref().unwrap_or(&input["questions"]).as_array().into_iter().flatten().filter_map(|q| q["question"].as_str().map(str::to_owned)).collect();
     let got: Vec<Vec<String>> = metadata["answers"]
         .as_array()
         .into_iter()

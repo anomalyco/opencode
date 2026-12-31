@@ -2560,6 +2560,8 @@ export function createData(config: CreateDataInput) {
         invalidate(sessionID: string) {
           sync.invalidate(`session.message:${sessionID}`)
         },
+        /** Drop one session's loaded transcript, keeping its metadata; the next sync reloads its newest page. */
+        evict: evictSession,
       },
       permission: {
         list(sessionID: string) {

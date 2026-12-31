@@ -1,9 +1,10 @@
 import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Framing } from "../route/framing.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
-import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { ProviderShared } from "./shared.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -23,7 +24,7 @@ export type OpenAISpeechOptions = {
   readonly stream_format?: "sse" | "audio"
 } & Record<string, unknown>
 
-export type Request = SpeechRequest<SpeechModel<OpenAISpeechOptions>>
+export type Request = SpeechRequest<Model<"speech", OpenAISpeechOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema

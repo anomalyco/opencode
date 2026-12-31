@@ -334,6 +334,7 @@ mod timeline_ops {
         fn software_decorative_reduced(&self) -> bool;
         fn rows(&self, t: &Transcript) -> Rc<Projection>;
         fn assistive(&self) -> bool;
+        fn screen_reader(&self) -> bool;
         fn inside_root_document(&self) -> bool;
         fn ends(&self) -> &Ends;
         fn more_above(&self, id: &str) -> bool;
@@ -346,7 +347,8 @@ mod timeline_ops {
         fn timeline_tiles(&self) -> bool;
         fn has_running_subagent(&self, session: &str) -> bool;
         fn drawn_running_subagent(&self, session: &str, wake: bool) -> Option<bool>;
-        fn layout(&self, p: &Pal, sk: &str) -> LayoutInfo;
+        fn is_primary_session(&self, id: &str) -> bool;
+        fn layout(&self, p: &Pal, sk: &str, primary: bool) -> LayoutInfo;
         fn row_ctx(&self, p: &Pal, id: &str, t: Option<&Transcript>, a: (f32, u64, f32, Option<usize>)) -> TimelineRowCtx;
         fn settling_row(&self, id: &str) -> Option<Box<str>>;
         fn has_transcript_version(&self, id: &str) -> bool;
@@ -381,6 +383,7 @@ mod timeline_ops {
         fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
         fn rows(&self, t: &Transcript) -> Rc<Projection> { rows(self, t) }
         fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
+        fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
         fn inside_root_document(&self) -> bool { <S as TimelineHost>::inside_root_document(self) }
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
         fn more_above(&self, id: &str) -> bool { <S as TimelineHost>::more_above(self, id) }
@@ -393,7 +396,8 @@ mod timeline_ops {
         fn timeline_tiles(&self) -> bool { <S as TimelineHost>::timeline_tiles(self) }
         fn has_running_subagent(&self, session: &str) -> bool { <S as TimelineHost>::has_running_subagent(self, session) }
         fn drawn_running_subagent(&self, session: &str, wake: bool) -> Option<bool> { <S as TimelineHost>::drawn_running_subagent(self, session, wake) }
-        fn layout(&self, p: &Pal, sk: &str) -> LayoutInfo { row_height::layout(self, p, sk) }
+        fn is_primary_session(&self, id: &str) -> bool { crate::genui::is_primary_session(self, Some(id)) }
+        fn layout(&self, p: &Pal, sk: &str, primary: bool) -> LayoutInfo { row_height::layout(self, p, sk, primary) }
         fn row_ctx(&self, p: &Pal, id: &str, t: Option<&Transcript>, (sticky, layout, fade, latest): (f32, u64, f32, Option<usize>)) -> TimelineRowCtx {
             TimelineRowCtx::new(self, p, id, t, sticky, layout, fade, latest)
         }
@@ -535,13 +539,15 @@ fn timeline_inner_ops(
     s: &dyn timeline_ops::TimelineOps, p: &Pal, id: &str, t: Option<&Transcript>, (lane, top, header): (f32, f32, Option<El>),
 ) -> El {
     let t = t.filter(|_| !s.ends().due(id));
+    let primary = s.is_primary_session(id);
     let (prep, stack_base) = chrome::prepare_timeline(
-        p, id, (t.is_some(), lane, top, header.is_some()),
+        p, id, (t.is_some(), lane, top, header.is_some(), primary),
         &chrome::TimelinePrepHooks {
             knobs: &|| s.knobs(),
             software_decorative_reduced: &|| s.software_decorative_reduced(),
             build_specs: &|| t.map(|t| s.rows(t)).unwrap_or_default(),
             assistive: &|| s.assistive(),
+            screen_reader: &|| s.screen_reader(),
             inside_root_document: &|| s.inside_root_document(),
             ends: &|| s.ends(),
             more_above: &|| s.more_above(id),
@@ -566,7 +572,7 @@ fn timeline_inner_ops(
         let vp = chrome::prepare_virtual_env(
             p, &prep,
             &chrome::VirtualEnvHooks {
-                layout: &|sk| s.layout(p, sk),
+                layout: &|sk| s.layout(p, sk, primary),
                 row_ctx: &|layout| s.row_ctx(p, id, t, (prep.sticky, layout, prep.word_fade, latest_copy)),
                 settling_row: &|| s.settling_row(id),
                 has_transcript_version: &|| s.has_transcript_version(id),

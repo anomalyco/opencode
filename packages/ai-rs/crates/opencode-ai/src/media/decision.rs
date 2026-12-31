@@ -12,13 +12,13 @@ use serde_json::Value;
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::read_executed_body;
+use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaSource, detect_media_type};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::DecisionProviderOptions;
+use crate::schema::media::{MediaAsset, MediaSource};
+use crate::schema::native_options::DecisionNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -389,12 +389,12 @@ pub struct DecisionRequest {
     /// Ordered decision questions to evaluate.
     pub questions: Vec<DecisionQuestion>,
     /// Typed, protocol-validated per-provider decision options.
-    pub provider_options: Option<DecisionProviderOptions>,
+    pub native: Option<DecisionNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl DecisionRequest {
@@ -408,10 +408,10 @@ impl DecisionRequest {
             model,
             input: input.into_iter().collect(),
             questions: questions.into_iter().collect(),
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -434,8 +434,8 @@ impl DecisionRequest {
     }
 
     /// Attach typed, protocol-checked per-provider decision options.
-    pub fn provider_options(mut self, options: impl Into<DecisionProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<DecisionNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -468,6 +468,8 @@ pub struct DecisionResponse {
 /// Validate, materialize URL media when required, execute, and post-validate a [`DecisionRequest`].
 pub(crate) async fn execute_decision(
     executor: &RequestExecutor,
+    retry: &crate::retry::RetryOptions,
+    clock: &dyn crate::media::job::Clock,
     request: DecisionRequest,
     options: RunOptions,
 ) -> Result<DecisionResponse> {
@@ -496,9 +498,9 @@ pub(crate) async fn execute_decision(
     let timeouts = merged_http.timeout.unwrap_or_default();
 
     let mut resolved = request.clone();
-    if let Some(opts) = &resolved.provider_options {
+    if let Some(opts) = &resolved.native {
         opts.validate_for(protocol.id())?;
-        deep_merge_json(&mut resolved.native, opts.to_wire_map());
+        deep_merge_json(&mut resolved.native_raw, opts.to_wire_map());
     }
     if protocol.inline_media() {
         let mut materialized = Vec::with_capacity(resolved.input.len());
@@ -508,18 +510,7 @@ pub(crate) async fn execute_decision(
         resolved.input = materialized;
     }
 
-    let base_url = resolved.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: resolved.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                resolved.model.provider(),
-                resolved.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = resolved.model.require_base_url()?;
 
     let default_path = protocol.path(resolved.model.id());
     let path = resolved.model.resolve_path(&default_path);
@@ -532,11 +523,7 @@ pub(crate) async fn execute_decision(
     );
     let url = join_url(base_url, &path, &query)?;
 
-    if !resolved.model.native_defaults().is_empty() {
-        let mut effective = resolved.model.native_defaults().clone();
-        deep_merge_json(&mut effective, resolved.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
@@ -564,23 +551,33 @@ pub(crate) async fn execute_decision(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    http_request.apply_encoding(merged_http.encoding)?;
     resolved
         .model
         .auth()
         .apply_custom(&mut http_request, resolved.api_key.as_ref())?;
 
-    let executed = executor
-        .execute(http_request, timeouts, &options.middlewares)
-        .await?;
-    let body_bytes = read_executed_body(executed.body).await?;
-    let body_text = String::from_utf8_lossy(&body_bytes);
-    let response = protocol.decode_response(&resolved, &body_text)?;
+    let (body_text, response) = crate::retry::retry_future(
+        retry,
+        crate::retry::RetryKind::Unexecuted,
+        clock,
+        || async {
+            let executed = executor
+                .execute(http_request.clone(), timeouts, &options.middlewares)
+                .await?;
+            let body_bytes = read_executed_body(executed.body).await?;
+            let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
+            let response = protocol.decode_response(&resolved, &body_text)?;
+            Ok((body_text, response))
+        },
+    )
+    .await?;
 
     if !answers_match(&resolved.questions, &response.answers) {
         return Err(AiError::invalid_output(
             protocol.id(),
             "Decision answers do not match the requested questions",
-            Some(body_text.into_owned()),
+            Some(body_text),
         ));
     }
 
@@ -614,34 +611,16 @@ fn validate_decision_request(request: &DecisionRequest) -> Result<()> {
 async fn materialize_part(
     executor: &RequestExecutor,
     part: DecisionPart,
-    timeouts: crate::schema::options::TimeoutConfig,
+    timeouts: crate::schema::options::TimeoutOptions,
 ) -> Result<DecisionPart> {
     let DecisionPart::Media { media, filename } = part else {
         return Ok(part);
     };
-    let MediaSource::Url { url } = &media.source else {
+    if !matches!(media.source, MediaSource::Url { .. }) {
         return Ok(DecisionPart::Media { media, filename });
-    };
-    let req = HttpRequest::new("GET", url.clone());
-    // Do not run per-call provider middlewares on third-party media downloads (matches TS MediaIO.download).
-    let executed = executor.execute(req, timeouts, &[]).await?;
-    let content_type = executed
-        .headers
-        .get("content-type")
-        .map(|s| s.split(';').next().unwrap_or(s).trim().to_owned());
-    let data = read_executed_body(executed.body).await?;
-    let media_type =
-        if !media.media_type.is_empty() && media.media_type != "application/octet-stream" {
-            media.media_type
-        } else if let Some(sniffed) = detect_media_type(&data) {
-            sniffed.to_owned()
-        } else {
-            content_type.unwrap_or_else(|| "application/octet-stream".to_owned())
-        };
-    Ok(DecisionPart::Media {
-        media: MediaAsset::from_bytes(data, media_type),
-        filename,
-    })
+    }
+    let media = crate::media::io::materialize_with_executor(executor, &media, timeouts).await?;
+    Ok(DecisionPart::Media { media, filename })
 }
 
 fn is_prob(v: f64) -> bool {

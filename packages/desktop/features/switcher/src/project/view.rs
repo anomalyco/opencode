@@ -21,10 +21,11 @@ use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branche
 const WINDOW_THRESHOLD: usize = 24;
 const ROW_STRIDE: f32 = dlg::COMPACT_ROW_H + dlg::COMPACT_ROW_GAP;
 
-static DASHED_SQUARE: rune::Icon = rune::Icon {
-    name: "dashed-square",
+/// The home folder's glyph.
+pub static HOUSE: rune::Icon = rune::Icon {
+    name: "house",
     view: 16.0,
-    body: r#"<path d="M4 2.5H2.5V4 M6.5 2.5H9.5 M12 2.5H13.5V4 M13.5 6.5V9.5 M13.5 12V13.5H12 M9.5 13.5H6.5 M4 13.5H2.5V12 M2.5 9.5V6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M2.5 6.75L8 2.25L13.5 6.75V13.5H9.75V9.5H6.25V13.5H2.5V6.75Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
 
 struct ProjectRowSpec<'a> {
@@ -174,7 +175,7 @@ fn view_inner(host: &dyn ProjectSwitcherHost, ops: &dyn ProjectSwitcherOps, p: &
         flush_gap(&mut children, &mut skipped);
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, dir)));
         let shortcut = match r.kind {
-            RowKind::NoProject => Some(Bind::NoProject),
+            RowKind::Home { .. } => Some(Bind::HomeFolder),
             RowKind::Add => Some(Bind::OpenProject),
             _ => None,
         };
@@ -324,10 +325,10 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             main.child(icon(glyph, 16.0).color(p.icon_muted))
                 .child(row().key("text").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().child(named(title, 0.6)).child(description(&r.subtitle)))
         }
-        RowKind::NoProject => main
-            .child(icon(&DASHED_SQUARE, 16.0).color(p.icon_muted))
-            .child(title.shrink().min_w(0.0))
-            .children(s.draft_dir().is_some_and(opencode_kit::path::is_scratch).then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))),
+        RowKind::Home { directory } => main
+            .child(icon(&HOUSE, 16.0).color(p.icon_muted))
+            .child(row().key("text").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().child(named(title, 0.55)).child(description(&r.subtitle)))
+            .children(s.draft_dir().is_some_and(|dir| same_directory(dir, directory)).then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))),
         RowKind::Add => main.child(icon(&ic::PLUS, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
     }
 }

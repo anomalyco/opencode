@@ -11,11 +11,11 @@ use serde_json::{Map, Value};
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::read_executed_body;
+use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata};
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -305,7 +305,7 @@ pub struct ExtractionRequest {
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl ExtractionRequest {
@@ -322,7 +322,7 @@ impl ExtractionRequest {
             reference_date: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -396,18 +396,7 @@ pub(crate) async fn execute_extraction(
         }
     };
 
-    let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: request.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                request.model.provider(),
-                request.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = request.model.require_base_url()?;
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
@@ -422,11 +411,7 @@ pub(crate) async fn execute_extraction(
     let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
-    if !request.model.native_defaults().is_empty() {
-        let mut effective = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective, request.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
@@ -456,6 +441,7 @@ pub(crate) async fn execute_extraction(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    http_request.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()

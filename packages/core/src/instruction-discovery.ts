@@ -2,7 +2,8 @@ export * as InstructionDiscovery from "./instruction-discovery.js"
 
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { createPatch } from "diff"
+import { LineDiff } from "@opencode/util/line-diff"
+import { formatPatch } from "diff"
 import { Bus } from "./bus.js"
 import { Instructions } from "./instructions/index.js"
 import { State } from "./state.js"
@@ -144,14 +145,16 @@ function renderUpdate(previous: ReadonlyArray<File>, current: ReadonlyArray<File
     ...changes.removed.map((file) => `The instructions from ${file.path} no longer apply.`),
     ...changes.added.map((file) => `New instructions apply from:\n${render([file])}`),
     ...changes.changed.map(({ previous: before, current: after }) => {
-      const patch = createPatch(after.path, before.content, after.content, "", "", { context: 3 })
+      const replacement = `The instructions changed:\n${render([after])}`
+      const bounded = LineDiff.exact(after.path, before.content, after.content, { context: 3 })
+      if (!bounded) return replacement
+      const patch = formatPatch(bounded)
       const diff = [
         `The instructions from ${after.path} changed. Here's the diff:`,
         "```diff",
         patch.slice(patch.indexOf("@@")).trimEnd(),
         "```",
       ].join("\n")
-      const replacement = `The instructions changed:\n${render([after])}`
       return diff.length < replacement.length ? diff : replacement
     }),
   ]

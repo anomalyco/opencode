@@ -16,7 +16,6 @@ use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use opencode_plugin_runtime::boot::BootEvent;
-use opencode_plugin_runtime::machines::Trust;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::sources::Origin;
 use opencode_plugin_runtime::sources::{Found, Tier};
@@ -29,7 +28,6 @@ use super::core::{adopt, folders_read, runs_here};
 use super::host::{CompileHooks, ErasedCompiled, FolderScanFilter};
 use super::host::{
     BoolAction, BootAction, FolderScan, HostQuery, PluginBootHost, PluginLifeKind, ReadMode,
-    TextQuery,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::later::adopt_later_id;
@@ -188,22 +186,12 @@ fn step_one_later(host: &mut dyn PluginBootHost, tx: &mut Tx) -> StepOutcome {
         };
         first.manifest.app.as_deref().and_then(|entry| {
             let id = first.manifest.id.as_str();
-            let saved = || {
-                ro.text(TextQuery::TrustedHash { id, mode: ReadMode::Untracked })
-                    .map(str::to_owned)
-            };
             (first.error.is_none()
                 && runs_here(ro, &first.manifest)
-                && !ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Untracked })
+                && (first.tier == Tier::Bundled || !ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Untracked }))
                 && id != "opencode"
                 && !(matches!(first.tier, Tier::User | Tier::Package)
                     && ro.query(HostQuery::IsBuiltinId(id)))
-                && Trust::at_launch(
-                    first.tier.needs_trust(),
-                    first.hash.as_deref().unwrap_or_default(),
-                    saved().as_ref(),
-                )
-                .allows()
                 && !ro.query(HostQuery::AppHalfRuns(id))
                 && ro.query(HostQuery::StoreAnswersFor(id))
                 && (cfg!(not(all(target_arch = "wasm32", rune_wasm_split)))
@@ -612,17 +600,11 @@ fn should_precompile_scanned(
     if existing.is_some_and(|t| t <= f.tier) && !shadows {
         return false;
     }
-    let trust = Trust::at_launch(
-        f.tier.needs_trust(),
-        f.hash.as_deref().unwrap_or_default(),
-        filter.trusted.get(id),
-    );
     f.error.is_none()
         && !shadows
         && id != "opencode"
         && opencode_plugin_runtime::boot::runs_here(&f.manifest, filter.channel)
-        && !filter.disabled.contains(id)
-        && trust.allows()
+        && (f.tier == Tier::Bundled || !filter.disabled.contains(id))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -643,7 +625,7 @@ fn compile_scanned_entry(f: &Found, hooks: CompileHooks) -> Option<ErasedCompile
 
 /// Precompiles eligible discovered folder plugins on the background scan worker (catching panics
 /// per entry without executing scripts) while preserving exact `found` order. Authoritative tier,
-/// shadow, disabled, and trust checks still run on the UI thread in `adopt_one`.
+/// shadow, and disabled checks still run on the UI thread in `adopt_one`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn precompile_scanned_folders(
     found: Vec<Found>,

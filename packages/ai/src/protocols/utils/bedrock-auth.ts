@@ -98,7 +98,17 @@ export const sigV4 = (
         )
       }
       const credentials = Effect.isEffect(source) ? yield* source : source
-      const headersForSigning = Headers.set(input.headers, "content-type", "application/json")
+      // Validate before aws4fetch calls `Headers.set`; `accessKeyId` sits inside `Authorization`, so wrap it to catch
+      // leading/trailing newlines that `Headers` would otherwise trim.
+      yield* Auth.validateHeaders([
+        ["authorization", `Credential=${credentials.accessKeyId}/`],
+        ...(credentials.sessionToken === undefined
+          ? []
+          : ([["x-amz-security-token", credentials.sessionToken]] as const)),
+      ])
+      const headersForSigning = Headers.has(input.headers, "content-type")
+        ? input.headers
+        : Headers.set(input.headers, "content-type", "application/json")
       const signed = yield* signRequest({
         url: input.url,
         body: input.body,

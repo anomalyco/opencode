@@ -80,7 +80,7 @@ describe("acp prompt turns over the wire", () => {
         submitted.id,
         reasoningDelta(sessionID, "msg_assistant", "think-1"),
         reasoningDelta(sessionID, "msg_assistant", " continued"),
-        textDelta(sessionID, "msg_assistant", "hello", 1),
+        textDelta(sessionID, "msg_assistant", "hello"),
         reasoningDelta(sessionID, "msg_assistant", "think-2", 1),
         toolStarted(sessionID, "call_ok", "shell"),
         toolCalled(sessionID, "call_ok", { command: "printf done", workdir: "sub" }),
@@ -355,8 +355,8 @@ describe("acp prompt turns over the wire", () => {
   test("completes an edit whose recorded patch cannot be parsed (#54831)", async () => {
     await using dir = await tmpdir()
     await Bun.write(path.resolve(dir.path, "notes.txt"), "world\n")
-    // A newline in a file name breaks the patch header the same way.
-    const patch = createTwoFilesPatch("notes.txt\nx", "notes.txt\nx", "hello\n", "world\n")
+    // A newline in a file name breaks the patch header the same way. Core writes names unquoted, unlike `diff`.
+    const patch = createTwoFilesPatch("NAME", "NAME", "hello\n", "world\n").replaceAll("NAME", "notes.txt\nx")
     await using acp = await startWire({
       onPrompt: ({ sessionID, id }) =>
         turn(

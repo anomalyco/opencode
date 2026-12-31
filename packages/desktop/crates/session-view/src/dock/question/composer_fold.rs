@@ -5,7 +5,7 @@
 use std::f32::consts::PI;
 
 use rune::machine::Effects;
-use rune::{Anim, Curve, Easing, El, Tx, col, el, icon, row};
+use rune::{Anim, Curve, Easing, El, Spring, Tx, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::shared::{
@@ -196,8 +196,12 @@ pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event
                 tx.instant();
             }
             Effect::MorphFold => {
-                tx.animated();
-                tx.motion_curve(FOLD);
+                if quiet_motion(s) {
+                    tx.instant();
+                } else {
+                    tx.animated();
+                    tx.motion_curve(FOLD);
+                }
                 tx.follow_edge();
             }
             Effect::FocusMinimize(visible) => {
@@ -208,8 +212,16 @@ pub(super) fn run_dock_event<S: DockHost>(s: &mut S, f: &Form, tab: usize, event
     }
 }
 
-fn tint_ease() -> Anim {
-    Anim::new(Curve::tween(0.12, Easing::EASE_OUT))
+fn quiet_motion<S: DockHost>(s: &S) -> bool {
+    s.reduced_motion() || opencode_ui::style::settled_software()
+}
+
+fn tint_ease(quiet: bool) -> Anim {
+    if quiet { Anim::INSTANT } else { Anim::new(Curve::tween(0.12, Easing::EASE_OUT)) }
+}
+
+fn fold_spring(quiet: bool) -> Spring {
+    if quiet { Spring::NONE } else { FOLD }
 }
 
 pub(super) fn header_tint<S: DockHost>(s: &S, form_id: &str, live: bool) -> bool {
@@ -263,7 +275,7 @@ fn dismiss_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live:
 }
 
 /// `question-fold-toggle` (`question-answer-composer.css:320-355`).
-fn open_fold_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live: bool, shown: bool) -> El {
+fn open_fold_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live: bool, shown: bool, quiet: bool) -> El {
     let btn = el()
         .key("q-minimize")
         .role("button")
@@ -273,8 +285,8 @@ fn open_fold_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, liv
         .radius(6.0)
         .center()
         .opacity(if shown { 1.0 } else { 0.0 })
-        .opacity_motion(tint_ease())
-        .child(crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted), 0.0, FOLD));
+        .opacity_motion(tint_ease(quiet))
+        .child(crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted), 0.0, fold_spring(quiet)));
     if !live {
         return btn.disabled(true).focusable(false);
     }
@@ -296,12 +308,12 @@ fn open_fold_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, liv
 }
 
 /// Folded restore button beside Dismiss (`session-question-dock-classic.tsx:1019-1035`).
-fn restore_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live: bool) -> El {
-    let glyph = crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted), PI, FOLD);
+fn restore_button<S: DockHost>(p: &Pal, bound: &std::rc::Rc<BoundRequest>, live: bool, quiet: bool) -> El {
+    let glyph = crate::style::turn_icon_spring(icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted), PI, fold_spring(quiet));
     let b = header_icon_btn(p, "q-minimize", opencode_i18n::t!("session.question.restore"), glyph, live)
         .expanded(false)
         .opacity(if live { 1.0 } else { 0.5 })
-        .opacity_motion(tint_ease());
+        .opacity_motion(tint_ease(quiet));
     if !live {
         return b;
     }
@@ -339,14 +351,14 @@ pub(super) fn prompt_width(total: usize, minimized: bool) -> f32 {
 }
 
 #[inline(never)]
-fn header_actions(minimized: bool, fold_focused: bool, dashes: Option<El>, fold_btn: El, dismiss_btn: El) -> El {
+fn header_actions(minimized: bool, fold_focused: bool, quiet: bool, dashes: Option<El>, fold_btn: El, dismiss_btn: El) -> El {
     let actions = row().key("q-header-actions").mr(-3.0).gap(8.0).center_y().hit();
     let Some(dashes) = dashes else {
         return actions.child(fold_btn).child(dismiss_btn);
     };
     let dashes = dashes
         .opacity(if !minimized && fold_focused { 0.0 } else { 1.0 })
-        .opacity_motion(tint_ease());
+        .opacity_motion(tint_ease(quiet));
     // Keep `q-fold-swap/q-fold-overlay/q-minimize/chevron` at the same hierarchical `NodePath`
     // across expanded and minimized states so `0.0 <-> PI` rotates smoothly on `FOLD`.
     let swap = if minimized {
@@ -369,9 +381,9 @@ fn header_actions(minimized: bool, fold_focused: bool, dashes: Option<El>, fold_
 }
 
 #[inline(never)]
-fn header_frame(p: &Pal, stacked: bool, minimized: bool, tint: bool, details: El, actions: El) -> El {
+fn header_frame(p: &Pal, stacked: bool, minimized: bool, tint: bool, quiet: bool, details: El, actions: El) -> El {
     let v_pad = if minimized { 4.0 } else { 2.0 };
-    let tint_bg = el().key("q-header-tint").absolute(0.0, 0.0).w_full().h_full().radius(8.0).fill(p.layer1).opacity(if tint { 1.0 } else { 0.0 }).opacity_motion(tint_ease());
+    let tint_bg = el().key("q-header-tint").absolute(0.0, 0.0).w_full().h_full().radius(8.0).fill(if opencode_ui::glass::is_active() { p.hover } else { p.layer1 }).opacity(if tint { 1.0 } else { 0.0 }).opacity_motion(tint_ease(quiet));
     let base = if stacked { col().gap(2.0) } else { row().gap(12.0).items_start() }
         .key("q-header")
         .ml(-10.0)
@@ -395,21 +407,22 @@ fn header_frame(p: &Pal, stacked: bool, minimized: bool, tint: bool, details: El
 pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<BoundRequest>, tab: usize, details: El, minimized: bool, live: bool) -> El {
     let total = f.fields.len();
     let tint = header_tint(s, &f.id, live);
+    let quiet = quiet_motion(s);
     let fold_focused = s.dock().state.for_form(&f.id).is_some_and(|a| a.fold == FoldPhase::Open { fold_key_focused: true });
     let (progress_mode, _, stacked) = header_layout(total, minimized);
     let dashes = (total > 1).then(|| progress(s, p, f, bound, tab, live, progress_mode));
     let fold_btn = if minimized {
-        restore_button::<S>(p, bound, live)
+        restore_button::<S>(p, bound, live, quiet)
     } else {
-        open_fold_button::<S>(p, bound, live, if total > 1 { fold_focused } else { tint || fold_focused })
+        open_fold_button::<S>(p, bound, live, if total > 1 { fold_focused } else { tint || fold_focused }, quiet)
     };
     let dismiss_btn = dismiss_button::<S>(p, bound, live, total <= 1 && !minimized);
-    let mut actions = header_actions(minimized, fold_focused, dashes, fold_btn, dismiss_btn);
+    let mut actions = header_actions(minimized, fold_focused, quiet, dashes, fold_btn, dismiss_btn);
     if live && (minimized || total > 1) {
         let b_hover = std::rc::Rc::clone(bound);
         actions = actions.on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| track_actions_hover(s, &b_hover, inside, tx));
     }
-    let header_row = header_frame(p, stacked, minimized, tint, details, actions);
+    let header_row = header_frame(p, stacked, minimized, tint, quiet, details, actions);
     if live {
         let (b_hover, b_press) = (std::rc::Rc::clone(bound), std::rc::Rc::clone(bound));
         header_row

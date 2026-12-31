@@ -1,7 +1,6 @@
 //! What the app keeps for plugins: each plugin's enabled override (`plugin`, Desktop's
-//! `enable-state.ts`) and the files a third-party plugin's user trusted (`plugin_trust`), written
-//! together as one Tier 0 record; each plugin's own values are `state` rows under
-//! [`crate::plugin_namespace`] (Desktop's `plugin/storage.ts:31`).
+//! `enable-state.ts`), written as one Tier 0 record; each plugin's own values are `state` rows
+//! under [`crate::plugin_namespace`] (Desktop's `plugin/storage.ts:31`).
 //!
 //! The first frame's plugins read their values from the boot record ([`boot_slice`]): every
 //! plugin's global values and the values of the sessions the windows show, small ones only, with
@@ -21,15 +20,13 @@ pub(crate) const SLICE_CAP: usize = 16 * 1024;
 /// Host bookkeeping keys in plugin namespaces (`rune.recent:<name>`): never in the record.
 pub const HOST_KEY_PREFIX: &str = "rune.";
 
-/// One plugin's record: its enabled override (none: as shipped, on) and the SHA-256 of the
-/// files the user trusted (none: never trusted, or no longer).
+/// One plugin's record: its enabled override (none: default, on).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginRecord {
     pub enabled: Option<bool>,
-    pub trusted: Option<String>,
 }
 
-/// Plugin enable overrides and trust, Tier 0.
+/// Plugin enable overrides, Tier 0.
 pub struct PluginStore<'a> {
     pub(crate) storage: &'a Storage,
 }
@@ -45,15 +42,6 @@ impl PluginStore<'_> {
         self.storage.cache().plugins.iter().map(|(id, on)| (id.clone(), *on)).collect()
     }
 
-    /// The SHA-256 the user trusted for plugin `id`'s files.
-    pub fn trusted(&self, id: &str) -> Option<String> {
-        self.storage.cache().trust.get(id).cloned()
-    }
-
-    pub fn trusted_all(&self) -> Vec<(String, String)> {
-        self.storage.cache().trust.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-    }
-
     /// Writes plugin `id`'s whole record in one durable transaction; `done` runs once it is
     /// (`synchronous = FULL`), or with why it isn't.
     pub fn record(&self, id: &str, record: PluginRecord, done: Option<Done>) {
@@ -62,10 +50,6 @@ impl PluginStore<'_> {
             match record.enabled {
                 Some(on) => cache.plugins.insert(id.to_owned(), on),
                 None => cache.plugins.remove(id),
-            };
-            match &record.trusted {
-                Some(sha) => cache.trust.insert(id.to_owned(), sha.clone()),
-                None => cache.trust.remove(id),
             };
         }
         self.storage.send(Cmd::PluginRecord { id: id.to_owned(), record, done });
@@ -118,7 +102,7 @@ pub(crate) fn boot_slice<'a>(w: &mut Writer, covered: bool, shown: &[&str], rows
 }
 
 impl BootPacket {
-    /// Whether the record knows the plugins' overrides, trust and values (the plugin files were
+    /// Whether the record knows the plugins' overrides and values (the plugin files were
     /// imported, or there were none): otherwise only the database does.
     pub fn plugins_covered(&self) -> bool {
         self.is_plugins_covered()

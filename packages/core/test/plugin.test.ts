@@ -156,20 +156,7 @@ it.live("serves a local plugin's Psychoscript GUI manifest, and reloads it alone
     })
     // Windows receive the revision, so it is opaque: the plugin's options never reach them.
     expect(served?.revision).toMatch(/^[0-9a-f]{64}$/)
-    expect(served?.files).toBeUndefined()
-    const withFiles = yield* plugins.gui(id, { includeFiles: true })
-    expect(withFiles?.files?.map((f) => f.path)).toContain("plugin.toml")
-    expect(withFiles?.revision).not.toBe(served?.revision)
-    const unchanged = yield* plugins.gui(id, { includeFiles: true, revision: withFiles?.revision })
-    expect(unchanged?.files).toBeUndefined()
-    expect(unchanged?.revision).toBe(withFiles?.revision)
-    const oversized = path.join(directory, "huge.js")
-    yield* Effect.promise(() => writeFile(oversized, "x".repeat(2 * 1024 * 1024 + 1)))
-    const overflow = yield* plugins.gui(id, { includeFiles: true }).pipe(
-      Effect.ensuring(Effect.promise(() => rm(oversized, { force: true }))),
-    )
-    expect(overflow?.files).toBeUndefined()
-    expect(overflow?.filesError).toBe("plugin file exceeds 2 MiB limit")
+    expect(Object.keys(served ?? {}).sort()).toEqual(["directory", "manifest", "options", "revision"])
     expect(yield* plugins.gui(Plugin.ID.make("missing"))).toBeUndefined()
 
     // Editing only plugin.toml reloads the GUI without restarting the server entry.
@@ -223,7 +210,6 @@ it.live("does not advertise, watch, or serve a local contract 2.x native TUI plu
 
     expect((yield* plugins.list()).find((plugin) => plugin.id === id)?.features).toEqual({ server: true })
     expect(yield* plugins.gui(id)).toBeUndefined()
-    expect(yield* plugins.gui(id, { includeFiles: true })).toBeUndefined()
     expect(
       (yield* watcher.subscriptions()).some(
         (sub) => sub.type === "directory" && (sub.path === mixed || sub.path === realMixed),
@@ -857,6 +843,46 @@ it.effect("a rejected Promise plugin OAuth authorize or refresh fails with its a
       .pipe(Effect.flip)
     expect(resolve).toBeInstanceOf(Integration.AuthorizationError)
     expect(resolve.cause).toMatchObject({ message: "Refresh rejected" })
+  }),
+)
+
+it.effect("a rejected Promise plugin OAuth code callback fails with its authorization error", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const integrations = yield* Integration.Service
+    const integrationID = Integration.ID.make("code-fixture")
+    const methodID = Integration.MethodID.make("oauth")
+
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "oauth-code",
+          async setup(ctx) {
+            await ctx.integration.transform((editor) =>
+              editor.method.update({
+                integrationID,
+                method: { id: methodID, type: "oauth", label: "Fixture" },
+                authorize: async () => ({
+                  mode: "code",
+                  url: "https://example.com/device",
+                  instructions: "Paste the code",
+                  callback: () => Promise.reject(new Error("Invalid code")),
+                }),
+              }),
+            )
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+    const error = yield* integrations.oauth
+      .complete({ integrationID, attemptID: attempt.attemptID, code: "wrong" })
+      .pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Integration.AuthorizationError)
+    expect(error.message).toBe("Invalid code")
   }),
 )
 

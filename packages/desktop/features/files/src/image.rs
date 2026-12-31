@@ -337,7 +337,7 @@ pub fn evicted_stage(p: &Pal) -> El {
         .w_full()
         .fill(p.layer1)
         .center()
-        .child(rune_kit::Loader::new().size(16.0).build(&kit(p)))
+        .child(opencode_ui::widgets::loader().size(16.0).build(&kit(p)))
 }
 
 /// Whether the open file shows as a picture: a decoded image, or an SVG in preview.

@@ -33,14 +33,17 @@ export const model = {
   limit: { context: 200000, output: 32000 },
 }
 
-// The home prompt's placeholder at the default 100 columns, to the end of the row.
+// The home prompt's placeholder at the default 100x30 with no provider connected (the connect tip sits below it).
 export const HOME_PLACEHOLDER = {
   x: 16,
-  y: 16,
+  y: 14,
   width: 84,
   height: 1,
   reason: "the placeholder example: random in TS and Rust",
 }
+
+// The same placeholder once a provider is connected and the connect tip is hidden.
+export const HOME_PLACEHOLDER_CONNECTED = { ...HOME_PLACEHOLDER, y: 16 }
 
 // A `parity/deviations/<file>.md` that allows a checkpoint at most `cells` differing cells. With `styleOnly`, only
 // cells whose symbols match: their colors or attributes differ. A checkpoint's deviations add up.

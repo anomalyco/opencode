@@ -16,7 +16,7 @@ use crate::media::protocol::{
     expiring_url,
 };
 use crate::protocols::image_sizing::{self, Limits, Shape};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/images/generations";
@@ -38,7 +38,7 @@ pub struct ZaiImageOptions {
     pub user_id: Option<String>,
 }
 
-impl From<ZaiImageOptions> for NativeOptions {
+impl From<ZaiImageOptions> for NativeMap {
     fn from(options: ZaiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -127,12 +127,12 @@ impl ImageRouteProtocol for ZaiImagesProtocol {
         }
 
         let mut native_out = Map::new();
-        if let Some(uid) = request.native.get("userID")
+        if let Some(uid) = request.native_raw.get("userID")
             && !uid.is_null()
         {
             native_out.insert("user_id".into(), uid.clone());
         }
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "userID" {
                 continue;
             }
@@ -142,9 +142,7 @@ impl ImageRouteProtocol for ZaiImagesProtocol {
         }
         deep_merge_json(&mut body, native_out);
 
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

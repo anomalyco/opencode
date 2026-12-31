@@ -3,6 +3,7 @@ pub mod appearance;
 pub mod chrome;
 pub mod commands;
 pub mod diag;
+pub mod focus_mode;
 pub mod input;
 pub mod memory_reclaim;
 pub mod menus;

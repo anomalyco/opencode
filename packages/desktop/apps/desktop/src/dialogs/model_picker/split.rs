@@ -163,7 +163,9 @@ pub(super) fn is_overlay_open(s: &App) -> bool {
 
 /// Renders the open picker overlay directly when ready, or via `LazyView` on split web.
 pub(super) fn render_layer(s: &App, cx: &mut Cx<App>) -> Vec<El> {
-    let p = &crate::palette::pal(s.dark(cx));
+    let win = crate::palette::pal(s.dark(cx));
+    let hud = s.composer_ext.pickers.open().is_some_and(|k| !matches!(k, opencode_pickers::Kind::Project)).then(|| crate::shell::focus_mode::enter_menu_palette(s, cx));
+    let p: &opencode_ui::palette::Pal = hud.as_deref().unwrap_or(&win);
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { (eager_module().view_layer)(s, p) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
@@ -277,6 +279,7 @@ mod lazy {
             && pk.provider_filter.is_none()
             && pk.collapsed_providers.is_empty()
             && pk.collapsed_providers.capacity() == 0
+            && matches!(pk.drawer_pull, opencode_ui::sheet::Pull::Rest)
             && !pk.header_menu.is_open()
             && !pk.search.focused
             && !pk.search.is_composing()
@@ -353,6 +356,7 @@ mod lazy {
             st.provider_filter = None;
             st.collapsed_providers.clear();
             st.collapsed_providers.shrink_to(0);
+            st.drawer_pull = opencode_ui::sheet::Pull::Rest;
             let was_model = matches!(st.menu, menu::State::Model);
             let mut eff = menu::step(&mut st.menu, menu::Event::Close(reason));
             if was_model && matches!(eff, menu::Effect::FocusComposer) && matches!(reason, menu::CloseReason::Escape | menu::CloseReason::Picked) && tx.system_screen_reader() {

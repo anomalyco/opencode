@@ -25,12 +25,6 @@ pub enum Tier {
 }
 
 impl Tier {
-    /// Whether it waits for the user's OK before it first runs: anything that isn't shipped with
-    /// the app or named on the command line.
-    pub fn needs_trust(self) -> bool {
-        matches!(self, Self::Override | Self::User | Self::Package)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Dev => "Dev",
@@ -53,7 +47,7 @@ pub type BuiltinEntry<'a> = (
 /// A plugin's files: a folder, or the copy built into the binary.
 #[derive(Clone, Debug)]
 pub enum Origin {
-    /// A folder, with its files as they were read: what runs, and what a trust OK was for.
+    /// A folder, with its files as they were read.
     Dir { dir: PathBuf, files: Arc<[(String, String)]> },
     /// Non-script metadata/asset files (`plugin.manifest.json`, `icons/*.svg`; `locales/` are packed into
     /// `catalogs` and precompiled scripts live exclusively in `psbc`), build-time precompiled
@@ -73,11 +67,11 @@ pub struct Found {
     pub origin: Origin,
     pub tier: Tier,
     pub error: Option<String>,
-    /// The SHA-256 of its files, when it asks for trust.
+    /// The SHA-256 of its files, when computed (e.g. for sidecar package diffing).
     pub hash: Option<String>,
     /// Optional user/package configuration options exposed on `ctx.options`.
     pub options: Option<serde_json::Value>,
-    /// Optional provenance label (e.g. npm package name & version) shown in trust UI and Settings.
+    /// Optional provenance label (e.g. npm package name & version) shown in Settings.
     pub provenance: Option<String>,
     /// Originating server key for remote package plugins (None for local or built-in plugins).
     pub server: Option<String>,

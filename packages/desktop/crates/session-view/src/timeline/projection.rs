@@ -565,7 +565,7 @@ fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize) -> Op
     let span_run = if has_idle { span::run_at(t, r.start, inp.fork_at()) } else { None };
     (span_run, r.start > 0 || inp.older()).hash(&mut h);
     for i in r.start..end.min(messages.len()) {
-        shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode()).hash(&mut h);
+        shape(t, inp.shown(), i, &inp.detail, inp.flatten_code_mode()).hash(&mut h);
     }
     Some(h.finish())
 }
@@ -576,7 +576,7 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
     kept.resize(range.len(), 0);
     let from = from.max(range.start).min(range.start + old_len).min(range.end);
     for i in from..range.end {
-        let value = shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode());
+        let value = shape(t, inp.shown(), i, &inp.detail, inp.flatten_code_mode());
         let slot = &mut kept[i - range.start];
         changed |= *slot != value;
         *slot = value;
@@ -586,9 +586,9 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
 
 /// What a row shows of message `m`, hashed: its kind and id, what makes its parts show or not
 /// and how they fold, and nothing of what the row draws from it as it builds.
-fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail, script_diffs: bool, flatten_cm: bool) -> u64 {
+fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail, flatten_cm: bool) -> u64 {
     let m = &t.messages[mi];
-    let execute_block = script_diffs && !flatten_cm;
+    let execute_block = !flatten_cm;
     let mut h = hasher();
     let step = |h: &mut _, a: &model::Assistant| {
         (&a.id, a.completed.is_some(), a.has_error(), a.retry().is_some(), a.failure().map(|f| super::interrupted(&f.kind)), a.changed(), a.parts.len()).hash(h);
@@ -623,9 +623,9 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
                     (2u8, id, name, std::mem::discriminant(status), crate::detail::failed_summary(name, status, sum), sum.job_id_str(), crate::images::shows(files)).hash(h);
                     (sum.input.input_hash, sum.metadata_hash).hash(h);
                     if name == "execute" {
-                        crate::turns::codemode::hash_execute_flattened_signature(id, status, payload, script_diffs, execute_block, h);
+                        crate::turns::codemode::hash_execute_flattened_signature(id, status, payload, execute_block, h);
                     }
-                    if script_diffs && detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
+                    if detail.placement(crate::detail::Category::Edit) != crate::detail::Placement::Hidden {
                         crate::activity::rules::script_change_summaries(name, status, sum).count().hash(h);
                     }
                     (sum.input.path(), sum.loaded_len(), sum.input.input_name()).hash(h);

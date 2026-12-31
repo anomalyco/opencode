@@ -87,7 +87,7 @@ mod imp {
         StagedState, build_placement, step_retry_wake,
     };
     use super::super::popup_host::{ParentRelease, PopupInner};
-    use super::super::preview::clear_preview;
+    use super::super::preview::{clear_preview, clear_preview_on_blur};
 
     const POPUP_RETRY_WAKE_KEY: WakeKey = WakeKey::new(0x7461_6270_706f_7072);
 
@@ -292,7 +292,7 @@ mod imp {
 
     pub fn on_window_focus(host: &mut dyn TabPreviewHost, focused: bool, tx: &mut Tx) {
         if !focused {
-            clear_preview(host, tx);
+            clear_preview_on_blur(host, tx);
         }
         let host: &dyn TabPreviewHost = host;
         let Some(slot) = host.try_popup_untracked() else {

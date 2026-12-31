@@ -13,7 +13,7 @@ use rune::{El, Icon, TextStyle, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 
-use super::{ProjectSwitcherHost, QueryMatcher, RowKind, StepMode, SwitcherRow};
+use super::{ProjectSwitcherHost, QueryMatcher, RowKind, StepMode, SwitcherRow, same_directory};
 use crate::folder_name;
 
 /// How a server's row and tag mark it (`PromptServer.kind`).
@@ -143,6 +143,7 @@ pub fn server_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> 
 /// The projects step across servers: top actions, then every project in one flat list.
 pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> {
     let mut matcher = QueryMatcher::new(q);
+    let (home, active) = (host.home_folder(), host.active_server());
     let mut all: Vec<(&Listed, &Project, bool)> = Vec::new();
     for l in host.project_switcher().servers() {
         all.extend(l.used.iter().map(|p| (l, p, true)));
@@ -154,6 +155,7 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow>
     push_project_action_rows(host, &mut out, &mut matcher);
     out.extend(
         all.into_iter()
+            .filter(|(l, p, _)| l.key != active || !opencode_kit::project::with_project_scope(l.key.as_str(), || shown_as_home(home.as_deref(), p)))
             .filter(|(l, p, _)| matcher.matches_any(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
             .map(|(l, p, used)| {
                 let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
@@ -209,16 +211,24 @@ pub(super) fn push_project_action_rows(host: &dyn ProjectSwitcherHost, out: &mut
         section: "Actions",
         kind: RowKind::Add,
     });
-    let title = t!("navigation.section.noProject");
-    if host.offers_scratch() && matcher.matches_any(&[title]) {
-        out.push(SwitcherRow {
-            key: "no-project".into(),
-            title: title.into(),
-            subtitle: String::new(),
-            section: "Actions",
-            kind: RowKind::NoProject,
-        });
+    if let Some(home) = host.home_folder() && matcher.matches_any(&[t!("rune.location.home"), &home]) {
+        out.push(home_row(home.into_owned()));
     }
+}
+
+pub(super) fn home_row(directory: String) -> SwitcherRow {
+    SwitcherRow {
+        key: "home".into(),
+        title: t!("rune.location.home").into(),
+        subtitle: directory.clone(),
+        section: "Actions",
+        kind: RowKind::Home { directory },
+    }
+}
+
+/// Whether the pinned home row stands in for `p`. A Git home keeps its own row, for its worktrees.
+pub(super) fn shown_as_home(home: Option<&str>, p: &Project) -> bool {
+    home.is_some_and(|home| same_directory(home, &p.directory)) && !project_git(&p.id)
 }
 
 fn find_server<'a>(host: &'a dyn ProjectSwitcherHost, server: &ServerKey) -> Option<&'a Listed> {

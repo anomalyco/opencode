@@ -50,7 +50,7 @@ function ToastRegion(props: ToastRegionProps) {
     <Portal ref={observe}>
       <Toaster
         position={isRTL(i18n.locale()) ? "bottom-left" : "bottom-right"}
-        offset={isRTL(i18n.locale()) ? { left: 32, bottom: 48 } : { right: 32, bottom: 48 }}
+        offset={isRTL(i18n.locale()) ? { left: 32, bottom: 32 } : { right: 32, bottom: 32 }}
         mobileOffset={16}
         gap={12}
         duration={5000}

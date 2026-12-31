@@ -231,7 +231,7 @@ impl List {
     fn header_inner(&mut self, p: &Pal, key: String, label: &str) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let mut h = DefaultHasher::new();
-        (p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+        (p.theme, p.generation, p.dark, p.forced, p.readable, crate::glass::stamp()).hash(&mut h);
         (self.key.as_str(), key.as_str(), label, top.to_bits(), self.stuck.is_some()).hash(&mut h);
         (
             self.look.inset.to_bits(),
@@ -277,15 +277,24 @@ impl List {
             // sliding up over the stuck one its padding never covers that label as it fades.
             Some(stuck) => {
                 let inset = self.look.inset;
-                let band = rune::Shadow { inset: true, spread: 1.0e4, color: stuck.fill, ..Default::default() };
-                base.transition(Transition::none()).h(top + content_h).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
+                let glass = crate::glass::is_active();
+                let band_color = if glass { stuck.fill.alpha(0.96) } else { stuck.fill };
+                let band = rune::Shadow { inset: true, spread: 1.0e4, color: band_color, ..Default::default() };
+                let mut label = row().key("label").grow(1.0).shrink().min_w(0.0).h_full().center_y();
+                if !glass {
+                    label = label.fill(stuck.fill);
+                }
+                let header = base.transition(Transition::none()).h(top + content_h).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
                     .stuck_shadow(band).sticky_top(0.0).stuck_fade(top + content_h - 2.0 - self.look.head, 16.0)
-                    .child(row().key("label").grow(1.0).shrink().min_w(0.0).h_full().center_y().fill(stuck.fill)
-                        .child(content))
+                    .child(label.child(content));
+                if glass {
+                    header
+                } else {
                     // `::after`: the home page's 16 pt eased fade under the stuck header, faded in by
                     // how far rows have scrolled beneath it, whole at 16 (`select-dialog.tsx:817`).
-                    .child(el().key("shade").absolute(0.0, top + content_h).w_full().h(16.0)
+                    header.child(el().key("shade").absolute(0.0, top + content_h).w_full().h(16.0)
                         .linear_gradient(std::f32::consts::PI, crate::style::eased_fade(stuck.fill)).stuck_reveal(16.0))
+                }
             }
             None => base.transition(Transition::none()).h(top + content_h).w_full().pl(self.look.label_x()).pr(self.look.pad_r).pt(top).pb(2.0).child(content),
         }
@@ -377,7 +386,8 @@ impl List {
         // The list's 24 point linear mask at its bottom (`search-list.css`'s `--search-list-edge`);
         // under a stuck header its gradient fades the rows instead.
         let fade = if self.stuck.is_some() {
-            rune::ScrollFade::strength(24.0).linear().end_only()
+            let linear = rune::ScrollFade::strength(24.0).linear();
+            if crate::glass::is_active() { linear } else { linear.end_only() }
         } else {
             rune::ScrollFade::strength(8.0)
         };

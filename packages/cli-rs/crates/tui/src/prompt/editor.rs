@@ -348,7 +348,7 @@ impl Prompt {
         let inner = &self.inner;
         let theme = tui.page();
         paint(&theme, &inner.textarea, &inner.body, &inner.edge);
-        inner.metadata.root().fg(theme.text.base);
+        inner.metadata.restyle(&theme);
         let old = inner.theme.replace(theme.clone());
         parts::restyle(inner, &old, &theme);
         inner.previews.restyle(&theme);
@@ -880,11 +880,13 @@ impl Inner {
         let display = match (&catalog, &selection) {
             (Some(catalog), Some(selection)) => {
                 let (model, provider) = catalog.labels(selection.model.as_ref());
+                let free = catalog.is_free_label(selection.model.as_ref(), &model);
                 Display {
                     agent: Some(opencode_tui_ui::tool_info::titlecase(selection.agent.id.as_str())),
                     auto: tui.config().permissions == Permissions::Autoaccept,
                     model,
                     provider,
+                    free,
                     variant: selection.model.as_ref().and_then(|model| model.variant.clone()),
                     limit: tui.local.limit_label(),
                 }
@@ -1173,6 +1175,18 @@ fn connect_location(inner: &Rc<Inner>) {
         {
             prompt.refresh(&tui);
         }
+    }));
+    inner.metadata.on_model_click(bind!(inner, |prompt, _, event| {
+        if event.kind != MouseEventKind::Up(MouseButton::Left) {
+            return;
+        }
+        let Some(tui) = prompt.tui.upgrade() else { return };
+        let command = if tui.local.current().is_none() || prompt.metadata.is_unselected() {
+            "provider.connect"
+        } else {
+            "model.list"
+        };
+        tui.keymap.dispatch(command, None);
     }));
     inner.location_box.on_resize(bind!(inner, |prompt, _, rect| {
         let width = rect.width.max(0.0) as u16;

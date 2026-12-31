@@ -296,6 +296,19 @@ impl NotificationsHost for App {
         .unwrap_or(false)
     }
 
+    fn can_save_permission_on(&self, server: &ServerKey, request_id: &str) -> bool {
+        let saveable = |p: &opencode_kit::model::Pending| {
+            matches!(p, opencode_kit::model::Pending::Permission { id, can_save: true, .. } if id == request_id)
+        };
+        if same_peer_key(server, crate::servers::runtime::active(self)) {
+            return self.pending.iter().any(saveable);
+        }
+        with_parked_browser_rpc_data(self, server, |_, _, _, pending, _| {
+            pending.iter().any(saveable)
+        })
+        .unwrap_or(false)
+    }
+
     fn has_tab_for_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
         if session_id.is_empty() {
             return false;
@@ -322,52 +335,7 @@ impl NotificationsHost for App {
     }
 
     fn activate_window(&mut self, token: Option<&str>) {
-        let revealed = self.reveal();
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(handle) = crate::windows::handle(&self.window.id) {
-                match token.filter(|t| !t.is_empty()) {
-                    Some(token) => handle.activate(token),
-                    None if !revealed => handle.focus(),
-                    None => {}
-                }
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let _ = token;
-            match crate::windows::handle(&self.window.id) {
-                Some(handle) if crate::windows::any_other_live_window(&self.window.id) => {
-                    if !revealed {
-                        handle.open();
-                    }
-                    handle.focus();
-                }
-                // With one live window, `bring_to_front` targets it unambiguously and keeps
-                // `AttachThreadInput` / topmost recovery; multi-window needs a per-HWND helper.
-                Some(_) | None if !revealed => rune_notify::bring_to_front(),
-                Some(_) | None => {}
-            }
-        }
-        #[cfg(all(not(target_os = "linux"), not(target_os = "windows"), not(target_arch = "wasm32")))]
-        {
-            let _ = token;
-            match crate::windows::handle(&self.window.id) {
-                Some(handle) => {
-                    if !revealed {
-                        handle.open();
-                    }
-                    handle.focus();
-                }
-                None if !revealed => rune_notify::bring_to_front(),
-                None => {}
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (token, revealed);
-            rune_notify::bring_to_front();
-        }
+        App::activate_window(self, token);
     }
 
     fn open_session_from_notification(&mut self, server: &ServerKey, session_id: &str, tx: &mut Tx) {
@@ -590,7 +558,7 @@ impl App {
                 crate::session::meta::status::pending_kind_of,
             )
             .unwrap_or_else(|| (!req_id.starts_with("per"), false));
-            form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required))
+            form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required || sent.failed(req_id)))
         })
     }
 

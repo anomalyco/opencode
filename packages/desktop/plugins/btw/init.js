@@ -1,8 +1,4 @@
-// Desktop's built-in BTW plugin (`packages/gui-plugins/src/btw`): `/btw <question>` asks the
-// session's model a one-shot side question (`POST /api/session/:id/generate`), without adding
-// to the conversation, and shows it in a tab of its own: the question as a prompt, Working while
-// it runs, then the answer as a reply, or why it failed with Retry. Each tab's chat is kept in
-// the session's store until the tab closes.
+// /btw opens a durable side thread when enabled, otherwise a one-shot question.
 
 const plugin = require("@opencode/plugin");
 
@@ -19,6 +15,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const Toast = ctx.GetService("Toast");
     const Store = ctx.GetService("Store");
     const chats = Store.SessionValue("chats", { chats: [] });
+    const titles = Store.SessionValue("titles", {});
+    const handoffTip = Store.Value("handoffTip", true);
     // Window-half redraw signal: bumps only this plugin half's epoch without invalidating unrelated plugins.
     const changed = ctx.CreateSignal();
     const Models = ctx.GetService("Models");
@@ -42,6 +40,8 @@ module.exports = plugin.defineWindow((ctx) => {
                 Models,
                 Theme,
                 chats,
+                titles,
+                handoffTip,
                 changed,
             });
         }
@@ -51,7 +51,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddCommand({
         id: "ask",
         title: I18n.T("command.title"),
-        description: I18n.T("command.description"),
+        description: I18n.T("thread.description"),
         group: I18n.T("category.session"),
         section: "session",
         slash: { name: "btw", arguments: true },
@@ -71,6 +71,7 @@ module.exports = plugin.defineWindow((ctx) => {
         list: (session, open) => (open.length === 0 ? [] : getController().list(session, open)),
         render: (view, props) => getController().render(view, props),
         label: (view, props) => getController().label(view, props),
+        onFocus: (props) => getController().onFocus(props),
         onClose: (props) => {
             if (props.instance) {
                 getController().onClose(props);

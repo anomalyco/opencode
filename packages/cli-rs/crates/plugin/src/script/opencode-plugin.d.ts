@@ -1204,7 +1204,7 @@ declare module "opencode:plugin" {
     model?: string
   }
 
-  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery. */
+  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for an event from a connected MCP server. */
   export type AutomationTrigger = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
 
   export type AutomationTrigger1 = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
@@ -1316,6 +1316,18 @@ declare module "opencode:plugin" {
     }
     size?: BlobSize | null
     durationMs?: number | null
+  }
+
+  export type BrowserTunnelTarget = {
+    host: string
+    port: number
+  }
+
+  export type BrowserTunnelToken = {
+    ticket: string
+    expiresIn: number
+    protocol: 1
+    path: "/api/experimental/browser/tunnel"
   }
 
   export type CommandInfo = {
@@ -1483,23 +1495,20 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
-      full_codemode?: boolean
-      subagent_join?: boolean
       codemode_repl?: boolean
-      codemode_shell_timeout?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
-      opencode_api?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
-      browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
-      no_project?: boolean
       sidebar_multi_select?: boolean
+      side_threads?: boolean
+      remote_gui_plugins?: boolean
+      full_codemode?: boolean | Record<string, boolean>
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -2701,6 +2710,7 @@ declare module "opencode:plugin" {
     supportsThinkingBlockBinding?: boolean
     supportsEffortUpdates?: boolean
     supportsSystemUpdates?: boolean
+    supportsToolUpdates?: ModelToolUpdate[]
     mediaInput?: ModelMediaInput
   }
 
@@ -2783,6 +2793,8 @@ declare module "opencode:plugin" {
     id: string
     faster: boolean
   }
+
+  export type ModelToolUpdate = "add" | "remove" | "replace"
 
   export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 
@@ -2955,13 +2967,6 @@ declare module "opencode:plugin" {
     manifest: string
     revision: string
     options: Record<string, unknown>
-    files?: PluginGuiFile[]
-    filesError?: string
-  }
-
-  export type PluginGuiFile = {
-    path: string
-    content: string
   }
 
   export type PluginID = string
@@ -4591,7 +4596,7 @@ declare module "opencode:plugin" {
     type: "websocket"
     url: string
     token: string
-    expiresAt: number | "Infinity" | "-Infinity" | "NaN"
+    expiresAt: number
   }
 
   export type VoiceWebSocketTransportInput = {
@@ -5102,7 +5107,18 @@ declare module "opencode:plugin" {
         }) => Promise<BlobInfo>
       }
       browser: {
-        tunnel: (input?: {}) => Promise<boolean>
+        tunnel: {
+          grant: (input: {
+            connectionID: unknown
+            target: BrowserTunnelTarget
+            ports?: number[] | null
+          }) => Promise<void>
+          token: (input: {
+            "x-opencode-ticket"?: string
+            connectionID: unknown
+            protocol: 1
+          }) => Promise<BrowserTunnelToken>
+        }
       }
       config: {
         update: (input?: {
@@ -5112,6 +5128,7 @@ declare module "opencode:plugin" {
           }>
           experimental?: {
             mcp_apps?: boolean | null
+            remote_gui_plugins?: boolean | null
           }
         }) => Promise<void>
       }
@@ -5214,9 +5231,6 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
-      }
-      location: {
-        scratch: (input?: {}) => Promise<LocationPublicRef>
       }
       machine: {
         add: (input: {
@@ -5365,6 +5379,14 @@ declare module "opencode:plugin" {
           title?: string | null
         }) => Promise<PersistentPtyInfo>
       }
+      plugin: {
+        gui: {
+          bundle: (input: {
+            pluginID: string
+            location?: { directory?: string }
+          }) => Promise<string>
+        }
+      }
       push: {
         device: {
           register: (input: {
@@ -5466,6 +5488,22 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        side: {
+          create: (input: {
+            sessionID: string
+            question: string
+          }) => Promise<SessionInfo>
+          list: (input: {
+            sessionID: string
+          }) => Promise<SessionInfo[]>
+          metadata: (input: {
+            sessionID: string
+          }) => Promise<{
+            mainSessionID: SessionID
+            agent?: AgentID | null
+            model?: ModelRef | null
+          } | null>
+        }
         skill: (input: {
           sessionID: string
           id: SkillID
@@ -5764,8 +5802,6 @@ declare module "opencode:plugin" {
       gui: (input: {
         location?: { directory?: string }
         id: string
-        include?: "files"
-        revision?: string
       }) => Promise<{
         location: LocationPublicRef
         data: PluginGuiBundle

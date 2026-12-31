@@ -1,8 +1,8 @@
 //! The `wasm32` backend: the browser's own stores behind the same path-free API, as Desktop's web
 //! build keeps them (`packages/app/src/runtime/persistence/{storage,drafts}.ts`).
 //!
-//! - `localStorage` holds `state` (`<name>:<key>`, as Desktop's web `persisted()` does), plugin
-//!   overrides and trust. It's read once, synchronously, at open: the whole state cache is in
+//! - `localStorage` holds `state` (`<name>:<key>`, as Desktop's web `persisted()` does), and plugin
+//!   overrides. It's read once, synchronously, at open: the whole state cache is in
 //!   memory before the first frame. State writes go through Desktop's `WriteBehind` machine (2 s;
 //!   `pagehide`/`visibilitychange` flush immediately). Window frames are unused on `wasm32`
 //!   (browsers run single-window, so legacy `rune.window_state` keys are skipped at boot and
@@ -30,7 +30,7 @@ use self::coalesce::{
     flush_docs_for_outbox, has_any_pending, load_docs, load_state, ls_set_classified,
     previews_event, replay_draft_journal, state_event, unpack_tagged,
 };
-use self::idb::{Idb, QueuedIdb, collect, get, open_idb, put_blob_with_meta};
+use self::idb::{Idb, IdbGate, QueuedIdb, collect, gate_op, get, open_idb, put_blob_with_meta};
 use crate::cache::DocsIndex;
 use crate::machine::draft_gc::{self, DraftGcEffect, DraftGcEvent, DraftGcState, STARTUP_COLLECT_DELAY_MS};
 use crate::machine::write_behind::{self as wb, WriteBehindEvent, WriteBehindState};
@@ -229,10 +229,12 @@ impl Storage {
             for i in 0..ls.length().unwrap_or(0) {
                 let Some(full) = ls.key(i).ok().flatten() else { continue };
                 let Some((name, key)) = full.split_once(':') else { continue };
-                if name == FRAMES || !(name.starts_with("opencode.") || name.starts_with("plugin.") || name.starts_with("rune.")) {
+                // Skip legacy `rune.window_state` and `rune.plugin_trust` keys so they never
+                // pollute `cache.state`.
+                if matches!(name, FRAMES | TRUST) || !(name.starts_with("opencode.") || name.starts_with("plugin.") || name.starts_with("rune.")) {
                     continue;
                 }
-                if !matches!(name, PLUGINS | TRUST) && is_lazy_web_row(name, key, &active_windows) {
+                if name != PLUGINS && is_lazy_web_row(name, key, &active_windows) {
                     report.keys += 1;
                     insert_boot_row(&mut rows, name, key, crate::cache::StateVal::Stored);
                     continue;
@@ -241,7 +243,6 @@ impl Storage {
                 report.keys += 1;
                 match name {
                     PLUGINS => { cache.plugins.insert(key.to_owned(), value == "1"); }
-                    TRUST => { cache.trust.insert(key.to_owned(), value); }
                     _ => insert_boot_row(&mut rows, name, key, crate::cache::StateVal::Present(value.into())),
                 }
             }
@@ -438,8 +439,7 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
         // `Storage::windows()` has no `wasm32` callers; drop immediately without queuing IDB.
         Cmd::Window { id, frame } => drop((id, frame)),
         Cmd::PluginRecord { id, record, done } => {
-            let r = ls_set_classified(web, &format!("{PLUGINS}:{id}"), record.enabled.map(|on| if on { "1" } else { "0" }))
-                .and_then(|()| ls_set_classified(web, &format!("{TRUST}:{id}"), record.trusted.as_deref()));
+            let r = ls_set_classified(web, &format!("{PLUGINS}:{id}"), record.enabled.map(|on| if on { "1" } else { "0" }));
             if let Some(done) = done {
                 done(r.map_err(|(e, _)| crate::StorageError(e)));
             }
@@ -483,14 +483,14 @@ pub(crate) fn lock_cache(cache: &Arc<std::sync::Mutex<crate::cache::Cache>>) -> 
 }
 
 pub(super) fn idb_cmd(web: &Rc<RefCell<Web>>, cmd: Cmd) {
-    if let Idb::Opening(queue) = &mut web.borrow_mut().idb {
-        queue.push(QueuedIdb::Cmd(cmd));
-        return;
-    }
-    if matches!(web.borrow().idb, Idb::Failed | Idb::Closing) {
-        offline(cmd);
-        return;
-    }
+    let cmd = match gate_op(web, cmd, QueuedIdb::Cmd) {
+        IdbGate::Ready(cmd) => cmd,
+        IdbGate::Queued => return,
+        IdbGate::Closed(cmd) => {
+            offline(cmd);
+            return;
+        }
+    };
     let now = now_ms();
     match cmd {
         Cmd::Blob { id, data } => {

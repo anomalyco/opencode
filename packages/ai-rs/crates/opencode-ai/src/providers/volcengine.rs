@@ -17,12 +17,12 @@ impl Volcengine {
     /// Build the Volcengine Ark provider targeting
     /// `https://ark.cn-beijing.volces.com/api/v3` with `ARK_API_KEY`.
     pub fn from_env() -> Self {
-        Self::from_provider(
-            Provider::builder("volcengine")
-                .base_url(DEFAULT_BASE_URL)
-                .auth(AuthSource::bearer_env(["ARK_API_KEY"]))
-                .api(crate::protocols::seedance_video::api())
-                .build_builtin(),
-        )
+        let pb = Provider::builder("volcengine")
+            .base_url(DEFAULT_BASE_URL)
+            .auth(AuthSource::bearer_env(["ARK_API_KEY"]))
+            .api(crate::protocols::seedance_video::api());
+        #[cfg(feature = "catalog")]
+        let pb = pb.catalog(crate::catalog::volcengine());
+        Self::from_provider(pb.build_builtin())
     }
 }

@@ -16,7 +16,7 @@ use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model_inne
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, provider_display_name, speed_name};
 use crate::{Kind, PickerHost, Pickers, menu};
 
-const MENU_W: f32 = 480.0;
+const MENU_W: f32 = 480.0; // dialog-size: ok (a popover's width, not a modal dialog)
 const LIST_MAX_H: f32 = 358.0;
 
 const BUTTON: TextStyle = UI.lh(20.0);
@@ -158,10 +158,13 @@ fn trigger_label<'a>(pk: &'a Pickers, sel: &'a ModelRef) -> TriggerLabel<'a> {
 /// Composer trigger for the model preset menu (`ModelPresetControl`).
 #[inline]
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
-    let sel = s.selection();
-    let label = trigger_label(s.pickers(), &sel.model);
-    let open = s.pickers().open() == Some(Kind::Model);
-    let button = trigger_inner(p, label, chevron, open, s.picker_uses_drawer(Kind::Model));
+    trigger_for(s, p, &s.selection().model, chevron)
+}
+
+pub(crate) fn trigger_for<S: PickerHost>(s: &S, p: &Pal, sel: &ModelRef, chevron: bool) -> El {
+    let label = trigger_label(s.pickers(), sel);
+    let open = s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
+    let button = trigger_inner(p, label, chevron, open);
     button.on_press(|s: &mut S, tx: &mut Tx| {
         let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
         let gesture = if pointer {
@@ -170,11 +173,15 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
             menu::Gesture::Keyboard(menu::EntryFocus::First)
         };
         s.open_picker_with(Kind::Model, gesture, tx);
-        tx.instant();
+        if s.picker_uses_presets() {
+            pop::motion::toggled(s.knobs(), tx, s.pickers().open() == Some(Kind::Model));
+        } else {
+            tx.instant();
+        }
     })
 }
 
-fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, drawer: bool) -> El {
+fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool) -> El {
     let TriggerLabel { name, provider, full, go, effort, speed } = label;
     let has_trailing = effort.is_some() || speed.is_some();
     let mut current = crate::view::model_path(full, &name);
@@ -205,11 +212,7 @@ fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, dr
     }
     let button = crate::chrome::ghost_with(p, Kind::Model.key(), words, chevron, open);
     let mut button = crate::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
-        .has_popup(if drawer {
-            rune::HasPopup::Dialog
-        } else {
-            rune::HasPopup::Menu
-        })
+        .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
         .motion(Spring::NONE)
         .preserve_focus_on_press(true);
@@ -279,6 +282,7 @@ mod layer_ops {
         fn knobs(&self) -> &Knobs;
         fn number_hints(&self) -> bool;
         fn presets_side(&self) -> Side;
+        fn anchor(&self) -> std::borrow::Cow<'static, str>;
         fn scrim(&self) -> El;
         fn search_header(&self, p: &Pal, active_desc: String) -> El;
         fn list_section(&self, p: &Pal, args: ListSectionArgs<'_, '_>) -> El;
@@ -293,6 +297,7 @@ mod layer_ops {
         fn knobs(&self) -> &Knobs { <S as PickerHost>::knobs(self) }
         fn number_hints(&self) -> bool { self.picker_number_hints() }
         fn presets_side(&self) -> Side { self.picker_presets_side() }
+        fn anchor(&self) -> std::borrow::Cow<'static, str> { self.picker_anchor(crate::Kind::Model) }
         fn scrim(&self) -> El {
             pop::scrim_with::<S>(
                 "picker-presets-dismiss",
@@ -350,7 +355,7 @@ fn layer_inner(
     let sel = s.selection();
     let inputs = (
         host_type,
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         (opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
         (
             opencode_ui::style::hover_none(),
@@ -414,16 +419,21 @@ fn layer_inner(
             .children(tune)
     });
 
+    let shell = col()
+        .key("model-presets")
+        // A search field, a listbox and tuning buttons: a non-modal dialog, not a menu.
+        .role("dialog")
+        .label_static(opencode_i18n::t!("model.presets.label"))
+        .w(menu_w)
+        .radius(8.0);
+    let shell = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(shell)
+    } else {
+        shell.fill(p.layer1).elevate(p.floating)
+    };
     let surface = ops
         .wire_surface(
-            col()
-                .key("model-presets")
-                .role("menu")
-                .label_static(opencode_i18n::t!("model.presets.label"))
-                .w(menu_w)
-                .radius(8.0)
-                .fill(p.layer1)
-                .elevate(p.floating)
+            shell
                 .transition(Transition::none())
                 .motion(Spring::NONE)
                 .instant_changes()
@@ -435,7 +445,7 @@ fn layer_inner(
     // its default flip (`preset-menu.tsx:297`), which is plainly a bug here: on a new session
     // the short Favorites list fits above the composer and a search's longer one doesn't, so
     // the menu jumped over its trigger between two keystrokes.
-    let anchored = pop::place_pinned(ops.knobs(), surface, Kind::Model.key(), ops.presets_side(), Align::Start, 6.0)
+    let anchored = pop::place_pinned(ops.knobs(), surface, &ops.anchor(), ops.presets_side(), Align::Start, 6.0)
         .anchored_in("picker-presets-dismiss");
     let mut out = vec![scrim, anchored];
 

@@ -1,5 +1,5 @@
 import { ai } from "@opencode/ai/effect"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../../ai/test/lib/testing"
 import { Model } from "@opencode/core/model"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { describe, expect } from "bun:test"

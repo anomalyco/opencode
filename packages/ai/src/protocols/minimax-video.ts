@@ -1,9 +1,10 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
 import { reportedCode } from "../utils/provider-codes.js"
 
@@ -27,7 +28,7 @@ export type MiniMaxVideoOptions = {
   readonly callback_url?: string
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<MiniMaxVideoOptions>>
+export type Request = VideoRequest<Model<"video", MiniMaxVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas

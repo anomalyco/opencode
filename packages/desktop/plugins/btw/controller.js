@@ -461,15 +461,35 @@ function create(deps) {
         },
     };
 
+    const threads = require("./threads").create(
+        { Server, Layout, Toast, Sessions, titles: deps.titles, tip: deps.handoffTip },
+        env,
+        unread,
+    );
+
     return {
-        run: (input) => {
+        run: async (input) => {
+            const [session, agent, model] = routed();
+            if (session == null) {
+                return null;
+            }
             const question = (input || "").trim();
+            const flags = await Server.RequestAsync("GET", "/api/experimental/flag", null, {
+                server: session.serverId,
+                directory: session.directory,
+            });
+            if (flags.json?.data?.side_threads) {
+                return threads.ask(session, question);
+            }
+            if (!flags.ok && flags.status !== 404) {
+                Toast.Error(I18n.T("requestFailed"), flags.error);
+                return null;
+            }
             if (question === "") {
                 Toast.Info(I18n.T("question.required"));
                 return null;
             }
-            const [session, agent, model] = routed();
-            if (session == null) {
+            if (Sessions.Routed()?.id !== session.id) {
                 return null;
             }
             const strip = stripSession(session.id, session.serverId || "");
@@ -501,6 +521,11 @@ function create(deps) {
                     }
                 }
                 for (const id of open) {
+                    const threadTitle = threads.title(session, id);
+                    if (threadTitle) {
+                        tabs.push({ instance: id, title: threadTitle });
+                        continue;
+                    }
                     const sid = owner(session, id, canDefer);
                     if (!sid) {
                         continue;
@@ -520,20 +545,29 @@ function create(deps) {
             // Shown on screen, the tab's answer is read (`renderer.tsx`: `btw.seen` while the panel
             // is visible).
             const id = props.instance ?? "";
-            const sid = owner(props.sessionId, id);
+            const isThread = Boolean(threads.title(props.sessionId, id));
+            const sid = isThread ? props.sessionId : owner(props.sessionId, id);
             const key = `${sid}\n${id}`;
             if (unread[key] && Layout.PanelState(id, sid) === "visible") {
                 delete unread[key];
                 scheduleRefresh();
             }
+            if (isThread) {
+                return threads.render(view, props);
+            }
             return getPanel().render(env, view, props);
         },
-        label: (view, props) => getPanel().label(env, view, props),
+        label: (view, props) => getPanel().label(env, view, props, threads.title(props.sessionId, props.instance)),
+        onFocus: (props) => threads.focus(props),
         onClose: (props) => {
             if (props.instance) {
                 const id = props.instance;
-                const sid = owner(props.sessionId, id);
                 delete env.copied[id];
+                if (threads.close(props)) {
+                    delete unread[`${props.sessionId}\n${id}`];
+                    return;
+                }
+                const sid = owner(props.sessionId, id);
                 delete unread[`${sid}\n${id}`];
                 dispatch(sid, {
                     type: "removed",

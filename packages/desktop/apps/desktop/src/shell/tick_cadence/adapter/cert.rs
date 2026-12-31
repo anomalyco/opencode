@@ -12,8 +12,6 @@ use opencode_feature_tick_cadence::inputs::str_hash;
 use opencode_feature_tick_cadence::rpc::{
     LINE_REVEAL_EARLY_WAKE_GUARD, LINE_REVEAL_MAX_ARMED_SPAN,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_feature_tick_cadence::skip_flags::SKIP_BROWSER_RPC_QUIET;
 use opencode_feature_tick_cadence::skip_flags::{
     SKIP_FILES_QUIET, SKIP_HOME_IDLE, SKIP_LAYOUT_QUIET, SKIP_LINE_REVEAL_QUIET,
     SKIP_PLUGINS_QUIET, SKIP_RUNE_MCP_QUIET, SKIP_SWITCHER_IDLE, SKIP_TERMINAL_QUIET,
@@ -283,10 +281,6 @@ pub(super) fn capture_cert_key(
 ) -> CadenceCertKey {
     let plugins = Tracked::untracked(&s.plugins);
     #[cfg(not(target_arch = "wasm32"))]
-    let (conn_ver, outbound_ver) = s.browser_rpc_cert_epochs();
-    #[cfg(target_arch = "wasm32")]
-    let (conn_ver, outbound_ver) = (0_u64, 0_u64);
-    #[cfg(not(target_arch = "wasm32"))]
     let sidecar_pub = crate::servers::sidecar::published_version();
     #[cfg(target_arch = "wasm32")]
     let sidecar_pub = 0_u64;
@@ -347,8 +341,6 @@ pub(super) fn capture_cert_key(
             crate::plugin_host::runtime::dormant::goal_epoch(s),
             crate::view::tab_preview::wake_epoch(s),
             crate::rune_mcp::tools::generation(),
-            conn_ver,
-            outbound_ver,
             crate::updater::revision_untracked(s)
                 ^ crate::updater::wake_seq().rotate_left(13)
                 ^ opencode_kit::model::project_sandboxes_version().rotate_left(29),
@@ -369,11 +361,12 @@ pub(super) fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64) -> bool {
     if sl
         .try_untracked(&crate::question::QUESTION)
         .is_some_and(|d| d.confirm_armed())
+        || crate::shell::focus_mode::tray_aim_active(s)
     {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::updater::has_pending_wake() {
+    if crate::updater::has_pending_wake() || crate::shell::focus_mode::tone_wake_active(s) {
         return false;
     }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {
@@ -491,11 +484,6 @@ pub(super) fn cert_host_next_due(
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {
         let p_due = s.plugin_quiescent_clean_due()?;
         next_due = next_due.min(p_due - 1e-6);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if (skip_mask & SKIP_BROWSER_RPC_QUIET) != 0 {
-        let b_due = s.browser_rpc_next_due_clock(now)?;
-        next_due = next_due.min(b_due - 1e-3);
     }
     Some(next_due)
 }
