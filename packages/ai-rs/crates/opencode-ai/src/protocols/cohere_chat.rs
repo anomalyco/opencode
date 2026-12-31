@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, LanguageProtocol};
@@ -15,10 +14,11 @@ use crate::protocols::shared::{
     fit_thinking_budget, flatten_tools, json_number_f64, subtract_tokens, sum_tokens,
     tool_call_from_json_text, tool_result_text, wrapped_system_update,
 };
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaKind};
@@ -27,7 +27,7 @@ use crate::schema::options::NativeMetadata;
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "cohere-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.cohere.com/v2";
@@ -306,104 +306,55 @@ impl LanguageProtocol for CohereChatProtocol {
     }
 
     fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
-        let state = CohereStreamState::default();
-        let sse = SseStream::new(
+        drive_json_sse(
             response.body,
             SseOptions {
                 include_done: false,
                 allowed_events: None,
             },
-        );
+            CohereStreamState::default(),
+            request.include_raw,
+        )
+    }
+}
 
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum StreamPhase {
-            Reading,
-            Done,
+impl JsonStreamMachine for CohereStreamState {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        self.try_step_content_delta(raw_str)
+            .map(|res| res.map(|events| out.extend(events)))
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in Cohere Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.finished
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        if !self.finished {
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Cohere Chat stream ended without message-end",
+            ));
         }
-
-        let stream = futures_util::stream::unfold(
-            (
-                sse,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                StreamPhase::Reading,
-                include_raw,
-            ),
-            |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
-                    }
-                    if phase == StreamPhase::Done {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            let step_res = if !include_raw
-                                && let Some(fast) = state.try_step_content_delta(&frame.data)
-                            {
-                                fast
-                            } else {
-                                match serde_json::from_str::<Value>(&frame.data) {
-                                    Ok(raw_json) => {
-                                        let res = state.step(&raw_json, &frame.data);
-                                        if include_raw && res.is_ok() {
-                                            pending.push_back(StreamEvent::Raw(RawEvent {
-                                                data: raw_json,
-                                            }));
-                                        }
-                                        res
-                                    }
-                                    Err(err) => Err(AiError::invalid_output(
-                                        ADAPTER,
-                                        format!("Invalid JSON in Cohere Chat SSE chunk: {err}"),
-                                        Some(frame.data),
-                                    )),
-                                }
-                            };
-                            match step_res {
-                                Ok(events) => {
-                                    pending.extend(events);
-                                    if state.finished {
-                                        sse.drain_in_background();
-                                        phase = StreamPhase::Done;
-                                    }
-                                }
-                                Err(err) => {
-                                    phase = StreamPhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            phase = StreamPhase::Done;
-                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                        }
-                        None => {
-                            phase = StreamPhase::Done;
-                            if !state.finished {
-                                return Some((
-                                    Err(AiError::new(
-                                        AiErrorReason::Provider {
-                                            problem: ProviderProblem::IncompleteStream,
-                                            retry_after: None,
-                                        },
-                                        "Cohere Chat stream ended without message-end",
-                                    )),
-                                    (sse, state, pending, phase, include_raw),
-                                ));
-                            }
-                        }
-                    }
-                }
-            },
-        );
-
-        EventStream::new(stream)
+        Ok(Vec::new())
     }
 }
 

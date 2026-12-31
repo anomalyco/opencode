@@ -3,10 +3,9 @@
 //! Port of `packages/ai/src/protocols/mistral-chat.ts` and
 //! `packages/ai/src/protocols/utils/mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, LanguageProtocol};
@@ -17,10 +16,11 @@ use crate::protocols::shared::{
     can_finalize_tools, flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens,
     sum_tokens, tool_call_from_json_text, wrapped_system_update,
 };
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolCallPart};
@@ -28,7 +28,7 @@ use crate::schema::options::NativeMetadata;
 use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolChoice;
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "mistral-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
@@ -160,104 +160,33 @@ impl LanguageProtocol for MistralChatProtocol {
     }
 
     fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
-        let state = MistralParserState::default();
-        let sse = SseStream::new(
+        drive_json_sse(
             response.body,
             SseOptions {
                 include_done: true,
                 allowed_events: None,
             },
-        );
+            MistralParserState::default(),
+            request.include_raw,
+        )
+    }
+}
 
-        let stream = futures_util::stream::unfold(
-            (
-                sse,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                false,
-                include_raw,
-            ),
-            |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
-                    }
-                    if finished {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            if frame.data == "[DONE]" {
-                                sse.drain_in_background();
-                                finished = true;
-                                match state.finalize() {
-                                    Ok(events) => pending.extend(events),
-                                    Err(err) => {
-                                        return Some((
-                                            Err(err),
-                                            (sse, state, pending, finished, include_raw),
-                                        ));
-                                    }
-                                }
-                                continue;
-                            }
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!(
-                                                "Invalid JSON in Mistral Chat SSE chunk: {err}"
-                                            ),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            };
-                            match state.step(&raw_json, &frame.data) {
-                                Ok(events) => {
-                                    if include_raw {
-                                        pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json,
-                                        }));
-                                    }
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            finished = true;
-                            return Some((Err(err), (sse, state, pending, finished, include_raw)));
-                        }
-                        None => {
-                            finished = true;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        );
+impl JsonStreamMachine for MistralParserState {
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
 
-        EventStream::new(stream)
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in Mistral Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        self.finalize()
     }
 }
 
