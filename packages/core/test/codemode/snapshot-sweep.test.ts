@@ -187,7 +187,6 @@ describe("CodeModeSnapshotSweep", () => {
             Global.layerWith({ cache: path.join(tmp.path, "cache"), state: path.join(tmp.path, "state") }),
           ),
           Database.node.replace(Layer.succeedContext(database)),
-          Flag.node.replace(Flag.testLayer([], { overrides: "full_codemode" })),
           CodeModeSnapshotFile.node.replace(Layer.succeed(CodeModeSnapshots.Service, store)),
         ])
         yield* Layer.build(layer)
@@ -264,17 +263,17 @@ describe("CodeModeSnapshotSweep", () => {
     ),
   )
 
-  it.live("does nothing with full_codemode off", () =>
+  it.live("sweeps stale snapshots even with full_codemode off", () =>
     withSweep({ fullCodemode: false }, ({ store, root }) =>
       Effect.gen(function* () {
-        yield* write(store, "cmr_kept")
+        yield* write(store, "cmr_stale")
         const temporary = path.join(root, "cmr_partial.tmp")
         yield* Effect.promise(() => writeFile(temporary, "partial"))
-        yield* age(snapshot(root, "cmr_kept"))
+        yield* age(snapshot(root, "cmr_stale"))
         yield* age(temporary)
         yield* CodeModeSnapshotSweep.sweep()
-        expect(yield* exists(snapshot(root, "cmr_kept"))).toBe(true)
-        expect(yield* exists(temporary)).toBe(true)
+        expect(yield* exists(snapshot(root, "cmr_stale"))).toBe(false)
+        expect(yield* exists(temporary)).toBe(false)
       }),
     ),
   )

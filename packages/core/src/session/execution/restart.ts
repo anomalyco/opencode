@@ -13,7 +13,6 @@ import { Database } from "../../database/database.js"
 import { Environments } from "../../environments.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
 import { Permission } from "../../permission.js"
@@ -144,16 +143,6 @@ export const layer = (options?: Options) =>
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
       const { stopTree } = SessionStopTree.make(sessions, jobs)
-
-      // The boot-only Code Mode cleanup depends on data and retained shells that only full_codemode writes.
-      const fullCodemode = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
-        const session = yield* store.get(sessionID)
-        if (!session) return false
-        return yield* Flag.enabled("full_codemode").pipe(
-          instances.provide(session),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
-        )
-      })
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         // Durable before the resume runs, so a crash inside the resumed turn is
@@ -379,7 +368,7 @@ export const layer = (options?: Options) =>
         yield* cwd ? Effect.provideService(resume, Environment.CurrentWorkingDirectory, cwd) : resume
       })
 
-      // With full_codemode every execute call is a job, and its run ID is the job's ID, so a planned handoff leaves a
+      // Every execute call is a job, and its run ID is the job's ID, so a planned handoff leaves a
       // snapshot the next server can wait on again. Without a usable snapshot the job is reported as interrupted.
       type CodeModeCall = {
         readonly messageID: SessionMessage.ID
@@ -469,9 +458,9 @@ export const layer = (options?: Options) =>
         return part === undefined ? undefined : codeModeCall(row.message_id, part)
       })
 
-      // Builds the session's execute tool the way a turn does and asks it to wait on the call's saved run. Flag off and
-      // an unavailable Location are distinct: the first is today's restart, the second is a run whose session cannot
-      // be reached at all and whose interruption must still be reported.
+      // Builds the session's execute tool the way a turn does and asks it to wait on the call's saved run. Returns
+      // Unavailable when the session's Location, execute tool, or snapshot cannot be used, so the caller discards the
+      // run and reports the interruption.
       type ResumedCodeMode = {
         readonly _tag: "Resumed"
         readonly execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>
@@ -480,9 +469,8 @@ export const layer = (options?: Options) =>
       const resumeCodeModeCall = (
         session: SessionSchema.Info,
         call: CodeModeCall,
-      ): Effect.Effect<ResumedCodeMode | { readonly _tag: "FlagOff" } | { readonly _tag: "Unavailable" }> =>
+      ): Effect.Effect<ResumedCodeMode | { readonly _tag: "Unavailable" }> =>
         Effect.gen(function* () {
-          if (!(yield* Flag.enabled("full_codemode"))) return { _tag: "FlagOff" } as const
           const plugins = yield* Plugin.Service
           yield* plugins.awaitActivation
           const context = yield* SessionContext.Service
@@ -626,13 +614,9 @@ export const layer = (options?: Options) =>
       ) {
         yield* discardCodeModeRun(session, recovery.sessionID, background.id, call)
         // A running job this boot cannot resume has no execution left to report it, so its interruption notice wakes
-        // an idle non-worker like the job's own delivery would. A worker is never revived, and with the flag off the
-        // notice stays admit-only for every background tool.
+        // an idle non-worker like the job's own delivery would. A worker is never revived.
         const resume =
-          background.status === "running" &&
-          session !== undefined &&
-          !CodeModeAgents.isWorkerSession(session) &&
-          (yield* fullCodemode(session.id))
+          background.status === "running" && session !== undefined && !CodeModeAgents.isWorkerSession(session)
         const delivered = yield* recoverToolJob(background, recovery, notices, { resume })
         if (call === undefined) return
         settled.add(call.callID)
@@ -744,9 +728,6 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               if ((yield* jobs.get(call.runID))?.status === "running") return
               const resumed = yield* resumeCodeModeCall(session, call)
-              // The flag off is a restart that doesn't resume Code Mode; discard the saved run so a later wait can't
-              // pick it up. No notice: without the flag, restart behaviour is today's.
-              if (resumed._tag === "FlagOff") return yield* discardCodeModeRun(session, sessionID, call.runID, call)
               if (resumed._tag === "Unavailable") {
                 // Every snapshot this boot can't resume is discarded through the execute cancel.
                 yield* discardCodeModeRun(session, sessionID, call.runID, call)
@@ -794,14 +775,6 @@ export const layer = (options?: Options) =>
       const stopAndReleaseShell = (shell: Shell.Interface, id: ID) =>
         shell.stop(id, "killed").pipe(Effect.ignore, Effect.andThen(shell.release(id).pipe(Effect.ignore)))
 
-      // A command a dead worker left is always stopped. Only full_codemode retains shells, so releasing one is Code
-      // Mode's cleanup; a flag-off boot stops the command exactly as it did before retention existed.
-      const stopDeadWorkerShell = (sessionID: SessionSchema.ID, shell: Shell.Interface, id: ID) =>
-        Effect.gen(function* () {
-          yield* shell.stop(id, "killed").pipe(Effect.ignore)
-          if (yield* fullCodemode(sessionID)) yield* shell.release(id).pipe(Effect.ignore)
-        })
-
       // Running commands a Code Mode script started record the execute call as `metadata.callID`. When that call will
       // not resume — its session is a dead worker, this boot refused its job, or its part is no longer running — nobody
       // waits on the command: stop it and release the retained shell. A running part whose job may still resume keeps
@@ -821,7 +794,6 @@ export const layer = (options?: Options) =>
          */
         readonly settled?: ReadonlySet<string>
       }) {
-        if (!(yield* fullCodemode(input.sessionID))) return
         const shell = yield* shellOf(input.sessionID)
         if (!shell) return
         const running = (yield* shell.list()).flatMap((info) =>
@@ -965,7 +937,7 @@ export const layer = (options?: Options) =>
             (call) =>
               shell
                 .byToolCall({ sessionID, assistantMessageID: call.assistantMessageID, callID: call.part.id })
-                .pipe(Effect.flatMap((info) => (info ? stopDeadWorkerShell(sessionID, shell, info.id) : Effect.void))),
+                .pipe(Effect.flatMap((info) => (info ? stopAndReleaseShell(shell, info.id) : Effect.void))),
             { discard: true },
           )
         }
@@ -1428,8 +1400,7 @@ export const layer = (options?: Options) =>
               }
               if (recovery.kind === "shell" && background.status === "running") {
                 const shell = yield* shellOf(recovery.sessionID)
-                if (shell && Schema.is(ID)(recovery.shellID))
-                  yield* stopDeadWorkerShell(recovery.sessionID, shell, recovery.shellID)
+                if (shell && Schema.is(ID)(recovery.shellID)) yield* stopAndReleaseShell(shell, recovery.shellID)
               }
               yield* jobs.completeBackground(background.notificationID)
             }

@@ -5,7 +5,6 @@ import { Duration, Effect, Layer, Schedule } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "../database/database.js"
 import { EnvironmentHost } from "../environment/host.js"
-import { Flag } from "../flag.js"
 import { JobTable } from "../job/sql.js"
 import { SessionMessageTable, SessionPartTable, SessionTable } from "../session/sql.js"
 import { CodeModeSnapshotFile } from "./snapshot-file.js"
@@ -50,9 +49,8 @@ const keep = Effect.fn("CodeModeSnapshotSweep.keep")(function* (db: Database.Int
   return new Set(runs.flatMap((run) => (typeof run.runID === "string" ? [run.runID] : [])))
 })
 
-/** Deletes snapshots no running call or job refers to, and stale temporary files. Only with full Code Mode on. */
+/** Deletes snapshots no running call or job refers to, and stale temporary files. */
 export const sweep = Effect.fn("CodeModeSnapshotSweep.sweep")(function* () {
-  if (!(yield* Flag.enabled("full_codemode"))) return
   const database = yield* Database.Service
   const db = database.db
   const store = yield* CodeModeSnapshots.Service
@@ -76,5 +74,5 @@ export const node = makeLocationNode({
       )
     }),
   ),
-  deps: [Flag.node, Database.node, CodeModeSnapshotFile.node, EnvironmentHost.node],
+  deps: [Database.node, CodeModeSnapshotFile.node, EnvironmentHost.node],
 })

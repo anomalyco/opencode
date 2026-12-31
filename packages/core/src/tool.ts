@@ -328,10 +328,7 @@ const layer = Layer.effect(
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined ||
-        tool.name !== "execute" ||
-        context.codemode === true ||
-        !flags.current().full_codemode.enabled
+        phases === undefined || tool.name !== "execute" || context.codemode === true
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
