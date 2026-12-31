@@ -205,7 +205,7 @@
   "rune.settings.newSession.startIn.project": "현재 프로젝트",
   "rune.settings.newSession.startIn.title": "새 세션 시작 위치",
   "rune.settings.newSession.worktree.default": "메인 체크아웃",
-  "rune.settings.newSession.worktree.defaultDescription": "새 세션은 프로젝트의 기본 체크아웃을 사용합니다",
+  "rune.settings.newSession.worktree.defaultDescription": "새 세션은 프로젝트의 메인 체크아웃을 사용합니다",
   "rune.settings.newSession.worktree.lastUsed": "마지막 사용",
   "rune.settings.newSession.worktree.lastUsedDescription": "새 세션은 프로젝트의 마지막 세션이 시작된 곳에서 시작됩니다",
   "rune.settings.newSession.worktree.new": "새 워크트리",

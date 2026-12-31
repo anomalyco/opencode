@@ -1035,7 +1035,7 @@
   "provider.connect.console.refresh": "모델 새로 고침",
   "provider.connect.console.refreshFailed": "계정이 연결되었지만 모델을 불러올 수 없습니다. 다시 시도하여 새로 고치세요.",
   "provider.connect.console.retry": "다시 시도",
-  "provider.connect.console.serviceKeyDescription": "OpenCode Console의 서비스 계정 API 키로 연결합니다.",
+  "provider.connect.console.serviceKeyDescription": "OpenCode Console의 API 키를 붙여넣으세요. Go와 종량제에서 모두 사용할 수 있습니다.",
   "provider.connect.console.start.apiKey": "대신 API 키 사용",
   "provider.connect.console.start.description": "Go 구독, Console 워크스페이스 모델 또는 OpenCode 무료 모델을 사용할 수 있습니다.",
   "provider.connect.console.start.signIn": "OpenCode로 로그인",
