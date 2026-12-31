@@ -125,13 +125,91 @@ export function fallback(base: Policy, secondary: Policy): Policy {
   return Policy.fallback({ base, secondary })
 }
 
+interface Selection {
+  readonly rules: Permission.Ruleset
+  reachable?: ReadonlySet<Permission.Effect>
+}
+
+interface Index {
+  readonly rules: Permission.Ruleset
+  /** Positions of the rules naming each exact action. */
+  readonly exact: Map<string, number[]>
+  /** Positions of the rules using each wildcard action. */
+  readonly wild: [string, number[]][]
+  readonly byAction: Map<string, Selection>
+  /** Actions that select the same groups share one result. */
+  readonly byGroups: Map<string, Selection>
+}
+
+const MIN_INDEXED = 16
+const SCANS_BEFORE_INDEX = 3
+const MEMO_LIMIT = 8192
+// Each index lives and dies with its policy. A number counts the lookups scanned so far: building waits until a
+// policy is reused, so policies made for one request skip the cost.
+const indexes = new WeakMap<Policy, Index | number>()
+
+function indexOf(policy: Policy): Index | undefined {
+  if (policy._tag === "fallback") return undefined
+  const rules = policy._tag === "rules" ? policy.rules : policy.next
+  if (rules.length < MIN_INDEXED) return undefined
+  const index = indexes.get(policy)
+  if (typeof index === "object") return index
+  if ((index ?? 0) < SCANS_BEFORE_INDEX) {
+    indexes.set(policy, (index ?? 0) + 1)
+    return undefined
+  }
+  const exact = new Map<string, number[]>()
+  const wild = new Map<string, number[]>()
+  for (let position = 0; position < rules.length; position++) {
+    const action = rules[position].action
+    const groups = action.includes("*") || action.includes("?") ? wild : exact
+    const key = groups === wild ? action : Wildcard.normalize(action)
+    const group = groups.get(key)
+    if (group) group.push(position)
+    else groups.set(key, [position])
+  }
+  const built: Index = { rules, exact, wild: Array.from(wild), byAction: new Map(), byGroups: new Map() }
+  indexes.set(policy, built)
+  return built
+}
+
+/** The rules that apply to `action`, in their original order. */
+function select(index: Index, action: string): Selection {
+  const known = index.byAction.get(action)
+  if (known) return known
+  if (index.byAction.size >= MEMO_LIMIT) {
+    index.byAction.clear()
+    index.byGroups.clear()
+  }
+  const exact = index.exact.get(Wildcard.normalize(action))
+  const groups = exact ? [exact] : []
+  for (const [pattern, group] of index.wild) if (Wildcard.match(action, pattern)) groups.push(group)
+  // Each group has a distinct first position. Explicit actions depend on the action as written, so they share nothing.
+  const key = explicitActions.includes(action) ? undefined : groups.map((group) => group[0]).join()
+  let selection = key === undefined ? undefined : index.byGroups.get(key)
+  if (!selection) {
+    const positions = groups.length > 1 ? groups.flat().sort((a, b) => a - b) : (groups[0] ?? [])
+    const rules = positions.map((position) => index.rules[position])
+    selection = { rules: key === undefined ? rules.filter((rule) => matchesAction(rule, action)) : rules }
+    if (key !== undefined) index.byGroups.set(key, selection)
+  }
+  index.byAction.set(action, selection)
+  return selection
+}
+
 function matchLast(
+  policy: Policy,
   rules: Permission.Ruleset,
   action: string,
   resource: string,
   options?: EvaluateOptions,
 ): Permission.Rule | undefined {
   const values = candidates(action, resource, options)
+  const index = indexOf(policy)
+  if (index)
+    return select(index, action).rules.findLast((rule) =>
+      values.some((candidate) => Wildcard.match(candidate.value, rule.resource, candidate.ignoreCase)),
+    )
   return rules.findLast(
     (rule) =>
       matchesAction(rule, action) &&
@@ -147,9 +225,12 @@ function evaluateRule(
 ): Permission.Rule | undefined {
   switch (policy._tag) {
     case "rules":
-      return matchLast(policy.rules, action, resource, options)
+      return matchLast(policy, policy.rules, action, resource, options)
     case "override":
-      return matchLast(policy.next, action, resource, options) ?? evaluateRule(policy.base, action, resource, options)
+      return (
+        matchLast(policy, policy.next, action, resource, options) ??
+        evaluateRule(policy.base, action, resource, options)
+      )
     case "fallback": {
       const primary = evaluateRule(policy.base, action, resource, options)
       if (primary !== undefined && primary.effect !== "ask") return primary
@@ -169,10 +250,35 @@ export function evaluateAll(
   resources: ReadonlyArray<string>,
   options?: EvaluateOptions,
 ): Permission.Effect {
+  return combine(effectsOf(policy, action, resources, options))
+}
+
+/** `evaluateAll`, keeping each resource's effect so `settle` can apply a `fallback` layer without reevaluating `policy`. */
+export function evaluateForFallback(
+  policy: Policy,
+  action: string,
+  resources: ReadonlyArray<string>,
+  options?: EvaluateOptions,
+) {
+  const effects = effectsOf(policy, action, resources, options)
+  return {
+    effect: combine(effects),
+    /** Equals `evaluateAll(fallback(policy, secondary), ...)`. */
+    settle: (secondary: Policy) =>
+      combine(
+        effects.map((effect, i) =>
+          effect === "ask" ? evaluate(secondary, action, resources[i] ?? "*", options).effect : effect,
+        ),
+      ),
+  }
+}
+
+function effectsOf(policy: Policy, action: string, resources: ReadonlyArray<string>, options?: EvaluateOptions) {
   // A request naming no resources is judged by the action's wildcard rules, so blanket rules still apply.
-  const effects = (resources.length ? resources : ["*"]).map(
-    (resource) => evaluate(policy, action, resource, options).effect,
-  )
+  return (resources.length ? resources : ["*"]).map((resource) => evaluate(policy, action, resource, options).effect)
+}
+
+function combine(effects: ReadonlyArray<Permission.Effect>): Permission.Effect {
   if (effects.includes("deny")) return "deny"
   if (effects.includes("ask")) return "ask"
   return "allow"
@@ -201,6 +307,15 @@ function foldReachable(
  * Every concrete `evaluate` outcome is guaranteed to be a member of the returned set.
  */
 export function reachableEffects(policy: Policy, action: string): ReadonlySet<Permission.Effect> {
+  const index = indexOf(policy)
+  if (!index) return scanReachable(policy, action)
+  const selection = select(index, action)
+  // An override's result also depends on its base, which can tell apart actions this layer groups together.
+  if (policy._tag === "override") return foldReachable(reachableEffects(policy.base, action), selection.rules, action)
+  return (selection.reachable ??= foldReachable(new Set<Permission.Effect>(["ask"]), selection.rules, action))
+}
+
+function scanReachable(policy: Policy, action: string): ReadonlySet<Permission.Effect> {
   switch (policy._tag) {
     case "rules":
       return foldReachable(new Set<Permission.Effect>(["ask"]), policy.rules, action)
