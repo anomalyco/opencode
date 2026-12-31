@@ -14,6 +14,7 @@ import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import { fileDiff } from "./file-diff.js"
 
 export const name = "edit"
@@ -400,7 +401,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: {
             codemode: {

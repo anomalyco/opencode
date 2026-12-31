@@ -12,6 +12,7 @@ import { FileAccess } from "../../file-access.js"
 import { Ripgrep } from "../../ripgrep.js"
 import { RelativePath } from "../../schema.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 
 export const name = "glob"
 
@@ -53,7 +54,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: { codemode: false },
           description: 'Search file paths using a glob pattern (examples: "**/*.ts", "src/**/*.tsx").',

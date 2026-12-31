@@ -10,6 +10,7 @@ import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
+import { Permission } from "../../permission.js"
 import { LocationServiceMap } from "../../location-service-map.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { Environments } from "../../environments.js"
@@ -678,6 +679,7 @@ export const node = makeLocationNode({
     LocationLifecycle.node,
     LocationServiceMap.node,
     Form.node,
+    Permission.node,
     Environments.node,
     aiClient,
     SessionContext.node,

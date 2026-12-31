@@ -3,6 +3,7 @@ export * as Permission from "./permission.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import { Permission } from "@opencode/schema/permission"
 import type { Tool } from "@opencode/schema/tool"
@@ -18,6 +19,7 @@ import { Agent } from "./agent.js"
 import type { AbsolutePath } from "./schema.js"
 import { SessionErrors } from "./session/error.js"
 import { SessionEvent } from "./session/event.js"
+import { Interaction } from "./session/interaction.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
@@ -186,6 +188,11 @@ export interface Interface {
     input: AssertInput,
     options?: AssertOptions,
   ) => Effect.Effect<void, Error | SessionErrors.NotFoundError>
+  /** Reattach a suspended tool to its original request before rechecking its permissions. */
+  readonly restore?: (
+    request: Request,
+    agent: Agent.ID,
+  ) => Effect.Effect<void, DeclinedError | CancelledError | CorrectedError>
   /** Fails only when the rules deny the request; never asks the user. */
   readonly assertNotDenied: (
     input: AssertInput,
@@ -212,6 +219,8 @@ interface Pending {
   readonly save?: readonly string[]
   readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
+  readonly owner?: Interaction.Call
+  suspended?: boolean
   /** Its tool stopped waiting, so a failed reply must not make it pending again. */
   over?: boolean
 }
@@ -248,31 +257,40 @@ const layer = Layer.effect(
     const stop = (item: Pending) =>
       Effect.sync(() => {
         item.over = true
-        remove(item)
+        // Only the tool that removed a still-unanswered request can park it. A reply
+        // may already own the request while publishing its event.
+        if (item.suspended || (remove(item) && item.owner?.suspend())) return
+        if (item.owner) item.owner.waiting = undefined
       })
 
     /** Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again. */
     const announce = (item: Pending, reply: Reply) =>
-      bus
-        .publish(Permission.Event.Replied, {
-          sessionID: item.request.sessionID,
-          requestID: item.request.id,
-          reply,
-        })
-        .pipe(
-          Effect.onError(() => {
-            if (closed) return Deferred.fail(item.deferred, new CancelledError())
-            // In the same tick as the check, so `close` can't miss it.
-            if (!item.over) pending.set(item.request.id, item)
-            return Effect.void
+      Interaction.consume(item.owner).pipe(
+        Effect.andThen(
+          bus.publish(Permission.Event.Replied, {
+            sessionID: item.request.sessionID,
+            requestID: item.request.id,
+            reply,
           }),
-          Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
-        )
+        ),
+        Effect.onError(() => {
+          if (closed) return Deferred.fail(item.deferred, new CancelledError())
+          // In the same tick as the check, so `close` can't miss it.
+          if (!item.over) pending.set(item.request.id, item)
+          return Effect.void
+        }),
+        Effect.ensuring(Effect.sync(() => settling.delete(item.request.id))),
+      )
 
     const close = Effect.gen(function* () {
       closed = true
       const exits = yield* Effect.forEach(Array.from(pending.values()), (item) => {
         if (!claim(item)) return Effect.succeed(Exit.void)
+        if (item.owner?.suspend()) {
+          item.suspended = true
+          settling.delete(item.request.id)
+          return Deferred.interrupt(item.deferred).pipe(Effect.as(Exit.void))
+        }
         return announce(item, "reject").pipe(
           Effect.asVoid,
           Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())),
@@ -423,13 +441,15 @@ const layer = Layer.effect(
       agent?: Agent.ID,
       save?: readonly string[],
       aliases?: PermissionPolicy.EvaluateOptions["aliases"],
+      owner?: Interaction.Call,
     ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item: Pending = { request, agent, save, aliases, deferred }
+          const item: Pending = { request, agent, save, aliases, deferred, owner }
           if (closed) {
-            yield* Deferred.fail(deferred, new CancelledError())
+            item.suspended = owner?.suspend()
+            yield* item.suspended ? Deferred.interrupt(deferred) : Deferred.fail(deferred, new CancelledError())
             return item
           }
           if (pending.has(request.id) || settling.has(request.id))
@@ -448,28 +468,60 @@ const layer = Layer.effect(
       return { id: value.id, effect: result.effect }
     })
 
+    // Match the caller before row() flattens nested requests onto their parent's row.
+    const ownerOf = (source: AssertInput["source"]) =>
+      Effect.map(Interaction.Current, (current) =>
+        source?.type === "tool" && source.id === current?.id ? current : undefined,
+      )
+
+    const wait = (
+      value: Request,
+      owner: Interaction.Call | undefined,
+      input: AssertInput,
+      aliases?: PermissionPolicy.EvaluateOptions["aliases"],
+    ) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const item = yield* create(value, input.agent, input.save, aliases, owner).pipe(Effect.orDie)
+          if (owner) owner.waiting = { kind: "permission", request: value }
+          return yield* restore(Deferred.await(item.deferred)).pipe(Effect.ensuring(stop(item)))
+        }),
+      )
+
     const assert = Effect.fn("Permission.assert")((input: AssertInput, assertOptions?: AssertOptions) =>
       Effect.gen(function* () {
         // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
         const result = yield* evaluateInput(input, assertOptions)
-        return yield* Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            if (result.effect === "deny") return yield* blocked(input, result)
-            if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent, input.save, result.aliases).pipe(
-              // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
-              Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
-            )
-            return yield* restore(Deferred.await(item.deferred)).pipe(
-              // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
-              // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
-              Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
-              Effect.ensuring(stop(item)),
-            )
-          }),
+        if (result.effect === "deny") return yield* blocked(input, result)
+        if (result.effect === "allow") return
+        const value = request(input, result)
+        const current = yield* ownerOf(input.source)
+        // A one-time reply never authorizes a different invocation or a changed resource, policy prompt or diff.
+        if (
+          current?.approved &&
+          isDeepStrictEqual(
+            withoutUndefined({ ...value, id: current.approved.id }),
+            withoutUndefined({ ...current.approved }),
+          )
+        ) {
+          current.approved = undefined
+          return
+        }
+        return yield* wait(value, current, input, result.aliases).pipe(
+          // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
+          // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
+          Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
         )
       }),
     )
+
+    const restore = Effect.fn("Permission.restore")(function* (value: Request, agent: Agent.ID) {
+      const aliases = yield* resolveAliases(value)
+      const rules = ManagedPolicy.statements(yield* config.entries())
+      const denied = ManagedPolicy.saveDenied(rules, value, { ...options, aliases })
+      const current = yield* ownerOf(value.source)
+      return yield* wait(denied ? { ...value, save: undefined } : value, current, { ...value, agent }, aliases)
+    })
 
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (
       input: AssertInput,
@@ -558,7 +610,7 @@ const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
+    return Service.of({ ask, assert, restore, assertNotDenied, allows, reply, get, forSession, list, nested, close })
   }),
 )
 

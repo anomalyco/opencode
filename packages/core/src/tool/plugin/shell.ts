@@ -18,9 +18,11 @@ import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Machine } from "../../machine/index.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import { RipgrepBinary } from "../../ripgrep/binary.js"
 import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
+import { Interaction } from "../../session/interaction.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { Shell } from "../../shell.js"
@@ -445,6 +447,13 @@ export const Plugin = {
               kind: "directory",
             })
       invocation.cwd = target.absolute
+      const current = yield* Interaction.Current
+      if (current && current.id === context.id) {
+        const shell = JSON.stringify([invocation.shell, target.absolute, target.environment.id])
+        if (current.approved && current.shell !== shell)
+          return yield* Effect.fail(new Error("Shell or working directory changed while awaiting approval"))
+        current.shell = shell
+      }
       const timeout = invocation.timeout
       const requests = yield* ShellPermissions.requests(access, {
         command: invocation.command,
@@ -898,7 +907,7 @@ export const Plugin = {
       .transform((editor) => {
         // Named in both the direct and the Code Mode description, so a model knows the shell either way.
         const shellName = ShellSelect.name(runSync(compatibleShell))
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           // Pinned so the Code Mode catalog always lists shell when model policy puts it in Code Mode.
           options: {

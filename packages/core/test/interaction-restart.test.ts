@@ -11,6 +11,7 @@ import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Flag } from "@opencode/core/flag"
 import { Form } from "@opencode/core/form"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -73,8 +74,9 @@ const world = Effect.gen(function* () {
     const prompts: unknown[] = []
     const unsubscribe = yield* bus.listen((event) =>
       Effect.sync(() => {
-        if (event.type === Form.Event.Created.type) prompts.push(event.data)
-        if (["form.replied", "form.cancelled"].includes(event.type)) replies.push(event.type)
+        if (event.type === Permission.Event.Asked.type || event.type === Form.Event.Created.type)
+          prompts.push(event.data)
+        if (["permission.replied", "form.replied", "form.cancelled"].includes(event.type)) replies.push(event.type)
       }),
     )
     yield* Effect.addFinalizer(() => unsubscribe)
@@ -89,17 +91,18 @@ const world = Effect.gen(function* () {
       locations: Context.get(services, LocationServiceMap.Service),
       sessions: Context.get(services, Session.Service),
       forms: Context.get(local, Form.Service),
+      permissions: Context.get(local, Permission.Service),
     }
   })
   const first = yield* boot
   const session = yield* first.sessions.create({ location, title: "Restart", model: model.ref })
   const sessionID = session.id
-  const prompt = Effect.fnUntraced(function* () {
+  const prompt = Effect.fnUntraced(function* (ask?: "shell" | "question") {
     yield* first.sessions.setPermissions({
       sessionID,
       permissions: [
-        { action: "question", resource: "*", effect: "allow" },
-        { action: "shell", resource: "*", effect: "allow" },
+        { action: "question", resource: "*", effect: ask === "question" ? "ask" : "allow" },
+        { action: "shell", resource: "*", effect: ask === "shell" ? "ask" : "allow" },
       ],
     })
     yield* first.sessions.prompt({ sessionID, text: "Run" })
@@ -109,7 +112,9 @@ const world = Effect.gen(function* () {
     expect(replies).toEqual([])
     return yield* boot
   })
-  return { restart, first, sessionID, prompt, llm: Context.get(ai, TestLLM.Test), location, replies }
+  const permission = (server: typeof first) =>
+    eventually(server.permissions.forSession(sessionID), (items) => items.length === 1)
+  return { boot, restart, permission, first, sessionID, prompt, llm: Context.get(ai, TestLLM.Test), location, replies }
 })
 
 const settleOnce = Effect.fnUntraced(function* (settle: Effect.Effect<void, Error>) {
@@ -215,6 +220,77 @@ describe("interactive waits across managed restarts", () => {
       expect(yield* second.forms.list()).toEqual([])
       expect(h.replies).toEqual(["form.cancelled", "form.cancelled"])
       expect(yield* h.llm.requests()).toHaveLength(1)
+    }),
+  )
+
+  for (const reply of ["once", "reject"] as const) {
+    it.live(`keeps the original shell request and accepts only one reply (${reply})`, () =>
+      Effect.gen(function* () {
+        const h = yield* world
+        const file = path.join(h.location.directory, "marker")
+        yield* h.llm.push(TestLLM.toolCall("a", "shell", command), TestLLM.text("Done", "done"))
+        yield* h.prompt("shell")
+        const [request] = yield* h.permission(h.first)
+        const second = yield* h.restart(h.first)
+        expect(yield* h.permission(second)).toEqual([request])
+        const last = yield* h.restart(second)
+        expect(yield* h.permission(last)).toEqual([request])
+        expect(last.prompts).toEqual([request])
+        expect(yield* h.llm.requests()).toHaveLength(1)
+        expect(yield* Effect.promise(() => Bun.file(file).exists())).toBe(false)
+        yield* settleOnce(last.permissions.reply({ requestID: request.id, reply }))
+        yield* last.sessions.wait(h.sessionID)
+        expect(yield* last.permissions.forSession(h.sessionID)).toEqual([])
+        expect(h.replies).toEqual(["permission.replied"])
+        expect(yield* h.llm.requests()).toHaveLength(reply === "once" ? 2 : 1)
+        if (reply === "reject") expect(yield* Effect.promise(() => Bun.file(file).exists())).toBe(false)
+        else expect((yield* Effect.promise(() => Bun.file(file).text())).trim()).toBe("run")
+      }),
+    )
+  }
+
+  it.live("a restored one-time approval cannot override a new shell denial", () =>
+    Effect.gen(function* () {
+      const h = yield* world
+      yield* h.llm.push(TestLLM.toolCall("a", "shell", command), TestLLM.text("Done", "done"))
+      yield* h.prompt("shell")
+      const [request] = yield* h.permission(h.first)
+      const second = yield* h.restart(h.first)
+      expect(yield* h.permission(second)).toEqual([request])
+      yield* second.sessions.setPermissions({
+        sessionID: h.sessionID,
+        permissions: [{ action: "shell", resource: "*", effect: "deny" }],
+      })
+      yield* second.permissions.reply({ requestID: request.id, reply: "once" })
+      yield* second.sessions.wait(h.sessionID)
+      expect(yield* Effect.promise(() => Bun.file(path.join(h.location.directory, "marker")).exists())).toBe(false)
+      expect((yield* h.llm.requests()).at(-1)?.messages.find((m) => m.role === "tool")).toMatchObject({
+        role: "tool",
+        content: [{ id: "a", result: { type: "error", value: { error: { type: "permission.rejected" } } } }],
+      })
+    }),
+  )
+
+  it.live("restarts first on approval, then on the question without asking permission again", () =>
+    Effect.gen(function* () {
+      const h = yield* world
+      yield* h.llm.push(TestLLM.toolCall("a", "question", question), TestLLM.text("Done", "done"))
+      yield* h.prompt("question")
+      const [request] = yield* h.permission(h.first)
+      const second = yield* h.restart(h.first)
+      expect(yield* h.permission(second)).toEqual([request])
+      yield* second.permissions.reply({ requestID: request.id, reply: "once" })
+      const pending = (server: typeof h.first) =>
+        eventually(server.forms.list({ sessionID: h.sessionID }), (items) => items.length === 1)
+      const [form] = yield* pending(second)
+      yield* second.close
+      const last = yield* h.boot
+      expect(yield* pending(last)).toEqual([form])
+      expect(yield* last.permissions.forSession(h.sessionID)).toEqual([])
+      yield* last.forms.reply({ id: form.id, answer: { q0: "red" } })
+      yield* last.sessions.wait(h.sessionID)
+      expect(h.replies).toEqual(["permission.replied", "form.replied"])
+      expect(yield* h.llm.requests()).toHaveLength(2)
     }),
   )
 })

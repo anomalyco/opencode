@@ -171,8 +171,8 @@ export interface Snapshot {
     readonly messageID: SessionMessage.ID
     readonly call: ToolCallEvent
     readonly interaction?: Interaction.Call
-    /** Complete a saved question after its before hook, without starting the executor again. */
-    readonly resumeInteraction?: Effect.Effect<Tool.Result, Tool.Error>
+    /** Reattach a direct call after its before hook. Only an approved preflight may start the executor. */
+    readonly resumeInteraction?: Effect.Effect<Tool.Result | undefined, Tool.Error>
     readonly progress?: (update: Tool.Metadata) => Effect.Effect<void>
     /** Completes when the user asks the call to stop; see `Tool.Context.cancel`. */
     readonly cancel?: Effect.Effect<void>
@@ -731,10 +731,16 @@ const layer = Layer.effect(
                 InteractiveTool.has(tool.execute) && tool.name === input.call.name && !initialCodemode
               const interaction = input.interaction
               if (input.resumeInteraction && interaction) {
-                if (!initial || !eligible(initial))
+                if (
+                  !initial ||
+                  !eligible(initial) ||
+                  (initialName === "shell" && (yield* hooks.has("shell", "create.before")))
+                )
                   return yield* new Tool.Error({ message: "The original tool is no longer available for resumption." })
                 const outcome = yield* input.resumeInteraction.pipe(
-                  Effect.flatMap((result) => settle(initial, result)),
+                  Effect.flatMap((result) =>
+                    result === undefined ? execute(initial, input.call.input, context) : settle(initial, result),
+                  ),
                   Effect.provideService(Interaction.Current, interaction),
                   toResult,
                 )
@@ -804,7 +810,11 @@ const layer = Layer.effect(
               }
               const tool = direct.get(name)
               if (tool) {
-                const safe = interaction && eligible(tool) && isDeepStrictEqual(original, event.input)
+                const safe =
+                  interaction &&
+                  eligible(tool) &&
+                  isDeepStrictEqual(original, event.input) &&
+                  !(name === "shell" && (yield* hooks.has("shell", "create.before")))
                 return yield* executeTool(tool, name, event.input, context, reachable, safe ? interaction : undefined)
               }
               return yield* new Tool.Error({

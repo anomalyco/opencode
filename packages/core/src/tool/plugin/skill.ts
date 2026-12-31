@@ -6,6 +6,7 @@ import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Skill } from "../../skill.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 
 export const name = "skill"
 
@@ -36,7 +37,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: { codemode: false },
           description,

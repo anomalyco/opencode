@@ -4,7 +4,9 @@ import { Environment } from "../../environment/index.js"
 import { Form } from "../../form.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
 import { LocationServiceMap } from "../../location-service-map.js"
+import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
+import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
 import { settleError } from "../../tool/runtime.js"
@@ -25,6 +27,7 @@ export const makeResume = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const context = yield* SessionContext.Service
   const forms = yield* Form.Service
+  const permissions = yield* Permission.Service
   const output = yield* ToolOutput.Service
   const snapshots = yield* Snapshot.Service
   const cwd = yield* SessionCwd.make
@@ -82,14 +85,26 @@ export const makeResume = Effect.gen(function* () {
       const interaction: Interaction.Call = {
         id,
         suspend,
+        shell: saved.shell,
         consume: bus
           .publish(SessionEvent.Tool.Durable, { sessionID, assistantMessageID, id, data: null })
           .pipe(Effect.asVoid),
       }
+      const wait = saved.wait
       const resumeInteraction = Effect.gen(function* () {
-        const decoded = yield* Schema.decodeUnknownEffect(QuestionTool.Input)(args).pipe(Effect.orDie)
-        const state = yield* forms.ask(saved.wait.form).pipe(Effect.orDie)
-        return yield* QuestionTool.finish(decoded, state).pipe(Effect.mapError(settleError))
+        if (wait.kind === "question") {
+          const decoded = yield* Schema.decodeUnknownEffect(QuestionTool.Input)(args).pipe(Effect.orDie)
+          const state = yield* forms.ask(wait.form).pipe(Effect.orDie)
+          return yield* QuestionTool.finish(decoded, state).pipe(Effect.mapError(settleError))
+        }
+        if (!permissions.restore) return yield* new Tool.Error({ message: "Permission recovery unavailable" })
+        yield* permissions
+          .restore(wait.request, agent.id)
+          .pipe(
+            Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
+            Effect.mapError(settleError),
+          )
+        interaction.approved = wait.request
       })
       yield* Effect.uninterruptibleMask((restore) =>
         restore(
@@ -118,6 +133,16 @@ export const makeResume = Effect.gen(function* () {
             Effect.sync(() => {
               stopping = true
             }),
+          ),
+          Effect.onInterrupt(() =>
+            interaction.waiting && !interaction.consume && suspend()
+              ? bus.publish(SessionEvent.Tool.Durable, {
+                  sessionID,
+                  assistantMessageID,
+                  id,
+                  data: Interaction.encode({ ...saved, wait: interaction.waiting }),
+                })
+              : Effect.void,
           ),
         ),
       )

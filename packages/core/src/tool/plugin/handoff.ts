@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { DateTime, Effect, Schema } from "effect"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import { SessionSide } from "../../session/side.js"
 import { Session } from "../../session.js"
 
@@ -28,7 +29,7 @@ export const Plugin = {
     const sessions = yield* Session.Service
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: { codemode: false },
           description,

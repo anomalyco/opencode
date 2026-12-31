@@ -6,15 +6,21 @@ import type { Session } from "@opencode/schema/session"
 import { isRecord } from "@opencode/util/record"
 import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
+import { Permission } from "@opencode/schema/permission"
 import { SessionEvent } from "@opencode/schema/session-event"
 
-const Wait = Schema.Struct({ kind: Schema.Literal("question"), form: Form.Info })
+const Wait = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("question"), form: Form.Info }),
+  Schema.Struct({ kind: Schema.Literal("permission"), request: Permission.Request }),
+])
 
 // Only the direct, opted-in executor borrows this slot. Nothing here is an authorization.
 export interface Call {
   readonly id: string
   readonly suspend: () => boolean
   waiting?: typeof Wait.Type
+  approved?: Permission.Request
+  shell?: string
   consume?: Effect.Effect<void>
 }
 
@@ -30,6 +36,7 @@ export const Checkpoint = Schema.Struct({
   step: Schema.Int,
   end: SessionEvent.Step.Ended.data,
   wait: Wait,
+  shell: Schema.optionalKey(Schema.String),
 })
 export type Checkpoint = typeof Checkpoint.Type
 
@@ -44,12 +51,24 @@ export const pending = (sessionID: Session.ID, message: SessionMessage.Assistant
     if (part.type !== "tool" || part.executed || part.state.status !== "running" || !part.state.data) return []
     const saved = Option.getOrUndefined(decode(part.state.data))
     if (!saved || saved.end.sessionID !== sessionID || saved.end.assistantMessageID !== message.id) return []
-    const { form } = saved.wait
-    const source = form.metadata?.tool
-    if (part.name !== "question" || form.metadata?.kind !== "question" || form.sessionID !== sessionID) return []
-    if (!isRecord(source) || source.id !== part.id || source.messageID !== message.id) return []
+    const wait = saved.wait
+    const owner = wait.kind === "question" ? wait.form : wait.request
+    const source = wait.kind === "question" ? wait.form.metadata?.tool : wait.request.source
+    if (owner.sessionID !== sessionID || !isRecord(source) || source.id !== part.id || source.messageID !== message.id)
+      return []
+    if (wait.kind === "question" && (part.name !== "question" || wait.form.metadata?.kind !== "question")) return []
     return [{ part, saved, args: part.state.input }]
   })
 
-// Invalidate the saved form while the caller owns it, before announcing the reply.
-export const consume = (call?: Call) => call?.consume ?? Effect.void
+// Both reply paths call this while they exclusively own the request and before acknowledging it.
+// A new prompt within the same invocation will acquire its own checkpoint at shutdown.
+export const consume = (call?: Call) =>
+  call?.consume
+    ? call.consume.pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            call.consume = undefined
+          }),
+        ),
+      )
+    : Effect.void

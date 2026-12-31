@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import DESCRIPTION from "../todowrite.txt"
 
 export const name = "todowrite"
@@ -49,7 +50,7 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled()) return
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: { codemode: false },
           description: DESCRIPTION,

@@ -274,7 +274,7 @@ export const make = Effect.gen(function* () {
             ...SessionUsage.record(usage, input.model.cost),
           }
           const placement = input.placement
-          const pending = toolRuns.flatMap(({ interaction: { id, waiting } }) =>
+          const pending = toolRuns.flatMap(({ interaction: { id, waiting, shell } }) =>
             waiting
               ? [
                   [
@@ -288,6 +288,7 @@ export const make = Effect.gen(function* () {
                         type: "interaction@1",
                         end,
                         wait: waiting,
+                        ...(shell ? { shell } : {}),
                       }),
                     },
                   ] as const,
