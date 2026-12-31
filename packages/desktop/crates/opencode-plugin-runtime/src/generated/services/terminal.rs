@@ -27,6 +27,7 @@ pub const SERVICE: &str = "Terminal";
 pub const HALVES: &[spec::Half] = &[spec::Half::Window, spec::Half::App];
 pub const SIGNALS: &[&str] = &[];
 pub const KEY_CREATE: Key = Key::new("Create");
+pub const KEY_OPEN_STREAM: Key = Key::new("OpenStream");
 pub const KEY_ATTACH: Key = Key::new("Attach");
 pub const KEY_LIST: Key = Key::new("List");
 pub const KEY_AVAILABLE: Key = Key::new("Available");
@@ -39,6 +40,8 @@ pub const KEY_OPEN_ASYNC: Key = Key::new("OpenAsync");
 pub trait Service: 'static {
     /// Starts a terminal session.
     fn create(&self, ctx: &mut HostCtx<'_>, spec: spec::TerminalSpec) -> JsResult<HostHandle<spec::PtySession>>;
+    /// Opens a plugin-owned terminal stream for `ui.terminalSurface`, without a server terminal or a PTY.
+    fn open_stream(&self, ctx: &mut HostCtx<'_>, spec: spec::TerminalStreamSpec) -> JsResult<HostHandle<spec::TerminalStream>>;
     /// Reattaches to a running session by id.
     fn attach(&self, ctx: &mut HostCtx<'_>, id: String) -> JsResult<Option<HostHandle<spec::PtySession>>>;
     /// Session `sessionId`'s terminals in strip order. Until the server lists them, the stored tabs `open` names, hidden; after a list that failed, those tabs shown.
@@ -65,35 +68,40 @@ pub fn register<S: Service>(ctx: &mut HostCtx<'_>, obj: Val, half: spec::Half, s
         Ok(svc_0.create(ctx, p0)?.encode_val(ctx))
     });
     let svc_1 = Rc::clone(&svc);
-    method(ctx, obj, KEY_ATTACH.as_str(), move |ctx, args| {
-        let p0 = arg_str(ctx, args, 0)?;
-        Ok(svc_1.attach(ctx, p0)?.encode_val(ctx))
+    method(ctx, obj, KEY_OPEN_STREAM.as_str(), move |ctx, args| {
+        let p0 = arg_decode::<spec::TerminalStreamSpec>(ctx, args, 0, "TerminalStreamSpec")?;
+        Ok(svc_1.open_stream(ctx, p0)?.encode_val(ctx))
     });
     let svc_2 = Rc::clone(&svc);
+    method(ctx, obj, KEY_ATTACH.as_str(), move |ctx, args| {
+        let p0 = arg_str(ctx, args, 0)?;
+        Ok(svc_2.attach(ctx, p0)?.encode_val(ctx))
+    });
+    let svc_3 = Rc::clone(&svc);
     method(ctx, obj, KEY_LIST.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
         let p1 = arg_opt_str_vec(ctx, args, 1)?;
-        Ok(svc_2.list(ctx, p0, p1)?.into_val(ctx))
-    });
-    let svc_3 = Rc::clone(&svc);
-    method(ctx, obj, KEY_AVAILABLE.as_str(), move |ctx, _args| {
-        Ok(svc_3.available(ctx)?.encode_val(ctx))
+        Ok(svc_3.list(ctx, p0, p1)?.into_val(ctx))
     });
     let svc_4 = Rc::clone(&svc);
-    method(ctx, obj, KEY_NEW.as_str(), move |ctx, args| {
-        let p0 = arg_opt_str(ctx, args, 0)?;
-        Ok(svc_4.new(ctx, p0)?.encode_val(ctx))
+    method(ctx, obj, KEY_AVAILABLE.as_str(), move |ctx, _args| {
+        Ok(svc_4.available(ctx)?.encode_val(ctx))
     });
     let svc_5 = Rc::clone(&svc);
-    method(ctx, obj, KEY_TOGGLE.as_str(), move |ctx, _args| {
-        Ok(svc_5.toggle(ctx)?.encode_val(ctx))
+    method(ctx, obj, KEY_NEW.as_str(), move |ctx, args| {
+        let p0 = arg_opt_str(ctx, args, 0)?;
+        Ok(svc_5.new(ctx, p0)?.encode_val(ctx))
     });
     let svc_6 = Rc::clone(&svc);
+    method(ctx, obj, KEY_TOGGLE.as_str(), move |ctx, _args| {
+        Ok(svc_6.toggle(ctx)?.encode_val(ctx))
+    });
+    let svc_7 = Rc::clone(&svc);
     method(ctx, obj, KEY_SELECT.as_str(), move |ctx, args| {
         let p0 = arg_str(ctx, args, 0)?;
         let p1 = arg_str(ctx, args, 1)?;
         let p2 = arg_bool(args, 2)?;
-        Ok(svc_6.select(ctx, p0, p1, p2)?.encode_val(ctx))
+        Ok(svc_7.select(ctx, p0, p1, p2)?.encode_val(ctx))
     });
     async_method(ctx, obj, KEY_OPEN_ASYNC.as_str(), move |ctx, args, done| {
         let p0 = arg_str(ctx, args, 0)?;

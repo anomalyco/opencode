@@ -10,12 +10,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use opencode_plugin_runtime::bindings::{
-    Encoded, HostHandle, TypedCompleter, services::terminal as binding,
-};
-use opencode_plugin_runtime::js::{
-    HostCtx, JsError, JsObj, JsResult, Session, Val, arg_str, method,
-};
+use opencode_plugin_runtime::bindings::{Encoded, HostHandle, TypedCompleter, services::terminal as binding};
+use opencode_plugin_runtime::js::{HostCtx, JsError, JsObj, JsResult, Session, Val, arg_str, method};
 use opencode_plugin_spec as spec;
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Ime, KeyEvent, Tx};
@@ -27,7 +23,11 @@ use super::super::vm::Vmx;
 use super::{handle_field, p, set_str_field};
 use crate::App;
 
-struct TerminalServiceHost;
+struct TerminalServiceHost {
+    /// The opening VM's view of its half: the stream registry and the signal factory live there.
+    #[cfg(not(target_arch = "wasm32"))]
+    vmx: Rc<Vmx>,
+}
 
 impl binding::Service for TerminalServiceHost {
     fn create(
@@ -164,11 +164,37 @@ impl binding::Service for TerminalServiceHost {
             Ok(())
         })
     }
+
+    fn open_stream(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        spec: spec::TerminalStreamSpec,
+    ) -> JsResult<HostHandle<spec::TerminalStream>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (ctx, spec);
+            Err(JsError::runtime(
+                "Terminal.OpenStream needs the desktop: streams run where the app draws terminals natively",
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            super::terminal_streams::open_stream(&self.vmx, ctx, spec)
+        }
+    }
 }
 
 /// The `Terminal` service.
 pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
-    binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TerminalServiceHost))
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(TerminalServiceHost {
+            #[cfg(not(target_arch = "wasm32"))]
+            vmx: vmx.clone(),
+        }),
+    )
 }
 
 const MAX_CACHED_PTYS: usize = 64;
@@ -502,6 +528,7 @@ pub(crate) fn list_impl(app: &App, session_id: &str, open: &[String]) -> Vec<spe
     };
     let ws = workspace_for_session(app, &app.kernel.slots.get(&crate::terminal::TERMINAL).workspaces, session_id);
     match ws {
+        Some(ws) if ws.plugin_stream => open.iter().map(|id| row(id, String::new(), 0, true)).collect(),
         Some(ws) if ws.call == crate::terminal::calls::Call::Listing => {
             open.iter().map(|id| row(id, String::new(), 0, true)).collect()
         }

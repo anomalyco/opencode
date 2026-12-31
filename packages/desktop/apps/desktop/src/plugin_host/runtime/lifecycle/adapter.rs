@@ -19,6 +19,8 @@ use opencode_plugin_runtime::machines::{Hot, HotEffect, HotEvent};
 use opencode_plugin_runtime::machines::{Life, LifeEvent, LiveVm};
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
 use opencode_plugin_runtime::websocket::WsPayload;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::native::terminal_streams::StreamPayload;
 use opencode_plugin_spec::{DisposeReason, Manifest};
 use opencode_storage::Lookup;
 use rune::{Tracked, Tx};
@@ -621,6 +623,8 @@ impl PluginLifecycleVmHost for App {
             VA::ReapPluginSurfaces { index, id, keep_vm } => {
                 let half = self.plugins.list[index].half.clone();
                 services::reap(&half, keep_vm);
+                #[cfg(not(target_arch = "wasm32"))]
+                native::terminal_streams::reap_plugin(self, &half, keep_vm);
                 services::notifications::reap_window(self, id, keep_vm);
                 services::browser_contract::revoke_half(&half.token, keep_vm);
                 native::embeds::reap_plugin(self, id, keep_vm);
@@ -718,6 +722,8 @@ impl PluginLifecycleVmHost for App {
     }
     fn drain_watchers(&self, index: usize, vm_id: u64) -> (Vec<(JsVal, Data)>, bool) { services::workspace::drain(&self.plugins.list[index].half, vm_id) }
     fn drain_websockets(&self, index: usize, vm_id: u64) -> (Vec<(JsVal, WsPayload)>, bool) { services::websocket::drain(&self.plugins.list[index].half, vm_id) }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_streams(&self, index: usize, vm: u64) -> (Vec<(JsVal, StreamPayload)>, bool) { crate::plugin_host::native::terminal_streams::drain(&self.plugins.list[index].half, vm) }
     fn take_catch_up(&mut self, id: &str) -> Vec<ServerEvent> { self.plugins.dormant.catch_up.remove(id).unwrap_or_default() }
     fn fire_watched(&self, index: usize, vm_id: u64) -> bool { services::fire_watched(self, index, vm_id) }
     fn active_server_id(&self) -> String { services::session::server_id(crate::servers::runtime::active(self)) }

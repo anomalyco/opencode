@@ -200,6 +200,17 @@ pub mod store_value {
     pub const KEY_CHANGED: Key = Key::new("Changed");
 }
 
+/// Static member keys for host object `TerminalStream` (zero dynamic key interning).
+pub mod terminal_stream {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_SESSION: Key = Key::new("Session");
+    pub const KEY_FEED: Key = Key::new("Feed");
+    pub const KEY_SET_TITLE: Key = Key::new("SetTitle");
+    pub const KEY_EXIT: Key = Key::new("Exit");
+    pub const KEY_INPUT: Key = Key::new("Input");
+    pub const KEY_RESIZED: Key = Key::new("Resized");
+}
+
 /// Static member keys for host object `ToastHandle` (zero dynamic key interning).
 pub mod toast_handle {
     use rune_psychoscript::bridge::Key;

@@ -25,6 +25,8 @@ use opencode_plugin_runtime::machines::{HotEffect, HotEvent};
 use opencode_plugin_runtime::machines::{LifeEffect, LifeEvent, LiveVm};
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
 use opencode_plugin_runtime::websocket::WsPayload;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::native::terminal_streams::StreamPayload;
 use opencode_plugin_spec::{DisposeReason, Manifest};
 use rune::Tx;
 use rune_psychoscript::bridge::{HostCtx, Val};
@@ -480,6 +482,8 @@ pub(super) trait PluginLifecycleVmHost: PluginLifecycleHost {
     fn visit_half_event_listeners(&self, index: usize, f: &mut dyn FnMut(u64, &str, Option<&str>, &JsVal) -> bool) -> bool;
     fn drain_watchers(&self, index: usize, vm: u64) -> (Vec<(JsVal, Data)>, bool);
     fn drain_websockets(&self, index: usize, vm: u64) -> (Vec<(JsVal, WsPayload)>, bool);
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_streams(&self, index: usize, vm: u64) -> (Vec<(JsVal, StreamPayload)>, bool);
     fn take_catch_up(&mut self, id: &str) -> Vec<ServerEvent>;
     fn fire_watched(&self, index: usize, vm: u64) -> bool;
     fn active_server_id(&self) -> String;

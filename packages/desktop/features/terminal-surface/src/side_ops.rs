@@ -90,7 +90,9 @@ pub fn surface<H: TerminalSurfaceHost + 'static>(
 ) -> El {
     s.terminal().painted_dark.set(Some(p.dark));
     let ws_key = ops::terminal_workspace_key_for_session(s, sid);
-    let shown = s.side_tab_visible(&panel_key(id));
+    // A plugin's stream workspace is not a side-panel tab: it is shown wherever its surface is.
+    let shown = s.side_tab_visible(&panel_key(id))
+        || s.terminal_untracked().workspaces.get(&ws_key).is_some_and(|ws| ws.plugin_stream);
     grid::render_terminal_pane(s, p, &ws_key, Some(id), size, scale, focused && !s.is_composer_focused(), shown)
 }
 

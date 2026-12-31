@@ -278,10 +278,11 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn spawn_stream(
+    pub(crate) fn spawn_stream_inner(
         config: TerminalConfig,
         restore: Option<RestoreState>,
         waker: Waker,
+        events: Option<mpsc::Sender<crate::stream::StreamEvent>>,
     ) -> Result<(Self, StreamHandle), String> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox::channel(tx);
@@ -292,10 +293,19 @@ impl TerminalSession {
         let worker_shared = shared.clone();
         std::thread::Builder::new()
             .name("terminal-stream".into())
-            .spawn(move || run_stream_worker(config, restore, rx, worker_shared, waker))
+            .spawn(move || run_stream_worker(config, restore, rx, events, worker_shared, waker))
             .map_err(|e| format!("failed to spawn terminal worker: {e}"))?;
 
         Ok((Self { shared, inbox: inbox.clone() }, StreamHandle { inbox }))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn spawn_stream(
+        config: TerminalConfig,
+        restore: Option<RestoreState>,
+        waker: Waker,
+    ) -> Result<(Self, StreamHandle), String> {
+        Self::spawn_stream_inner(config, restore, waker, None)
     }
 
     #[cfg(target_arch = "wasm32")]

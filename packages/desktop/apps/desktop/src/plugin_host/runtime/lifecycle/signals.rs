@@ -11,6 +11,9 @@ use rune_psychoscript::bridge::{HostCtx, Key, Val};
 use rune_psychoscript::{Data, JsVal};
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::native::terminal_streams::StreamPayload;
+
 use super::host::{
     EmbedMessage, PerfSpan, PluginLifecycleHost, PluginLifecycleVmHost, RoAction as R, ServerEvent,
     SpanRecorder, VmOptU64, VmQuery as VQ,
@@ -18,6 +21,10 @@ use super::host::{
 
 const KEY_EVENT_TYPE: Key = Key::new("type");
 const KEY_EVENT_DATA: Key = Key::new("data");
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_STREAM_COLS: Key = Key::new("cols");
+#[cfg(not(target_arch = "wasm32"))]
+const KEY_STREAM_ROWS: Key = Key::new("rows");
 const KEY_EVENT_SERVER_ID: Key = Key::new("serverId");
 const KEY_EVENT_SERVER: Key = Key::new("server");
 
@@ -46,6 +53,27 @@ fn fire_value(host: &dyn PluginLifecycleVmHost, i: usize, signal: JsVal, args: D
         vals.reserve(items.len());
         vals.extend(items.iter().map(|item| item.to_val(ctx)));
     })
+}
+
+/// Fires one drained terminal stream event: `Input`'s text, or `Resized`'s `{ cols, rows }`.
+#[cfg(not(target_arch = "wasm32"))]
+fn fire_stream(
+    host: &dyn PluginLifecycleVmHost,
+    i: usize,
+    signal: JsVal,
+    payload: StreamPayload,
+) -> bool {
+    match payload {
+        StreamPayload::Input(text) => fire_with_args(host, i, signal, |ctx, vals| {
+            vals.push(ctx.new_str(&text));
+        }),
+        StreamPayload::Resized { cols, rows } => fire_with_args(host, i, signal, |ctx, vals| {
+            let size = ctx.new_object(2);
+            ctx.obj_set(size, KEY_STREAM_COLS, Val::from(i64::from(cols)));
+            ctx.obj_set(size, KEY_STREAM_ROWS, Val::from(i64::from(rows)));
+            vals.push(size);
+        }),
+    }
 }
 
 /// Fires plugin `i`'s host signal `name` with `payload`, if its running VM made it.
@@ -173,10 +201,20 @@ pub(super) fn dispatch_vm_work(
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
+        let (stream_events, stream_more) = host.drain_streams(i, vm);
+        #[cfg(not(target_arch = "wasm32"))]
+        for (signal, payload) in stream_events {
+            ran |= fire_stream(host, i, signal, payload);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if proc_more {
             tx.wake_after(std::time::Duration::ZERO);
         }
         if watch_more || ws_more {
+            host.run_ro(R::WakePlugin);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if stream_more {
             host.run_ro(R::WakePlugin);
         }
         // Taken only when there is some: a write to the host rebuilds every region showing it.

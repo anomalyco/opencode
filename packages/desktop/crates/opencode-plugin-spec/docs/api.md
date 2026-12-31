@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.23)
+# OpenCode plugin API reference (contract 1.24)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.23`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.24`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -484,6 +484,7 @@ Terminal sessions on the server, for `ui.terminalSurface`. Halves: window, app.
 | Member | Type | Description |
 |---|---|---|
 | `.Create` | `(spec: TerminalSpec) => PtySession` | Starts a terminal session. |
+| `.OpenStream` | `(spec: TerminalStreamSpec) => TerminalStream` | Opens a plugin-owned terminal stream for `ui.terminalSurface`, without a server terminal or a PTY. Since 1.24. |
 | `.Attach` | `(id: string) => PtySession \| null` | Reattaches to a running session by id. |
 | `.List` | `(sessionId: string, open?: string[]) => TerminalInfo[]` | Session `sessionId`'s terminals in strip order. Until the server lists them, the stored tabs `open` names, hidden; after a list that failed, those tabs shown. |
 | `.Available` | `() => boolean` | This window can start terminals: its server has them and the window isn't read-only. |
@@ -4113,6 +4114,37 @@ A terminal session for `ui.terminalSurface`.
 | `.Close` | `() => void` | Ends it. |
 | `.Exited` | `Signal<[number \| undefined]>` | Fires with the exit code as its process exits. |
 | `.TitleChanged` | `Signal<[string]>` | Fires with the new title. |
+
+### TerminalStreamSpec
+
+A plugin-owned terminal stream to open.
+
+| Field | Type | Description |
+|---|---|---|
+| `title` | `string \| undefined` | Its initial title. |
+| `sessionId` | `string \| undefined` | The session the stream belongs to. Defaults to the routed session. |
+
+### TerminalStreamSize
+
+A terminal stream's grid size.
+
+| Field | Type | Description |
+|---|---|---|
+| `cols` | `number` | The grid's columns. |
+| `rows` | `number` | The grid's rows. |
+
+### TerminalStream
+
+A terminal stream a plugin feeds and `ui.terminalSurface` shows through its `Session`. No process runs behind it: the plugin owns the bytes, and the stream dies with its plugin.
+
+| Member | Type | Description |
+|---|---|---|
+| `.Session` | `PtySession` | The stream as a `ui.terminalSurface` session: `Write` feeds output, `Close` ends the stream, `Id` is its namespaced id. |
+| `.Feed` | `(data: string) => void` | Writes output into the stream's terminal emulator. |
+| `.SetTitle` | `(title: string) => void` | Sets the stream's title; `Session.TitleChanged` follows. |
+| `.Exit` | `(code?: number) => void` | Ends the stream; `Session.Exited` follows. |
+| `.Input` | `Signal<[string]>` | Fires with the terminal input its focused surface encoded — keys, paste and mouse, as a PTY would receive them. |
+| `.Resized` | `Signal<[TerminalStreamSize]>` | Fires when the surface's grid resizes. |
 
 ### TerminalInfo
 

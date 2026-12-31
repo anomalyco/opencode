@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -1894,6 +1894,22 @@
       { "name": "Exited", "kind": "signal", "payload": "number?", "doc": "Fires with the exit code as its process exits." },
       { "name": "TitleChanged", "kind": "signal", "payload": "string", "doc": "Fires with the new title." }
     ] },
+    { "name": "TerminalStreamSpec", "kind": "record", "rust": true, "doc": "A plugin-owned terminal stream to open.", "fields": [
+      { "name": "title", "type": "string?", "doc": "Its initial title." },
+      { "name": "sessionId", "type": "string?", "doc": "The session the stream belongs to. Defaults to the routed session." }
+    ] },
+    { "name": "TerminalStreamSize", "kind": "record", "rust": true, "doc": "A terminal stream's grid size.", "fields": [
+      { "name": "cols", "type": "integer", "doc": "The grid's columns." },
+      { "name": "rows", "type": "integer", "doc": "The grid's rows." }
+    ] },
+    { "name": "TerminalStream", "kind": "object", "rust": true, "doc": "A terminal stream a plugin feeds and `ui.terminalSurface` shows through its `Session`. No process runs behind it: the plugin owns the bytes, and the stream dies with its plugin.", "members": [
+      { "name": "Session", "kind": "field", "type": "PtySession", "doc": "The stream as a `ui.terminalSurface` session: `Write` feeds output, `Close` ends the stream, `Id` is its namespaced id." },
+      { "name": "Feed", "kind": "method", "sig": "(data: string) -> ()", "doc": "Writes output into the stream's terminal emulator." },
+      { "name": "SetTitle", "kind": "method", "sig": "(title: string) -> ()", "doc": "Sets the stream's title; `Session.TitleChanged` follows." },
+      { "name": "Exit", "kind": "method", "sig": "(code: integer?) -> ()", "doc": "Ends the stream; `Session.Exited` follows." },
+      { "name": "Input", "kind": "signal", "payload": "string", "doc": "Fires with the terminal input its focused surface encoded — keys, paste and mouse, as a PTY would receive them." },
+      { "name": "Resized", "kind": "signal", "payload": "TerminalStreamSize", "doc": "Fires when the surface's grid resizes." }
+    ] },
     { "name": "TerminalInfo", "kind": "record", "rust": true, "doc": "One terminal of a session, as its tab lists it.", "fields": [
       { "name": "id", "type": "string", "doc": "The server's id for it." },
       { "name": "title", "type": "string", "doc": "Its title, as the shell or a rename set it. Empty before the server names it." },
@@ -3222,6 +3238,7 @@
     ] },
     { "name": "Terminal", "halves": ["window", "app"], "rust": true, "doc": "Terminal sessions on the server, for `ui.terminalSurface`.", "members": [
       { "name": "Create", "kind": "method", "sig": "(spec: TerminalSpec) -> PtySession", "doc": "Starts a terminal session." },
+      { "name": "OpenStream", "kind": "method", "sig": "(spec: TerminalStreamSpec) -> TerminalStream", "since": "1.24", "doc": "Opens a plugin-owned terminal stream for `ui.terminalSurface`, without a server terminal or a PTY." },
       { "name": "Attach", "kind": "method", "sig": "(id: string) -> PtySession?", "doc": "Reattaches to a running session by id." },
       { "name": "List", "kind": "method", "sig": "(sessionId: string, open: { string }?) -> { TerminalInfo }", "doc": "Session `sessionId`'s terminals in strip order. Until the server lists them, the stored tabs `open` names, hidden; after a list that failed, those tabs shown." },
       { "name": "Available", "kind": "method", "sig": "() -> boolean", "doc": "This window can start terminals: its server has them and the window isn't read-only." },

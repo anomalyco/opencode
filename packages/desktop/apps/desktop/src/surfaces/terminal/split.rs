@@ -18,6 +18,8 @@ use opencode_feature_terminal_surface::{self as feat, persist};
 use opencode_kernel::Slot;
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::PersistentPtyInfo;
+#[cfg(not(target_arch = "wasm32"))]
+use terminal::{StreamHandle, TerminalSession};
 use opencode_kit::servers::ServerKey;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune::lazy::LazyView;
@@ -622,6 +624,20 @@ pub(crate) fn close_session_tab_with_origin(s: &mut App, sid: &str, id: &str, or
 
 pub(crate) fn write_session(s: &App, sid: &str, id: &str, bytes: Vec<u8>) {
     if let Some(m) = ready_module(s) { (m.write_session_terminal)(s, sid, id, bytes); }
+}
+
+/// Places a plugin stream's tab under its namespaced workspace key. Native only: the stream
+/// worker and its surface events are native (`Terminal.OpenStream` errors on `wasm32`), so this
+/// does not need the split vtable.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn insert_plugin_stream(
+    s: &mut App,
+    session: TerminalSession,
+    handle: StreamHandle,
+    id: &str,
+    title: &str,
+) -> Option<String> {
+    feat::ops::insert_plugin_stream_tab(s, session, handle, id, title)
 }
 
 pub(crate) fn close_tab(s: &mut App, wk: &str, id: &str, tx: &mut Tx) {

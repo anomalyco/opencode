@@ -298,6 +298,10 @@ pub struct TerminalWorkspace {
     pub call: calls::Call,
     /// Explicit active/hidden residency on `host.clock()` for background idle-detachment.
     pub(crate) activity: idle_detach::WorkspaceActivity,
+    /// A plugin's own terminal streams, keyed by the stream's namespaced id instead of a
+    /// session: drawn on demand by `ui.terminalSurface`, never listed, never persisted, and
+    /// reaped with the plugin half that opened them — LRU eviction never touches them.
+    pub plugin_stream: bool,
 }
 
 impl TerminalWorkspace {
@@ -458,6 +462,10 @@ impl TerminalPane {
         }
         while self.lru_order.len() > MAX_TERMINAL_WORKSPACES {
             let oldest = self.lru_order.remove(0);
+            // Plugin streams live until their plugin half goes; terminal churn never evicts them.
+            if self.workspaces.get(&oldest).is_some_and(|ws| ws.plugin_stream) {
+                continue;
+            }
             if let Some(ws) = self.workspaces.remove(&oldest) {
                 for tab in &ws.tabs {
                     grid::evict_tab_rows(&tab.id);

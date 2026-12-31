@@ -57,6 +57,10 @@ pub struct DiffDocument;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PtySession;
 
+/// A terminal stream a plugin feeds and `ui.terminalSurface` shows through its `Session`. No process runs behind it: the plugin owns the bytes, and the stream dies with its plugin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalStream;
+
 /// A page in the app's browser, for `ui.browserSurface`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BrowserTab;
