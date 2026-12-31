@@ -102,7 +102,7 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     }
     /// Handles pressing the panel toggle when the host owns 3-state layout toggling. Returns `true`
     /// when handled; otherwise the toggle falls back to opening/closing the side region.
-    fn toggle_panel_layout(&mut self, _tx: &mut Tx) -> bool {
+    fn toggle_panel_layout(&mut self, _from_toggle: bool, _tx: &mut Tx) -> bool {
         false
     }
     /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the

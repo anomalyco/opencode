@@ -407,11 +407,11 @@ pub(crate) fn current_layout(s: &App) -> PanelLayout {
 }
 
 /// Flips between chat-only (`Closed`) and the last selected open layout (`Split` or `Expanded`).
-pub(crate) fn toggle_last_layout(s: &mut App, tx: &mut Tx) -> bool {
+pub(crate) fn toggle_last_layout(s: &mut App, from_toggle: bool, tx: &mut Tx) -> bool {
     if !Tracked::untracked(&s.settings).full_panel() { return false; }
     let cur = current_layout(s);
     let last = s.kernel.slots.try_untracked(&FOCUS_MODE).map(|st| st.last_open.get()).unwrap_or_default();
-    set_panel_layout_inner(s, last.toggle_target(cur), true, tx);
+    set_panel_layout_inner(s, last.toggle_target(cur), from_toggle, tx);
     true
 }
 

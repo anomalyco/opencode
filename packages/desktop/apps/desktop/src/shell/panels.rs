@@ -180,8 +180,8 @@ impl PanelsHost for App {
         self.settings.full_panel()
     }
 
-    fn toggle_panel_layout(&mut self, tx: &mut Tx) -> bool {
-        crate::shell::focus_mode::toggle_last_layout(self, tx)
+    fn toggle_panel_layout(&mut self, from_toggle: bool, tx: &mut Tx) -> bool {
+        crate::shell::focus_mode::toggle_last_layout(self, from_toggle, tx)
     }
 
     fn panel_header_window_drag(&self) -> bool {
@@ -757,7 +757,7 @@ impl Feature<App> for PanelsFeature {
                 "side",
                 opencode_i18n::key!("rune.panel.toggle"),
                 crate::commands::order::SIDE,
-                |s, tx| s.toggle_side_region(tx),
+                |s, tx| { if !crate::shell::focus_mode::toggle_last_layout(s, false, tx) { s.toggle_side_region(tx); } },
             )
             .bind_id(Bind::SideToggle.id())
             .when(|s| s.in_root_session() && !s.narrow()),

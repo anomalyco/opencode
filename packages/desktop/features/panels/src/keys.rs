@@ -471,7 +471,9 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
 
     // 1. Toggle side region: ⌥⌘B or Desktop's ⇧⌘R (`review.toggle`).
     if Bind::SideToggle.matches_tx(ev, tx) {
-        toggle_side_region(host, tx);
+        if !host.toggle_panel_layout(false, tx) {
+            toggle_side_region(host, tx);
+        }
         return true;
     }
 
