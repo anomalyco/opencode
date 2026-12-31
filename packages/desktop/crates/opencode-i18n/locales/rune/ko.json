@@ -297,7 +297,7 @@
   "rune.outbox.retryNow": "지금 재시도",
   "rune.outbox.editInComposer": "입력창에서 편집",
   "rune.plugins.trust.title": "\"{{name}}\" 플러그인을 활성화하시겠습니까?",
-  "rune.plugins.trust.description": "{{name}} {{version}}은(는) 파일을 읽고 변경하며, 프로그램을 실행하고 네트워크에 접근할 수 있습니다. 신뢰하는 플러그인만 활성화하세요.",
+  "rune.plugins.trust.description": "{{name}} {{version}} 플러그인은 내장 플러그인을 대체하며 호스트의 파일, 프로그램, 네트워크에 모두 접근할 수 있습니다. 신뢰할 수 있는 대체 플러그인만 활성화하세요.",
   "rune.plugins.trust.later": "나중에",
   "rune.plugins.trust.enable": "활성화",
   "rune.timeline.openChangeInSidebar": "사이드바에서 변경 사항 열기",
@@ -354,7 +354,7 @@
   "rune.automations.edit.tooOften": "1분에 한 번 이하로 실행하세요",
   "rune.automations.edit.tooOftenCode": "15초에 한 번 이하로 실행하세요",
   "rune.automations.edit.yourZone": "내 시간대({{zone}})",
-  "rune.settings.experimental.row.unifiedSearch.description": "탭이 있는 하나의 대화 상자에서 세션, 프로젝트, 명령을 검색하고 세션을 프로젝트별로 좁혀 볼 수 있습니다.",
+  "rune.settings.experimental.row.unifiedSearch.description": "탭이 있는 하나의 대화 상자에서 세션, 프로젝트, 명령어를 검색합니다",
   "rune.settings.experimental.row.unifiedSearch.title": "통합 검색",
   "rune.browser.audio.muteSession": "세션 오디오 음소거",
   "rune.browser.audio.playing": "오디오 재생 중: 탭 표시",
@@ -403,5 +403,5 @@
   "rune.sections.addTo": "섹션에 추가",
   "rune.sidebar.unsentDraft": "전송되지 않은 초안",
   "rune.settings.appearance.row.screenReader.title": "스크린 리더",
-  "rune.settings.appearance.row.screenReader.description": "채팅 상태를 알리고 스크린 리더 지원을 사용하거나 자동으로 감지합니다"
+  "rune.settings.appearance.row.screenReader.description": "스크린 리더 지원을 켜고 채팅 상태를 알립니다"
 }
