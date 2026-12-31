@@ -16,7 +16,8 @@ const it = testEffect(
         Npm.Service.of({
           add: (pkg) => Effect.succeed({ directory: "", name: pkg }),
           resolve: (name) => Effect.succeed({ directory: "", name }),
-          check: () => Effect.succeed(true),
+          check: (pkg) =>
+            pkg === "offline@latest" ? Effect.fail(new Npm.InstallFailedError({ dir: pkg })) : Effect.succeed(true),
           update: (pkg) =>
             Effect.sync(() => npm.updates++).pipe(
               Effect.andThen(Deferred.await(npm.release)),
@@ -32,6 +33,15 @@ const it = testEffect(
 )
 
 describe("PluginUpdate", () => {
+  it.live("distinguishes a failed refresh from a current package without failing background checks", () =>
+    Effect.gen(function* () {
+      const updates = yield* PluginUpdate.Service
+      expect(yield* updates.check("offline@latest")).toBe(false)
+      expect(yield* updates.check("offline@latest", { refresh: true })).toBeUndefined()
+      expect(yield* updates.check("online@latest", { refresh: true })).toBe(true)
+    }),
+  )
+
   it.live("installs a release once when updates of the same target overlap", () =>
     Effect.gen(function* () {
       const updates = yield* PluginUpdate.Service
