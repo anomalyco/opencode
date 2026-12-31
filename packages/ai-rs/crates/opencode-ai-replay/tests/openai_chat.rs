@@ -497,7 +497,43 @@ fn bridges_a_system_update_sent_as_a_user_message_after_a_tool_result() {
     assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
     assert_eq!(
         prepared.body["messages"][3],
-        json!({ "role": "assistant", "content": "Done." })
+        json!({ "role": "assistant", "content": "Tool result received." })
+    );
+}
+
+#[test]
+fn bridges_image_tool_results_before_their_synthetic_user_message() {
+    let prepared =
+        Client::default()
+            .compile_request(&TextRequest::messages(
+                devstral(),
+                vec![
+                    Message::assistant_parts(vec![AssistantContentPart::ToolCall(
+                        ToolCallPart::new("call_image", "read", json!({})),
+                    )]),
+                    Message::tool_results(vec![ToolResultPart::new(
+                        "call_image",
+                        "read",
+                        ToolResultValue::content([ToolResultContentPart::File {
+                            uri: Some("data:image/png;base64,AAECAw==".into()),
+                            data: None,
+                            mime: "image/png".into(),
+                            filename: Some("pixel.png".into()),
+                        }]),
+                    )]),
+                ],
+            ))
+            .unwrap();
+    let roles: Vec<_> = prepared.body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["assistant", "tool", "assistant", "user"]);
+    assert_eq!(
+        prepared.body["messages"][2],
+        json!({ "role": "assistant", "content": "Tool result received." })
     );
 }
 

@@ -377,7 +377,8 @@ describe("OpenAI-compatible Chat route", () => {
           expect(prepared.body.messages.map((message) => message.role)).toEqual(
             item.bridge ? ["assistant", "tool", "assistant", "user"] : ["assistant", "tool", "user"],
           )
-          if (item.bridge) expect(prepared.body.messages[2]).toEqual({ role: "assistant", content: "Done." })
+          if (item.bridge)
+            expect(prepared.body.messages[2]).toEqual({ role: "assistant", content: "Tool result received." })
         }),
       )
     }),
