@@ -155,10 +155,11 @@ export function extensionMarkdown(slug: ExtensionSlug) {
       extension.store && `Add to Chrome from the ${link("Chrome Web Store", extension.store)}.`,
       extension.firefoxStore && `Add to Firefox from ${link("Mozilla Add-ons", extension.firefoxStore)}.`,
       extensionLeadParts(extension.install.lead, [extension.store, extension.firefoxStore])
-        .map((part) => (part.href ? link(part.text, part.href) : part.text))
+        .map((part) => (part.href ? link(part.text, part.href) : part.code ? `\`${part.text}\`` : part.text))
         .join(""),
       extension.install.command && codeFence("bash", extension.install.command),
       extension.install.commands && codeFence("bash", extension.install.commands.map((item) => item.command).join("\n")),
+      extension.install.note,
       `Source: ${link(extension.source.replace("https://", ""), extension.source)}`,
       "## More from Anomaly",
       anomalyProducts

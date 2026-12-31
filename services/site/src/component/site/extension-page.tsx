@@ -172,6 +172,7 @@ export function ExtensionPage(props: { slug: ExtensionSlug; path?: string }) {
 
       <ExtensionDownload
         lead={extension().install}
+        note={extension().installNote}
         command={command()}
         commands={data().install.commands}
         store={data().store}

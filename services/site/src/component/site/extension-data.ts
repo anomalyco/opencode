@@ -18,7 +18,7 @@ type Extension = {
   intro: string
   features: { title: string; body: string }[]
   /** How to get it: a command to copy, or where to find it in the desktop app. */
-  install: { lead: string; command?: string; commands?: { method: string; command: string }[] }
+  install: { lead: string; note?: string; command?: string; commands?: { method: string; command: string }[] }
   /** The Chrome Web Store listing, when there is one. The page's main action. */
   store?: string
   /** The Mozilla Add-ons listing for Firefox, when there is one. */
@@ -32,15 +32,20 @@ type Extension = {
   hero?: boolean
 }
 
-/** Splits an install lead on `[bracketed]` spans and pairs each one with the next available store URL. */
-export function extensionLeadParts(lead: string, stores: readonly (string | undefined)[]) {
+export type ExtensionLeadPart = { text: string; href?: string; code?: boolean }
+
+/** Splits install copy on `[bracketed]` links (paired with store URLs in order) and `` `code` `` spans. */
+export function extensionLeadParts(lead: string, stores: readonly (string | undefined)[] = []): ExtensionLeadPart[] {
   const hrefs = stores.filter((href): href is string => Boolean(href))
   let index = 0
-  return lead.split(/(\[[^\]]+\])/).map((part) => {
+  return lead.split(/(\[[^\]]+\]|`[^`]+`)/).map((part) => {
     if (part.startsWith("[") && part.endsWith("]")) {
       return { text: part.slice(1, -1), href: hrefs[index++] }
     }
-    return { text: part, href: undefined }
+    if (part.startsWith("`") && part.endsWith("`")) {
+      return { text: part.slice(1, -1), code: true }
+    }
+    return { text: part }
   })
 }
 
@@ -66,6 +71,7 @@ export const extensionPages: readonly Extension[] = [
     ],
     install: {
       lead: "Install the [Chrome extension] or [Firefox add-on] first. The Chrome extension walks you through the rest. For Firefox, or to install the CLI directly, use any of these.",
+      note: "For Firefox, run `browse firefox --webext` after installing the CLI, then enter the one-time code in the add-on.",
       commands: [
         { method: "curl", command: "curl -fsSL https://opencode.ai/browse/install | bash" },
         { method: "pwsh", command: "irm https://opencode.ai/browse/install.ps1 | iex" },

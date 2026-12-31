@@ -30,13 +30,17 @@ describe("browse", () => {
     ])
     // Older single-link translations still point at Chrome, and extra brackets stay plain text.
     expect(extensionLeadParts("Install [extension Chrome] or [other] [extra].", [browse.store, undefined])).toEqual([
-      { text: "Install ", href: undefined },
+      { text: "Install " },
       { text: "extension Chrome", href: browse.store },
-      { text: " or ", href: undefined },
+      { text: " or " },
       { text: "other", href: undefined },
-      { text: " ", href: undefined },
+      { text: " " },
       { text: "extra", href: undefined },
-      { text: ".", href: undefined },
+      { text: "." },
+    ])
+    expect(browse.install.note).toContain("`browse firefox --webext`")
+    expect(extensionLeadParts(browse.install.note!).filter((p) => p.code)).toEqual([
+      { text: "browse firefox --webext", code: true },
     ])
   })
 

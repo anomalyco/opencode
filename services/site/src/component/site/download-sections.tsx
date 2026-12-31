@@ -371,6 +371,7 @@ export function ProductDownload(props: { slug: PageSlug }) {
 /** The extension pages' Install section, in the product pages' Download style, at #download. */
 export function ExtensionDownload(props: {
   lead: string
+  note?: string
   command?: string
   commands?: { method: string; command: string }[]
   /** Where the lead's [bracketed] words link to, in order. */
@@ -389,7 +390,7 @@ export function ExtensionDownload(props: {
         <p data-slot="lead">
           <For each={parts()}>
             {(part) => (
-              <Show when={part.href} fallback={part.text}>
+              <Show when={part.href} fallback={part.code ? <code>{part.text}</code> : part.text}>
                 {(href) => (
                   <a href={href()} target="_blank" rel="noopener">
                     {part.text}
@@ -419,6 +420,15 @@ export function ExtensionDownload(props: {
                 )}
               </For>
             </ul>
+          )}
+        </Show>
+        <Show when={props.note}>
+          {(note) => (
+            <p data-slot="lead">
+              <For each={extensionLeadParts(note())}>
+                {(part) => (part.code ? <code>{part.text}</code> : part.text)}
+              </For>
+            </p>
           )}
         </Show>
       </div>
