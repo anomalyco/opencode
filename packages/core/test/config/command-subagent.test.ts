@@ -1,9 +1,10 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Effect, Layer } from "effect"
+import { Effect, Fiber, Layer, Stream } from "effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "../../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Watcher } from "@opencode/core/filesystem/watcher"
@@ -12,6 +13,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -25,7 +27,7 @@ const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Review complete", "revi
 const it = testEffect(
   Layer.merge(
     llmLayer,
-    AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node]), [
+    AppNodeBuilder.build(LayerNode.group([Bus.node, Session.node, LocationServiceMap.node]), [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
@@ -97,6 +99,9 @@ describe("command subagents", () => {
         expect(child).toMatchObject({ agent: fixture.agent, model: { id: fixture.model }, title: "Review code" })
         expect(yield* sessions.get(parent.id)).toMatchObject({ agent: "build", model: parentModel })
         expect(yield* sessions.context(parent.id)).toEqual([])
+        expect(yield* sessions.inbox(parent.id)).toMatchObject([
+          { type: "user", delivery: "steer", payload: { text: "Review changes: ready" } },
+        ])
         expect(yield* llm.requests()).toHaveLength(1)
         expect((yield* sessions.context(child.id)).filter((message) => message.type === "user")).toMatchObject([
           { text: "You are a subagent spawned by another session.\nReview changes: ready" },
@@ -104,12 +109,43 @@ describe("command subagents", () => {
         yield* gate.release
         yield* llm.wait(2)
         yield* sessions.wait(parent.id)
-        const notices = (yield* sessions.context(parent.id)).filter((message) => message.type === "synthetic")
+        const messages = yield* sessions.context(parent.id)
+        expect(messages.filter((message) => message.type === "user")).toMatchObject([
+          { text: "Review changes: ready" },
+        ])
+        const notices = messages.filter((message) => message.type === "synthetic")
         expect(notices).toMatchObject([{ metadata: { source: "subagent", childID: child.id, state: "completed" } }])
         expect(notices[0]?.text).toContain("Review complete")
       }),
     )
   }
+
+  it.live("keeps the command and titles an untitled parent session", () =>
+    Effect.gen(function* () {
+      const parent = yield* project({ subagent: true, agent: "build" }, "json", { untitled: true })
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const bus = yield* Bus.Service
+      const gate = yield* llm.gate()
+      const renamed = yield* bus.subscribe(SessionEvent.Renamed).pipe(
+        Stream.filter((event) => event.data.sessionID === parent.id),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* sessions.command({ sessionID: parent.id, command: "review", text: "changes" })
+      yield* gate.started
+      expect((yield* sessions.get(parent.id)).title).toBeUndefined()
+      yield* gate.release
+      yield* llm.wait(2)
+      yield* sessions.wait(parent.id)
+      yield* Fiber.join(renamed)
+      expect((yield* sessions.get(parent.id)).title).toBe("Review complete")
+      expect((yield* sessions.context(parent.id)).filter((message) => message.type === "user")).toMatchObject([
+        { text: "Review changes: ready" },
+      ])
+    }),
+  )
 
   it.live("subagent: false overrides subagent mode and the legacy alias", () =>
     Effect.gen(function* () {
@@ -144,6 +180,7 @@ describe("command subagents", () => {
 function project(
   command: { agent?: string; model?: string; subagent?: boolean; subtask?: boolean },
   format: "json" | "markdown",
+  options?: { untitled?: boolean },
 ) {
   return Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
@@ -173,7 +210,7 @@ function project(
     const sessions = yield* Session.Service
     return yield* sessions.create({
       location: { directory: AbsolutePath.make(tmp.path) },
-      title: "Parent session",
+      ...(options?.untitled ? {} : { title: "Parent session" }),
       agent: Agent.ID.make("build"),
       model: parentModel,
     })
