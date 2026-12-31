@@ -97,22 +97,10 @@ pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
         .flatten();
     let fresh_exec = dedup_key.as_deref().is_none_or(claim_key);
     let fresh_turn = turn_key.as_deref().is_none_or(claim_key);
-    if !fresh_exec || !fresh_turn || alert_visible_here(app, &alert_session) {
+    if !fresh_exec || !fresh_turn || crate::windows::focused_window_shows_session(app, &alert_session) {
         return;
     }
     play(id);
-}
-
-/// Whether the person is already looking at `session` (its root's family) in this focused
-/// window: alert sounds stay quiet then, while background sessions and unfocused windows still
-/// sound. Settings covers the route, so alerts sound there as they do on a background session.
-fn alert_visible_here(app: &App, session: &str) -> bool {
-    if !crate::windows::app_focused(app) || app.settings_open() || app.window.is_settings() {
-        return false;
-    }
-    let crate::Route::Session { server, id } = &*app.route else { return false };
-    crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(app))
-        && app.root_of(id) == app.root_of(session)
 }
 
 /// Priority ordering when settling multiple alerts after a sleep/unfocus resync
@@ -179,7 +167,7 @@ fn claim_and_decide_resync_with<'a>(
         ResyncSoundKind::Session { sid, failed, stamp } => {
             let ty = if failed { "session.execution.failed" } else { "session.execution.succeeded" };
             let (clip, _, alert_session) = decide(app, ty, &serde_json::Value::Null, sid, false)?;
-            if alert_visible_here(app, &alert_session) { return None; }
+            if crate::windows::focused_window_shows_session(app, &alert_session) { return None; }
             let key = completion_turn_key(server, ty, sid, stamp);
             if !claim_key(&key) {
                 return None;
@@ -206,7 +194,7 @@ fn claim_and_decide_resync_with<'a>(
                 || !(app.session_alert_title(asker).is_some()
                     || app.session_alert_title(app.root_of(asker)).is_some())
                 || !is_pending(app, req_id, pending_slice, pending_ids, pending_lookups)
-                || alert_visible_here(app, asker)
+                || crate::windows::focused_window_shows_session(app, asker)
             {
                 return None;
             }
