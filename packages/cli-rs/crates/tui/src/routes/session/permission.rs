@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use opencode_api::generated::{
-    PermissionID, PermissionReply, PermissionReplyInput, PermissionRequest, SessionMessageAssistantContentItem,
+    PermissionClientReplyReason, PermissionID, PermissionReply, PermissionReplyInput, PermissionRequest,
+    SessionMessageAssistantContentItem,
 };
 use opencode_local::cli_config::{DiffView as ConfigDiffView, Permissions};
 use opencode_store::State;
@@ -268,6 +269,7 @@ impl Inner {
                 request,
                 PermissionReply::Once,
                 None,
+                Some(PermissionClientReplyReason::Auto),
                 Box::new(bind!(self, |inner| {
                     inner.approved.borrow_mut().remove(&id);
                 })),
@@ -451,7 +453,7 @@ impl Inner {
                 PermissionReply::Reject
             }
         };
-        reply(&tui, &request, decision, None, Box::new(|| {}));
+        reply(&tui, &request, decision, None, None, Box::new(|| {}));
     }
 
     fn cancel_reject(self: &Rc<Self>) {
@@ -468,7 +470,7 @@ impl Inner {
             }
             _ => return,
         };
-        reply(&tui, &request, PermissionReply::Reject, message, Box::new(|| {}));
+        reply(&tui, &request, PermissionReply::Reject, message, None, Box::new(|| {}));
     }
 
     fn render(self: &Rc<Self>) {
@@ -712,6 +714,7 @@ fn reply(
     request: &PermissionRequest,
     decision: PermissionReply,
     message: Option<String>,
+    reason: Option<PermissionClientReplyReason>,
     failed: Box<dyn FnOnce()>,
 ) {
     let input = PermissionReplyInput {
@@ -719,6 +722,7 @@ fn reply(
         request_id: request.id.clone(),
         decision,
         message,
+        reason,
     };
     let weak = tui.weak();
     tui.app.spawn(tui.data.permission_reply(input), move |_, result| {

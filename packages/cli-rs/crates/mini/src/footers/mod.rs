@@ -1588,6 +1588,7 @@ impl Inner {
             request_id: request.info.id.clone(),
             decision: reply.decision,
             message: reply.message,
+            reason: None,
         };
         let id = request.info.id.0.clone();
         self.app.spawn(
