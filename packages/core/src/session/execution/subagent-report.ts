@@ -124,13 +124,43 @@ export const make = (deps: Deps) => {
     outcome: SettleOutcome,
     startedSeq: number | undefined,
     mode: "background" | "none",
+    wasHeld = false,
   ): Effect.fn.Return<{ readonly status: Exclude<Job.Status, "running">; readonly body: string } | undefined> {
-    if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
-    if (outcome.type === "interrupted") return { status: "cancelled", body: "Subagent cancelled" }
+    if (outcome.type !== "succeeded" && !wasHeld) {
+      if (outcome.type === "failed") return { status: "error", body: outcome.error.message }
+      return { status: "cancelled", body: "Subagent cancelled" }
+    }
     // A corrupt message row must not abort the release or skip the outbox row.
     const assistants = yield* deps.store
       .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
       .pipe(Effect.result)
+    if (outcome.type !== "succeeded") {
+      // Without a start boundary (e.g. a cursorless row restored on restart), avoid replaying the whole session.
+      const selected =
+        Result.isSuccess(assistants) && assistants.success.length > 0
+          ? startedSeq === undefined
+            ? assistants.success.slice(-1)
+            : assistants.success
+          : []
+      const hasText = selected.some((message) =>
+        message.content.some((part) => part.type === "text" && part.text.trim().length > 0),
+      )
+      const prior = hasText ? SubagentCompletion.texts(selected) : undefined
+      if (outcome.type === "failed") {
+        return {
+          status: "error",
+          body: prior
+            ? `Subagent failed before completing its background work: ${outcome.error.message}\n\nPrior output (partial, written before failure):\n${prior}`
+            : outcome.error.message,
+        }
+      }
+      return {
+        status: "cancelled",
+        body: prior
+          ? `Subagent cancelled before completing its background work.\n\nPrior output (partial, written before cancellation):\n${prior}`
+          : "Subagent cancelled",
+      }
+    }
     if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
     if (assistants.success.length > 0) {
       // Without a start boundary (e.g. a cursorless row restored on restart), avoid replaying the whole session.
@@ -265,10 +295,13 @@ export const make = (deps: Deps) => {
         }
         return
       }
-      const resolved =
-        options.outcome === "cancelled"
-          ? ({ status: "cancelled" as const, body: "Subagent cancelled" } as const)
-          : yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode)
+      const resolved = yield* resolveBody(
+        sessionID,
+        options.outcome === "cancelled" ? { type: "interrupted", reason: "user" } : record.outcome,
+        record.startedSeq,
+        jobState.mode,
+        true,
+      )
       if (!resolved) {
         held.delete(sessionID)
         if (jobState.mode === "background") yield* deps.jobs.completeBackground(jobState.notificationID)
@@ -525,6 +558,7 @@ export const make = (deps: Deps) => {
         }
       }
     }
+    const wasHeld = priorHeld !== undefined || savedAfterSeq !== undefined
     const cursor = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
     const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration)
@@ -561,7 +595,7 @@ export const make = (deps: Deps) => {
           }
           return
         }
-        const resolved = yield* resolveBody(sessionID, outcome, cursor, jobState.mode)
+        const resolved = yield* resolveBody(sessionID, outcome, cursor, jobState.mode, wasHeld)
         if (!resolved) return
         const recovery =
           jobState.mode === "background"
