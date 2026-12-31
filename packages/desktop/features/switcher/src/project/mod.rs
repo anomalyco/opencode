@@ -382,6 +382,7 @@ pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<St
     }
     rows.iter()
         .find(|r| !is_top_action(&r.kind))
+        .or_else(|| servers::active_home(host, rows))
         .or_else(|| rows.iter().find(|r| r.kind != RowKind::Add))
         .or_else(|| rows.first())
         .map(|r| r.key.clone())

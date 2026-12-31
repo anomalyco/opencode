@@ -245,6 +245,13 @@ pub(super) fn home_row(directory: String, server: Option<ServerKey>) -> Switcher
     }
 }
 
+/// The active server's `Home` row, when present, so pressing Enter with no matching project stays
+/// on the active server instead of switching to the first listed server's `Home`.
+pub(super) fn active_home<'a>(host: &dyn ProjectSwitcherHost, rows: &'a [SwitcherRow]) -> Option<&'a SwitcherRow> {
+    let active = host.active_server();
+    rows.iter().find(|r| matches!(&r.kind, RowKind::Home { server, .. } if server.as_ref().is_none_or(|k| *k == active)))
+}
+
 /// Whether the pinned home row stands in for `p`. A Git home keeps its own row, for its worktrees.
 pub(super) fn shown_as_home(home: Option<&str>, p: &Project) -> bool {
     home.is_some_and(|home| same_directory(home, &p.directory)) && !project_git(&p.id)
