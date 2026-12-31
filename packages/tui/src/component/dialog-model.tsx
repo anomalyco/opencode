@@ -14,6 +14,11 @@ import { useLocation } from "../context/location"
 import { useNewDesigns } from "../config"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
+import {
+  ModelProviderFilter,
+  modelProviderFilterHeight,
+  type ModelProviderOption,
+} from "./model-provider-filter"
 import { Spinner } from "./spinner"
 
 const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-helium", variant: "high" }]])
@@ -83,6 +88,8 @@ function DialogConnectedModels(props: {
   const data = useData()
   const location = useLocation()
   const [query, setQuery] = createSignal("")
+  const [providersOpen, setProvidersOpen] = createSignal(false)
+  const [selectedProviders, setSelectedProviders] = createSignal<ReadonlySet<string>>(new Set())
   // Under new designs, favoriting does not reorder the list until the dialog is reopened.
   const favoritesAtOpen = [...local.model.favorite()]
   const favoritePriority = new Set(favoritesAtOpen.map(modelPreferenceKey))
@@ -121,20 +128,51 @@ function DialogConnectedModels(props: {
     onCleanup(() => renderer.clock.clearTimeout(timer))
   }
 
+  // Include providers present only in the provider list too, so default providers are listed before any models
+  // have loaded for them.
+  const providerOptions = createMemo<ModelProviderOption[]>(() => {
+    const list = new Map<string, string>()
+    for (const provider of providers().values()) {
+      if (integrationID() && provider.id !== integrationID() && provider.integrationID !== integrationID()) continue
+      list.set(provider.id, provider.name)
+    }
+    for (const model of models()) {
+      if (
+        integrationID() &&
+        model.providerID !== integrationID() &&
+        providers().get(model.providerID)?.integrationID !== integrationID()
+      )
+        continue
+      if (!list.has(model.providerID))
+        list.set(model.providerID, providers().get(model.providerID)?.name ?? model.providerID)
+    }
+    const priority = (id: string) => (id === "opencode-go" ? 0 : id === "opencode" ? 1 : 2)
+    return [...list.entries()]
+      .map(([id, name]) => ({ id, name }))
+      .toSorted((a, b) => priority(a.id) - priority(b.id) || a.name.localeCompare(b.name))
+  })
+
+  const visibleModels = createMemo(() => {
+    const selected = selectedProviders()
+    return models().filter((model) => {
+      if (
+        integrationID() &&
+        model.providerID !== integrationID() &&
+        providers().get(model.providerID)?.integrationID !== integrationID()
+      )
+        return false
+      return selected.size === 0 || selected.has(model.providerID)
+    })
+  })
+
   const showExtra = createMemo(() => connected() && !integrationID())
 
   // Built apart from the query so that typing reuses the same options and the list keeps its rows instead of
   // rebuilding one per model on every key.
   const modelOptions = createMemo(() =>
     sortModelOptions(
-      models()
+      visibleModels()
         .filter((model) => model.status !== "deprecated")
-        .filter(
-          (model) =>
-            !integrationID() ||
-            model.providerID === integrationID() ||
-            providers().get(model.providerID)?.integrationID === integrationID(),
-        )
         .map((model) => {
           const provider = providers().get(model.providerID)
           const value = { providerID: model.providerID, modelID: model.id }
@@ -180,7 +218,7 @@ function DialogConnectedModels(props: {
     function toOptions(items: typeof favorites, category: string) {
       if (!showSections) return []
       return items.flatMap((item) => {
-        const model = models().find((model) => model.providerID === item.providerID && model.id === item.modelID)
+        const model = visibleModels().find((model) => model.providerID === item.providerID && model.id === item.modelID)
         if (!model) return []
         const provider = providers().get(model.providerID)
         return [
@@ -241,6 +279,22 @@ function DialogConnectedModels(props: {
       searchInTitle
       titlePlaceholder="Search models"
       options={options()}
+      toolbar={
+        providerOptions().length > 0 ? (
+          <ModelProviderFilter
+            providers={providerOptions()}
+            selected={selectedProviders()}
+            open={providersOpen()}
+            onOpenChange={setProvidersOpen}
+            onChange={setSelectedProviders}
+          />
+        ) : undefined
+      }
+      toolbarHeight={
+        providerOptions().length > 0
+          ? modelProviderFilterHeight(providersOpen(), providerOptions().length)
+          : 0
+      }
       actions={[
         {
           command: "model.dialog.provider",

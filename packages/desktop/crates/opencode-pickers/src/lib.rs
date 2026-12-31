@@ -32,6 +32,8 @@ mod parse_stream;
 pub mod prefs;
 pub mod presets;
 pub mod provider_box;
+mod provider_filter;
+pub use provider_filter::ProviderPanel;
 pub use opencode_search::model_search as search;
 mod shared;
 pub mod view;
@@ -190,6 +192,10 @@ pub struct PickersState {
     /// Optional provider id restricting the open model dialog (`DialogSelectModel provider="..."`,
     /// `opencode#69823`). Cleared on close and normal opens.
     pub provider_filter: Option<String>,
+    /// Multi-select providers filtering the open model dialog's list (empty lists every provider).
+    pub provider_selection: HashSet<String>,
+    /// Open state of the model dialog's provider dropdown.
+    pub provider_panel: ProviderPanel,
     pub(crate) active: Highlight,
     /// Picks by session id ("draft" for a new session), until the server runs with them.
     pub selections: Selections,
@@ -384,6 +390,7 @@ impl Pickers {
         matches!(st.menu, menu::State::Closed)
             && st.target.is_none()
             && st.provider_filter.is_none()
+            && st.provider_filter_clean()
             && st.collapsed_providers.is_empty()
             && st.collapsed_providers.capacity() == 0
             && matches!(st.drawer_pull, opencode_ui::sheet::Pull::Rest)

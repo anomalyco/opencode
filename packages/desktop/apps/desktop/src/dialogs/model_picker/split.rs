@@ -277,6 +277,7 @@ mod lazy {
         let pk = &s.composer_ext.pickers;
         matches!(pk.menu, menu::State::Closed)
             && pk.provider_filter.is_none()
+            && pk.provider_filter_clean()
             && pk.collapsed_providers.is_empty()
             && pk.collapsed_providers.capacity() == 0
             && matches!(pk.drawer_pull, opencode_ui::sheet::Pull::Rest)
@@ -354,6 +355,7 @@ mod lazy {
         let eff = {
             let st: &mut PickersState = pk;
             st.provider_filter = None;
+            st.reset_provider_filter();
             st.collapsed_providers.clear();
             st.collapsed_providers.shrink_to(0);
             st.drawer_pull = opencode_ui::sheet::Pull::Rest;

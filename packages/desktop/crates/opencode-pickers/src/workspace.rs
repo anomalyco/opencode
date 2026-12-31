@@ -137,6 +137,7 @@ fn dispatch_header_menu_inner(pk: &mut Pickers, event: HeaderMenuEvent, tx: &mut
     pk.header_menu = next;
     if opened {
         pk.hover = super::hover::Hover::fresh();
+        pk.provider_panel_close();
     } else if !tx.by_keys() {
         // Closing after a pointer interaction returns typing focus to the model search field
         // (`select-dialog.tsx:1057-1065`).

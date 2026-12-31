@@ -14,7 +14,7 @@ use rune_knobs::Knobs;
 use super::hover::ModelHover;
 use super::{ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Pickers, Selection, hover, menu};
 
-pub(super) use models::cmp_provider_rank;
+pub(super) use models::{cmp_provider_rank, provider_label_cmp, provider_rank};
 
 mod ops {
     use opencode_kit::model::ModelRef;
@@ -62,6 +62,7 @@ mod ops {
         fn picker_choose_project(&mut self, key: &str, tx: &mut Tx);
         fn preset_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         fn header_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
+        fn provider_filter_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool;
         fn flyout_event(&mut self, event: hover::machine::Event<'_>, tx: &mut Tx);
         fn model_list_keyed(&mut self);
         fn model_flyout_dismissed(&mut self, tx: &mut Tx);
@@ -101,6 +102,7 @@ mod ops {
         fn picker_choose_project(&mut self, key: &str, tx: &mut Tx) { <S as PickerHost>::picker_choose_project(self, key, tx); }
         fn preset_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { presets::keys::handle(self, ev, tx) }
         fn header_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { workspace::header_menu_key(self, ev, tx) }
+        fn provider_filter_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool { crate::provider_filter::key(self, ev, tx) }
         fn flyout_event(&mut self, event: hover::machine::Event<'_>, tx: &mut Tx) { <S as ModelHover>::flyout_event(self, event, tx); }
         fn model_list_keyed(&mut self) { <S as ModelHover>::model_list_keyed(self); }
         fn model_flyout_dismissed(&mut self, tx: &mut Tx) { <S as ModelHover>::model_flyout_dismissed(self, tx); }
@@ -533,14 +535,18 @@ pub trait PickerHost: Sized + 'static {
         let use_presets = self.picker_model_presets();
         let pk = self.pickers_mut();
         let was_filtered = pk.provider_filter.take().is_some();
+        let had_selection = !pk.provider_selection.is_empty();
         let eff = menu::step(&mut pk.menu, menu::Event::Open { kind, gesture, items: &item_keys });
-        if was_filtered || pk.open() != Some(Kind::Model) || use_presets {
+        if was_filtered || had_selection || pk.open() != Some(Kind::Model) || use_presets {
             pk.clear_items_cache();
         }
         *pk.search = TextEdit::new("");
         pk.search.focused = false;
         pk.staged.clear();
         pk.collapsed_providers.clear();
+        pk.provider_selection.clear();
+        pk.provider_selection.shrink_to(0);
+        pk.provider_panel = crate::ProviderPanel::Closed;
         pk.hover = hover::Hover::fresh();
         pk.header_menu.close();
         if pk.open() == Some(Kind::Model) {
@@ -572,6 +578,9 @@ pub trait PickerHost: Sized + 'static {
         }
         pk.target = None;
         pk.provider_filter = Some(provider.to_owned());
+        pk.provider_selection.clear();
+        pk.provider_selection.insert(provider.to_owned());
+        pk.provider_panel = crate::ProviderPanel::Closed;
         pk.clear_items_cache();
         let eff = menu::step(
             &mut pk.menu,
@@ -604,6 +613,9 @@ pub trait PickerHost: Sized + 'static {
         let (eff, target) = {
             let st = &mut *pk.state;
             st.provider_filter = None;
+            st.provider_selection.clear();
+            st.provider_selection.shrink_to(0);
+            st.provider_panel = crate::ProviderPanel::Closed;
             st.collapsed_providers.clear();
             st.collapsed_providers.shrink_to(0);
             st.drawer_pull = opencode_ui::sheet::Pull::Rest;

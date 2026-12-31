@@ -105,6 +105,9 @@ fn picker_ime_ops(s: &mut dyn ops::HostOps, ime: &Ime, tx: &mut Tx) -> bool {
 #[inline(never)]
 fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(open) = s.pickers().open() {
+        if open == Kind::Model && s.provider_filter_key(ev, tx) {
+            return true;
+        }
         if open == Kind::Model && s.picker_uses_presets() {
             return s.preset_key(ev, tx);
         }
