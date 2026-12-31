@@ -125,6 +125,9 @@ impl PickerHost for App {
             && !self.composer_ext.pickers.catalog.models.is_empty()
             && self.composer_ext.pickers.has_paid_provider()
     }
+    fn picker_model_disabled(&self) -> bool {
+        self.live() && crate::servers::runtime::active_link_status_kind(self).is_some()
+    }
     fn picker_number_hints(&self) -> bool {
         crate::tab_hints::picker_numbers(self)
     }

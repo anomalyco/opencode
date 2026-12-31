@@ -407,9 +407,16 @@ fn wrap_button_face(
 /// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
 /// list on a press.
 fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) -> El {
-    let open_here = s.pickers().target.is_none() && s.pickers().open() == Some(kind);
-    let button = wrap_button_face(p, kind, current, open_here, s.picker_uses_drawer(kind), button)
-        .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
+    let disabled = matches!(kind, Kind::Model | Kind::Effort | Kind::Speed) && s.picker_model_disabled();
+    let open_here = !disabled && s.pickers().target.is_none() && s.pickers().open() == Some(kind);
+    let button = wrap_button_face(p, kind, current, open_here, s.picker_uses_drawer(kind), button);
+    if disabled {
+        return opencode_ui::widgets::not_allowed(
+            button.disabled(true).opacity(0.45).hover(Color::TRANSPARENT).press(Color::TRANSPARENT),
+            true,
+        );
+    }
+    let button = button.on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
     // dialog opens on the click.
     if kind == Kind::Model {

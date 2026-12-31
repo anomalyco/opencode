@@ -163,8 +163,15 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
 
 pub(crate) fn trigger_for<S: PickerHost>(s: &S, p: &Pal, sel: &ModelRef, chevron: bool) -> El {
     let label = trigger_label(s.pickers(), sel);
-    let open = s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
+    let disabled = s.picker_model_disabled();
+    let open = !disabled && s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
     let button = trigger_inner(p, label, chevron, open);
+    if disabled {
+        return opencode_ui::widgets::not_allowed(
+            button.disabled(true).opacity(0.45).hover(Color::TRANSPARENT).press(Color::TRANSPARENT),
+            true,
+        );
+    }
     button.on_press(|s: &mut S, tx: &mut Tx| {
         let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
         let gesture = if pointer {

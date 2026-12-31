@@ -518,10 +518,12 @@ impl session_view::TimelineHost for App {
     /// Official `packages/app/src/session/composer/timeline-actions.ts:45`: child sessions hide
     /// the Switch model action on error cards.
     fn can_switch_model(&self) -> bool {
-        state::can_switch_model(self)
+        state::can_switch_model(self) && !<Self as crate::pickers::PickerHost>::picker_model_disabled(self)
     }
     fn switch_model(&mut self, _tx: &mut Tx) {
-        if self.composer_ext.pickers.open() != Some(pickers::Kind::Model) {
+        if !<Self as crate::pickers::PickerHost>::picker_model_disabled(self)
+            && self.composer_ext.pickers.open() != Some(pickers::Kind::Model)
+        {
             self.open_picker(pickers::Kind::Model);
         }
     }

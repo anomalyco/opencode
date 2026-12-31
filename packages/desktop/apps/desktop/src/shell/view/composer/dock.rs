@@ -471,6 +471,7 @@ fn composer_body_hash(
         (
             selection_stamp,
             s.picker_show_agent(),
+            s.picker_model_disabled(),
             presets,
             badge_stamp,
             rune::Tracked::id(&s.composer_ext.pickers.catalog),

@@ -384,7 +384,18 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     }
     if had_wake || was_ticking || is_ticking { sync_link_wake(rune::Tracked::untracked(&s.services.server_links), tx); }
     let is_active = crate::servers::runtime::active(s).as_str() == server;
-    if changed && is_active { crate::connect::picker_reads::sync_settling(s); }
+    if changed && is_active {
+        crate::connect::picker_reads::sync_settling(s);
+        if <App as crate::pickers::PickerHost>::picker_model_disabled(s)
+            && s.composer_ext.pickers.target.is_none()
+            && matches!(
+                s.composer_ext.pickers.open(),
+                Some(crate::pickers::Kind::Model | crate::pickers::Kind::Effort | crate::pickers::Kind::Speed)
+            )
+        {
+            crate::pickers::PickerHost::close_picker_with(s, crate::pickers::menu::CloseReason::Outside, tx);
+        }
+    }
     if !was_online && online_now && is_active { s.pump_outbox(); }
     changed
 }

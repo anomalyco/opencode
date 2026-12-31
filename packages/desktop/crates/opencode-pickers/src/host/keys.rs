@@ -193,19 +193,22 @@ fn picker_keys_ops(s: &mut dyn ops::HostOps, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
     // A focused trigger opens its list on the arrows too, as Kobalte's `MenuTrigger.onKeyDown`
     // does (`ArrowDown` focuses the first row, `ArrowUp` the last).
+    let model_disabled = s.picker_model_disabled();
     let toolbar_focus = [Kind::Agent, Kind::Model, Kind::Effort, Kind::Speed].into_iter().find(|k| tx.focused() == Some(k.key()));
     if matches!(ev.key, Key::Down | Key::Up) && ev.mods == Default::default()
-        && let Some(kind) = toolbar_focus {
+        && let Some(kind) = toolbar_focus
+        && !(matches!(kind, Kind::Model | Kind::Effort | Kind::Speed) && model_disabled)
+    {
         let entry = if ev.key == Key::Up { menu::EntryFocus::Last } else { menu::EntryFocus::First };
         s.open_picker_with(kind, menu::Gesture::Keyboard(entry), tx);
         return true;
     }
     use opencode_ui::keymap::base::Bind;
-    if Bind::Model.matches_tx(ev, tx) { s.open_picker_with(Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx); return true; }
+    if Bind::Model.matches_tx(ev, tx) && !model_disabled { s.open_picker_with(Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx); return true; }
     let cycle = match () {
         _ if Bind::Agent.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, false)),
         _ if Bind::AgentBack.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, true)),
-        _ if Bind::Variant.matches_tx(ev, tx) && s.has_effort() => Some((Kind::Effort, false)),
+        _ if Bind::Variant.matches_tx(ev, tx) && s.has_effort() && !model_disabled => Some((Kind::Effort, false)),
         _ => None,
     };
     if let Some((kind, backwards)) = cycle {

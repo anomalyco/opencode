@@ -24,7 +24,7 @@ struct ToolbarModelMeta {
     show_agent: bool,
     has_effort: bool,
     badge_stamp: Option<(bool, Option<u64>)>,
-    model_state: (bool, bool, bool),
+    model_state: (bool, bool, bool, bool),
     measured: OnceCell<ToolbarMeasured>,
 }
 
@@ -88,6 +88,7 @@ impl ToolbarModelMeta {
             pk.models_loaded(),
             pk.catalog_settling(),
             pk.is_model_available(&selected.model),
+            s.picker_model_disabled(),
         );
         Self {
             selected,
@@ -301,12 +302,16 @@ fn items_inner(
         Agent::Gone => None,
     });
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
+    let hidden_model = |el: El| {
+        let el = if meta.model_state.3 { row().shrink().min_w(0.0).child(el) } else { el };
+        crate::add_menu::shell_hidden(s, el)
+    };
     let mut out = vec![crate::add_menu::trigger(s, p)];
     out.extend(agent.map(hidden));
     if meta.presets {
-        out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
+        out.push(hidden_model(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
-        out.push(hidden(
+        out.push(hidden_model(
             opencode_pickers::view::model_trigger(
                 s,
                 p,
@@ -320,10 +325,10 @@ fn items_inner(
             .min_w(0.0),
         ));
         if effort_shows {
-            out.push(hidden(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
+            out.push(hidden_model(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
         }
         if let Some(sp) = opencode_pickers::view::speed_trigger(s, p, fold.chevrons) {
-            out.push(hidden(sp));
+            out.push(hidden_model(sp));
         }
     }
     let actions = (!s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell())
