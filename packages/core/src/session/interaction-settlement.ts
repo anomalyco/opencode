@@ -25,7 +25,7 @@ export const settle = Effect.fn("InteractionSettlement.settle")(function* (input
     const pending = yield* permission.forSession(input.sessionID)
     yield* Effect.forEach(
       pending,
-      (request) => permission.reply({ requestID: request.id, reply: "reject" }).pipe(Effect.ignore),
+      (request) => permission.reply({ requestID: request.id, reply: "reject", reason: "cancelled" }).pipe(Effect.ignore),
       { discard: true },
     )
   }
