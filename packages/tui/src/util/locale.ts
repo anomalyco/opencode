@@ -35,30 +35,37 @@ export function truncate(str: string, len: number): string {
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
+export function graphemeSegments(str: string) {
+  return graphemeSegmenter.segment(str)
+}
+
 export function graphemes(str: string) {
-  return Array.from(graphemeSegmenter.segment(str), (item) => item.segment)
+  return Array.from(graphemeSegments(str), (item) => item.segment)
+}
+
+function takeWidthSegments(str: string, width: number) {
+  let used = 0
+  let end = 0
+  for (const segment of graphemeSegments(str)) {
+    const next = stringWidth(segment.segment)
+    if (used + next > width) break
+    used += next
+    end = segment.index + segment.segment.length
+  }
+  return str.slice(0, end)
 }
 
 export function takeWidth(str: string, width: number) {
   if (width <= 0) return ""
   if (stringWidth(str) <= width) return str
-
-  const result: string[] = []
-  let used = 0
-  for (const segment of graphemes(str)) {
-    const next = stringWidth(segment)
-    if (used + next > width) break
-    result.push(segment)
-    used += next
-  }
-  return result.join("")
+  return takeWidthSegments(str, width)
 }
 
 export function truncateWidth(str: string, width: number): string {
   if (width <= 0) return ""
   if (stringWidth(str) <= width) return str
   if (width === 1) return "…"
-  return takeWidth(str, width - 1) + "…"
+  return takeWidthSegments(str, width - 1) + "…"
 }
 
 export function truncateLeft(str: string, len: number): string {

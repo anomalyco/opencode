@@ -54,29 +54,39 @@ export function splitPatchHunks(patch: string): PatchHunk[] {
 }
 
 function splitRows(hunk: string) {
-  const lines = hunk.replace(/\n$/, "").split("\n").slice(1)
-  let rows = 0
-  let index = 0
+  const end = hunk.endsWith("\n") ? hunk.length - 1 : hunk.length
+  let index = hunk.indexOf("\n") + 1
+  if (index === 0 || index > end) return 0
 
-  while (index < lines.length) {
-    const prefix = lines[index][0]
-    if (prefix === " " || !prefix) {
+  let rows = 0
+  const lineEnd = (start: number) => {
+    const newline = hunk.indexOf("\n", start)
+    return newline === -1 || newline > end ? end : newline
+  }
+  while (index <= end) {
+    const line = lineEnd(index)
+    const prefix = index < line ? hunk.charCodeAt(index) : 0
+    if (prefix === 32 || prefix === 0) {
       rows++
-      index++
+      index = line + 1
       continue
     }
-    if (prefix === "\\") {
-      index++
+    if (prefix === 92) {
+      index = line + 1
       continue
     }
 
     let additions = 0
     let deletions = 0
-    while (index < lines.length && (lines[index][0] === "+" || lines[index][0] === "-")) {
-      if (lines[index][0] === "+") additions++
-      if (lines[index][0] === "-") deletions++
-      index++
+    while (index <= end) {
+      const next = lineEnd(index)
+      const marker = index < next ? hunk.charCodeAt(index) : 0
+      if (marker === 43) additions++
+      else if (marker === 45) deletions++
+      else break
+      index = next + 1
     }
+    if (additions === 0 && deletions === 0) index = line + 1
     rows += Math.max(additions, deletions)
   }
 
