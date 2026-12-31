@@ -8,5 +8,13 @@
   "question.required": "/btw 뒤에 질문을 추가하세요",
   "retry": "재시도",
   "tab.title": "/btw",
-  "tab.unread": "새 답변"
+  "tab.unread": "새 답변",
+  "thread.delete": "사이드 스레드 삭제",
+  "thread.description": "곁가지 질문을 하거나 /btw로 사이드 스레드를 열 수 있습니다",
+  "thread.dismiss": "팁 닫기",
+  "thread.empty": "아직 사이드 스레드가 없습니다. /btw 뒤에 질문을 붙여 시작하세요.",
+  "thread.followUp": "후속 질문하기…",
+  "thread.history": "사이드 스레드",
+  "thread.label": "/btw · 사이드 스레드",
+  "thread.tip": "메인 에이전트에게 바꿀 내용을 전해 달라고 이 스레드에 요청해 보세요. 메시지는 먼저 승인해야 전송됩니다."
 }
