@@ -15,7 +15,7 @@ import { Instructions } from "../instructions/index.js"
 import { InstructionState } from "./instruction-state.js"
 import { SessionBlob } from "./blob.js"
 import { SessionRecentText } from "./recent-text.js"
-import { SessionMessageTable, SessionPartTable } from "./sql.js"
+import { messageIncomplete, SessionMessageTable, SessionPartTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -590,7 +590,7 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
       and(
         eq(SessionMessageTable.session_id, sessionID),
         eq(SessionMessageTable.type, "assistant"),
-        sql`json_extract(${SessionMessageTable.data}, '$.time.completed') is null`,
+        messageIncomplete(SessionMessageTable.data),
         compaction ? gte(SessionMessageTable.seq, compaction.seq) : undefined,
       ),
     )
