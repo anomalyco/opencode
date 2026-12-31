@@ -80,11 +80,11 @@ fn json_response(status: u16, body: Value) -> Result<HttpResponse, TransportErro
     let bytes = Bytes::from(serde_json::to_vec(&body).unwrap());
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    Ok(HttpResponse {
+    Ok(HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
-    })
+        Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
+    ))
 }
 
 fn parse_req_body(req: &HttpRequest) -> Value {
@@ -203,9 +203,10 @@ async fn replays_google_embedding_image_and_text_into_one_vector_each() {
     assert_eq!(
         usage.image,
         Some(UsageFlow {
-            input: Some(ImageMeter {
-                tokens: Some(258),
-                ..Default::default()
+            input: Some({
+                let mut v = ImageMeter::default();
+                v.tokens = Some(258);
+                v
             }),
             output: None,
         })
@@ -324,10 +325,9 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(2)
                 .input_type(EmbeddingInputType::Query)
-                .native(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
-                    user: Some("user-1".into()),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::openai::OpenAiEmbeddingOptions::new().user("user-1"),
+                ),
         )
         .await
         .unwrap();
@@ -335,10 +335,11 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
     assert_eq!(response.embeddings, vec![vec![0.1, 0.2], vec![0.3, 0.4]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(4),
-            total_tokens: Some(4),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(4);
+            v.total_tokens = Some(4);
+            v
         })
     );
     let openai_meta = &response.native.as_ref().unwrap()["openai"];
@@ -390,10 +391,10 @@ async fn sends_host_fields_through_openai_compatible_and_decodes_base64_vectors(
     let response = client
         .embed(
             EmbeddingRequest::new(model, ["a document"])
-                .native(opencode_ai::providers::openai::OpenAiEmbeddingOptions {
-                    encoding_format: Some("base64".into()),
-                    ..Default::default()
-                })
+                .native(
+                    opencode_ai::providers::openai::OpenAiEmbeddingOptions::new()
+                        .encoding_format("base64"),
+                )
                 .http(HttpOptions::default().body(json!({ "input_type": "passage" }))),
         )
         .await
@@ -507,10 +508,9 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
             )
             .dimensions(256)
             .input_type(EmbeddingInputType::Document)
-            .native(opencode_ai::providers::google::GoogleEmbeddingOptions {
-                title: Some("Restroom".into()),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::google::GoogleEmbeddingOptions::new().title("Restroom"),
+            ),
         )
         .await
         .unwrap();
@@ -518,9 +518,10 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
     assert_eq!(response.embeddings, vec![vec![0.1, 0.2], vec![0.3, 0.4]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(260),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(260);
+            v
         })
     );
     assert_eq!(
@@ -562,10 +563,10 @@ async fn lets_google_task_type_option_replace_input_type_mapping_and_sends_setti
         .embed(
             EmbeddingRequest::new(model, ["query"])
                 .input_type(EmbeddingInputType::Query)
-                .native(opencode_ai::providers::google::GoogleEmbeddingOptions {
-                    task_type: Some("CODE_RETRIEVAL_QUERY".into()),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::google::GoogleEmbeddingOptions::new()
+                        .task_type("CODE_RETRIEVAL_QUERY"),
+                ),
         )
         .await
         .unwrap();
@@ -618,9 +619,10 @@ async fn splits_more_than_100_google_values_across_batches_and_joins_in_order() 
     assert_eq!(response.embeddings, expected);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(105),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(105);
+            v
         })
     );
     assert_eq!(
@@ -677,10 +679,8 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
             )
             .dimensions(128)
             .native(
-                opencode_ai::providers::google_vertex::GoogleVertexEmbeddingOptions {
-                    document_ocr: Some(true),
-                    ..Default::default()
-                },
+                opencode_ai::providers::google_vertex::GoogleVertexEmbeddingOptions::new()
+                    .document_ocr(true),
             ),
         )
         .await
@@ -698,9 +698,10 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
     assert_eq!(response.embeddings, vec![vec![1.0], vec![2.0]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(6),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(6);
+            v
         })
     );
     assert_eq!(
@@ -773,11 +774,7 @@ async fn sends_vertex_text_embedding_models_through_predict_with_instances_and_p
                 .dimensions(256)
                 .input_type(EmbeddingInputType::Query)
                 .native(
-                    opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
-                        title: Some("Docs".into()),
-                        auto_truncate: Some(false),
-                        ..Default::default()
-                    },
+                    opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions::new().title("Docs").auto_truncate(false),
                 ),
         )
         .await
@@ -786,9 +783,10 @@ async fn sends_vertex_text_embedding_models_through_predict_with_instances_and_p
     assert_eq!(response.embeddings, vec![vec![0.1], vec![0.2]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(5),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(5);
+            v
         })
     );
     assert_eq!(
@@ -829,12 +827,12 @@ async fn sends_gemini_embedding_001_on_vertex_one_text_per_predict_request() {
         .embedding("gemini-embedding-001")
         .unwrap();
     let response = client
-        .embed(EmbeddingRequest::new(model, ["0", "1", "2"]).native(
-            opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions {
-                task_type: Some("CLUSTERING".into()),
-                ..Default::default()
-            },
-        ))
+        .embed(
+            EmbeddingRequest::new(model, ["0", "1", "2"]).native(
+                opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions::new()
+                    .task_type("CLUSTERING"),
+            ),
+        )
         .await
         .unwrap();
 
@@ -1090,14 +1088,11 @@ async fn enforces_fake_clock_headers_timeout_on_embed() {
         .build()
         .unwrap();
     let timeout_err = hanging
-        .embed(
-            EmbeddingRequest::new(model, ["hello"]).http(HttpOptions::default().timeout(
-                TimeoutOptions {
-                    headers: Some(Timeout::Duration(Duration::from_millis(25))),
-                    ..Default::default()
-                },
-            )),
-        )
+        .embed(EmbeddingRequest::new(model, ["hello"]).http(
+            HttpOptions::default().timeout(
+                TimeoutOptions::new().headers(Timeout::Duration(Duration::from_millis(25))),
+            ),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(

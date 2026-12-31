@@ -151,7 +151,11 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache().is_some())
+        || request
+            .model
+            .capabilities()
+            .effective_explicit_cache()
+            .is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(

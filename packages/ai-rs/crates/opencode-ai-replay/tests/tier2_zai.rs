@@ -64,11 +64,7 @@ impl Transport for DynamicTransport {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             let stream = futures_util::stream::iter(vec![Ok(Bytes::from(body))]);
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body: Box::pin(stream),
-            })
+            Ok(HttpResponse::new(200, headers, Box::pin(stream)))
         })
     }
 }

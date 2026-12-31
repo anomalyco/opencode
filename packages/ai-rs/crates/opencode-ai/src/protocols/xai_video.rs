@@ -51,6 +51,7 @@ const FAILURES: &[(&str, FailureKind)] = &[
 
 /// Typed native options for xAI Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct XaiVideoOptions {
     /// Mode.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +62,31 @@ pub struct XaiVideoOptions {
     /// Reference audios.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_audios: Option<Vec<Value>>,
+}
+
+impl XaiVideoOptions {
+    /// Create a new `XaiVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set mode.
+    pub fn mode(mut self, mode: impl Into<String>) -> Self {
+        self.mode = Some(mode.into());
+        self
+    }
+
+    /// Set video.
+    pub fn video(mut self, video: Value) -> Self {
+        self.video = Some(video);
+        self
+    }
+
+    /// Set reference audios.
+    pub fn reference_audios(mut self, reference_audios: Vec<Value>) -> Self {
+        self.reference_audios = Some(reference_audios);
+        self
+    }
 }
 
 impl From<XaiVideoOptions> for NativeMap {

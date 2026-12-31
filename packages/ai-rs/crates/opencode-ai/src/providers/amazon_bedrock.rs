@@ -60,7 +60,12 @@ impl LanguageProtocol for MantleMessagesProtocol {
         if !AnthropicMessagesProtocol.supports_effort_updates(request) {
             return false;
         }
-        if request.model.capabilities().reasoning_updates().is_some() {
+        if request
+            .model
+            .capabilities()
+            .effective_reasoning_updates()
+            .is_some()
+        {
             return true;
         }
         claude_version(request.model.id())

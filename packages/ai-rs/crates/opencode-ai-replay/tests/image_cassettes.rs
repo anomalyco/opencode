@@ -356,12 +356,12 @@ async fn replays_alibaba_images_qwen_image() {
             .n(NonZeroU32::new(2).unwrap())
             .aspect("1:1")
             .resolution("0.5K")
-            .native(opencode_ai::providers::alibaba::AlibabaImageOptions {
-                seed: Some(7),
-                prompt_extend: Some(false),
-                watermark: Some(false),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::alibaba::AlibabaImageOptions::new()
+                    .seed(7)
+                    .prompt_extend(false)
+                    .watermark(false),
+            ),
         )
         .await
         .unwrap();
@@ -407,10 +407,9 @@ async fn replays_alibaba_images_wan() {
             )
             .n(NonZeroU32::new(2).unwrap())
             .resolution("0.75K")
-            .native(opencode_ai::providers::alibaba::AlibabaImageOptions {
-                thinking_mode: Some(false),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::alibaba::AlibabaImageOptions::new().thinking_mode(false),
+            ),
         )
         .await
         .unwrap();
@@ -447,10 +446,7 @@ async fn replays_alibaba_images_edits_an_image() {
                 "Keep the simple shape and change it from black to bright purple.",
             )
             .image(edit_source_jpeg())
-            .native(opencode_ai::providers::alibaba::AlibabaImageOptions {
-                size: Some("512*512".into()),
-                ..Default::default()
-            }),
+            .native(opencode_ai::providers::alibaba::AlibabaImageOptions::new().size("512*512")),
         )
         .await
         .unwrap();
@@ -507,11 +503,7 @@ async fn replays_cloudflare_workers_ai_raw_binary_image() {
                 .aspect("1:1")
                 .resolution("0.25K")
                 .native(
-                    opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
-                        seed: Some(3),
-                        num_steps: Some(1),
-                        ..Default::default()
-                    },
+                    opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions::new().seed(3).num_steps(1),
                 ),
         )
         .await
@@ -540,13 +532,7 @@ async fn replays_cloudflare_workers_ai_flux_2_multipart() {
         .image()
         .generate(
             ImageRequest::new(model, "A red apple on a wooden table").native(
-                opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
-                    width: Some(64),
-                    height: Some(64),
-                    seed: Some(3),
-                    steps: Some(1),
-                    ..Default::default()
-                },
+                opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions::new().width(64).height(64).seed(3).steps(1),
             ),
         )
         .await
@@ -580,16 +566,16 @@ async fn replays_meta_images_generates_default_webp() {
                 "A flat black square centered on a plain white background. No text.",
             )
             .n(NonZeroU32::new(1).unwrap())
-            .native(opencode_ai::providers::meta::MetaImageOptions {
-                reasoning_strength: Some("low".into()),
-                tool_enablement: Some(json!({
-                    "enable_image_search": false,
-                    "enable_web_search": false,
-                    "enable_shell": false
-                })),
-                size: Some("256x256".into()),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::meta::MetaImageOptions::new()
+                    .reasoning_strength("low")
+                    .tool_enablement(json!({
+                        "enable_image_search": false,
+                        "enable_web_search": false,
+                        "enable_shell": false
+                    }))
+                    .size("256x256"),
+            ),
         )
         .await
         .unwrap();
@@ -629,17 +615,17 @@ async fn replays_meta_images_edits_and_returns_png() {
             )
             .image(edit_source_jpeg())
             .n(NonZeroU32::new(1).unwrap())
-            .native(opencode_ai::providers::meta::MetaImageOptions {
-                reasoning_strength: Some("low".into()),
-                tool_enablement: Some(json!({
-                    "enable_image_search": false,
-                    "enable_web_search": false,
-                    "enable_shell": false
-                })),
-                size: Some("256x256".into()),
-                output_format: Some("png".into()),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::meta::MetaImageOptions::new()
+                    .reasoning_strength("low")
+                    .tool_enablement(json!({
+                        "enable_image_search": false,
+                        "enable_web_search": false,
+                        "enable_shell": false
+                    }))
+                    .size("256x256")
+                    .output_format("png"),
+            ),
         )
         .await
         .unwrap();
@@ -990,11 +976,11 @@ async fn replays_zai_images_generates_an_image() {
                 "A simple flat red circle centered on a plain white background.",
             )
             .aspect("1:1")
-            .native(opencode_ai::providers::zai::ZaiImageOptions {
-                quality: Some("standard".into()),
-                user_id: Some("opencode-image-test".into()),
-                ..Default::default()
-            }),
+            .native(
+                opencode_ai::providers::zai::ZaiImageOptions::new()
+                    .quality("standard")
+                    .user_id("opencode-image-test"),
+            ),
         )
         .await
         .unwrap();
@@ -1046,11 +1032,9 @@ async fn replays_google_interactions_images_generates_an_image() {
             .aspect("1:1")
             .resolution("1K")
             .native(
-                opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                    generation_config: Some(json!({ "thinking_level": "minimal" })),
-                    ..Default::default()
-                },
+                opencode_ai::providers::google::GoogleInteractionsImageOptions::new()
+                    .response_format(json!({ "mime_type": "image/jpeg" }))
+                    .generation_config(json!({ "thinking_level": "minimal" })),
             ),
         )
         .await
@@ -1113,12 +1097,10 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
             .aspect("1:1")
             .resolution("1K")
             .native(
-                opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                    store: Some(true),
-                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                    generation_config: Some(json!({ "thinking_level": "minimal" })),
-                    ..Default::default()
-                },
+                opencode_ai::providers::google::GoogleInteractionsImageOptions::new()
+                    .store(true)
+                    .response_format(json!({ "mime_type": "image/jpeg" }))
+                    .generation_config(json!({ "thinking_level": "minimal" })),
             ),
         )
         .await
@@ -1138,13 +1120,11 @@ async fn replays_google_interactions_images_chains_stateful_edit() {
             .aspect("1:1")
             .resolution("1K")
             .native(
-                opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                    previous_interaction_id: Some(first_id.clone()),
-                    store: Some(true),
-                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                    generation_config: Some(json!({ "thinking_level": "minimal" })),
-                    ..Default::default()
-                },
+                opencode_ai::providers::google::GoogleInteractionsImageOptions::new()
+                    .previous_interaction_id(first_id.clone())
+                    .store(true)
+                    .response_format(json!({ "mime_type": "image/jpeg" }))
+                    .generation_config(json!({ "thinking_level": "minimal" })),
             ),
         )
         .await
@@ -1188,11 +1168,7 @@ async fn replays_google_interactions_images_edits_an_input_image() {
             .image(edit_source_jpeg())
             .aspect("1:1")
             .resolution("1K")
-            .native(opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                generation_config: Some(json!({ "thinking_level": "minimal" })),
-                ..Default::default()
-            }),
+            .native(opencode_ai::providers::google::GoogleInteractionsImageOptions::new().response_format(json!({ "mime_type": "image/jpeg" })).generation_config(json!({ "thinking_level": "minimal" }))),
         )
         .await
         .unwrap();
@@ -1237,11 +1213,9 @@ async fn replays_google_interactions_images_cancels_a_background_generation() {
             .aspect("1:1")
             .resolution("2K")
             .native(
-                opencode_ai::providers::google::GoogleInteractionsImageOptions {
-                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                    generation_config: Some(json!({ "thinking_level": "high" })),
-                    ..Default::default()
-                },
+                opencode_ai::providers::google::GoogleInteractionsImageOptions::new()
+                    .response_format(json!({ "mime_type": "image/jpeg" }))
+                    .generation_config(json!({ "thinking_level": "high" })),
             ),
         )
         .await

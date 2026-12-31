@@ -43,6 +43,7 @@ pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
 
 /// Typed provider-native `generationConfig` options for Google Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleImageOptions {
     /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -53,6 +54,31 @@ pub struct GoogleImageOptions {
     /// Include thoughts.
     #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
+}
+
+impl GoogleImageOptions {
+    /// Create a new `GoogleImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set thinking level.
+    pub fn thinking_level(mut self, thinking_level: impl Into<String>) -> Self {
+        self.thinking_level = Some(thinking_level.into());
+        self
+    }
+
+    /// Set include thoughts.
+    pub fn include_thoughts(mut self, include_thoughts: bool) -> Self {
+        self.include_thoughts = Some(include_thoughts);
+        self
+    }
 }
 
 impl From<GoogleImageOptions> for NativeMap {

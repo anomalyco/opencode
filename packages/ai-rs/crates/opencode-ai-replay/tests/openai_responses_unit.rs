@@ -42,13 +42,13 @@ impl MockTransport {
             }
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
-            HttpResponse {
-                status: 200,
+            HttpResponse::new(
+                200,
                 headers,
-                body: Box::pin(futures_util::stream::once(
+                Box::pin(futures_util::stream::once(
                     async move { Ok(Bytes::from(body)) },
                 )),
-            }
+            )
         })))
     }
 }
@@ -453,10 +453,9 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     overlay.insert("service_tier".into(), json!("overlaid_tier"));
     let req = TextRequest::prompt(model.clone(), "hello")
         .affinity("a".repeat(80)) // clamped to 64 chars
-        .cache(CachePolicy::Custom(opencode_ai::CacheOptions {
-            ttl: Some(std::time::Duration::from_secs(86_400)),
-            ..Default::default()
-        }))
+        .cache(CachePolicy::Custom(
+            opencode_ai::CacheOptions::new().ttl(std::time::Duration::from_secs(86_400)),
+        ))
         .native(
             OpenAiResponsesOptions::default()
                 .reasoning_effort(ReasoningEffort::Other("custom_effort".into()))
@@ -467,9 +466,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
                 .truncation(Truncation::Disabled)
                 .max_tool_calls(3)
                 .parallel_tool_calls(false)
-                .stream_options(StreamOptions {
-                    include_obfuscation: Some(true),
-                })
+                .stream_options(StreamOptions::new().include_obfuscation(true))
                 .top_logprobs(99),
         )
         .http(
@@ -499,10 +496,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let compiled_1h = client
         .compile_request(
             &TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
-                opencode_ai::CacheOptions {
-                    ttl: Some(std::time::Duration::from_secs(3_600)),
-                    ..Default::default()
-                },
+                opencode_ai::CacheOptions::new().ttl(std::time::Duration::from_secs(3_600)),
             )),
         )
         .unwrap();
@@ -515,15 +509,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         "Lookup customer",
         schema_obj(json!({ "type": "object", "properties": {} })),
     );
-    let ns = ToolEntry::Namespace(ToolNamespace {
-        name: "crm".into(),
-        description: None,
-        tools: vec![ToolEntry::Namespace(ToolNamespace {
-            name: "accounts".into(),
-            description: None,
-            tools: vec![leaf.into()],
-        })],
-    });
+    let ns = ToolEntry::Namespace(ToolNamespace::new(
+        "crm",
+        [ToolNamespace::new("accounts", [leaf])],
+    ));
     let compiled_ns = client
         .compile_request(&TextRequest::prompt(model.clone(), "hi").tools([ns.clone()]))
         .unwrap();
@@ -647,10 +636,8 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             schema_obj(json!({ "type": "object", "properties": {} })),
         )])
         .native(
-            OpenAiResponsesOptions::default().allowed_tools(AllowedTools {
-                tool_names: vec!["a".into()],
-                mode: Some("required".into()),
-            }),
+            OpenAiResponsesOptions::default()
+                .allowed_tools(AllowedTools::new(["a"]).mode("required")),
         );
     let compiled_at = client.compile_request(&allowed_req).unwrap();
     assert_eq!(
@@ -1124,17 +1111,11 @@ async fn copilot_changing_item_ids_content_filters_and_billing() {
 
 #[tokio::test]
 async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
-    let freeform_caps = Capabilities {
-        tools: Some(ToolCapabilities {
-            freeform: Some(vec![
-                opencode_ai::schema::options::FreeformFormat::Text,
-                opencode_ai::schema::options::FreeformFormat::Lark,
-                opencode_ai::schema::options::FreeformFormat::Regex,
-            ]),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
+    let freeform_caps = Capabilities::new().tools(ToolCapabilities::new().freeform(vec![
+        opencode_ai::schema::options::FreeformFormat::Text,
+        opencode_ai::schema::options::FreeformFormat::Lark,
+        opencode_ai::schema::options::FreeformFormat::Regex,
+    ]));
     let model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with(

@@ -2613,7 +2613,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        assert_eq!(model.default_top_p(), Some(0.95));
+        assert_eq!(model.generation().top_p, Some(0.95));
 
         let from_defaults =
             prepare_request(&TextRequest::prompt(model.clone(), "hi"), Some(&NoopProto));
@@ -2633,7 +2633,7 @@ mod tests {
                 ModelDefinition::default().generation(GenerationOptions::new().top_p(0.7)),
             )
             .unwrap();
-        assert_eq!(model_top_p.default_top_p(), Some(0.7));
+        assert_eq!(model_top_p.generation().top_p, Some(0.7));
 
         let req = TextRequest::prompt(model_top_p, "hi")
             .max_tokens(300)

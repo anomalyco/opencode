@@ -97,6 +97,7 @@ fn tool_call_id_mode(model_id: &str) -> ToolCallIdMode {
 
 /// Safety setting shared by Gemini GenerateContent and Google Interactions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SafetySetting {
     /// Category.
     pub category: String,
@@ -116,6 +117,7 @@ impl SafetySetting {
 
 /// Typed `thinkingConfig` for Gemini GenerateContent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GeminiThinkingConfig {
     /// Thinking budget.
     #[serde(rename = "thinkingBudget", skip_serializing_if = "Option::is_none")]

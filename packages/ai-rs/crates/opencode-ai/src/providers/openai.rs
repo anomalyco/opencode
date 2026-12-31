@@ -250,6 +250,7 @@ fn image_api_for(base_url: &str) -> crate::api::Api {
 
 /// Options for OpenAI's hosted `image_generation` tool in Responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImageGenerationOptions {
     /// Action.
     pub action: Option<String>,

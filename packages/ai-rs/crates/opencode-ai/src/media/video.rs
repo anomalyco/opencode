@@ -148,6 +148,7 @@ impl VideoRequest {
 
 /// Completed video generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoResponse {
     /// Generated video assets.
     pub videos: Vec<MediaAsset>,
@@ -161,6 +162,7 @@ pub struct VideoResponse {
 
 /// Terminal metadata carried by [`VideoEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,6 +170,48 @@ pub struct VideoFinishEvent {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl VideoResponse {
+    /// Create a new `VideoResponse`.
+    pub fn new(videos: impl IntoIterator<Item = MediaAsset>) -> Self {
+        Self {
+            videos: videos.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl VideoFinishEvent {
+    /// Create a new `VideoFinishEvent`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral video stream event.

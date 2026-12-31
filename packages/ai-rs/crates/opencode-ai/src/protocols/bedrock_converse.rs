@@ -90,6 +90,7 @@ use crate::protocols::shared::MistralIdNormalizer;
 /// Claude thinking configuration for Bedrock Converse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum BedrockThinking {
     /// Enabled variant.
     Enabled {
@@ -133,6 +134,7 @@ impl BedrockThinking {
 
 /// JSON schema structured output constraint for Bedrock Converse (`outputConfig.textFormat`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockOutputFormat {
     /// Format type.
     #[serde(rename = "type")]
@@ -173,6 +175,7 @@ impl BedrockOutputFormat {
 
 /// Guardrail configuration for Bedrock Converse (`guardrailConfig`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockGuardrail {
     /// Identifier.
     pub identifier: String,
@@ -454,7 +457,7 @@ impl BedrockBreakpoints {
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
         let caps = request.model.capabilities();
         let declared_tools = matches!(
-            caps.explicit_cache(),
+            caps.effective_explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );

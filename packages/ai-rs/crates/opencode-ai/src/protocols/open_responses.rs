@@ -276,7 +276,7 @@ impl LanguageProtocol for OpenResponsesProtocol {
     }
 
     fn supports_effort_updates(&self, request: &TextRequest) -> bool {
-        request.model.capabilities().reasoning_updates() == Some(true)
+        request.model.capabilities().effective_reasoning_updates() == Some(true)
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {

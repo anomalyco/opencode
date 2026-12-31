@@ -364,12 +364,12 @@ mod quickstart_messages {
                 "Get the weather.",
                 json!({ "type": "object" }),
             ))
-            .cache(CachePolicy::Custom(CacheOptions {
-                tools: Some(false),
-                messages: Some(CacheMessagesPolicy::Tail(2)),
-                ttl: Some(std::time::Duration::from_secs(3600)),
-                ..Default::default()
-            }));
+            .cache(CachePolicy::Custom(
+                CacheOptions::new()
+                    .tools(false)
+                    .messages(CacheMessagesPolicy::Tail(2))
+                    .ttl(std::time::Duration::from_secs(3600)),
+            ));
         println!(
             "{} ({} messages)",
             request.model.id(),

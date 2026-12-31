@@ -4,35 +4,34 @@ use std::time::Duration;
 
 use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, HttpOptions, Result, TextRequest, Timeout, TimeoutOptions};
+use opencode_ai::{Client, HttpOptions, Result, TextRequest, TimeoutOptions};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<[String; 2]> {
     // #region timeouts
     // A model default: no more than 10 seconds to the response headers.
     let model = provider.model_with(
         "gpt-4.1-mini",
-        ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutOptions {
-            headers: Some(Timeout::Duration(Duration::from_secs(10))),
-            ..Default::default()
-        })),
+        ModelDefinition::default().http(
+            HttpOptions::default().timeout(TimeoutOptions::new().headers(Duration::from_secs(10))),
+        ),
     )?;
 
     // A request's own limit: the whole call, or per phase. `Timeout::Disabled` turns a limit off.
-    let quick =
-        client
-            .text(TextRequest::prompt(model.clone(), "Say one.").http(
-                HttpOptions::default().timeout(TimeoutOptions::total(Duration::from_secs(30))),
-            ))
-            .await?;
+    let quick = client
+        .text(TextRequest::prompt(model.clone(), "Say one.").http(
+            HttpOptions::default().timeout(TimeoutOptions::new().total(Duration::from_secs(30))),
+        ))
+        .await?;
     let phased = client
         .text(
-            TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
-                TimeoutOptions {
-                    total: Some(Timeout::Duration(Duration::from_secs(60))),
-                    headers: Some(Timeout::Duration(Duration::from_secs(15))),
-                    chunk: Some(Timeout::Duration(Duration::from_secs(5))),
-                },
-            )),
+            TextRequest::prompt(model, "Say two.").http(
+                HttpOptions::default().timeout(
+                    TimeoutOptions::new()
+                        .total(Duration::from_secs(60))
+                        .headers(Duration::from_secs(15))
+                        .chunk(Duration::from_secs(5)),
+                ),
+            ),
         )
         .await?;
     // #endregion

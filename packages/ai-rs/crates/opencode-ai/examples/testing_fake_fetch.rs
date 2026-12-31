@@ -47,11 +47,11 @@ async fn run() -> Result<(String, usize)> {
                     .collect();
                 let mut headers = BTreeMap::new();
                 headers.insert("content-type".into(), "text/event-stream".into());
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
-                })
+                    Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
+                ))
             })
         }
     }

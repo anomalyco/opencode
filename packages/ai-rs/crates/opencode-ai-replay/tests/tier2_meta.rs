@@ -63,11 +63,7 @@ impl Transport for DynamicTransport {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             let stream = futures_util::stream::iter(vec![Ok(Bytes::from(body))]);
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body: Box::pin(stream),
-            })
+            Ok(HttpResponse::new(200, headers, Box::pin(stream)))
         })
     }
 }
@@ -295,13 +291,9 @@ fn meta_messages_lowers_native_search_alongside_ordinary_functions() {
         .compile_request(
             &TextRequest::prompt(model, "Search")
                 .tools([
-                    meta::web_search(WebSearchOptions {
-                        search_context_size: None,
-                        user_location: Some(UserLocation {
-                            country: Some("US".into()),
-                            ..UserLocation::default()
-                        }),
-                    }),
+                    meta::web_search(
+                        WebSearchOptions::new().user_location(UserLocation::new().country("US")),
+                    ),
                     lookup,
                 ])
                 .reasoning(opencode_ai::ReasoningEffort::Low)
@@ -357,10 +349,7 @@ fn meta_rejects_unsupported_native_tools() {
         ),
         (
             provider.messages("muse-spark-1.3"),
-            meta::web_search(WebSearchOptions {
-                search_context_size: Some("low".into()),
-                user_location: None,
-            }),
+            meta::web_search(WebSearchOptions::new().search_context_size("low")),
         ),
     ];
 
@@ -897,14 +886,14 @@ async fn replays_meta_signed_image_handle_for_responses_edit() {
         .api_key("fixture")
         .model_with("muse-image-1.0", ModelDefinition::api("responses"))
         .unwrap();
-    let tool = meta::image_generation(ImageGenerationOptions {
-        size: Some("1024x1024".into()),
-        output_format: None,
-        reasoning_strength: Some("low".into()),
-        enable_image_search: Some(false),
-        enable_web_search: Some(false),
-        enable_shell: Some(false),
-    });
+    let tool = meta::image_generation(
+        ImageGenerationOptions::new()
+            .size("1024x1024")
+            .reasoning_strength("low")
+            .enable_image_search(false)
+            .enable_web_search(false)
+            .enable_shell(false),
+    );
 
     let request = TextRequest::prompt(
         model.clone(),

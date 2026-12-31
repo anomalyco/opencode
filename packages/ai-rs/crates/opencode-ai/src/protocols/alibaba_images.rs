@@ -27,6 +27,7 @@ const ROUTE: MediaIdentity = MediaIdentity::new("alibaba-images", "Alibaba Image
 
 /// Typed native `parameters` options for Alibaba Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AlibabaImageOptions {
     /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,6 +50,55 @@ pub struct AlibabaImageOptions {
     /// Enable sequential.
     #[serde(rename = "enableSequential", skip_serializing_if = "Option::is_none")]
     pub enable_sequential: Option<bool>,
+}
+
+impl AlibabaImageOptions {
+    /// Create a new `AlibabaImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set negative prompt.
+    pub fn negative_prompt(mut self, negative_prompt: impl Into<String>) -> Self {
+        self.negative_prompt = Some(negative_prompt.into());
+        self
+    }
+
+    /// Set prompt extend.
+    pub fn prompt_extend(mut self, prompt_extend: bool) -> Self {
+        self.prompt_extend = Some(prompt_extend);
+        self
+    }
+
+    /// Set watermark.
+    pub fn watermark(mut self, watermark: bool) -> Self {
+        self.watermark = Some(watermark);
+        self
+    }
+
+    /// Set thinking mode.
+    pub fn thinking_mode(mut self, thinking_mode: bool) -> Self {
+        self.thinking_mode = Some(thinking_mode);
+        self
+    }
+
+    /// Set enable sequential.
+    pub fn enable_sequential(mut self, enable_sequential: bool) -> Self {
+        self.enable_sequential = Some(enable_sequential);
+        self
+    }
 }
 
 impl From<AlibabaImageOptions> for NativeMap {

@@ -47,6 +47,7 @@ pub enum ExtractionListItem {
 /// `value` is `None` (`null`) when the input does not determine it; `guess` is the most likely
 /// value either way. Decodes wire `p_null` into `null_probability`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionValueAnswer<T> {
     /// Extracted or configured value.
     pub value: Option<T>,
@@ -70,6 +71,7 @@ pub struct ExtractionValueAnswer<T> {
 
 /// Extracted list answer (`list` field type).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionListAnswer {
     /// Extracted or configured value.
     pub value: Option<Vec<ExtractionListItem>>,
@@ -86,6 +88,7 @@ pub struct ExtractionListAnswer {
 /// `value` is the most likely point; `p10`..`p90` is the 80% interval.
 /// Decodes wire `p_below`/`p_above` into `below_probability`/`above_probability`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionEstimateAnswer {
     /// Extracted or configured value.
     pub value: NumberOrDate,
@@ -119,6 +122,7 @@ pub struct ExtractionEstimateAnswer {
 
 /// Extracted multi-step forecast (`forecast` field type).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionForecastAnswer {
     /// Extracted or configured value.
     pub value: Vec<NumberOrDate>,
@@ -200,6 +204,7 @@ impl ExtractionAnswer {
 /// Specification of one field to extract. Extra properties (`unit`, `decimals`, `items`, `min`,
 /// `max`, `step`, `horizon`, `interval`, ...) pass through unchanged to the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionField {
     /// Field type.
     #[serde(rename = "type")]
@@ -347,6 +352,7 @@ impl ExtractionRequest {
 
 /// Extraction response mapping each requested field name to its decoded answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionResponse {
     /// Answers returned in question/field order.
     pub answers: BTreeMap<String, ExtractionAnswer>,

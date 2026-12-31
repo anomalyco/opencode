@@ -83,15 +83,30 @@ const TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 
 /// Thinking block binding.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ThinkingBlockBinding {
     /// Prefix mismatch behavior.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix_mismatch_behavior: Option<String>,
 }
 
+impl ThinkingBlockBinding {
+    /// Create a new `ThinkingBlockBinding`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set prefix mismatch behavior.
+    pub fn prefix_mismatch_behavior(mut self, prefix_mismatch_behavior: impl Into<String>) -> Self {
+        self.prefix_mismatch_behavior = Some(prefix_mismatch_behavior.into());
+        self
+    }
+}
+
 /// Anthropic thinking.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AnthropicThinking {
     /// Enabled variant.
     Enabled {
@@ -187,6 +202,7 @@ impl AnthropicThinking {
 
 /// JSON output format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct JsonOutputFormat {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -207,6 +223,7 @@ impl JsonOutputFormat {
 
 /// Output config.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OutputConfig {
     /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -216,17 +233,51 @@ pub struct OutputConfig {
     pub format: Option<JsonOutputFormat>,
 }
 
+impl OutputConfig {
+    /// Create a new `OutputConfig`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set effort.
+    pub fn effort(mut self, effort: impl Into<String>) -> Self {
+        self.effort = Some(effort.into());
+        self
+    }
+
+    /// Set format.
+    pub fn format(mut self, format: JsonOutputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+}
+
 /// Anthropic metadata.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicMetadata {
     /// User ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
 }
 
+impl AnthropicMetadata {
+    /// Create a new `AnthropicMetadata`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set user id.
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+}
+
 /// Anthropic container.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum AnthropicContainer {
     /// ID variant.
     Id(String),
@@ -243,6 +294,7 @@ pub enum AnthropicContainer {
 
 /// Context management trigger.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementTrigger {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -263,6 +315,7 @@ impl ContextManagementTrigger {
 
 /// Context management edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagementEdit {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -291,17 +344,52 @@ impl ContextManagementEdit {
             instructions: None,
         }
     }
+
+    /// Set the trigger threshold.
+    pub fn trigger(mut self, trigger: ContextManagementTrigger) -> Self {
+        self.trigger = Some(trigger);
+        self
+    }
+
+    /// Set whether to pause after compaction.
+    pub fn pause_after_compaction(mut self, pause_after_compaction: bool) -> Self {
+        self.pause_after_compaction = Some(pause_after_compaction);
+        self
+    }
+
+    /// Set compaction instructions.
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
 }
 
 /// Context management.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ContextManagement {
     /// Edits.
     pub edits: Vec<ContextManagementEdit>,
 }
 
+impl ContextManagement {
+    /// Create a new `ContextManagement` with the given edits.
+    pub fn new(edits: impl IntoIterator<Item = ContextManagementEdit>) -> Self {
+        Self {
+            edits: edits.into_iter().collect(),
+        }
+    }
+
+    /// Append a context management edit.
+    pub fn edit(mut self, edit: ContextManagementEdit) -> Self {
+        self.edits.push(edit);
+        self
+    }
+}
+
 /// Anthropic cache control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AnthropicCacheControl {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
@@ -522,7 +610,11 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
 }
 
 pub fn supports_thinking_block_binding(request: &TextRequest) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
+    if let Some(override_val) = request
+        .model
+        .capabilities()
+        .effective_reasoning_block_binding()
+    {
         return override_val;
     }
     claude_version(request.model.id())
@@ -728,7 +820,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         if is_thinking_off_value(request.native_raw.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates() {
+        if let Some(override_val) = request.model.capabilities().effective_reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
