@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
 import path from "node:path"
+import { createTestRenderer } from "@opentui/core/testing"
 import { takeDraft } from "../src/component/prompt/draft-stash"
 import { createAppFixture } from "./fixture/app"
 import { tmpdir } from "./fixture/fixture"
@@ -7,6 +8,39 @@ import { directory, json } from "./fixture/tui-client"
 
 // Earlier app tests in this process can leave a home draft that the prompt would restore.
 beforeEach(() => takeDraft(undefined))
+
+test.each([44, 100])("Windows Terminal Bangla paste and cursor movement preserve conjuncts at width %s", async (width) => {
+  const text = "আমি বাংলায় গান গাই\nবিশ্ববিদ্যালয় স্বাধীনতা\nOpenCode এ বাংলা text 123 🚀 কাজ করছে ক্ষ"
+  await using terminal = await createTestRenderer({
+    width,
+    height: 30,
+    kittyKeyboard: true,
+    remote: false,
+    forwardEnvKeys: [],
+    environment: { WT_SESSION: "fixture" },
+  })
+  await terminal.renderer.setupTerminal()
+  await using setup = await createAppFixture({
+    setup: terminal,
+    config: { animations: false, prompt: { paste: "full" } },
+  })
+  expect(setup.renderer.widthMethod).toBe("unicode-wide")
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("commands"))
+  await setup.mockInput.pasteBracketedText(text)
+  const editor = setup.renderer.currentFocusedEditor!
+  await setup.waitFor(() => editor.plainText === text)
+  const end = editor.cursorOffset
+  setup.mockInput.pressArrow("left")
+  expect(editor.cursorOffset).toBe(end - 2)
+  setup.mockInput.pressArrow("right")
+  expect(editor.cursorOffset).toBe(end)
+  setup.mockInput.pressBackspace()
+  expect(editor.plainText).toBe(text.slice(0, -"ক্ষ".length))
+  await setup.mockInput.typeText("ক্ষ")
+  expect(editor.cursorOffset).toBe(end)
+  expect(editor.plainText).toBe(text)
+})
 
 test("an agent mention after a tab replaces only the mention", async () => {
   const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
