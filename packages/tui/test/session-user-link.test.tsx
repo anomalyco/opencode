@@ -43,7 +43,7 @@ afterEach(() => {
   })
 })
 
-function linkFixture() {
+function linkFixture(data = messages) {
   return createAppFixture({
     width: 64,
     height: 30,
@@ -54,7 +54,7 @@ function linkFixture() {
       if (request.pathname === `/api/session/${session.id}`) return json({ data: session })
       if (request.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
       if (request.pathname !== `/api/session/${session.id}/message`) return
-      return json({ data: messages, cursor: {} })
+      return json({ data, cursor: {} })
     },
   })
 }
@@ -101,4 +101,33 @@ test("clicking a URL over SSH without a display copies it instead of opening a b
   await setup.mockMouse.click(rows[head]!.indexOf("https://example"), head)
   await setup.waitForFrame((frame) => frame.includes("Copied URL"))
   expect(openSpy).not.toHaveBeenCalled()
+})
+
+test("a plain click on a Link in the transcript opens it once and a drag does not open it", async () => {
+  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  await using setup = await linkFixture([
+    {
+      type: "assistant",
+      id: "msg_link_limit",
+      agent: "build",
+      model: { id: "big-pickle", providerID: "opencode" },
+      content: [],
+      error: { type: "provider.free-limit", message: "Free usage limit reached" },
+      time: { created: 1, completed: 2 },
+    },
+  ] as SessionMessageInfo[])
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("opencode.ai/go"))
+  await setup.waitForVisualIdle({ quietFrames: 3 })
+  const rows = setup.captureCharFrame().split("\n")
+  const row = rows.findIndex((line) => line.includes("opencode.ai/go"))
+  const x = rows[row]!.indexOf("opencode.ai/go")
+
+  await setup.mockMouse.drag(x - 6, row, x + 3, row)
+  expect(openSpy).not.toHaveBeenCalled()
+
+  setup.renderer.clearSelection()
+  await setup.mockMouse.click(x + 1, row)
+  expect(openSpy).toHaveBeenCalledTimes(1)
+  expect(openSpy.mock.calls[0]![0]).toStartWith("https://opencode.ai/go?")
 })

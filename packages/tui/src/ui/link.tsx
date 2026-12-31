@@ -1,6 +1,9 @@
 import type { JSX } from "solid-js"
 import type { CliRenderer, MouseEvent, RGBA } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { openUrl } from "@opencode/util/open"
+import { useClipboard } from "../context/clipboard"
+import { useToast } from "./toast"
 
 export interface LinkProps {
   href: string
@@ -13,9 +16,11 @@ export interface LinkProps {
 
 /**
  * Link component that renders clickable hyperlinks.
- * Clicking anywhere on the link text opens the URL in the default browser.
+ * A plain click anywhere on the link text opens the URL in the default browser, or copies it when there is none.
  */
 export function Link(props: LinkProps) {
+  const renderer = useRenderer()
+  const openLink = useOpenLink()
   const displayText = props.children ?? props.href
 
   return (
@@ -24,8 +29,11 @@ export function Link(props: LinkProps) {
       bg={props.bg}
       width={props.width}
       wrapMode={props.wrapMode}
-      onMouseUp={() => {
-        openUrl(props.href).catch(() => {})
+      onMouseUp={(event) => {
+        if (!plainClick(renderer, event)) return
+        // Outside dialogs the app's root handler would also open this link.
+        event.stopPropagation()
+        openLink(props.href)
       }}
     >
       <a href={props.href}>{displayText}</a>
@@ -49,12 +57,25 @@ export function clickedLink(renderer: CliRenderer, event: MouseEvent) {
  * remote machine and usually fails without an error. On Linux an explicit $BROWSER (which remote editors set to forward
  * links to the client) or a forwarded display still works.
  */
-export function canOpenBrowser() {
+function canOpenBrowser() {
   if (process.platform === "linux")
     return Boolean(
       process.env.BROWSER || process.env.DISPLAY || process.env.WAYLAND_DISPLAY || process.env.WSL_DISTRO_NAME,
     )
   return !process.env.SSH_CONNECTION && !process.env.SSH_TTY && !process.env.SSH_CLIENT
+}
+
+/** Opens a clicked link in the browser, or copies it when a browser opened here would not reach the user. */
+export function useOpenLink() {
+  const toast = useToast()
+  const clipboard = useClipboard()
+  return (url: string) => {
+    if (canOpenBrowser()) return void openUrl(url).catch(toast.error)
+    void clipboard
+      .write(url)
+      .then(() => toast.show({ message: "No browser available here. Copied URL to clipboard", variant: "info" }))
+      .catch(toast.error)
+  }
 }
 
 /** The http(s) URLs in plain text, split like the web app's linked text. */

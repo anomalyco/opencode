@@ -84,7 +84,7 @@ import { SessionTabs } from "./component/session-tabs"
 import { clampSessionTabsWidth, sessionTabsFitVertically, SESSION_SIDEBAR_WIDTH } from "./ui/layout"
 import { createPaneResize } from "./ui/pane-resize"
 import { PaneResizeHandle } from "./ui/pane-resize-handle"
-import { canOpenBrowser, clickedLink } from "./ui/link"
+import { clickedLink, useOpenLink } from "./ui/link"
 import { ThemeErrorToast } from "./component/theme-error-toast"
 import { createThemeSource, ThemeProvider, useTheme, useThemes } from "./context/theme"
 import { Home } from "./routes/home"
@@ -519,6 +519,7 @@ function App() {
   const promptRef = usePromptRef()
   const plugins = usePlugin()
   const clipboard = useClipboard()
+  const openLink = useOpenLink()
   const terminalEnvironment = useTuiTerminalEnvironment()
   let paletteTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
@@ -1484,12 +1485,7 @@ function App() {
       }}
       onMouseUp={(event) => {
         const url = clickedLink(renderer, event)
-        if (url && canOpenBrowser()) return void openUrl(url).catch(toast.error)
-        if (url)
-          return void clipboard
-            .write(url)
-            .then(() => toast.show({ message: "No browser available here. Copied URL to clipboard", variant: "info" }))
-            .catch(toast.error)
+        if (url) return openLink(url)
         Selection.copyOnSelectRelease(event, renderer, toast, clipboard, Config.copyMode(config.data))
       }}
     >
