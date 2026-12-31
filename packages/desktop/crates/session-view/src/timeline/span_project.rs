@@ -36,6 +36,83 @@ fn last_run_step_has_error(before: &[Message]) -> bool {
     false
 }
 
+fn is_failed_idle_notice(n: &model::Notice) -> bool {
+    n.idle_error().is_some_and(|e| !interrupted(&e.kind))
+}
+
+/// Whether the error recorded on `messages[err_idx]` (a failed assistant step or failed `idle`
+/// notice) has been superseded by a continuation of the same turn: a later assistant step, a
+/// newer failed `idle` notice, or an active promptless retry after the run's closing `idle`.
+/// Stops at a new user prompt, shell note, fork boundary, or background-result wake so earlier
+/// failed turns stay visible.
+fn error_superseded(
+    messages: &[Message],
+    err_idx: usize,
+    span_end: usize,
+    fork_at: Option<usize>,
+    live_retry: bool,
+) -> bool {
+    let mut saw_idle = matches!(messages.get(err_idx), Some(Message::Notice(n)) if n.is_idle());
+    let mut saw_compaction = false;
+    let limit = fork_at.filter(|&fk| fk > err_idx && fk < span_end).unwrap_or(span_end);
+    for m in &messages[err_idx + 1..limit] {
+        match m {
+            Message::User { .. } | Message::Note { .. } => return false,
+            Message::Assistant(_) => return true,
+            Message::Compaction(_) => saw_compaction = true,
+            Message::Notice(n) => match &n.kind {
+                model::NoticeKind::Idle(_) => {
+                    if !saw_idle {
+                        saw_idle = true;
+                    } else if is_failed_idle_notice(n) {
+                        return true;
+                    }
+                }
+                model::NoticeKind::Finished(_) | model::NoticeKind::Job { .. } => return false,
+                model::NoticeKind::Agent { .. }
+                | model::NoticeKind::Model { .. }
+                | model::NoticeKind::Moved { .. }
+                | model::NoticeKind::Instructions { .. }
+                | model::NoticeKind::Restart
+                | model::NoticeKind::Text(_) => {}
+            },
+        }
+    }
+    limit == span_end && saw_idle && !saw_compaction && live_retry
+}
+
+/// Removes a just-flushed assistant `RowContent::Error` when a later retry supersedes it, handing
+/// back `open.reply_emitted` if that error row claimed the turn's assistive reply heading.
+/// Frozen `turn_cache` chunks only end at non-error text barriers, so any flushed error sits at
+/// `pending.last()`.
+fn drop_superseded_error(
+    pending: &mut Vec<RowSpec>,
+    open: &mut Open,
+    messages: &[Message],
+    span_end: usize,
+    fork_at: Option<usize>,
+    live_retry: bool,
+) -> bool {
+    let Some(RowSpec {
+        content: RowContent::Error { message, reply_head, .. },
+        ..
+    }) = pending.last()
+    else {
+        return false;
+    };
+    let (message, reply_head) = (*message, *reply_head);
+    if !matches!(messages.get(message), Some(Message::Assistant(_)))
+        || !error_superseded(messages, message, span_end, fork_at, live_retry)
+    {
+        return false;
+    }
+    pending.pop();
+    if reply_head {
+        open.reply_emitted = false;
+    }
+    true
+}
+
 #[inline(never)]
 pub(super) fn project_inner(
     host: &ProjectHost<'_>,
@@ -54,6 +131,21 @@ pub(super) fn project_inner(
     let detail = &inp.detail;
     let flatten_cm = inp.flatten_code_mode();
     let turn_diffs = inp.turn_diffs();
+    // Hide the trailing failed-turn error while a promptless retry is executing before its first
+    // assistant step lands. Pending steers, queued compactions and waiting background notices are
+    // new work rather than a retry, so they keep the old error visible with no flicker.
+    let live_retry = last
+        && inp.executing()
+        && !inp.stopped()
+        && inp.revert.is_none()
+        && inp.pending.is_empty()
+        && inp.queued.is_none()
+        && fork_at != Some(shown)
+        && !host.inbox.is_some_and(|i| i.waiting_notices().any(|n| !echoes_user_shell_in(t, shown, n)));
+    let drop_err = |out: &mut SpanBuilder, open: &mut Open| {
+        drop_superseded_error(&mut out.pending, open, messages, range.end, fork_at, live_retry)
+    };
+    let mut dropped_tail_error = false;
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
     // Only needed when `turn_diffs` is enabled and an `Idle` notice inside `range` can flush it.
@@ -93,9 +185,13 @@ pub(super) fn project_inner(
                 can_reply: matches!(m, Message::User { .. } | Message::Assistant(_)),
             };
             run = None;
+            dropped_tail_error = false;
         }
         match m {
             Message::Assistant(a) => {
+                if !a.parts.is_empty() || a.has_error() {
+                    dropped_tail_error = false;
+                }
                 // A reply doesn't join a shell command's turn.
                 if matches!(turn_build, TurnBuild::Shell { .. }) {
                     turn_build.flush(
@@ -179,10 +275,15 @@ pub(super) fn project_inner(
             // already reported (e.g. provider.no-route before creating an assistant message), and
             // with Changed files on, list the files it changed after its work.
             Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => {
-                let is_failed_idle = n.idle_error().is_some_and(|e| !interrupted(&e.kind));
+                let is_failed_idle = is_failed_idle_notice(n);
+                let idle_superseded = is_failed_idle
+                    && error_superseded(messages, mi, range.end, fork_at, live_retry);
                 let has_idle_err = is_failed_idle && !last_run_step_has_error(&messages[..mi]);
                 let diff = run.take().filter(|r| turn_diffs && !r.1.is_empty());
-                if is_failed_idle || diff.is_some() {
+                if idle_superseded && has_idle_err {
+                    dropped_tail_error = true;
+                }
+                if (is_failed_idle && !idle_superseded) || diff.is_some() {
                     open.reply_emitted |= turn_build.flush(
                         &host.cache,
                         t,
@@ -194,7 +295,9 @@ pub(super) fn project_inner(
                         turn_diffs,
                         !open.reply_emitted,
                     );
-                    if has_idle_err {
+                    dropped_tail_error |= drop_err(&mut out, &mut open);
+                    if has_idle_err && !idle_superseded {
+                        dropped_tail_error = false;
                         let reply_head = open.can_reply && !open.reply_emitted;
                         open.reply_emitted |= reply_head;
                         out.push(RowSpec {
@@ -244,6 +347,7 @@ pub(super) fn project_inner(
                             turn_diffs,
                             !open.reply_emitted,
                         );
+                        dropped_tail_error |= drop_err(&mut out, &mut open);
                         let pt = if crate::turn_errors::is_divider(n) {
                             0.0
                         } else {
@@ -337,6 +441,7 @@ pub(super) fn project_inner(
                     reply_emitted: false,
                     can_reply: true,
                 };
+                dropped_tail_error = false;
                 while at.next_if(|(i, _)| *i < end).is_some() {}
             }
             Message::Note { id, step, .. } => {
@@ -361,6 +466,7 @@ pub(super) fn project_inner(
                     reply_emitted: false,
                     can_reply: false,
                 };
+                dropped_tail_error = false;
                 let gap = if out.is_empty() && !base { 8.0 } else { 16.0 };
                 out.shell_gaps.push((out.pending.len(), mi, gap));
                 turn_build = TurnBuild::Shell {
@@ -380,6 +486,7 @@ pub(super) fn project_inner(
                     turn_diffs,
                     !open.reply_emitted,
                 );
+                dropped_tail_error |= drop_err(&mut out, &mut open);
                 for piece in crate::compaction::pieces(c) {
                     out.push(RowSpec {
                         key: piece.key(&c.id),
@@ -426,7 +533,7 @@ pub(super) fn project_inner(
     let had_open_turn = turn_build.is_open();
     let trailing_live =
         inp.turn_busy() && turn_build.has_live_step_since_idle(messages, inp.executing());
-    turn_build.flush(
+    open.reply_emitted |= turn_build.flush(
         &host.cache,
         t,
         &mut out,
@@ -437,6 +544,7 @@ pub(super) fn project_inner(
         turn_diffs,
         !open.reply_emitted,
     );
+    dropped_tail_error |= drop_err(&mut out, &mut open);
     // Background shells and subagents that came back wait, each a notice of its own, in the
     // order the server admitted them (`visibleTimelineMessages`): above the run's tail, where
     // each lands as it is delivered, under the same key.
@@ -472,7 +580,8 @@ pub(super) fn project_inner(
             let at = out.tail_at(
                 t,
                 open.first as usize,
-                open.reply.is_none() && open.last_step.is_none(),
+                (open.reply.is_none() && (open.last_step.is_none() || !open.reply_emitted))
+                    || (tail_busy && live_retry && dropped_tail_error),
                 tail_busy,
             );
             let reports = notices.len();

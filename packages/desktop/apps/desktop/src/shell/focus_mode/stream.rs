@@ -51,7 +51,7 @@ pub(super) fn latest_has_error(s: &App, session_id: &str) -> bool {
     for msg in t.messages.iter().rev() {
         match msg {
             Message::User { .. } => return false,
-            Message::Assistant(a) if a.error().is_some() => return true,
+            Message::Assistant(a) => return a.error().is_some(),
             _ => {}
         }
     }
@@ -104,9 +104,7 @@ pub(super) fn capture(s: &App, session_id: &str) -> StreamSnapshot {
                     if a.completed.is_none() {
                         turn.streaming = true;
                     }
-                    if let Some(err) = a.error() {
-                        turn.error = Some(err.to_owned());
-                    }
+                    turn.error = a.error().map(str::to_owned);
                     for part in a.parts.iter() {
                         match part {
                             Part::Text { text } => {
