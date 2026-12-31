@@ -43,8 +43,8 @@ fn is_failed_idle_notice(n: &model::Notice) -> bool {
 /// Whether the error recorded on `messages[err_idx]` (a failed assistant step or failed `idle`
 /// notice) has been superseded by a continuation of the same turn: a later assistant step, a
 /// newer failed `idle` notice, or an active promptless retry after the run's closing `idle`.
-/// Stops at a new user prompt, shell note, fork boundary, or background-result wake so earlier
-/// failed turns stay visible.
+/// Stops at a new user prompt, shell note, fork boundary, background-result wake, or text notice
+/// (synthetic wakes such as automations, goals, and watches) so earlier failed turns stay visible.
 fn error_superseded(
     messages: &[Message],
     err_idx: usize,
@@ -68,13 +68,14 @@ fn error_superseded(
                         return true;
                     }
                 }
-                model::NoticeKind::Finished(_) | model::NoticeKind::Job { .. } => return false,
+                model::NoticeKind::Finished(_)
+                | model::NoticeKind::Job { .. }
+                | model::NoticeKind::Text(_) => return false,
                 model::NoticeKind::Agent { .. }
                 | model::NoticeKind::Model { .. }
                 | model::NoticeKind::Moved { .. }
                 | model::NoticeKind::Instructions { .. }
-                | model::NoticeKind::Restart
-                | model::NoticeKind::Text(_) => {}
+                | model::NoticeKind::Restart => {}
             },
         }
     }
