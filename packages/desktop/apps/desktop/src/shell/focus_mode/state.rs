@@ -24,6 +24,27 @@ pub enum PanelLayout {
     Expanded,
 }
 
+/// Which open [`PanelLayout`] the panel toggle returns to from [`PanelLayout::Closed`], so
+/// clicking flips between chat-only and whichever open layout was last selected (`Split` or `Expanded`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OpenLayout {
+    #[default]
+    Split,
+    Expanded,
+}
+
+impl OpenLayout {
+    pub const fn toggle_target(self, current: PanelLayout) -> PanelLayout {
+        match current {
+            PanelLayout::Closed => match self {
+                Self::Split => PanelLayout::Split,
+                Self::Expanded => PanelLayout::Expanded,
+            },
+            PanelLayout::Split | PanelLayout::Expanded => PanelLayout::Closed,
+        }
+    }
+}
+
 /// Explicit state machine for the hover 3-option layout tray under the right-panel toggle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToggleTray {
@@ -301,6 +322,7 @@ pub enum BodyScroll {
 pub struct FocusState {
     mode: FocusMode,
     pub tray: ToggleTray,
+    pub last_open: Cell<OpenLayout>,
     pub tray_aim: Cell<TrayAim>,
     pub page_tone: PageTone,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -321,6 +343,14 @@ impl FocusState {
         match self.mode {
             FocusMode::Off => None,
             FocusMode::Active(a) => Some(a),
+        }
+    }
+
+    pub fn record_open_layout(&self, layout: PanelLayout) {
+        match layout {
+            PanelLayout::Split => self.last_open.set(OpenLayout::Split),
+            PanelLayout::Expanded => self.last_open.set(OpenLayout::Expanded),
+            PanelLayout::Closed => {}
         }
     }
 }

@@ -297,22 +297,21 @@ fn bottom_hide_button_face(p: &Pal) -> El {
 #[inline(never)]
 fn side_toggle_slot_face(in_strip: bool, tray: bool) -> El {
     // Reserves space at the end of the top tab bar for the persistent floating `side-toggle` button (`size-7`).
-    // With the layout tray on, the toggle is hover-only. Otherwise, while open, this slot owns the
-    // button's Tab stop right after `+` (`opencode#65213`, `UP-131`) while `side-toggle` paints
-    // unclipped above it and draws its `focus_ring_for` keyboard ring.
+    // While open, this slot owns the button's Tab stop right after `+` (`opencode#65213`, `UP-131`)
+    // while `side-toggle` paints unclipped above it and draws its `focus_ring_for` keyboard ring.
     let slot = el().key("side-toggle-slot").size(28.0, 28.0);
-    match (in_strip, tray) {
-        (false, _) => slot,
-        (true, true) => slot.no_window_drag(),
-        (true, false) => slot
-            .role("button")
-            .label_static(opencode_i18n::t!("command.review.toggle"))
-            .expanded(true)
-            .help(opencode_i18n::t!("command.review.toggle"))
-            .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
-            .radius(6.0)
-            .no_focus_ring(),
+    if !in_strip {
+        return slot;
     }
+    let label = if tray { opencode_i18n::t!("rune.panel.toggle") } else { opencode_i18n::t!("command.review.toggle") };
+    let slot = slot
+        .role("button")
+        .label_static(label)
+        .expanded(true)
+        .radius(6.0)
+        .no_focus_ring()
+        .no_window_drag();
+    if tray { slot } else { slot.help(label).help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps()) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -505,7 +504,7 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     } else if reserve_toggle {
         let tray = host.layout_tray();
         let slot = side_toggle_slot_face(prep.toggle_in_strip, tray);
-        Some(if prep.toggle_in_strip && !tray { ops.wire_trailing(slot, false) } else { slot })
+        Some(if prep.toggle_in_strip { ops.wire_trailing(slot, false) } else { slot })
     } else {
         None
     };
