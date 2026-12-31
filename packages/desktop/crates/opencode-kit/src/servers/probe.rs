@@ -188,7 +188,9 @@ impl HttpBase {
     }
 }
 
-/// `loopbackOrigin` (`registry.tsx:41-48`): `<scheme>//127.0.0.1:<port>` for a loopback address.
+/// `loopbackOrigin` (`registry.tsx:41-48`): `<scheme>://<address>:<port>` for a loopback address.
+/// `localhost` and `[::1]` read as `127.0.0.1`; any other `127.0.0.0/8` address keeps its own, as
+/// each can have a different server on the same port.
 pub fn loopback_origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     // ASCII case-insensitive compares on borrowed slices: no lowercased scheme or host copies.
@@ -201,20 +203,26 @@ pub fn loopback_origin(url: &str) -> Option<String> {
     };
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let loopback = match authority.strip_prefix('[') {
+    let (host, port) = match authority.strip_prefix('[') {
         Some(v6) => {
             let (host, after) = v6.split_once(']')?;
-            host.eq_ignore_ascii_case("::1").then(|| after.strip_prefix(':').unwrap_or(""))
+            if host != "::1" {
+                return None;
+            }
+            ("127.0.0.1", after.strip_prefix(':').unwrap_or(""))
         }
         None => {
             let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
-            (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host.eq_ignore_ascii_case("[::1]")).then_some(port)
+            let host = if host.eq_ignore_ascii_case("localhost") { "127.0.0.1" } else { host };
+            (host, port)
         }
     };
-    let port = loopback?;
+    if !host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()) {
+        return None;
+    }
     let default = if scheme == "https" { "443" } else { "80" };
     let port = if port.is_empty() || port == default { default } else { port };
-    Some(format!("{scheme}://127.0.0.1:{port}"))
+    Some(format!("{scheme}://{host}:{port}"))
 }
 
 /// The answer of one `/api/info` probe (`ServerProbeResult`, `health-machine.ts:7-11`).
