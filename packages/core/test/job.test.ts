@@ -708,21 +708,31 @@ describe("Job", () => {
         background: true,
         run: Deferred.await(latch).pipe(Effect.as("old")),
       })
+      if (!job.notificationID) return yield* Effect.die("background marker missing")
       const generation = (yield* jobs.currentGeneration(job.id))?.generation
       if (generation === undefined) return yield* Effect.die("generation missing")
       const oldWait = yield* jobs.wait({ id: job.id }).pipe(Effect.forkChild({ startImmediately: true }))
 
-      expect(yield* jobs.prepareSubagentReport(job.id)).toMatchObject({ mode: "background" })
+      const previous = yield* jobs.prepareSubagentReport(job.id)
+      if (previous.mode !== "background") return yield* Effect.die("previous report missing")
+      expect(previous).toEqual({
+        mode: "background",
+        notificationID: job.notificationID,
+        recovery,
+        startedAt: job.started_at,
+      })
       expect(yield* jobs.currentGeneration(job.id)).toEqual({ generation, running: false })
 
       const replacementLatch = yield* Deferred.make<string>()
-      yield* jobs.start({
+      const replacement = yield* jobs.start({
         id: job.id,
         type: "subagent",
         recovery,
         background: true,
         run: Deferred.await(replacementLatch),
       })
+      if (!replacement.notificationID) return yield* Effect.die("replacement marker missing")
+      expect(replacement.notificationID).not.toBe(previous.notificationID)
       const current = yield* jobs.currentGeneration(job.id)
       expect(current?.generation).not.toBe(generation)
       expect(current?.running).toBe(true)
@@ -735,8 +745,63 @@ describe("Job", () => {
       })
       expect(yield* jobs.get(job.id)).toMatchObject({ status: "running" })
 
+      // Recording and acknowledging the superseded report must not delete the replacement's durable row.
+      yield* jobs.recordSubagentReport({
+        notificationID: previous.notificationID,
+        recovery,
+        status: "completed",
+        output: "old",
+        startedAt: previous.startedAt,
+      })
+      yield* jobs.completeBackground(previous.notificationID)
+      expect(yield* jobs.pendingBackground).toMatchObject([
+        { id: job.id, notificationID: replacement.notificationID, status: "running", recovery },
+      ])
+
       yield* Deferred.succeed(replacementLatch, "new")
       expect((yield* jobs.wait({ id: job.id })).info).toMatchObject({ status: "completed", output: "new" })
+    }),
+  )
+
+  it.live("a direct-prompt report keeps a concurrently started generation's durable row", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<string>()
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_direct_parent"),
+        childSessionID: SessionSchema.ID.make("ses_direct_child"),
+        agent: "explore",
+        description: "Direct work",
+      }
+      const replacement = yield* jobs.start({
+        id: recovery.childSessionID,
+        type: "subagent",
+        recovery,
+        background: true,
+        run: Deferred.await(latch),
+      })
+      if (!replacement.notificationID) return yield* Effect.die("replacement marker missing")
+
+      const direct = SessionMessage.ID.create()
+      yield* jobs.recordSubagentReport({
+        notificationID: direct,
+        recovery,
+        status: "completed",
+        output: "direct",
+      })
+
+      const rows = yield* jobs.pendingBackground
+      expect(Object.fromEntries(rows.map((row) => [row.notificationID, row.status]))).toEqual({
+        [replacement.notificationID]: "running",
+        [direct]: "completed",
+      })
+
+      yield* Deferred.succeed(latch, "replacement")
+      expect((yield* jobs.wait({ id: recovery.childSessionID })).info).toMatchObject({
+        status: "completed",
+        output: "replacement",
+      })
     }),
   )
 
@@ -811,6 +876,57 @@ describe("Job", () => {
 
       yield* jobs.deleteBackgroundRow(notificationID)
       expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  it.live("a subagent report supersedes a running row an earlier process left for the same child", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const db = (yield* Database.Service).db
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_orphan_parent"),
+        childSessionID: SessionSchema.ID.make("ses_orphan_child"),
+        agent: "explore",
+        description: "Orphaned work",
+      }
+      const other = { ...recovery, childSessionID: SessionSchema.ID.make("ses_orphan_other") }
+      const row = (notificationID: SessionMessage.ID, rec: typeof recovery) => ({
+        notification_id: notificationID,
+        id: rec.childSessionID,
+        session_id: rec.parentSessionID,
+        child_session_id: rec.childSessionID,
+        kind: "subagent",
+        title: rec.description,
+        status: "running" as const,
+        output: null,
+        error: null,
+        recovery: rec,
+        time_created: 1,
+        time_updated: 1,
+      })
+      // Rows a previous server persisted while the children ran; this process has no live job for them.
+      const orphan = SessionMessage.ID.create()
+      const finished = SessionMessage.ID.create()
+      const unrelated = SessionMessage.ID.create()
+      yield* db
+        .insert(JobTable)
+        .values([
+          row(orphan, recovery),
+          { ...row(finished, recovery), status: "completed" as const, output: "earlier" },
+          row(unrelated, other),
+        ])
+        .run()
+
+      const notificationID = SessionMessage.ID.create()
+      yield* jobs.recordSubagentReport({ notificationID, recovery, status: "completed", output: "done" })
+
+      const rows = yield* db.select().from(JobTable).all()
+      expect(Object.fromEntries(rows.map((r) => [r.notification_id, r.status]))).toEqual({
+        [notificationID]: "completed",
+        [finished]: "completed",
+        [unrelated]: "running",
+      })
     }),
   )
 
