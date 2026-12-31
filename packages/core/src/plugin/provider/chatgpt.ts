@@ -294,11 +294,12 @@ export const ChatGPTPlugin = define({
       (evt) =>
         Effect.gen(function* () {
           if (!chatgpt) return
-          const session = yield* ctx.session
-            .get({ sessionID: evt.sessionID })
-            .pipe(Effect.orElseSucceed(() => undefined))
           // Mirror the Codex client's session headers: ChatGPT derives prompt-cache affinity from session-id.
-          evt.headers["session-id"] = session ? SessionAffinity.get(session) : evt.sessionID
+          evt.headers["session-id"] =
+            evt.headers["x-session-affinity"] ??
+            (yield* SessionAffinity.walk(evt.sessionID, (sessionID) =>
+              ctx.session.get({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)),
+            ))
           evt.headers["thread-id"] = evt.sessionID
           evt.headers["x-client-request-id"] = evt.sessionID
         }),

@@ -49,6 +49,8 @@ export const SessionTable = sqliteTable(
     parent_id: text().$type<SessionSchema.ID>(),
     fork_session_id: text().$type<SessionSchema.ID>(),
     fork_boundary: text({ mode: "json" }).$type<Session.ForkBoundary>(),
+    /** Root session ID used for provider prompt-cache routing across nested forks and subagents. */
+    cache_root_id: text().$type<SessionSchema.ID>(),
     slug: text().notNull(),
     directory: directoryColumn().notNull(),
     path: pathColumn(),
@@ -91,6 +93,9 @@ export const SessionTable = sqliteTable(
     index("session_v2_project_idx").on(table.project_id),
     index("session_v2_workspace_idx").on(table.workspace_id),
     index("session_v2_parent_time_updated_idx").on(table.parent_id, table.time_updated),
+    index("session_v2_fork_session_idx")
+      .on(table.fork_session_id)
+      .where(sql`${table.fork_session_id} is not null`),
     index("session_v2_time_suspended_idx")
       .on(table.time_suspended)
       .where(sql`${table.time_suspended} is not null`),

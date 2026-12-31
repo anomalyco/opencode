@@ -32,7 +32,9 @@ import { SessionBlob } from "@opencode/core/session/blob"
 import { Flag } from "@opencode/core/flag"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { SessionAffinity } from "@opencode/core/session/affinity"
 import { SessionHistory } from "@opencode/core/session/history"
+import { SessionSearchIndex } from "@opencode/core/session/search-index"
 import { Shell } from "@opencode/schema/shell"
 import {
   InstructionStateTable,
@@ -43,6 +45,7 @@ import {
   SessionMessageTable,
   SessionPartTable,
   SessionTable,
+  ToolStateTable,
 } from "@opencode/core/session/sql"
 import { testEffect } from "./lib/effect"
 import { makeDurableObjectStorage } from "./fixture/durable-object-storage"
@@ -2621,6 +2624,163 @@ describe("SessionProjector", () => {
       expect(yield* store.messages({ sessionID: childID, order: "asc" })).toMatchObject([
         { type: "assistant", content: [{ type: "text", text: "split answer" }] },
       ])
+    }),
+  )
+
+  it.effect("persists root cache affinity across nested forks, subagents, deleted parents, and legacy rows", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const messageID = SessionMessage.ID.make("msg_affinity_root")
+      yield* db
+        .insert(SessionMessageTable)
+        .values(assistantRow(messageID, 0, { created, completed: created }))
+        .run()
+        .pipe(Effect.orDie)
+      const f1 = Session.ID.make("ses_affinity_f1")
+      const f2 = Session.ID.make("ses_affinity_f2")
+      const sub = Session.ID.make("ses_affinity_sub")
+      const legacy = Session.ID.make("ses_affinity_legacy")
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: f1,
+        parentID: sessionID,
+        boundary: { type: "through", messageID },
+      })
+      const [f1Msg] = yield* store.messages({ sessionID: f1, order: "asc" })
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: f2,
+        parentID: f1,
+        boundary: { type: "through", messageID: f1Msg!.id },
+      })
+      yield* bus.publish(SessionEvent.Created, {
+        sessionID: sub,
+        slug: "sub",
+        version: "1",
+        projectID: Project.ID.global,
+        parentID: f2,
+        location: { directory: AbsolutePath.make("/project") },
+        subpath: RelativePath.make(""),
+      })
+      // Legacy row with null cache_root_id still walks back to the root.
+      yield* db
+        .update(SessionTable)
+        .set({ cache_root_id: null })
+        .where(eq(SessionTable.id, f1))
+        .run()
+        .pipe(Effect.orDie)
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: legacy,
+        parentID: f1,
+        boundary: { type: "through", messageID: f1Msg!.id },
+      })
+      // Deleting the intermediate fork keeps f2 pinned to the original root via persisted cache_root_id.
+      yield* bus.publish(SessionEvent.Deleted, { sessionID: f1 })
+      for (const id of [f2, sub, legacy]) {
+        const info = yield* store.get(id)
+        expect(yield* SessionAffinity.resolve(db, info!)).toBe(sessionID)
+      }
+    }),
+  )
+
+  it.effect("indexes a forked multi-part assistant message once instead of once per text part", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const messageID = SessionMessage.ID.make("msg_fts_fork")
+      const childID = Session.ID.make("ses_fts_fork")
+      yield* db
+        .insert(SessionMessageTable)
+        .values({ ...assistantRow(messageID, 0, { created, completed: created }), time_updated: 42 })
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(SessionPartTable)
+        .values(
+          ["alpha", "beta", "gamma"].map((text, ordinal) => ({
+            message_id: messageID,
+            session_id: sessionID,
+            ordinal,
+            type: "text" as const,
+            call_id: null,
+            time_created: 0,
+            time_updated: 0,
+            data: { type: "text" as const, text },
+          })),
+        )
+        .run()
+        .pipe(Effect.orDie)
+      expect((yield* SessionSearchIndex.ensure(db)).status).toBe("ready")
+      yield* db.run(sql`CREATE TEMP TABLE fts_writes (session_id TEXT NOT NULL)`).pipe(Effect.orDie)
+      yield* db
+        .run(
+          sql`CREATE TEMP TRIGGER count_fts_writes AFTER INSERT ON main.session_search_document BEGIN INSERT INTO fts_writes VALUES (NEW.session_id); END`,
+        )
+        .pipe(Effect.orDie)
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: childID,
+        parentID: sessionID,
+        boundary: { type: "through", messageID },
+      })
+      const writes = yield* db
+        .get<{ count: number }>(sql`SELECT count(*) AS count FROM fts_writes WHERE session_id = ${childID}`)
+        .pipe(Effect.orDie)
+      const forked = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(eq(SessionMessageTable.session_id, childID))
+        .get()
+        .pipe(Effect.orDie)
+      const hits = yield* db
+        .all<{
+          session_id: string
+        }>(sql`SELECT d.session_id FROM session_search JOIN session_search_document d ON d.id = session_search.rowid WHERE session_search MATCH 'gamma' AND d.session_id = ${childID}`)
+        .pipe(Effect.orDie)
+      // One insert for the forked session title, plus one (not 1 + 3) for the assistant message.
+      expect(writes?.count).toBe(2)
+      expect(forked?.time_updated).toBe(42)
+      expect(hits).toHaveLength(1)
+    }),
+  )
+
+  it.effect("slices forked tool state at the last settled message, excluding a skipped in-flight row", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const doneID = SessionMessage.ID.make("msg_settled_done")
+      const runningID = SessionMessage.ID.make("msg_settled_running")
+      const childID = Session.ID.make("ses_settled_fork")
+      yield* db
+        .insert(SessionMessageTable)
+        .values([assistantRow(doneID, 1, { created, completed: created }), assistantRow(runningID, 2, { created })])
+        .run()
+        .pipe(Effect.orDie)
+      yield* db
+        .insert(ToolStateTable)
+        .values({
+          session_id: sessionID,
+          model: "provider/model",
+          epoch_start: 1,
+          baseline: [],
+          changes: [
+            { after: 1, add: [["a", "ha"]], remove: [] },
+            { after: 2, add: [["b", "hb"]], remove: [] },
+          ],
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* bus.publish(SessionEvent.Forked, {
+        sessionID: childID,
+        parentID: sessionID,
+        boundary: { type: "through", messageID: runningID },
+      })
+      const state = yield* db
+        .select()
+        .from(ToolStateTable)
+        .where(eq(ToolStateTable.session_id, childID))
+        .get()
+        .pipe(Effect.orDie)
+      expect(state?.changes).toEqual([{ after: 1, add: [["a", "ha"]], remove: [] }])
     }),
   )
 

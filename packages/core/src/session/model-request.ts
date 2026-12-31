@@ -608,7 +608,7 @@ export const layer = Layer.effect(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
       ) as GenerationOptionsFields
       const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
-      const affinity = SessionAffinity.get(session)
+      const affinity = database ? yield* SessionAffinity.resolve(database.db, session) : SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
         http: {
@@ -622,7 +622,6 @@ export const layer = Layer.effect(
           },
           fetch: model.fetch,
         },
-        // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         // Title prompts are one-shot, so skip explicit cache-write markers (and their surcharge)
         // without passing "none", which also disables free implicit caching and prompt_cache_key.

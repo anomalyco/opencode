@@ -11,6 +11,7 @@ import { Database } from "../database/database.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessage } from "./message.js"
 import { SessionSearchIndex } from "./search-index.js"
+import { SessionSide } from "./side.js"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -685,6 +686,11 @@ function sessionConditions(input: {
     )
   }
   if (!input.subagents) conditions.push(isNull(SessionTable.parent_id))
+  // Match SessionStore.list: hide /btw side threads unless the caller targets one directly.
+  if (!input.sessionID)
+    conditions.push(
+      sql`(${SessionTable.fork_session_id} IS NULL OR ${SessionTable.metadata} IS NULL OR json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) IS NOT 'true')`,
+    )
   return conditions
 }
 
