@@ -947,6 +947,60 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("emits reply reason for user, auto, batch, saved, and cancelled settlements", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const seen: Array<{ requestID: string; reply: string; reason?: string }> = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type !== Permission.Event.Replied.type) return Effect.void
+        const data = event.data as { requestID: string; reply: string; reason?: string }
+        seen.push({ requestID: data.requestID, reply: data.reply, reason: data.reason })
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+
+      const user = yield* waitForRequest({ id: Permission.ID.create("per_user") })
+      yield* user.service.reply({ requestID: user.request.id, reply: "once" })
+      yield* Fiber.join(user.fiber)
+
+      const auto = yield* waitForRequest({ id: Permission.ID.create("per_auto") })
+      yield* auto.service.reply({ requestID: auto.request.id, reply: "once", reason: "auto" })
+      yield* Fiber.join(auto.fiber)
+
+      const source = { type: "tool" as const, messageID: "msg_batch", id: "call_1" }
+      const batchFirst = yield* waitForRequest({ id: Permission.ID.create("per_batch_1"), source })
+      const batchSecond = yield* waitForRequest({
+        id: Permission.ID.create("per_batch_2"),
+        source: { ...source, id: "call_2" },
+      })
+      yield* batchFirst.service.reply({ requestID: batchFirst.request.id, reply: "reject" })
+      yield* Effect.forEach([batchFirst.fiber, batchSecond.fiber], Fiber.await)
+
+      const savedFirst = yield* waitForRequest({ id: Permission.ID.create("per_saved_1"), save: ["src/*"] })
+      const savedSecond = yield* waitForRequest({ id: Permission.ID.create("per_saved_2"), save: ["src/*"] })
+      yield* savedFirst.service.reply({ requestID: savedFirst.request.id, reply: "always" })
+      yield* Effect.forEach([savedFirst.fiber, savedSecond.fiber], Fiber.join)
+
+      const cancelled = yield* waitForRequest({
+        id: Permission.ID.create("per_cancelled"),
+        resources: ["docs/readme.md"],
+      })
+      yield* cancelled.service.close
+      yield* Fiber.await(cancelled.fiber)
+
+      expect(seen).toEqual([
+        { requestID: "per_user", reply: "once", reason: "user" },
+        { requestID: "per_auto", reply: "once", reason: "auto" },
+        { requestID: "per_batch_1", reply: "reject", reason: "user" },
+        { requestID: "per_batch_2", reply: "reject", reason: "batch" },
+        { requestID: "per_saved_1", reply: "always", reason: "user" },
+        { requestID: "per_saved_2", reply: "always", reason: "saved" },
+        { requestID: "per_cancelled", reply: "reject", reason: "cancelled" },
+      ])
+    }),
+  )
+
   it.effect("shows a nested call's request on its parent's row until the scope closes", () =>
     Effect.gen(function* () {
       yield* setup()
