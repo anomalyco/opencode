@@ -57,14 +57,18 @@ actions and 1 minute for `prompt` and `shell` actions.
 }
 ```
 
-Interval slots stay aligned to the first scheduled run. After downtime,
-OpenCode skips missed slots and schedules the next upcoming slot.
+Interval slots stay aligned to the first scheduled run. After downtime, missed
+slots collapse into one catch-up run (recorded as `late` for `prompt` and
+`code`) unless the automation has expired, then the schedule advances to the
+next aligned slot.
 
 ### Cron schedules
 
 `cron` accepts a standard cron expression evaluated in `tz`. A cron expression
 can run at most once per minute. During daylight-saving fallbacks, OpenCode
-skips repeated wall-clock occurrences so the same slot never runs twice.
+skips repeated wall-clock occurrences so the same slot never runs twice. Like
+intervals, an overdue cron schedule runs one catch-up run after downtime
+(unless expired) before advancing to the next matching slot.
 
 ```json
 {
@@ -170,7 +174,7 @@ condition triggers a prompt.
 ```json
 {
   "type": "code",
-  "code": "const res = await fetch(args.url); if (res.ok) return { state: { failures: 0 } }; const failures = (state?.failures ?? 0) + 1; if (failures < 3) return { state: { failures } }; return { state: { failures }, done: true, send: { prompt: `Health check failed 3 times for ${args.url}.` } }",
+  "code": "const ok = await fetch(args.url).then((res) => res.ok, () => false); if (ok) return { state: { failures: 0 } }; const failures = (state?.failures ?? 0) + 1; if (failures < 3) return { state: { failures } }; return { state: { failures }, done: true, send: { prompt: `Health check failed 3 times for ${args.url}.` } }",
   "args": { "url": "https://example.com/health" }
 }
 ```
@@ -178,8 +182,8 @@ condition triggers a prompt.
 Formatted script body:
 
 ```js
-const res = await fetch(args.url)
-if (res.ok) return { state: { failures: 0 } }
+const ok = await fetch(args.url).then((res) => res.ok, () => false)
+if (ok) return { state: { failures: 0 } }
 const failures = (state?.failures ?? 0) + 1
 if (failures < 3) return { state: { failures } }
 return {
@@ -280,7 +284,11 @@ Each automation has a lifecycle `status`:
 | `done` | Finished after an `at` run, an `expires` deadline, or `done: true` from a `code` action. |
 
 In-flight `code` and `shell` runs report `running: true` separately from
-`status`, and an active run finishes even if the automation is paused.
+`status`. Pausing lets an in-flight timer run (or launched `shell` command)
+finish, while pausing an `event` automation closes the watch and cancels an
+in-progress `code` run before handoff with nothing recorded. On resume, the
+watch requests replay from its last saved cursor, so the script can run again
+for the same event.
 
 Each run records `lastOutcome`:
 
@@ -313,12 +321,19 @@ cannot create or update automations.
 Deleting the creating session does not delete its automations, but `code`,
 `shell`, `event`, and `{ subagent }` automations rely on that session for
 authorization or child parentage. OpenCode pauses an automation and records the
-reason in `lastOutput` if:
+reason in `lastOutput` when:
 
-- Its creating session is deleted, moved to another project, or runs in a
-  workspace environment.
-- An `event` watch's authorizing agent changes on the creating session.
 - Its working directory no longer exists.
+- Its creating session is deleted (for `code`, `shell`, `event`, and
+  `{ subagent }` automations) or runs in a workspace environment (for `code`,
+  `shell`, and `event` automations).
+- Its creating session moves to another project (for `code` and `{ subagent }`
+  automations; timer `shell` commands keep running in their original
+  directory).
+- Its creating session moves to any other directory or switches away from the
+  authorizing agent (for `event` automations).
+- The target session is deleted or moves to another project (for `prompt`
+  automations targeting `to.session`).
 
 Only the creating session, with its current agent, can update a `code`,
 `shell`, `event`, or `{ subagent }` automation through the tools.
