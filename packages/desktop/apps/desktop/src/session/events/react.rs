@@ -492,6 +492,9 @@ impl App {
             let srv = servers::runtime::active(self).clone();
             crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
         }
+        if ty.starts_with("device.") || ty.starts_with("pairing.") {
+            crate::settings::on_invalidate(self, crate::settings::SettingsInvalidation::DevicesUpdated);
+        }
         changed |= self.invalidate_catalogs_on_event(ty, data, tx);
         changed |= crate::session::meta::flags::on_sse_event(self, ty, data);
         if done.project || done.renamed {

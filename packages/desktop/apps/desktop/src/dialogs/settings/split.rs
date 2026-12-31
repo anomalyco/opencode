@@ -53,6 +53,7 @@ pub(crate) enum SettingsInvalidation<'a> {
     SkillUpdated(Option<&'a str>),
     ConfigUpdated(Option<&'a str>),
     PluginUpdated(Option<&'a str>),
+    DevicesUpdated,
 }
 
 enum PendingSettingsAction {
@@ -276,6 +277,9 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
         SettingsInvalidation::PluginUpdated(loc) => {
             pages::extensions::on_plugin_updated(s);
             pages::project_extensions::on_updated(s, loc);
+        }
+        SettingsInvalidation::DevicesUpdated => {
+            pages::devices::on_event(s);
         }
     }
 }
