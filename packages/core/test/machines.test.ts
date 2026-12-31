@@ -1481,7 +1481,7 @@ it.effect("computes pure relayPolicy throughput and concurrency limits across di
   }),
 )
 
-it.effect("applies transferPolicy symmetrically for chunkBytes, gates only relayed targets, and re-evaluates on failover", () =>
+it.effect("applies transferPolicy symmetrically for chunkBytes and read/write gates, and re-evaluates on failover", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     yield* Effect.scoped(
@@ -1562,9 +1562,35 @@ it.effect("applies transferPolicy symmetrically for chunkBytes, gates only relay
         yield* fromRelayed.gateWrite(Effect.sync(() => void (localWriteRan = true)))
         expect(localWriteRan).toBe(true)
 
+        // Relayed sources share a separate home-global read gate (never deadlocking against the write gate).
+        const readEntered = yield* Deferred.make<void>()
+        const releaseRead = yield* Deferred.make<void>()
+        let secondReadEntered = false
+        const firstRead = yield* Effect.forkChild(
+          fromRelayed.gateRead(
+            Deferred.succeed(readEntered, undefined).pipe(Effect.andThen(Deferred.await(releaseRead))),
+          ),
+          { startImmediately: true },
+        )
+        yield* Deferred.await(readEntered)
+        const fromPro = machines.transferPolicy({ source: pro.id })
+        const secondRead = yield* Effect.forkChild(
+          fromPro.gateRead(Effect.sync(() => void (secondReadEntered = true))),
+          { startImmediately: true },
+        )
+        yield* Effect.yieldNow
+        expect(secondReadEntered).toBe(false)
+
         // Failover: pro upgrades back to direct mid-transfer; the same policy handle unthrottles immediately.
         routes.set(pro.id, "direct")
         expect(toPro.chunkBytes()).toBe(4 * 1024 * 1024)
+        let directReadRan = false
+        yield* fromPro.gateRead(Effect.sync(() => void (directReadRan = true)))
+        expect(directReadRan).toBe(true)
+        yield* Deferred.succeed(releaseRead, undefined)
+        yield* Fiber.join(firstRead)
+        yield* Fiber.join(secondRead)
+        expect(secondReadEntered).toBe(true)
         yield* toPro.gateWrite(Effect.sync(() => void (directWriteRan = true)))
         expect(directWriteRan).toBe(true)
 

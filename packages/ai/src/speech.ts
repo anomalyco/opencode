@@ -1,10 +1,20 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, NativeMetadata, NativeOptions, Usage, type OpenString, type BaseRequest } from "./schema/index.js"
-import { AI } from "./ai.js"
+import {
+  AIError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type OpenString,
+  type BaseRequest,
+  type NativeOptionsOf,
+} from "./schema/index.js"
+import { AIService } from "./ai-service.js"
+import type { RetryOptions } from "./retry.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -12,10 +22,7 @@ import { AI } from "./ai.js"
 
 export type SpeechOptions = NativeOptions
 
-/** A model on a speech API: the plain `Model` record of kind `speech`. */
-export type SpeechModel<Options extends SpeechOptions = SpeechOptions> = Model<"speech", Options>
-
-export const SpeechModelSchema = Schema.declare((value): value is SpeechModel => isModel(value, "speech"), {
+export const SpeechModelSchema = Schema.declare((value): value is Model<"speech"> => isModel(value, "speech"), {
   expected: "Speech.Model",
 })
 
@@ -44,7 +51,7 @@ const SpeechRequestSchema = Schema.Struct({
   text: Schema.String,
   voice: Schema.optional(SpeechVoice),
   format: Schema.optional(Schema.String),
-  speed: Schema.optional(Schema.Number),
+  speed: Schema.optional(Schema.Finite.check(Schema.isGreaterThan(0))),
   language: Schema.optional(Schema.String),
   instructions: Schema.optional(Schema.String),
   timestamps: Schema.optional(Schema.Boolean),
@@ -52,17 +59,16 @@ const SpeechRequestSchema = Schema.Struct({
 })
 
 /** A normalized speech request, the plain object `Speech.request(...)` returns. */
-export type SpeechRequest<Model extends SpeechModel = SpeechModel> = Omit<
+export type SpeechRequest<M extends Model<"speech"> = Model<"speech">> = Omit<
   typeof SpeechRequestSchema.Type,
   "model" | "native" | "format"
 > &
-  BaseRequest<Model, SpeechModelOptions<Model>> & { readonly format?: SpeechFormat }
-
-export type SpeechModelOptions<Model> = Model extends SpeechModel<infer Options> ? Options : never
+  BaseRequest<M, NativeOptionsOf<M>> & { readonly format?: SpeechFormat }
 
 /** Input accepted by `Speech.request` and the calls; a `SpeechRequest` is also a valid input. */
-export type SpeechRequestInput<Model extends SpeechModel = SpeechModel> = Omit<SpeechRequest<Model>, "native"> & {
-  readonly native?: NoInfer<SpeechModelOptions<Model>>
+export type SpeechRequestInput<M extends Model<"speech"> = Model<"speech">> = Omit<SpeechRequest<M>, "native"> & {
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
+  readonly native?: NoInfer<NativeOptionsOf<M>>
 }
 
 // ---------------------------------------------------------------------------
@@ -104,10 +110,10 @@ export const SpeechEvent = Schema.Union([
 export type SpeechEvent = Schema.Schema.Type<typeof SpeechEvent>
 
 /** Folds a finished speech stream into its response. */
-export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse> => {
+export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
-  // Every speech protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
-  if (finish === undefined) return Effect.die(new Error("The speech stream completed without a finish event"))
+  if (finish === undefined)
+    return Effect.fail(incompleteStreamError("The speech stream completed without a finish event"))
   const timestamps = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
   return Effect.succeed(
     new SpeechResponse({
@@ -124,7 +130,7 @@ export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effec
 // ---------------------------------------------------------------------------
 
 /** Normalize speech request input into a plain `SpeechRequest`. */
-export const request = <const Model extends SpeechModel>(input: SpeechRequestInput<Model>): SpeechRequest<Model> => ({
+export const request = <const M extends Model<"speech">>(input: SpeechRequestInput<M>): SpeechRequest<M> => ({
   ...input,
 })
 
@@ -132,19 +138,25 @@ const parseRequest = requestParser(SpeechRequestSchema)
 
 const requestEffect = (input: SpeechRequestInput) => parseRequest(() => request(input))
 
-export function generate<const Model extends SpeechModel>(
-  input: SpeechRequestInput<Model>,
-): Effect.Effect<SpeechResponse, AIError, AI.Service>
-export function generate(input: SpeechRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.use((ai) => ai.speech.generate(request))))
+export function generate<const M extends Model<"speech">>(
+  input: SpeechRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
+): Effect.Effect<SpeechResponse, AIError, AIService>
+export function generate(input: SpeechRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AIService.use((ai) => ai.speech.generate(request, options))),
+  )
 }
 
-export function stream<const Model extends SpeechModel>(
-  input: SpeechRequestInput<Model>,
-): Stream.Stream<SpeechEvent, AIError, AI.Service>
-export function stream(input: SpeechRequestInput) {
+export function stream<const M extends Model<"speech">>(
+  input: SpeechRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
+): Stream.Stream<SpeechEvent, AIError, AIService>
+export function stream(input: SpeechRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
   return Stream.unwrap(
-    requestEffect(input).pipe(Effect.flatMap((request) => AI.Service.useSync((ai) => ai.speech.stream(request)))),
+    requestEffect(input).pipe(
+      Effect.flatMap((request) => AIService.useSync((ai) => ai.speech.stream(request, options))),
+    ),
   )
 }
 

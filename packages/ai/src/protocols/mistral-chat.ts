@@ -5,19 +5,17 @@ import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   StreamEvent,
-  ProviderInternalError,
-  UnknownProviderError,
   Usage,
   type FinishDetails,
-  type LLMRequest,
+  type TextRequest,
   type MediaPart,
   type ToolCallPart,
   type ToolDefinition,
   type ToolMessage,
   type UserMessage,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
@@ -54,6 +52,7 @@ type MistralUserContent =
   | MistralTextContent
   | { readonly type: "image_url"; readonly image_url: string }
   | { readonly type: "document_url"; readonly document_url: string }
+  | { readonly type: "input_audio"; readonly input_audio: string }
 
 type MistralAssistantToolCall = {
   readonly id: string
@@ -139,6 +138,11 @@ const MistralUsage = Schema.StructWithRest(
     num_cached_tokens: optionalNull(Schema.Number),
     prompt_token_details: optionalNull(MistralUsageDetails),
     prompt_tokens_details: optionalNull(MistralUsageDetails),
+    completion_tokens_details: optionalNull(
+      Schema.StructWithRest(Schema.Struct({ reasoning_tokens: optionalNull(Schema.Number) }), [
+        Schema.Record(Schema.String, Schema.Unknown),
+      ]),
+    ),
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 )
@@ -201,6 +205,11 @@ type MistralEvent = Schema.Schema.Type<typeof MistralEvent>
 const MistralStreamEvent = Schema.Union([Schema.Literal(DONE), Protocol.jsonEvent(MistralEvent)])
 
 const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
+  if (part.media.kind === "audio")
+    return {
+      type: "input_audio" as const,
+      input_audio: (yield* ProviderShared.requireInlineMedia("Mistral Chat", part.media)).base64,
+    }
   const mime = part.media.mediaType.toLowerCase()
   const url =
     ProviderShared.mediaUrl(part.media) ??
@@ -230,11 +239,11 @@ const lowerUser = Effect.fnUntraced(function* (message: UserMessage) {
 const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string): MistralAssistantToolCall => ({
   id: normalizeID(part.id),
   type: "function",
-  function: { name: part.name, arguments: ProviderShared.encodeJson(part.input) },
+  function: { name: part.name, arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input) },
 })
 
 const lowerAssistant = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   normalizeID: (id: string) => string,
 ) {
   const structured = message.content.some(
@@ -299,7 +308,7 @@ const lowerToolResults = Effect.fnUntraced(function* (message: ToolMessage, norm
   return output
 })
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest) {
   const normalizeID = MistralToolID.normalizer(request)
   const messages: MistralMessage[] =
     request.system.length === 0
@@ -352,7 +361,7 @@ const lowerTool = (tool: ToolDefinition): MistralTool => ({
 
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequest = Effect.fn("MistralChat.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<MistralBody, AIError> {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(MistralOptions))(request.native ?? {})
   if (options.reasoningEffort !== undefined && options.promptMode !== undefined)
@@ -437,6 +446,7 @@ const mapUsage = (usage: MistralEvent["usage"]): Usage | undefined => {
     outputTokens: output,
     nonCachedInputTokens: ProviderShared.subtractTokens(input, cached),
     cacheReadInputTokens: cached,
+    reasoningTokens: usage.completion_tokens_details?.reasoning_tokens ?? undefined,
     totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
     native: { mistral: usage },
   })
@@ -659,23 +669,25 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
     raw: choice.finish_reason,
   }
   if (finish.reason === "error") {
-    const details = {
-      message: `Mistral Chat stopped with ${finish.raw}`,
-      body: ProviderShared.encodeJson(event),
-    }
+    const body = ProviderShared.encodeJson(event)
     return yield* new AIError({
-      reason: finish.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
+      reason: new AIError.Provider({
+        message: `Mistral Chat stopped with ${finish.raw}`,
+        body,
+        code: reportedCode(body, undefined),
+        problem: finish.raw === "network_error" ? "internal" : "unknown",
+      }),
     })
   }
-  const incomplete = finish.reason === "length" || finish.reason === "content-filter"
-  if (!incomplete && Object.keys(withTools.pendingTools).length > 0)
+  const finalizeTools = ProviderShared.canFinalizeTools(finish.reason)
+  if (finalizeTools && Object.keys(withTools.pendingTools).length > 0)
     return yield* ProviderShared.eventError(
       ADAPTER,
       "Mistral Chat tool call delta is missing a name",
       ProviderShared.encodeJson(event),
     )
   const finished =
-    !incomplete && Object.keys(withTools.tools).length > 0
+    finalizeTools && Object.keys(withTools.tools).length > 0
       ? yield* ToolStream.finishAll(ADAPTER, withTools.tools)
       : undefined
   return [
@@ -693,10 +705,9 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
 const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   if (!state.finish)
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.Provider({
         message: "Mistral Chat stream ended without finish_reason",
-        classification: "incomplete-stream",
-        route: ADAPTER,
+        problem: "incomplete-stream",
       }),
     })
   const events: StreamEvent[] = []
@@ -711,9 +722,12 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   return events
 })
 
+export const nativeKeys = Object.keys(MistralOptions.fields)
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys,
   stream: {
     event: MistralStreamEvent,
     initial: (): ParserState => ({

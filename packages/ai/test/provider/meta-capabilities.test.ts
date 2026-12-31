@@ -214,6 +214,6 @@ it.effect("Meta rejects malformed image data from terminal-only Responses output
         ),
         Effect.flip,
       )
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
   }),
 )

@@ -5,6 +5,7 @@ import { createWriteStream, type WriteStream } from "node:fs"
 import { Duration, Effect, Latch, Result } from "effect"
 import type { Shell } from "@opencode/schema/shell"
 import { Environment } from "../environment/index.js"
+import { Machine } from "../machine/index.js"
 
 export const OUTPUT_FILE_PATTERN = /^sh_[0-9a-f]{12}.*\.out$/
 const REMOTE_SWEEP_LIMIT = 250
@@ -86,7 +87,12 @@ const isTransientFileFailure = (error: Environment.NotFound | Environment.WrongK
 const describeFileError = (error: Environment.NotFound | Environment.WrongKind | Environment.Failed) => {
   if (error._tag === "Environment.NotFound") return "output file not found"
   if (error._tag === "Environment.WrongKind") return "output path is not a file"
+  if (isTransientFileFailure(error)) return "worker went offline before its output could be read"
   const cause = error.cause
+  if (cause instanceof Machine.NotSent) {
+    const reason = cause.offline._tag === "Refused" ? `: ${Machine.describeRefusal(cause.offline.reason)}` : ""
+    return `worker went offline before its output could be read${reason}`
+  }
   const detail = cause instanceof Error ? cause.message : String(cause ?? error.message)
   return detail || "failed to read output file"
 }
@@ -266,10 +272,32 @@ export const createLocalCapture = Effect.fnUntraced(function* (storagePath: stri
   return {
     ...store,
     write: (chunk: Uint8Array) =>
-      Effect.sync(() => {
-        if (outputError !== undefined) return
-        stream.write(chunk)
+      Effect.callback<void>((resume) => {
+        if (outputError !== undefined) {
+          resume(Effect.void)
+          return
+        }
+        const ready = stream.write(chunk)
         scan(chunk)
+        if (ready || stream.destroyed || outputError !== undefined) {
+          resume(Effect.void)
+          return
+        }
+        // Wait for the file to drain so a slow destination stops the producer instead of buffering in memory.
+        const done = () => {
+          stream.off("drain", done)
+          stream.off("error", done)
+          stream.off("close", done)
+          resume(Effect.void)
+        }
+        stream.once("drain", done)
+        stream.once("error", done)
+        stream.once("close", done)
+        return Effect.sync(() => {
+          stream.off("drain", done)
+          stream.off("error", done)
+          stream.off("close", done)
+        })
       }),
     dispose: () => closeStream(stream),
   }

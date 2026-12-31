@@ -32,13 +32,27 @@ export const toolNodeReplacements = (
   Permission.node.replace(permission),
 ]
 
-export const toolDefinitions = (registry: Tool.Interface, permissions?: Permission.Ruleset) =>
+export const toolDefinitions = (
+  registry: Tool.Interface,
+  permissions?: Permission.Ruleset,
+  options?: Tool.SnapshotOptions,
+) =>
   registry
-    .snapshot(permissions ? PermissionPolicy.fromRules(permissions) : undefined)
+    .snapshot(permissions ? PermissionPolicy.fromRules(permissions) : undefined, options)
     .pipe(Effect.map((toolSet) => toolSet.definitions))
 
-export const codeModeListings = (catalog: CodeModeCatalog.Inventory) =>
-  CodeModeCatalog.summarize(catalog, { budget: Infinity }).namespaces.flatMap((namespace) => namespace.entries)
+/** Every Code Mode tool's path, signature and description, listed or not. */
+export const codeModeListings = (catalog: CodeModeCatalog.Inventory) => listings(catalog.tools, [])
+
+const listings = (
+  entries: CodeModeCatalog.Inventory["tools"],
+  parent: ReadonlyArray<string>,
+): ReadonlyArray<{ readonly path: string; readonly line: string }> =>
+  entries.flatMap((entry) =>
+    entry.type === "tool"
+      ? [{ path: [...parent, entry.name].join("."), line: `${entry.signature} // ${entry.description}` }]
+      : listings(entry.tools, [...parent, entry.name]),
+  )
 
 export function waitForTool(registry: Tool.Interface, name: string, remaining = 1000): Effect.Effect<void, Error> {
   return Effect.gen(function* () {

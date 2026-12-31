@@ -1,4 +1,5 @@
 import type { ModelInfo, SessionMessageAssistant } from "@opencode/client"
+import { GoRefusal } from "@opencode/schema/go-refusal"
 import { TextAttributes } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch } from "solid-js"
 import { useData } from "../context/data"
@@ -11,9 +12,14 @@ import { Link } from "../ui/link"
 import { DIALOG_LIST_INSET, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
+import { DialogIntegration } from "./dialog-integration"
+import { openAfterSignIn } from "./dialog-model"
 import {
   formatDollars,
+  formatDay,
   formatReset,
+  goActionLabel,
+  goWindowName,
   limitScope,
   modelUsage,
   goLimitLink,
@@ -51,6 +57,8 @@ export function useUsageLimits() {
     /** The workspace's Go allowance, shown at the top of `/usage`. */
     go: () => info()?.go,
     served: (providerID: string) => servedByConsole(providers().get(providerID)),
+    /** Whether OpenCode Console serves the provider, Go included. */
+    fromConsole: (providerID: string) => providers().get(providerID)?.integrationID === "opencode",
     /** A paid model OpenCode Console serves without any limit on it. */
     unlimited: (model: ModelInfo) =>
       Boolean(info()) &&
@@ -73,7 +81,18 @@ export function limitLabel(usage: ModelUsage | undefined, model: ModelInfo) {
 export function DialogUsage() {
   const limits = useUsageLimits()
   const dialog = useDialog()
+  const local = useLocal()
   const theme = useTheme().surface("dialog")
+  const connect = () => {
+    dialog.replace(() => (
+      <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
+    ))
+  }
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    enabled: limits.info() === null,
+    commands: [{ bind: "return", title: "Sign in", group: "Dialog", run: connect }],
+  }))
   onMount(() => limits.load(true))
   const key = (model: ModelInfo) => `${model.providerID}/${model.id}`
   const rows = createMemo(() =>
@@ -110,7 +129,7 @@ export function DialogUsage() {
             ]
               .filter(Boolean)
               .join(" · ")}
-            placeholder="Search models"
+            placeholder="Search limits"
             options={[
               ...go().map((row) => ({
                 title: row.title,
@@ -134,7 +153,7 @@ export function DialogUsage() {
             emptyView={
               <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
                 <text fg={theme.text.muted} wrapMode="word">
-                  No limits apply to your models. Paid models stop only if the workspace runs out of credits.
+                  No limits apply to your models. Paid models stop only if the workspace runs out of balance.
                 </text>
               </box>
             }
@@ -142,7 +161,10 @@ export function DialogUsage() {
         )}
       </Match>
       <Match when={limits.info() === null}>
-        <DialogLayout header={<DialogHeader title="Usage" />}>
+        <DialogLayout
+          header={<DialogHeader title="Usage" />}
+          footer={{ actions: { primary: [{ title: "sign in", key: "enter", onTrigger: connect }] } }}
+        >
           <text fg={theme.text.muted} wrapMode="word">
             Sign in to OpenCode Console with /connect to see your workspace's usage limits.
           </text>
@@ -279,7 +301,7 @@ export function useUsageAlerts(sessionID: () => string) {
   })
 }
 
-/** Why a turn stopped at a usage limit or for lack of credits, and how to keep going; nothing for other errors. */
+/** Why a turn stopped at a usage limit or for lack of balance, and how to keep going; nothing for other errors. */
 export function useLimitNotice(message: () => SessionMessageAssistant) {
   const limits = useUsageLimits()
   const shortcut = Keymap.useShortcut("model.list")
@@ -292,12 +314,14 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
     const name =
       limits.models().find((item) => item.providerID === value.model.providerID && item.id === value.model.id)?.name ??
       value.model.id
+    const go = goNotice(error, resets, limits.fromConsole(value.model.providerID))
+    if (go) return { ...go, key: shortcut() ?? "/models" }
     if (error.type === "provider.go-limit")
       return {
-        title: `OpenCode Go ${[goLimitName(error), "usage limit reached"].filter(Boolean).join(" ")}`,
+        title: `OpenCode Go ${[goWindowName(goLimitName(error)), "usage limit reached"].filter(Boolean).join(" ")}`,
         body: `${resets}Switch to a free model with`,
         key: shortcut() ?? "/models",
-        link: { label: "Or turn on Extra Usage on your Go page to keep going now:", href: goLimitLink(error) },
+        link: { label: "Or turn on Use balance on your Go page to keep going now:", href: goLimitLink(error) },
       }
     if (error.type === "provider.model-budget-limit")
       return { title: `${name} usage limit reached`, body: `${resets}Switch model with`, key: shortcut() ?? "/models" }
@@ -309,15 +333,86 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
       }
     if (error.status === 402 && limits.served(value.model.providerID))
       return {
-        title: `${limits.info()?.workspace.name ?? "Your workspace"} is out of credits`,
-        body: "Paid models are paused until an admin adds credits in OpenCode Console.",
+        title: `${limits.info()?.workspace.name ?? "Your workspace"} is out of balance`,
+        body: "Paid models are paused until an admin adds balance in OpenCode Console. Switch to a free model with",
+        key: shortcut() ?? "/models",
+        link: { label: "Add balance in OpenCode Console:", href: "https://opencode.ai/console" },
       }
     return undefined
   })
 }
 
+/**
+ * A Go refusal, usage limit or empty balance says what happened, when Go comes back, and links the steps OpenCode
+ * Console offers in its metadata. Without an offered step it is left to the notice or error line shown before, except
+ * that a limit or empty balance names who can take the step.
+ */
+function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: string, fromConsole: boolean) {
+  // Console's free limit says the workspace has Go while this client is still on a free model: the fix is to pick a
+  // Go model, not a step in Console's metadata.
+  if (error.type === "provider.go-active")
+    return { title: "Free usage limit reached", body: "Switch to an OpenCode Go model with" }
+  // Any provider can answer 402 with a body, so only OpenCode Console's own gets Go's wording.
+  const funding = error.status === 402 && fromConsole
+  if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return
+  const refusal = GoRefusal.decode(error.response?.body)
+  if (!refusal) return
+  const plan = GoRefusal.planName(refusal.product)
+  const links = [refusal.action, refusal.secondary].flatMap((action) =>
+    action ? [{ label: `${goActionLabel(action.kind, plan)}:`, href: action.url }] : [],
+  )
+  // Console offers no step to a plain member or a service key, only who can take it, so the notice says the same.
+  const admin = (text: string) => (links.length > 0 ? "" : `${text} `)
+  if (funding) {
+    if (refusal.source === undefined || (links.length === 0 && refusal.workspace === undefined)) return
+    const title = refusal.source === "go_balance" ? "OpenCode Go limit used up" : "Your balance is empty"
+    const empty = refusal.source === "go_balance" ? "Your balance has run out. " : ""
+    return {
+      title,
+      body: `${empty}${admin("An owner or admin can add balance.")}Switch to a free model with`,
+      links,
+    }
+  }
+  if (error.type === "provider.go-limit") {
+    const title = `OpenCode ${plan} ${[goWindowName(refusal.limitName), "limit reached"].filter(Boolean).join(" ")}`
+    if (links.length === 0 && refusal.workspace === undefined) return
+    return {
+      title,
+      body: `${resets}${admin("An owner or admin can turn on Use balance.")}Switch to a free model with`,
+      links,
+    }
+  }
+  if (links.length === 0) return
+  const body = (text: string) => ({ body: `${text} Switch to a free model with`, links })
+  if (refusal.reason === "ended")
+    return { title: `OpenCode ${plan} has ended`, ...body("Your sessions and settings are unchanged.") }
+  if (refusal.reason === "paused")
+    return refusal.resumesAt === undefined
+      ? { title: `OpenCode ${plan} is paused`, ...body("It resumes on its own at the end of the pause.") }
+      : {
+          title: `OpenCode ${plan} is paused until ${formatDay(refusal.resumesAt)}`,
+          ...body("It resumes on its own then."),
+        }
+  if (refusal.reason === "lapsed")
+    return {
+      title: `OpenCode ${plan} is waiting for its renewal`,
+      ...body(
+        refusal.action?.kind === "pay"
+          ? `${plan} comes back as soon as next month is paid.`
+          : `${plan} comes back once the payment method is updated.`,
+      ),
+    }
+  return undefined
+}
+
 export function UsageLimitNotice(props: {
-  notice: { title: string; body: string; key?: string; link?: { label: string; href: string } }
+  notice: {
+    title: string
+    body: string
+    key?: string
+    link?: { label: string; href: string }
+    links?: ReadonlyArray<{ label: string; href: string }>
+  }
 }) {
   const theme = useTheme()
   return (
@@ -351,6 +446,20 @@ export function UsageLimitNotice(props: {
             <Link href={link().href} fg={theme.text.base} />
           </box>
         )}
+      </Show>
+      <Show when={props.notice.links?.length}>
+        <box paddingTop={1}>
+          <For each={props.notice.links}>
+            {(link, index) => (
+              <box paddingTop={index() > 0 ? 1 : 0}>
+                <text fg={theme.text.muted} wrapMode="word">
+                  {link.label}
+                </text>
+                <Link href={link.href} fg={theme.text.base} />
+              </box>
+            )}
+          </For>
+        </box>
       </Show>
     </box>
   )

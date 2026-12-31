@@ -177,10 +177,6 @@ impl Spec {
         Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false, own: false }
     }
 
-    const fn hidden(self) -> Spec {
-        Spec { hidden: true, ..self }
-    }
-
     const fn own(self) -> Spec {
         Spec { own: true, ..self }
     }
@@ -301,7 +297,7 @@ const CREDENTIAL: Param =
     Param::Arg(optional("credential", "Credential ID or label (opens an account picker when omitted)"));
 /// `Updater.methods`.
 const UPGRADE_METHODS: &[&str] = &["curl", "npm", "pnpm", "bun", "yarn", "vp", "brew", "winget"];
-/// `auth login` and its hidden shortcut `login`.
+/// `auth login` and its shortcut `login`.
 const LOGIN: &[Param] = &[
     Param::Arg(optional("target", "Integration ID, name, or well-known provider URL")),
     Param::Flag(string("method", "Authentication method ID")),
@@ -329,6 +325,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         Spec::new("upgrade", "Upgrade OpenCode to the latest or a specific version").alias("update").params(&[
             Param::Arg(optional("target", "Version to upgrade to (with or without a leading v)")),
             Param::Flag(choice("method", "Installation method to use", UPGRADE_METHODS).alias(&["m"])),
+            Param::Flag(boolean("check", "Only report whether a newer release exists").own()),
         ]),
         Spec::new("uninstall", "Uninstall OpenCode, keeping session data, configuration, and state").params(&[
             Param::Flag(boolean("dry-run", "Show what would be removed without removing")),
@@ -373,10 +370,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 .params(&[Param::Arg(optional("file", "JSON file to import (reads stdin when omitted)"))]),
             Spec::new("switch", "switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
         ]),
-        Spec::new("login", "Connect an integration (alias for auth login)")
-            .hidden()
-            .globals(SERVER_FLAGS)
-            .params(LOGIN),
+        Spec::new("login", "Connect an integration (alias for auth login)").globals(SERVER_FLAGS).params(LOGIN),
         Spec::new("mcp", "Manage MCP (Model Context Protocol) servers").commands(&[
             Spec::new("list", "List configured MCP servers and their status").globals(SERVER_FLAGS),
             Spec::new("add", "Add an MCP server to your configuration").params(&[
@@ -678,11 +672,14 @@ pub enum Command {
     Serve(ServeArgs),
 }
 
-// `upgrade`, `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses
-// them again.
 #[derive(Debug)]
-pub struct UpgradeArgs;
+pub struct UpgradeArgs {
+    pub target: Option<String>,
+    pub method: Option<String>,
+    pub check: bool,
+}
 
+// `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses them again.
 #[derive(Debug)]
 pub struct UninstallArgs;
 
@@ -1033,7 +1030,11 @@ fn permissions(values: &mut Values) -> PermissionFlags {
 fn command(path: &[&str], v: &mut Values) -> Option<Command> {
     Some(match path {
         [] => return None,
-        ["upgrade"] => Command::Upgrade(UpgradeArgs),
+        ["upgrade"] => Command::Upgrade(UpgradeArgs {
+            target: v.string("target"),
+            method: v.string("method"),
+            check: v.flag("check"),
+        }),
         ["uninstall"] => Command::Uninstall(UninstallArgs),
         ["acp"] => Command::Acp(AcpArgs { login: v.flag("login") }),
         ["api"] => Command::Api(ApiArgs {

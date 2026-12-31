@@ -1,8 +1,8 @@
 //! Pair a device with the active server.
 
 use opencode_api::generated::{PairingCode, ServerInfo};
-use opencode_ui::dialog::{DialogCx, layout};
-use opencode_ui::keymap::Slash;
+use opencode_tui_ui::dialog::{DialogCx, layout};
+use opencode_tui_ui::keymap::Slash;
 
 use crate::prelude::*;
 
@@ -75,7 +75,7 @@ fn load(tui: &Tui, loaded: Loaded, shown: Shown) {
             Ok::<_, opencode_api::error::Error>(pairing(&server?, &code?))
         },
         move |_, result| {
-            *loaded.borrow_mut() = Some(result.map_err(|error| error.to_string()));
+            *loaded.borrow_mut() = Some(result.map_err(|error| error.tui_message()));
             let Some((cx, body)) = shown.borrow().clone() else { return };
             let Some(cx) = cx.upgrade() else { return };
             fill(&cx, &body, loaded.borrow().as_ref());
@@ -149,7 +149,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
         code.width(Length::Percent(100.0)).align_items(Align::Center);
     }
     if let Some(url) = value.links.first() {
-        code.add(&Text::new(app, opencode_ui::qr::render_unicode_compact(url, 1)).fg(theme.text.base));
+        code.add(&Text::new(app, opencode_tui_ui::qr::render_unicode_compact(url, 1)).fg(theme.text.base));
     }
 
     let row = View::new(app).gap(2).child(&side).child(&code);

@@ -1,7 +1,7 @@
 import type { EventStreamCodec } from "@smithy/eventstream-codec"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Stream } from "effect"
 import { Base64 } from "effect/encoding"
-import { AIError, AIErrorReason, InvalidProviderOutputError } from "../schema/index.js"
+import { AIError, withContext } from "../schema/index.js"
 import { Framing } from "../route/framing.js"
 import { ProviderShared } from "./shared.js"
 
@@ -21,8 +21,12 @@ interface FrameBufferState {
 
 const initialFrameBuffer: FrameBufferState = { buffer: new Uint8Array(0), offset: 0 }
 
-export const Frame = Schema.StructWithRest(Schema.Struct({ rawBody: Schema.String }), [ProviderShared.JsonObject])
+export const Frame = ProviderShared.JsonObject
 export type Frame = typeof Frame.Type
+
+// Keep wire headers and payload off `Frame` so happy-path frames skip JSON encoding
+// and `Schema.decode` does not read or copy a `rawBody` field on every frame.
+const rawBodies = new WeakMap<Frame, { readonly headers: unknown; readonly body: string }>()
 
 type FrameInput = { readonly _tag: "Chunk"; readonly bytes: Uint8Array } | { readonly _tag: "End" }
 
@@ -45,9 +49,8 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
       const remaining = state.buffer.subarray(state.offset)
       if (remaining.length > 0)
         return yield* new AIError({
-          reason: new InvalidProviderOutputError({
-            route,
-            classification: "incomplete-stream",
+          reason: new AIError.Provider({
+            problem: "incomplete-stream",
             message: `Incomplete Bedrock Converse event-stream frame: ${remaining.length} buffered bytes remain at end of stream`,
             body: Base64.encode(remaining),
           }),
@@ -77,7 +80,6 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
       cursor = { buffer: cursor.buffer, offset: cursor.offset + totalLength }
 
       const payload = utf8.decode(decoded.body)
-      const body = ProviderShared.encodeJson({ headers: decoded.headers, body: payload })
       const messageType = decoded.headers[":message-type"]?.value
       if (messageType === "error") {
         const code = decoded.headers[":error-code"]?.value
@@ -86,7 +88,7 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
           route,
           [code, message].filter((value): value is string => typeof value === "string").join(": ") ||
             "Bedrock Converse event-stream error",
-          body,
+          ProviderShared.encodeJson({ headers: decoded.headers, body: payload }),
         )
       }
       const eventType =
@@ -109,17 +111,23 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
         Effect.mapError(
           (error) =>
             new AIError({
-              reason: AIErrorReason.make({ ...error.reason, message: error.message, cause: error.reason.cause, body }),
+              reason: withContext(error.reason, {
+                body: ProviderShared.encodeJson({ headers: decoded.headers, body: payload }),
+              }),
             }),
         ),
       )
       if (!ProviderShared.isRecord(parsed))
-        return yield* ProviderShared.eventError(route, "Failed to parse Bedrock Converse event-stream payload", body)
+        return yield* ProviderShared.eventError(
+          route,
+          "Failed to parse Bedrock Converse event-stream payload",
+          ProviderShared.encodeJson({ headers: decoded.headers, body: payload }),
+        )
       const { p: _, ...event } = parsed
-      out.push({
-        ...(messageType === "exception" ? { exception: { type: eventType, details: event } } : { [eventType]: event }),
-        rawBody: body,
-      })
+      const frame: Frame =
+        messageType === "exception" ? { exception: { type: eventType, details: event } } : { [eventType]: event }
+      rawBodies.set(frame, { headers: decoded.headers, body: payload })
+      out.push(frame)
     }
     return [cursor, out] as const
   })
@@ -131,9 +139,12 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
  * payload directly.
  */
 export const framing = (route: string): Framing.Definition<Frame> => ({
-  id: "aws-event-stream",
-  body: (frame) => frame.rawBody,
-  raw: ({ rawBody: _, ...event }) => event,
+  body: (frame) => {
+    const raw = rawBodies.get(frame)
+    return raw === undefined ? undefined : ProviderShared.encodeJson(raw)
+  },
+  // Copy so callers retaining raw events do not keep the `rawBodies` WeakMap entry alive.
+  raw: (frame) => ({ ...frame }),
   frame: (bytes) =>
     Stream.unwrap(
       loadCodec(route).pipe(

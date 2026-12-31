@@ -1,6 +1,4 @@
 import { Provider } from "../../../provider.js"
 import { amazonBedrock } from "../../amazon-bedrock.js"
-
-export type { MantleMessagesSettings as Settings } from "../../amazon-bedrock.js"
-
+export type Settings = Provider.SettingsOf<typeof amazonBedrock, "messages">
 export const model = Provider.entrypoint(amazonBedrock, { api: "messages" })

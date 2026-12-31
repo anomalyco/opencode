@@ -1,10 +1,10 @@
 import { Effect, Schema, SchemaGetter } from "effect"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
-  type TranscriptionModel,
   TranscriptionSegmentEvent,
   TranscriptionTextDeltaEvent,
   type TranscriptionRequest,
@@ -33,7 +33,7 @@ export type GoogleTranscriptionOptions = {
   }
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<GoogleTranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", GoogleTranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 3. Streaming event schema
@@ -154,9 +154,8 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
     .filter((item) => item.length > 0)
     .join(" ")
   const delta = text.length === 0 || state.text.length === 0 ? text : ` ${text}`
-  const withheld =
-    state.text.length + delta.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
-  if (withheld !== undefined) return yield* withheld
+  const stopped = GeminiGenerateContent.stopped(route.name, chunk, frame, state.text + delta)
+  if (stopped !== undefined) return yield* stopped
   const events: ReadonlyArray<TranscriptionEvent> = [
     ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: delta })]),
     ...segments.map((segment) => TranscriptionSegmentEvent.make({ segment })),

@@ -129,6 +129,9 @@ fn slash_commands_fill_in() {
 fn a_transcript_names_its_model_once_the_models_fill_in() {
     let server = Cold::new();
     let h = mount(&server);
+    opencode_tui::dialogs::settings::update(&h.tui, |draft| {
+        opencode_tui::dialogs::settings::set_path(draft, &["session", "verbosity"], json!("medium"));
+    });
     h.tui.navigate(support::session_route("ses_a"));
     h.wait_for("Build · p/m · ");
     server.warm();

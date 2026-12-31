@@ -389,7 +389,7 @@ const layer = Layer.effect(
       return yield* new InvalidError({
         reason:
           row.destination === null
-            ? `Provider ${provider.id} can't find artifact ${row.id} at ${destination}, so it isn't changed or deleted there.`
+            ? `Provider ${provider.id} couldn't confirm artifact ${row.id} at ${destination}, so it isn't changed or deleted there.`
             : `Artifact ${row.id} was published to ${row.destination}, but provider ${provider.id} now publishes to ${destination}. Switch back to change or delete it.`,
         field: "provider",
       })

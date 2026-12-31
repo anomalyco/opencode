@@ -1,5 +1,5 @@
 import { EOL } from "node:os"
-import { Cause, Effect, Exit } from "effect"
+import { Cause, Effect, Exit, FileSystem } from "effect"
 import { OpenCode } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
 import { Npm } from "@opencode/util/npm"
@@ -57,13 +57,16 @@ export const inspect = Effect.fn("cli.plugin.inspect")(function* (selected?: str
     const installable = await Promise.all(configured.map((target) => Npm.isInstallablePackage(target)))
     return configured.filter((target, index) => installable[index] && (selected === undefined || target === selected))
   })
+  const fs = yield* FileSystem.FileSystem
   const npm = yield* Npm.Service
   const tuiItems = yield* Effect.forEach(
     tuiTargets,
     (target) =>
       Effect.gen(function* () {
         const installed = yield* npm.resolve(target)
-        const outdated = yield* npm.check(target).pipe(Effect.exit)
+        // An install that never completed (e.g. interrupted at startup) leaves nothing to check, so updating installs it.
+        const present = yield* fs.exists(installed.directory).pipe(Effect.orElseSucceed(() => false))
+        const outdated = present ? yield* npm.check(target).pipe(Effect.exit) : Exit.succeed(true)
         return {
           runtime: "TUI" as const,
           target,

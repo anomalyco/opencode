@@ -19,6 +19,7 @@ pub mod open;
 pub mod palette;
 pub mod path;
 pub mod permission;
+pub mod program_status;
 pub mod prompt;
 pub mod prompt_input;
 pub mod qr;

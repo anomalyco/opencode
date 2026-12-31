@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel } from "../../src/effect.js"
+import { ai, Media, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -14,6 +14,8 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Meta composes baseline protocols with provider-owned endpoints and defaults", () =>
   Effect.gen(function* () {
@@ -45,8 +47,9 @@ it.effect("Meta Responses stays on HTTP when a WebSocket executor is supplied", 
           model: Meta.meta({ apiKey: "fixture", baseURL }).model("muse-spark-1.3"),
           prompt: "Hello",
         }),
-        { webSocket: { execute: () => Effect.die("Meta must not execute WebSocket requests") } },
+        { webSocket: session },
       ).pipe(
+        Effect.provideContext(unused("Meta must not execute WebSocket requests")),
         Effect.provide(
           dynamicResponse((input) =>
             Effect.sync(() => {
@@ -132,7 +135,7 @@ it.effect("Meta resolves environment credentials and accepts explicit auth overr
         {
           model: () => {
             const model = build()
-            return LanguageModel.update(model, { api: model.api.with({ auth: Auth.none }) })
+            return languageModel({ ...model, auth: undefined, api: model.api.with({ auth: Auth.none }) })
           },
           authorization: undefined,
         },
@@ -149,4 +152,32 @@ it.effect("Meta resolves environment credentials and accepts explicit auth overr
       }
     }
   }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { META_API_KEY: "environment-key" } })))),
+)
+
+it.effect("Meta Responses lowers inline and URL audio as input_audio", () =>
+  Effect.gen(function* () {
+    const compiled = yield* compileRequest(
+      ai.request({
+        model: Meta.meta({ apiKey: "fixture" }).model("muse-spark-1.3"),
+        messages: [
+          Message.user([
+            { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+            { type: "media", media: Media.url("https://example.test/clip.mp3", { mediaType: "audio/mpeg" }) },
+            { type: "media", media: Media.url("https://example.test/doc.pdf", { mediaType: "application/pdf" }) },
+          ]),
+        ],
+      }),
+    )
+    expect(compiled.body.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_audio", audio_url: "https://example.test/clip.mp3" },
+          { type: "input_file", file_url: "https://example.test/doc.pdf" },
+        ],
+      },
+    ])
+  }),
 )

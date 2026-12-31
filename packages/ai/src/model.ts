@@ -1,17 +1,18 @@
 import type { Api } from "./api.js"
 import type { AuthSource } from "./auth-source.js"
-import type { DecisionModelCompatibility } from "./decision.js"
+import { isRecord } from "./utils/record.js"
+import type { DecisionCompatibility } from "./decision.js"
 import type {
   Capabilities,
   Cost,
-  LanguageModelCompatibility,
+  Compatibility,
   Limits,
   Modalities,
   ModelID,
+  ModelOptions,
   NativeOptions,
   ProviderID,
   RequestOptions,
-  TransportOptions,
 } from "./schema/index.js"
 
 /**
@@ -19,7 +20,7 @@ import type {
  * its host's connection, and what is known about it. Copy one with a spread; there is no class to construct.
  */
 export type Model<
-  K extends Api.Kind = Api.Kind,
+  K extends Api.Kind = "language",
   Options extends NativeOptions = NativeOptions,
   Compact extends Api.CompactionCapability | undefined = Api.CompactionCapability | undefined,
 > = K extends Api.Kind
@@ -41,7 +42,7 @@ export interface Fields<Compact extends Api.CompactionCapability | undefined> {
     readonly api: Api.LanguageApi<string, NativeOptions, Compact> & Api.Host
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
-    readonly compatibility?: LanguageModelCompatibility
+    readonly compatibility?: Compatibility
     readonly limits?: Limits
     readonly cost?: Cost
     readonly modalities?: Modalities
@@ -52,7 +53,7 @@ export interface Fields<Compact extends Api.CompactionCapability | undefined> {
   readonly video: Deployment<"video">
   readonly decision: Deployment<"decision"> & {
     /** How the host takes media. */
-    readonly compatibility?: DecisionModelCompatibility
+    readonly compatibility?: DecisionCompatibility
   }
   readonly embedding: Deployment<"embedding">
 }
@@ -61,12 +62,15 @@ export interface Fields<Compact extends Api.CompactionCapability | undefined> {
 export interface Deployment<K extends Exclude<Api.Kind, "language">> {
   /** The API the model is reached through: its name, kind and host facts. */
   readonly api: Api.KindMap[K]["view"] & Api.Host
-  /** Deployment `http` settings, below each request's own. */
-  readonly transport?: TransportOptions
-  /** Defaults under each request's `native`, such as options a provider package reads from its settings. */
-  readonly native?: NativeOptions
+  /** Defaults under each request's `http` and `native`, such as options a provider package reads from its settings. */
+  readonly options?: ModelOptions
 }
 
 /** Whether `value` is a model of `kind`. */
 export const isModel = <K extends Api.Kind>(value: unknown, kind: K): value is Model<K> =>
-  typeof value === "object" && value !== null && "kind" in value && value.kind === kind
+  isRecord(value) &&
+  value.kind === kind &&
+  typeof value.id === "string" &&
+  typeof value.provider === "string" &&
+  isRecord(value.api) &&
+  typeof value.api.name === "string"

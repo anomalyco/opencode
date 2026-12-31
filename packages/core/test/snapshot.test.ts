@@ -80,6 +80,88 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  testEffect(Layer.empty).live(
+    "doesn't snapshot a home folder, or a folder that holds OpenCode's data, as a Git worktree",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const home = path.join(tmp.path, "home")
+          const data = path.join(tmp.path, "data")
+          const plain = path.join(tmp.path, "plain")
+          // A project that holds the data folder, as a home folder holds ~/.local/share/opencode.
+          const holder = path.join(tmp.path, "holder")
+          const held = path.join(holder, ".local", "share", "opencode")
+          yield* Effect.promise(async () => {
+            for (const directory of [home, plain, holder]) {
+              await fs.mkdir(directory, { recursive: true })
+              await fs.writeFile(path.join(directory, "tracked.txt"), "one\n")
+              await initGit(directory)
+            }
+            await fs.mkdir(data, { recursive: true })
+            await fs.mkdir(held, { recursive: true })
+          })
+          const capture = (directory: string, store: string) =>
+            Effect.gen(function* () {
+              return yield* (yield* Snapshot.Service).capture()
+            }).pipe(
+              Effect.provide(
+                AppNodeBuilder.build(Snapshot.node, [
+                  Location.node.replace(
+                    Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) })),
+                  ),
+                  Global.node.replace(Global.layerWith({ data: store, config: path.join(store, "config"), home })),
+                ]),
+              ),
+            )
+
+          expect(yield* capture(home, data)).toBeUndefined()
+          expect(yield* capture(holder, held)).toBeUndefined()
+          expect(yield* exists(path.join(data, "snapshot"))).toBe(false)
+          expect(yield* exists(path.join(held, "snapshot"))).toBe(false)
+          expect(yield* capture(plain, data)).toBeDefined()
+        }),
+      ),
+  )
+  testEffect(Layer.empty).live("replaces a SHA-1 store left behind for a SHA-256 project", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "tracked.txt"), "one\n")
+          await $`git init --object-format=sha256`.cwd(project).quiet()
+          await $`git add .`.cwd(project).quiet()
+          await $`git -c user.email=test@opencode.test -c user.name=Test commit --no-gpg-sign -m initial`
+            .cwd(project)
+            .quiet()
+          await $`git repack -a -d --write-midx`.cwd(project).quiet()
+        })
+        const capture = Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          return yield* snapshot.capture()
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+        expect(yield* capture).toBeDefined()
+
+        // Replace the store with one as earlier versions created it: SHA-1, borrowing the project's objects.
+        const store = yield* snapshotDirectory(tmp.path)
+        yield* Effect.promise(async () => {
+          await fs.rm(store, { recursive: true, force: true })
+          await $`git init --bare -q --object-format=sha1 ${store}`.quiet()
+          await fs.writeFile(
+            path.join(store, "objects", "info", "alternates"),
+            path.join(project, ".git", "objects") + "\n",
+          )
+        })
+
+        expect(yield* capture).toBeDefined()
+        const format = yield* Effect.promise(() =>
+          $`git --git-dir ${store} rev-parse --show-object-format`.quiet().text(),
+        )
+        expect(format.trim()).toBe("sha256")
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("captures and restores Location-scoped changes", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

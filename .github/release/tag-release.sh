@@ -16,7 +16,7 @@ if ! dry_run; then
   git remote set-url origin git@github.com:anomalyco/opencode.git
 fi
 # @opencode/pty is versioned separately, by process-daemon-v<version> tags.
-git ls-files -z -- '*package.json' bun.lock ':!packages/process-daemon/**' | xargs -0 sed -i -E "s/\"version\": \"[^\"]+\"/\"version\": \"$OPENCODE_VERSION\"/g"
+git ls-files -z -- '*package.json' bun.lock ':!packages/process-daemon/**' ':!packages/desktop/**' | xargs -0 sed -i -E "s/\"version\": \"[^\"]+\"/\"version\": \"$OPENCODE_VERSION\"/g"
 
 if [ -n "${OPENCODE_RELEASE_NOTES:-}" ] && ! grep -qF -x "## $tag" CHANGELOG.md && ! grep -qF "## $tag " CHANGELOG.md; then
   notes=$(mktemp)

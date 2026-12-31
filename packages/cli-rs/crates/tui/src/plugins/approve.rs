@@ -1,7 +1,7 @@
 //! Ask before running a project plugin. Approval belongs to the displayed artifact, not its path alone.
 
 use opencode_plugin::loader::approval::{Artifact, Decision};
-use opencode_ui::confirm::{ConfirmProps, confirm};
+use opencode_tui_ui::confirm::{ConfirmProps, confirm};
 
 use crate::prelude::*;
 

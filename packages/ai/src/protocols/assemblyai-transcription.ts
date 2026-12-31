@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
-import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
+import { TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -33,7 +34,7 @@ export type AssemblyAITranscriptionOptions = {
   readonly speech_models?: ReadonlyArray<OpenString<"universal-3-5-pro" | "universal-2">>
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<AssemblyAITranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", AssemblyAITranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas
@@ -128,36 +129,27 @@ const fromRequest = Effect.fn("AssemblyAITranscription.fromRequest")(function* (
 
 const decodeTranscript = route.decodeJson(Transcript)
 
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeTranscript>>) =>
+  output.status(STATUS, output.value.status, () => {
+    const error = output.value.error ?? undefined
+    return output.failed(`${route.name} transcription failed${error === undefined ? "" : `: ${error}`}`)
+  })
+
 const decodeStart = Effect.fn("AssemblyAITranscription.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeTranscript(response)
-  return {
-    token: output.value.id,
-    status: MediaProtocol.status(STATUS, output.value.status),
-  }
-})
-
-const decodeStatus = Effect.fn("AssemblyAITranscription.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const output = yield* decodeTranscript(response)
-  return MediaProtocol.status(STATUS, output.value.status)
+  if (!Object.hasOwn(STATUS, output.value.status))
+    return { token: output.value.id, status: { status: "running" as const } }
+  return { token: output.value.id, status: yield* jobStatus(output) }
 })
 
 const seconds = (milliseconds: number) => milliseconds / 1000
 
 const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
+  output: Effect.Success<ReturnType<typeof decodeTranscript>>,
 ) {
-  const output = yield* decodeTranscript(response)
   const transcript = output.value
-  const status = MediaProtocol.state(STATUS, transcript.status)
-  const error = transcript.error ?? undefined
-  if (status === "failed")
-    return yield* output.ended("failed", `${route.name} transcription failed${error === undefined ? "" : `: ${error}`}`)
-  if (status !== "completed") return yield* output.pending(context.token)
   const duration = transcript.audio_duration ?? undefined
   return new TranscriptionResponse({
     text: transcript.text ?? "",
@@ -187,13 +179,12 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
 // 7. Protocol and route
 // ---------------------------------------------------------------------------
 
-const transcriptPath = (token: Token) => `${PATH}/${token}`
+const transcriptPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 
 export const protocol = MediaProtocol.queued<Request, TranscriptionResponse, Token>(route, {
   token: Token,
   start: { prepare, body: { from: fromRequest }, decode: decodeStart },
-  status: { path: transcriptPath, decode: decodeStatus },
-  result: { path: transcriptPath, decode: decodeResult },
+  job: route.job({ path: transcriptPath, decode: decodeTranscript, status: jobStatus, result: decodeResult }),
 })
 
 /** The API any host of this format binds with its own base URL and auth. */

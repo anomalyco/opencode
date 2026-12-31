@@ -6,6 +6,8 @@ import { HttpClientRequest } from "effect/http"
 import { ai, AIError, Media, Message, ToolCallPart, MediaPart } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { compileRequest } from "../src/route/client.js"
+import { RequestExecutor } from "../src/route/executor.js"
+import { fileMediaType, mediaTypeExtension } from "../src/utils/media-type.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, scriptedResponses } from "./lib/http.js"
 
@@ -53,7 +55,7 @@ describe("Media", () => {
       ]) {
         const error = yield* compileRequest(ai.request({ model, prompt: [MediaPart.make(asset)] })).pipe(Effect.flip)
         expect(error.reason._tag).toBe("InvalidRequest")
-        expect(error.message).toContain("Media.file(path)")
+        expect(error.message).toContain("ai.media.file(path)")
       }
       const error = yield* compileRequest(
         ai.request({
@@ -70,7 +72,7 @@ describe("Media", () => {
         }),
       ).pipe(Effect.flip)
       expect(error.reason._tag).toBe("InvalidRequest")
-      expect(error.message).toContain("Media.file(path)")
+      expect(error.message).toContain("ai.media.file(path)")
       expect(Media.ref("google", "gs://bucket/clip.mp4").source).toMatchObject({ id: "gs://bucket/clip.mp4" })
       expect(Media.url("https://example.test/clip.mp4").source).toMatchObject({
         url: "https://example.test/clip.mp4",
@@ -100,8 +102,11 @@ describe("Media", () => {
       expect(Media.detectMediaType(PNG)).toBe("image/png")
       expect(Media.detectMediaType(JPEG)).toBe("image/jpeg")
       expect(Media.detectMediaType(GIF)).toBe("image/gif")
+      expect(Media.detectMediaType(new TextEncoder().encode("GIF87a"))).toBe("image/gif")
+      expect(Media.detectMediaType(new TextEncoder().encode("GIF8 is text"))).toBeUndefined()
       expect(Media.detectMediaType(WEBP)).toBe("image/webp")
       expect(Media.detectMediaType(PDF)).toBe("application/pdf")
+      expect(Media.detectMediaType(new TextEncoder().encode("%PDF is text"))).toBeUndefined()
       expect(Media.detectMediaType(Uint8Array.from([1, 2, 3]))).toBeUndefined()
       expect(Media.detectMediaType(new TextEncoder().encode("ID3\x04"))).toBe("audio/mpeg")
       expect(Media.detectMediaType(Uint8Array.from([0xff, 0xfb, 0x90, 0x64]))).toBe("audio/mpeg")
@@ -110,6 +115,12 @@ describe("Media", () => {
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0WAVEfmt "))).toBe("audio/wav")
       expect(Media.detectMediaType(new TextEncoder().encode("OggS\0\x02"))).toBe("audio/ogg")
       expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x22"))).toBe("audio/flac")
+      expect(Media.detectMediaType(Uint8Array.from([0x66, 0x4c, 0x61, 0x43, 0x80, 0x00, 0x00, 0x22]))).toBe(
+        "audio/flac",
+      )
+      expect(Media.detectMediaType(new TextEncoder().encode("fLaC"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("fLaC\x01\0\0\x22"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("fLaC\0\0\0\x20"))).toBeUndefined()
       expect(Media.detectMediaType(new TextEncoder().encode("FORM\0\0\0\0AIFFCOMM"))).toBe("audio/aiff")
       expect(Media.detectMediaType(new TextEncoder().encode("RIFF\0\0\0\0AVI LIST"))).toBe("video/x-msvideo")
       expect(
@@ -125,6 +136,45 @@ describe("Media", () => {
       expect(Media.bytes(PNG).mediaType).toBe("image/png")
       expect(Media.bytes(Uint8Array.from([1, 2, 3])).mediaType).toBe("application/octet-stream")
       expect(Media.bytes(Uint8Array.from([1, 2, 3]), "image/x-custom").mediaType).toBe("image/x-custom")
+      // Base64 sniffing covers the full 64-byte EBML DocType scan (matroska at bytes 53..64).
+      const lateMkv = Buffer.alloc(72)
+      lateMkv.set([0x1a, 0x45, 0xdf, 0xa3], 0)
+      lateMkv.set(Buffer.from("4282886d6174726f736b61", "hex"), 53)
+      const lateMkvBase64 = lateMkv.toString("base64")
+      expect(Media.make(lateMkvBase64).mediaType).toBe("video/x-matroska")
+      const longPng = Buffer.concat([PNG, Buffer.alloc(64)]).toString("base64")
+      for (const width of [64, 76]) {
+        for (const eol of ["\n", "\r\n"]) {
+          const wrap = (value: string) => value.match(new RegExp(`.{1,${width}}`, "g"))!.join(eol)
+          expect(Media.make(wrap(longPng)).mediaType).toBe("image/png")
+          expect(Media.make(wrap(lateMkvBase64)).mediaType).toBe("video/x-matroska")
+        }
+      }
+    }),
+  )
+
+  it.effect("ignores dotless, hidden, and prototype-key extensions", () =>
+    Effect.sync(() => {
+      const empty = new Uint8Array()
+      for (const path of [
+        "png",
+        "dir/png",
+        "dir.png/file",
+        "dir.png\\file",
+        ".png",
+        "dir/.png",
+        "a.",
+        "foo.constructor",
+        "foo.__proto__",
+      ]) {
+        expect(fileMediaType(empty, path)).toBeUndefined()
+      }
+      expect(fileMediaType(empty, "a.png")).toBe("image/png")
+      expect(fileMediaType(empty, "dir.v1/a.PNG")).toBe("image/png")
+      expect(fileMediaType(empty, "dir.v1\\a.PNG")).toBe("image/png")
+      expect(mediaTypeExtension("constructor")).toBeUndefined()
+      expect(mediaTypeExtension("__proto__")).toBeUndefined()
+      expect(mediaTypeExtension("audio/x-flac")).toBe("flac")
     }),
   )
 
@@ -149,6 +199,13 @@ describe("Media", () => {
       expect(Media.detectMediaType(ftyp("0000001c667479704d344120000002004d34412069736f6d69736f3200000008"))).toBe(
         "audio/mp4",
       )
+      expect(Media.detectMediaType(ftyp("00000014667479706d703432000000006d703432"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("00000014667479704d534e56000000006d703431"))).toBe("video/mp4")
+      expect(Media.detectMediaType(ftyp("0000001466747970787878780000000079797979"))).toBeUndefined()
+      expect(Media.detectMediaType(ftyp("000000136674797069736f6d0000000069736f6d"))).toBeUndefined()
+      expect(Media.detectMediaType(ftyp("000000086674797069736f6d00000000"))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode('let ftype = "text/plain"\n'))).toBeUndefined()
+      expect(Media.detectMediaType(new TextEncoder().encode("let ftypisom = 1\n"))).toBeUndefined()
       expect(Media.bytes(ftyp("000000206674797061766966000000004d695072617669666d6961666d696631")).kind).toBe("image")
     }),
   )
@@ -162,22 +219,22 @@ describe("Media", () => {
         native: { example: { id: "gen_1" } },
       })
       const program = Effect.gen(function* () {
-        const first = yield* asset.bytes()
-        const second = yield* asset.bytes()
+        const first = yield* ai.media.bytes(asset)
+        const second = yield* ai.media.bytes(asset)
         expect(second).toBe(first)
         expect(first).toEqual(PNG)
-        expect(yield* asset.base64()).toBe(Buffer.from(PNG).toString("base64"))
-        expect(yield* asset.dataUrl()).toBe(
+        expect(yield* ai.media.base64(asset)).toBe(Buffer.from(PNG).toString("base64"))
+        expect(yield* ai.media.dataUrl(asset)).toBe(
           `data:application/octet-stream;base64,${Buffer.from(PNG).toString("base64")}`,
         )
 
-        const owned = yield* asset.materialize()
+        const owned = yield* ai.media.materialize(asset)
         expect(owned.source).toEqual({ type: "bytes", data: PNG, mediaType: "image/png" })
         expect(owned.mediaType).toBe("image/png")
         expect(owned.kind).toBe("image")
         expect(owned.expiresAt).toBeUndefined()
         expect(owned.native).toEqual({ example: { id: "gen_1" } })
-        expect(yield* owned.materialize()).toBe(owned)
+        expect(yield* ai.media.materialize(owned)).toBe(owned)
 
         const seen = yield* Ref.get(requests)
         expect(seen).toHaveLength(1)
@@ -199,20 +256,20 @@ describe("Media", () => {
   it.effect("caches decoded base64 bytes and encodes owned bytes lazily", () =>
     Effect.gen(function* () {
       const fromBase64 = Media.base64("AQID", "image/png")
-      const decoded = yield* fromBase64.bytes()
+      const decoded = yield* ai.media.bytes(fromBase64)
       expect(decoded).toEqual(Uint8Array.from([1, 2, 3]))
-      expect(yield* fromBase64.bytes()).toBe(decoded)
-      expect(yield* fromBase64.base64()).toBe("AQID")
+      expect(yield* ai.media.bytes(fromBase64)).toBe(decoded)
+      expect(yield* ai.media.base64(fromBase64)).toBe("AQID")
 
       const fromBytes = Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")
-      const encoded = yield* fromBytes.base64()
+      const encoded = yield* ai.media.base64(fromBytes)
       expect(encoded).toBe("AQID")
-      expect(yield* fromBytes.base64()).toBe(encoded)
-      expect(yield* fromBytes.dataUrl()).toBe("data:image/png;base64,AQID")
+      expect(yield* ai.media.base64(fromBytes)).toBe(encoded)
+      expect(yield* ai.media.dataUrl(fromBytes)).toBe("data:image/png;base64,AQID")
 
-      const invalid = yield* Media.base64("not base64!", "image/png").bytes().pipe(Effect.flip)
+      const invalid = yield* ai.media.bytes(Media.base64("not base64!", "image/png")).pipe(Effect.flip)
       expect(invalid.reason._tag).toBe("InvalidRequest")
-      const ref = yield* Media.ref("openai", "file_1").bytes().pipe(Effect.flip)
+      const ref = yield* ai.media.bytes(Media.ref("openai", "file_1")).pipe(Effect.flip)
       expect(ref.reason._tag).toBe("InvalidRequest")
     }).pipe(Effect.provide(scriptedResponses(["unused"]))),
   )
@@ -246,7 +303,6 @@ describe("Media", () => {
         expiresAt: 42,
         headers: { "x-goog-api-key": "secret" },
       })
-      expect(asset.headers).toEqual({ "x-goog-api-key": "secret" })
       const source = { type: "url", url: "https://cdn.example.test/video.mp4", mediaType: "video/mp4", expiresAt: 42 }
 
       expect(asset.toJSON()).not.toHaveProperty("headers")
@@ -268,11 +324,49 @@ describe("Media", () => {
     }),
   )
 
+  it.live("keeps url download headers off cross-origin redirects", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ server: string; path: string; key: string | null }> = []
+      const serve = (name: string, respond: (path: string) => Response) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: 0,
+              fetch: (request) => {
+                const path = new URL(request.url).pathname
+                seen.push({ server: name, path, key: request.headers.get("x-goog-api-key") })
+                return respond(path)
+              },
+            }),
+          ),
+          (server) => Effect.promise(() => server.stop(true)),
+        )
+      const cdn = yield* serve("cdn", () => new Response(PNG, { headers: { "content-type": "image/png" } }))
+      const issuer = yield* serve(
+        "issuer",
+        (path) =>
+          new Response(null, {
+            status: path === "/file" ? 302 : 307,
+            headers: { location: path === "/file" ? "/moved" : `${cdn.url.origin}/video.mp4` },
+          }),
+      )
+      const asset = Media.url(new URL("/file", issuer.url).href, { headers: { "x-goog-api-key": "media-secret" } })
+
+      expect(yield* ai.media.bytes(asset).pipe(Effect.provide(RequestExecutor.fetchHttp))).toEqual(PNG)
+      expect(seen).toEqual([
+        { server: "issuer", path: "/file", key: "media-secret" },
+        { server: "issuer", path: "/moved", key: "media-secret" },
+        { server: "cdn", path: "/video.mp4", key: null },
+      ])
+    }),
+  )
+
   it.effect("fails url downloads with non-2xx status as a typed AIError keeping http and body", () =>
     Effect.gen(function* () {
       const body = JSON.stringify({ error: { message: "file expired" } })
-      const error = yield* Media.url("https://cdn.example.test/expired.png")
-        .bytes()
+      const error = yield* ai.media
+        .bytes(Media.url("https://cdn.example.test/expired.png"))
         .pipe(
           Effect.flip,
           Effect.provide(
@@ -296,13 +390,13 @@ describe("Media", () => {
       const source = `${dir}/source.bin`
       yield* fs.writeFile(source, PNG)
 
-      const asset = yield* Media.file(source)
+      const asset = yield* ai.media.file(source)
       expect(asset.mediaType).toBe("image/png")
       expect(asset.source).toEqual({ type: "bytes", data: PNG, mediaType: "image/png" })
 
       const plain = `${dir}/notes.md`
       yield* fs.writeFile(plain, new TextEncoder().encode("# hi"))
-      expect((yield* Media.file(plain)).mediaType).toBe("text/markdown")
+      expect((yield* ai.media.file(plain)).mediaType).toBe("text/markdown")
 
       for (const [name, mediaType] of [
         ["photo.avif", "image/avif"],
@@ -311,14 +405,14 @@ describe("Media", () => {
         ["clip.mov", "video/quicktime"],
       ]) {
         yield* fs.writeFile(`${dir}/${name}`, Uint8Array.from([1, 2, 3]))
-        expect((yield* Media.file(`${dir}/${name}`)).mediaType).toBe(mediaType)
+        expect((yield* ai.media.file(`${dir}/${name}`)).mediaType).toBe(mediaType)
       }
 
       const target = `${dir}/copy.png`
-      yield* Media.write(Media.base64("AQID", "image/png"), target)
+      yield* ai.media.write(Media.base64("AQID", "image/png"), target)
       expect(yield* fs.readFile(target)).toEqual(Uint8Array.from([1, 2, 3]))
 
-      const missing = yield* Media.file(`${dir}/missing.png`).pipe(Effect.flip)
+      const missing = yield* ai.media.file(`${dir}/missing.png`).pipe(Effect.flip)
       expect(missing.reason._tag).toBe("InvalidRequest")
     }).pipe(Effect.provide(NodeFileSystem.layer), Effect.provide(scriptedResponses(["unused"]))),
   )
@@ -329,10 +423,10 @@ describe("Media", () => {
       const dir = yield* fs.makeTempDirectoryScoped()
       const target = `${dir}/clip.mp4`
 
-      yield* Media.write(Media.url("https://cdn.example.test/ok.mp4"), target)
+      yield* ai.media.write(Media.url("https://cdn.example.test/ok.mp4"), target)
       expect(yield* fs.readFile(target)).toEqual(Uint8Array.from([7, 8, 9]))
 
-      const error = yield* Media.write(Media.url("https://cdn.example.test/expired.mp4"), target).pipe(Effect.flip)
+      const error = yield* ai.media.write(Media.url("https://cdn.example.test/expired.mp4"), target).pipe(Effect.flip)
       expect(error.reason.http?.status).toBe(404)
       expect(yield* fs.readFile(target)).toEqual(Uint8Array.from([7, 8, 9]))
       expect(yield* fs.readDirectory(dir)).toEqual(["clip.mp4"])

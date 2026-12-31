@@ -4,9 +4,21 @@ use std::ffi::OsString;
 
 use crate::lock;
 
-/// The channel when `OPENCODE_CHANNEL` is not set. It shares `service.json` and port `0xC0DE` with
-/// `dev`, `beta`, and `next`, so it finds a released client's service.
-pub const DEFAULT: &str = "latest";
+/// The fallback channel when `OPENCODE_CHANNEL` is unset or empty at both run time and compile time.
+const FALLBACK: &str = "latest";
+
+/// The default channel when `OPENCODE_CHANNEL` is unset or empty at run time: the non-empty
+/// `OPENCODE_CHANNEL` baked in at compile time, else `latest`. `latest` shares `service.json` and
+/// port `0xC0DE` with `dev`, `beta`, and `next`, so an unconfigured build finds a released client's
+/// service.
+pub const DEFAULT: &str = resolve_default(option_env!("OPENCODE_CHANNEL"));
+
+const fn resolve_default(built: Option<&str>) -> &str {
+    match built {
+        Some(channel) if !channel.is_empty() => channel,
+        _ => FALLBACK,
+    }
+}
 
 /// The channel and the TUI storage channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,11 +34,15 @@ impl Channels {
         Self::from_vars(|name| std::env::var_os(name))
     }
 
-    /// `OPENCODE_CHANNEL` defaults to `latest`. `OPENCODE_TUI_CHANNEL` overrides it for storage only.
+    /// `OPENCODE_CHANNEL` defaults to [`DEFAULT`]. `OPENCODE_TUI_CHANNEL` overrides it for storage only.
     pub fn from_vars(var: impl Fn(&str) -> Option<OsString>) -> Self {
+        Self::from_vars_with_default(var, DEFAULT)
+    }
+
+    fn from_vars_with_default(var: impl Fn(&str) -> Option<OsString>, default: &str) -> Self {
         let set =
             |name: &str| var(name).filter(|value| !value.is_empty()).map(|value| value.to_string_lossy().into_owned());
-        let channel = set("OPENCODE_CHANNEL").unwrap_or_else(|| DEFAULT.to_string());
+        let channel = set("OPENCODE_CHANNEL").unwrap_or_else(|| default.to_string());
         Self { storage: set("OPENCODE_TUI_CHANNEL").unwrap_or_else(|| channel.clone()), channel }
     }
 }
@@ -104,20 +120,27 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    fn channels(vars: &[(&str, &str)]) -> Channels {
+    fn channels(vars: &[(&str, &str)], default: &str) -> Channels {
         let vars: HashMap<String, OsString> = vars.iter().map(|(k, v)| (k.to_string(), OsString::from(v))).collect();
-        Channels::from_vars(|name| vars.get(name).cloned())
+        Channels::from_vars_with_default(|name| vars.get(name).cloned(), default)
     }
 
     #[test]
     fn channel_from_env() {
-        assert_eq!(channels(&[]), Channels { channel: "latest".into(), storage: "latest".into() });
+        assert_eq!(DEFAULT, option_env!("OPENCODE_CHANNEL").filter(|c| !c.is_empty()).unwrap_or("latest"));
+        assert_eq!((resolve_default(None), resolve_default(Some(""))), ("latest", "latest"));
+        assert_eq!(resolve_default(Some("dev")), "dev");
+        assert_eq!(Channels::from_vars(|_| None), Channels { channel: DEFAULT.into(), storage: DEFAULT.into() });
+        assert_eq!(channels(&[], "dev"), Channels { channel: "dev".into(), storage: "dev".into() });
+        assert_eq!(channels(&[("OPENCODE_CHANNEL", "")], "dev").channel, "dev");
         assert_eq!(
-            channels(&[("OPENCODE_CHANNEL", "oc-x"), ("OPENCODE_TUI_CHANNEL", "dev")]),
+            channels(&[("OPENCODE_CHANNEL", "beta")], "dev"),
+            Channels { channel: "beta".into(), storage: "beta".into() }
+        );
+        assert_eq!(
+            channels(&[("OPENCODE_CHANNEL", "oc-x"), ("OPENCODE_TUI_CHANNEL", "dev")], "latest"),
             Channels { channel: "oc-x".into(), storage: "dev".into() }
         );
-        assert_eq!(channels(&[("OPENCODE_CHANNEL", "beta")]).storage, "beta");
-        assert_eq!(channels(&[("OPENCODE_CHANNEL", "")]).channel, "latest");
         assert_eq!(filename("a b/ü😀"), "service-a-b----.json");
     }
 }

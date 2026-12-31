@@ -12,19 +12,16 @@ export {
   RequestEncoding,
   ReasoningEfforts,
   ReasoningEffort,
-  LanguageModelCompatibility,
-  LanguageModel,
   LanguageModelSchema,
   CacheTTL,
   CacheHint,
-  CachePolicyObject,
+  CacheOptions,
   CachePolicy,
   MessageRole,
   SystemPart,
   TextPart,
   MediaPart,
   ToolResultValue,
-  ToolOutput,
   ToolCallPart,
   ToolResultPart,
   ReasoningPart,
@@ -46,61 +43,50 @@ export {
   Usage,
   CompactionResponse,
   CompactionCheckpointResponse,
-  StepStart,
-  TextStart,
-  TextDelta,
-  TextEnd,
-  ReasoningStart,
-  ReasoningDelta,
-  ReasoningEnd,
-  ToolInputStart,
-  ToolInputDelta,
-  ToolInputEnd,
-  ToolInputError,
-  ToolCall,
-  ToolResult,
+  StepStartEvent,
+  TextStartEvent,
+  TextDeltaEvent,
+  TextEndEvent,
+  ReasoningStartEvent,
+  ReasoningDeltaEvent,
+  ReasoningEndEvent,
+  ToolInputStartEvent,
+  ToolInputDeltaEvent,
+  ToolInputEndEvent,
+  ToolInputErrorEvent,
+  ToolCallEvent,
+  ToolResultEvent,
   FinishDetails,
-  StepFinish,
-  Finish,
+  PartialResponse,
+  StepFinishEvent,
+  FinishEvent,
   MediaEvent,
   RawEvent,
   StreamEvent,
   HttpContext,
   HttpRateLimitDetails,
-  InvalidRequestError,
-  UnsupportedOperationError,
-  ProviderConfigurationError,
-  AuthenticationError,
-  RateLimitError,
-  QuotaExceededError,
-  ContentPolicyError,
-  ProviderInternalError,
   TransportType,
   TransportOperation,
-  TransportError,
-  InvalidProviderOutputError,
-  UnknownProviderError,
-  TimeoutError,
+  TimeoutScope,
   AIErrorReason,
   AIError,
+  isRetryable,
+  isContextOverflow,
 } from "./schema/index.js"
 export type {
   BaseRequest,
-  AIErrorDetails,
-  AIErrorKind,
+  Compatibility,
+  ModelOptions,
   Capabilities,
   ContentPartInput,
-  DeprecatedNative,
-  GenerationOptionsFields,
   HttpOptions,
   RequestHttpOptions,
   RequestOptions,
-  LanguageModelInput,
-  LanguageModelNativeOptions,
-  LLMRequest,
+  NativeOptionsOf,
+  TextRequest,
   MediaPartInput,
   RequestTimeout,
-  TimeoutConfig,
+  TimeoutOptions,
   ToolDefinitionInput,
   ToolNamespaceInput,
   ToolNamespaceEntryInput,
@@ -110,27 +96,9 @@ export type {
   UsageInput,
 } from "./schema/index.js"
 export { ImageAspectRatio, ImageEvent, ImageModelSchema, ImageResponse } from "./image.js"
-export type {
-  ImageJob,
-  ImageModel,
-  ImageModelOptions,
-  ImageOptions,
-  ImageRequest,
-  ImageRequestInput,
-  ImageResolution,
-  ImageStatus,
-} from "./image.js"
+export type { ImageJob, ImageOptions, ImageRequest, ImageRequestInput, ImageResolution } from "./image.js"
 export { VideoAspectRatio, VideoEvent, VideoModelSchema, VideoResponse } from "./video.js"
-export type {
-  VideoJob,
-  VideoModel,
-  VideoModelOptions,
-  VideoOptions,
-  VideoRequest,
-  VideoRequestInput,
-  VideoResolution,
-  VideoStatus,
-} from "./video.js"
+export type { VideoJob, VideoOptions, VideoRequest, VideoRequestInput, VideoResolution } from "./video.js"
 export {
   ChoiceAnswer,
   ChoiceQuestion,
@@ -138,7 +106,6 @@ export {
   DecisionAnswer,
   DecisionJsonPart,
   DecisionMediaPart,
-  DecisionModelCompatibility,
   DecisionModelSchema,
   DecisionPart,
   DecisionQuestion,
@@ -156,8 +123,7 @@ export type {
   DecisionAnswersFor,
   DecisionInput,
   DecisionMediaPartInput,
-  DecisionModel,
-  DecisionModelOptions,
+  DecisionCompatibility,
   DecisionOptions,
   DecisionPartInput,
   DecisionQuestions,
@@ -168,15 +134,13 @@ export type {
 export { EmbeddingModelSchema, EmbeddingResponse, EmbeddingValue } from "./embedding.js"
 export type {
   EmbeddingInputType,
-  EmbeddingModel,
-  EmbeddingModelOptions,
   EmbeddingOptions,
   EmbeddingRequest,
   EmbeddingRequestInput,
   EmbeddingValueInput,
 } from "./embedding.js"
 export { SpeechEvent, SpeechModelSchema, SpeechResponse, SpeechTimestamp, SpeechVoice } from "./speech.js"
-export type { SpeechFormat, SpeechModel, SpeechModelOptions, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
+export type { SpeechFormat, SpeechOptions, SpeechRequest, SpeechRequestInput } from "./speech.js"
 export {
   TranscriptionEvent,
   TranscriptionModelSchema,
@@ -187,33 +151,27 @@ export {
 } from "./transcription.js"
 export type {
   TranscriptionJob,
-  TranscriptionModel,
-  TranscriptionModelOptions,
   TranscriptionOptions,
   TranscriptionRequest,
   TranscriptionRequestInput,
-  TranscriptionStatus,
 } from "./transcription.js"
-export { Media } from "./media.js"
 export type { Model } from "./model.js"
-export type { CompactionCapability } from "./api.js"
+export type { CompactionCapability, DecisionApi, EmbeddingApi, LanguageApi, MediaApi } from "./api.js"
 export type { AuthSource } from "./auth-source.js"
 export { Secret } from "./secret.js"
-export type { JobOptions, Reason as GenerationReason, Status as GenerationStatus } from "./generation.js"
+export type { ApiKeyInput } from "./secret.js"
+export type { JobOptions, Status as JobStatus } from "./generation.js"
 export type {
-  ExecutableTool,
-  Tool,
   ToolChangesInput,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
   ToolModelOutputInput,
-  ToolOptions,
   ToolOutputEncoded,
   ToolOutputSchema,
   ToolOutputValue,
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, ObjectResponse } from "./text.js"
-export type { Collected, CollectResult } from "./loop.js"
+export type { LoopInput, TextRequestInput, TextInput } from "./text.js"
+export type { LoopResponse } from "./loop.js"

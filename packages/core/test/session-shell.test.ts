@@ -53,6 +53,8 @@ const executionLayer = Layer.effect(
       awaitIdle: coordinator.awaitIdle,
       wake: (sessionID) =>
         Effect.sync(() => control.wakes.push(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))),
+      poke: (sessionID) =>
+        Effect.sync(() => control.wakes.push(sessionID)).pipe(Effect.andThen(coordinator.wake(sessionID))),
     })
   }),
 )

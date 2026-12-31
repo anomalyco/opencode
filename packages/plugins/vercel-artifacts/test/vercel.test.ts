@@ -24,6 +24,8 @@ type Project = {
   name: string
   ssoProtection: { deploymentType: string } | null
   env: Record<string, string>
+  /** What each storage-connected variable points at, as Vercel reports it without decrypting values. */
+  hints: Record<string, { storeId: string }>
   production?: string
 }
 type Deployment = { id: string; projectId: string; files: Record<string, Uint8Array> }
@@ -37,7 +39,14 @@ function fakeVercel() {
     teams: ["team_1"],
     /** Fails every deployment, as a bad build or an outage would. */
     failDeploy: false,
-    requests: new Array<{ method: string; path: string; teamId: string | null; body: any; headers: Headers }>(),
+    requests: new Array<{
+      method: string
+      path: string
+      teamId: string | null
+      decrypt: string | null
+      body: any
+      headers: Headers
+    }>(),
     projects: new Map<string, Project>(),
     files: new Map<string, Uint8Array>(),
     deployments: new Map<string, Deployment>(),
@@ -57,6 +66,7 @@ function fakeVercel() {
         method: request.method,
         path: url.pathname,
         teamId: url.searchParams.get("teamId"),
+        decrypt: url.searchParams.get("decrypt"),
         body,
         headers: request.headers,
       })
@@ -68,6 +78,7 @@ function fakeVercel() {
           name: body.name,
           ssoProtection: body.ssoProtection,
           env: {},
+          hints: {},
         }
         state.projects.set(project.id, project)
         return Response.json(project)
@@ -79,8 +90,17 @@ function fakeVercel() {
         state.projects.delete(project.id)
         return new Response(null, { status: 204 })
       }
-      if (project && projectRoute?.[2] && request.method === "GET")
-        return Response.json({ envs: Object.entries(project.env).map(([key, value]) => ({ key, value })) })
+      if (project && projectRoute?.[2] && request.method === "GET") {
+        const decrypt = url.searchParams.get("decrypt") === "true"
+        return Response.json({
+          envs: Object.entries(project.env).map(([key, value]) => ({
+            key,
+            // As Vercel does, plaintext values only come back to a caller that asks to decrypt them.
+            ...(decrypt ? { value } : {}),
+            ...(project.hints[key] ? { contentHint: project.hints[key] } : {}),
+          })),
+        })
+      }
       if (project && projectRoute?.[2]) {
         project.env[body.key] = body.value
         return Response.json({})
@@ -99,7 +119,10 @@ function fakeVercel() {
         // Vercel refuses a second connection whose variables would collide with ones already on the project.
         if (connected && key in connected.env)
           return Response.json({ error: { message: `${key} already exists` } }, { status: 400 })
-        if (connected) connected.env[key] = storeId
+        if (connected) {
+          connected.env[key] = storeId
+          connected.hints[key] = { storeId }
+        }
         return Response.json({})
       }
       if (route === "POST /v2/files") {
@@ -339,6 +362,7 @@ describe("Vercel artifacts", () => {
         expect(vercel.state.connections).toHaveLength(1)
         const project = [...vercel.state.projects.values()][0]
         expect(project?.env.FILES_STORE_ID).toBe(vercel.state.connections[0]?.storeId)
+        expect(vercel.state.requests.filter((request) => request.decrypt === "true")).toEqual([])
       }),
     ),
   )

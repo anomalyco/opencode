@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "在 OpenCode Models 或 Go 上透過單一 WebSocket 執行 OpenAI Responses 輪次，用 previous_response_id 延續對話，並中斷正在執行的回應。"
+---
+
+Responses WebSocket 會為一段對話保持一條連線開啟，而不是每一輪都送出新的 HTTP 請求。每個輪次都是普通的 Responses 請求，因此模型路由、協定轉譯、計費與用量都與 [OpenAI Responses](/console/api/inference#openai-responses) 端點一致。連線關閉後，對話上下文不會被保存。
+
+在自己的用戶端中，可將它與 [OpenCode Models](/console/models) 的付費模型或 [Go](/console/go) 訂閱一起使用。免費聊天模型只能在 OpenCode 內使用。
+
+## 端點
+
+| 模型            | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+兩個端點接受相同的幀與標頭。Go 模型要使用 Go 的 URL。Go 模型 ID 請參閱 [Go 端點](/console/go#endpoints)。
+
+全量幀會省略 `previous_response_id` 或將它設為 `null`，並開啟新的上下文。連線上的第一幀必須是全量幀，而全量幀需要 `model`。增量幀包含 `previous_response_id`，延續該連線上最後一個已完成的回應。兩者都是 `response.create` 幀。
+
+## 驗證
+
+以 bearer 權杖傳送[個人 API 金鑰](/console/api#personal-api-keys)或[服務帳號金鑰](/console/api#service-accounts)，並為該對話附上穩定的工作階段 ID。
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+閘道用工作階段 ID 讓該對話的路由與提示詞快取親和性保持穩定。它不是對話上下文。即使重複使用工作階段 ID，新連線也會從沒有檢查點的狀態開始。要延續對話，請重新連線，並傳送包含先前輸入的全量幀。
+
+握手會檢查這兩個標頭是否存在。缺少金鑰會回傳 HTTP `401`，缺少工作階段會回傳 `400`，沒有可用容量會回傳 `503`。金鑰存在但無效時會通過握手，隨後它的第一個輪次會回傳狀態為 `401` 的 `error` 事件並關閉連線。
+
+## 連線並傳送一個輪次
+
+安裝 `ws`，把範例儲存為 `example.mjs`，並用你的 API 金鑰執行它。這是一次性範例：傳送一個輪次，並在該輪次結束時關閉 socket。
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+若要在同一條連線上繼續，請參閱下一節。
+
+<Callout>
+  瀏覽器的 `WebSocket` 無法設定 `Authorization` 或 `x-opencode-session`。請使用搭配 `ws` 的
+  Node、Bun，或能設定握手標頭的其他用戶端。
+</Callout>
+
+模型輪次是 `response.create` 幀。在 `type` 之外帶上 Responses 請求欄位，例如 `model`、`input`、`instructions` 與 `tools`。`response.interrupt` 是唯一的另一種幀類型。
+
+每則 Responses 訊息都是串流中的一個 JSON 事件。`response.created` 攜帶回應 ID，`response.output_text.delta` 攜帶文字，`response.completed` 攜帶最終回應以及用量與成本。一個輪次以終止事件結束，而且不會傳送 `[DONE]`。
+
+該 socket 一律串流，也不儲存對話，因此 `stream`、`store`、`background` 與 `stream_options` 不會改變它的行為。
+
+`response.completed` 上的 `usage` 與 HTTP 回應具有相同的成本欄位。請參閱[成本](/console/api/inference#cost)。
+
+## 繼續對話
+
+在上一個回應完成後傳送一個增量幀。它的輸入會附加到連線的檢查點，該檢查點保存先前的輸入與已完成的回應輸出。在上面的範例中，於 `response.completed` 處理函式內移除 `socket.close()`，並用剛收到的 ID 傳送下一個輪次。
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` 必須指向這條連線上最後一個已完成的回應。該 ID 是 `response.created` 或 `response.completed` 中的 `response.id`，例如 `resp_ws_...`。
+
+- 不帶 `previous_response_id` 的全量幀會開啟新的上下文。如果全量輪次失敗，先前的檢查點仍然可用。
+- 增量幀不能變更模型。它會回傳 `previous_response_not_found`，`param` 設為 `model`，並保持連線開啟。
+- 其他欄位從檢查點繼承。`client_metadata` 依輪次處理，從不繼承。只傳送有變更的內容。`text` 或 `reasoning` 這類巢狀物件會整塊取代，因此要傳送完整的物件。要清空工具，請傳送 `"tools": []`。
+- 過期的 ID、來自其他連線的 ID，或來自其他回應的 ID 都會回傳 `previous_response_not_found`，並保持連線開啟。請傳送全量幀重新開始。
+- 新 socket 從不接受 `previous_response_id`。請以全量幀開始。
+- 只有已完成的回應才會成為下一個檢查點。失敗與被中斷的輪次會讓先前的檢查點保持原樣。
+
+## 中斷回應
+
+在回應執行期間傳送 `response.interrupt` 幀。使用 `response.created` 中的 `response.id`。
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+對於已發出 `response.created` 且尚未到達終止事件的回應，第一次中斷會收到 `response.interrupt.accepted`，接著收到 `response.incomplete`，其中 `incomplete_details.reason` 為 `interrupted`。重複中斷以及終止事件之後的中斷只會收到 `response.interrupt.accepted`。在 `response.created` 之前，accepted 事件可能攜帶 `"response_id": null`。
+
+中斷會停止交付並結算該輪次，但不保證上游立即取消。
+
+如果省略 `response_id`，該幀會指向進行中的回應。有輪次正在進行時，不同的 `response_id` 會回傳 `previous_response_not_found` 並保持連線開啟。沒有輪次進行時，該幀會被接受，但不會啟動新的輪次。
+
+## 保持連線存活
+
+在一個輪次中，若 25 秒內沒有其他事件，伺服器會傳送 `{"type":"keepalive"}`。請忽略它。它沒有 `sequence_number`，也不會改變回應或其用量。
+
+傳送下一個輪次之前，請等待 `response.completed`、`response.failed` 或 `response.incomplete`。在該終止事件之前傳送的幀會收到 code 為 `response_in_progress` 的 `error` 事件，而且不會排入佇列。
+
+| 限制               | 值      |
+| ------------------ | ------- |
+| 首幀               | 30 秒   |
+| 閒置連線           | 3 分鐘  |
+| 保活               | 25 秒   |
+| 每條連線的上下文   | 32 MiB  |
+| 每個輪次的輸出     | 8 MiB   |
+| 最大的入站幀       | 32 MiB  |
+| 終止事件後等待的幀 | 256 KiB |
+
+終止事件之後，閘道可能仍在完成該輪次。下一幀會等待一個槽位，且不得超過 256 KiB。超過 256 KiB 但不超過 32 MiB 的幀會收到 `websocket_connection_limit_reached`，而且不會排入佇列。請稍候片刻再重新傳送，或以全量幀重新連線。超過 32 MiB 的幀會以 code `1009` 關閉。沒有輪次在收尾時，32 MiB 的入站上限仍然適用。
+
+閒置連線會以 code `1000` 關閉。關閉 socket 會捨棄其上下文。既沒有 `GET /responses/{id}` 路由，也沒有可恢復的已儲存對話。
+
+## 錯誤
+
+連線層級錯誤是一個 `error` 事件，帶有 `code`、`message`、`param`、`status`，以及一個巢狀的 `error` 物件，其中包含相同的 `code`、`message` 與 `param`。例如，在回應執行期間傳送的幀會回傳下面這個事件。
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+串流開始之後發生供應商失敗時，會產生 `response.failed`。
+
+| 發生了什麼                        | 你會得到什麼                                                                |
+| --------------------------------- | --------------------------------------------------------------------------- |
+| 連線時缺少金鑰                    | HTTP `401`                                                                  |
+| 連線時缺少工作階段                | HTTP `400`                                                                  |
+| 連線時沒有可用容量                | HTTP `503`                                                                  |
+| 金鑰無效                          | 狀態為 `401` 的 `error` 事件，然後關閉                                      |
+| 供應商回傳 `401` 或 `403`         | 帶有該狀態的 `error` 事件，然後關閉                                         |
+| 在終止事件之前傳送幀              | code 為 `response_in_progress` 的 `error`                                   |
+| `previous_response_id` 過期或錯誤 | code 為 `previous_response_not_found` 的 `error`                            |
+| 在增量幀中變更模型                | `previous_response_not_found`，`param` 設為 `model`                         |
+| 無效的 JSON 或幀類型              | `error`，然後以 `1008` 關閉                                                 |
+| 30 秒內沒有首幀                   | code 為 `websocket_connection_limit_reached` 的 `error`，然後以 `1008` 關閉 |
+| 超過 32 MiB 的幀                  | 以 `1009` 關閉                                                              |
+| 上下文或輸出超出預算              | 以 `1009` 關閉                                                              |
+| 共享容量耗盡                      | 以 `1009` 關閉                                                              |
+| 閒置 3 分鐘                       | 以 `1000` 關閉                                                              |
+| 供應商在串流中途失敗              | `response.failed`                                                           |
+
+連線共享推論閘道的容量。連線時的 `503` 或輪次中途的 `1009` 可能來自這份共享容量，即使本條連線仍低於它自己的上限。
+
+其他在串流開始之前的拒絕會保留連線及其先前的檢查點。失敗或被中斷的輪次不會提交輸出。

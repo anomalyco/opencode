@@ -1,19 +1,29 @@
-// opencode:plugin: host-marked plugin API module so errors locate at the plugin's call frame and opencode:host stays
-// unreachable from plugin code.
-import {
+// opencode:plugin: the plugin API module. The entry imports it before the plugin's modules, so it takes the host's
+// functions from the run's global and seals them (`seal`) before any of the plugin's code runs: the plugin reaches them
+// only through what this module exports.
+const host = __opencode_host
+host.seal()
+const {
+  clientKeys,
   done,
   fail,
   memoSame,
+  next,
   parkDone,
   parkTry,
   rawChanged,
   rawClient,
+  rawFetch,
+  rawForeground,
   rawHost,
   rawLocate,
   rawOwner,
   rawRead,
   rawSetOwner,
+  rawSetup,
   rawSleep,
+  rawSnapshot,
+  ready,
   regCodeBlock,
   regCommand,
   regLayer,
@@ -26,10 +36,8 @@ import {
   regStorageKey,
   regSurface,
   setCanWait,
-  setupId,
-  setupOptions,
   taskEnded,
-} from "opencode:host"
+} = host
 
 export const contract = "2.0"
 export const IMAGE_BOUNDS = "image-bounds"
@@ -39,12 +47,84 @@ export const FENCE_NODE = "fence-node"
 export const KEEP = Object.freeze({ type: "keep" })
 export const HIDE = Object.freeze({ type: "hide" })
 
-export const client = rawClient
-export const sleep = rawSleep
-
 const SLOTS = 64
+const MAX_LOC_CACHE = 8
 const CHANGED_LISTS = ["sessions", "lists", "messages", "locations"]
 const handlers = []
+// The promises of waits the host started, by its id; `dispatch` settles them.
+const waits = new Map()
+// Stamp-cached, deep-frozen snapshots for heavy reads; callers receive a shallow `.slice()` copy.
+const snapshots = { models: new Map(), providers: new Map(), sessions: null, tabs: null }
+
+function locKey(loc) {
+  if (loc === undefined || loc === null) return ""
+  if (typeof loc !== "object" || Array.isArray(loc) || typeof loc.directory !== "string") return null
+  const ws = loc.workspace
+  if (ws !== undefined && ws !== null && typeof ws !== "string") return null
+  return ws === undefined || ws === null
+    ? "0:" + loc.directory
+    : "1:" + loc.directory.length + ":" + loc.directory + ":" + ws
+}
+
+function cachedList(slot, kind) {
+  const hit = snapshots[slot]
+  const res = rawSnapshot(kind, hit ? hit.stamp : 0)
+  if (res === true) return hit.value.slice()
+  snapshots[slot] = res[0] ? { stamp: res[0], value: res[1] } : null
+  return res[1].slice()
+}
+
+function cachedCatalog(slot, kind, loc) {
+  const key = locKey(loc)
+  if (key === null) {
+    const res = rawSnapshot(kind, 0, loc)
+    return res === undefined ? undefined : res[1].slice()
+  }
+  const map = snapshots[slot]
+  const hit = map.get(key)
+  const res = rawSnapshot(kind, hit ? hit.stamp : 0, loc)
+  if (res === undefined) {
+    if (hit) map.delete(key)
+    return undefined
+  }
+  if (res === true) return hit.value.slice()
+  if (hit) {
+    hit.stamp = res[0]
+    hit.value = res[1]
+  } else {
+    if (map.size >= MAX_LOC_CACHE) map.delete(map.keys().next().value)
+    map.set(key, { stamp: res[0], value: res[1] })
+  }
+  return res[1].slice()
+}
+
+// A wait's promise: `started` is its id, or why the host could not start it.
+function wait(started) {
+  if (typeof started === "string") return Promise.reject(hostError("HostError", started))
+  return new Promise((resolve, reject) => waits.set(started, { resolve, reject }))
+}
+
+function hostError(name, message) {
+  const err = new Error(message)
+  err.name = name
+  return err
+}
+
+// Each path of `client` calls its operation, and lists the paths under it.
+function clientNode(prefix, node) {
+  for (const key of clientKeys(prefix)) {
+    const path = prefix ? prefix + "." + key : key
+    let child = null
+    Object.defineProperty(node, key, {
+      enumerable: true,
+      get: () => child || (child = clientNode(path, (input) => wait(rawClient(path, input)))),
+    })
+  }
+  return Object.freeze(node)
+}
+
+export const client = clientNode("", {})
+export const sleep = (ms) => wait(rawSleep(ms))
 
 let activeHost = null
 
@@ -118,7 +198,13 @@ function reportTaskError(token, err) {
   reportError(token, err)
 }
 
-export function dispatch(call) {
+function dispatch(call) {
+  if (call[1] < 0) {
+    const asked = waits.get(call[2])
+    waits.delete(call[2])
+    if (asked) call[3] ? asked.resolve(call[4]) : asked.reject(hostError(call[5], call[4]))
+    return
+  }
   const token = call[0]
   const entry = handlers[call[1]]
   setCanWait(entry.syncKind === null)
@@ -223,14 +309,44 @@ export function every(ms, f) {
   })
 }
 
+let started = false
+
+// Runs the plugin's `setup`, then its calls for as long as the activation lives. The entry calls it once, with the
+// entry module and its file.
+export async function start(entry, file) {
+  if (started) throw new TypeError("start runs once, from the entry")
+  started = true
+  const run = entry && typeof entry.setup === "function" ? entry.setup : entry
+  const setupStack = entry && typeof entry.stack === "string" ? entry.stack : ""
+  if (typeof run !== "function") throw new TypeError("plugin entry must export default define((setup) => { ... })")
+  const result = run(tasked())
+  if (result && typeof result.then === "function") {
+    const loc = rawLocate(Function.prototype.toString.call(run))
+    const name = run.name || "<anonymous>"
+    const frame = loc ? "    at " + name + " (" + loc + ")" : ""
+    const fallback = setupStack || "    at " + name + " (" + file + ":1:1)"
+    fail(0, "TypeError", "plugin setup cannot wait", frame ? (setupStack ? frame + "\n" + setupStack : frame) : fallback)
+    throw new TypeError("plugin setup cannot wait")
+  }
+  ready()
+  for (;;) dispatch(await next())
+}
+
 export function define(setup) {
   if (typeof setup !== "function") throw new TypeError("define needs a setup function")
   return Object.freeze({ setup, stack: new Error().stack || "" })
 }
 
-export function tasked() {
+function tasked() {
   setCanWait(false)
-  const readObj = Object.freeze({ ...rawRead })
+  const [setupId, setupOptions] = rawSetup()
+  const cachedReads = {
+    models: (loc) => cachedCatalog("models", 0, loc),
+    providers: (loc) => cachedCatalog("providers", 1, loc),
+    sessions: () => cachedList("sessions", 2),
+    tabs: () => cachedList("tabs", 3),
+  }
+  const readObj = Object.freeze({ ...rawRead, ...cachedReads })
   const dialogs = new Map()
   const slots = new Array(SLOTS).fill(null)
   const closedCmd = setupId + ".task.closed"
@@ -271,6 +387,9 @@ export function tasked() {
 
   const hostObj = Object.freeze({
     ...rawHost,
+    ...cachedReads,
+    fetch: (spec) => wait(rawFetch(spec)),
+    foreground: (spec) => wait(rawForeground(spec)),
     select: (spec) => askDialog("host.select", "select", spec),
     prompt: (spec) => askDialog("host.prompt", "prompt", spec),
     confirm: (spec) => askDialog("host.confirm", "confirm", spec),

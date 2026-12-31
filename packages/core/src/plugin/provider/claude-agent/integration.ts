@@ -10,8 +10,6 @@ import { ClaudeProvider } from "./provider.js"
 
 export const METHOD_ID = "claude-login"
 
-// The login method only records that the user chose Claude Code. The login itself belongs to `claude`, and the plugin
-// never sees a token (specs/v2/claude-agent-provider.md, "Login").
 export const register = Effect.fn("ClaudeIntegration.register")(function* (
   ctx: Context,
   status: ClaudeStatus.Interface,
@@ -22,7 +20,7 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
     })
     editor.method.update({
       integrationID: ClaudeProvider.ID,
-      method: { id: METHOD_ID, type: "external", label: "Claude Code login (claude auth login)" },
+      method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
     })
   })
 
@@ -56,7 +54,11 @@ function problem(state: ClaudeStatus.State): IntegrationConnection.Status | unde
     }
   // The message already says what went wrong with Claude Code.
   if (state.type === "failed") return { status: "needs_auth", message: state.message }
-  if (state.type === "ready" && !ClaudeProbe.isLoggedIn(state.probe.account))
-    return { status: "needs_auth", message: ClaudeProbe.loginMessage(state.configDir) }
+  if (state.type === "ready") {
+    const version = ClaudeProbe.versionError(state.probe.version)
+    if (version) return { status: "needs_auth", message: version.message }
+    if (!ClaudeProbe.isLoggedIn(state.probe.account))
+      return { status: "needs_auth", message: ClaudeProbe.loginMessage(state.configDir) }
+  }
   return undefined
 }

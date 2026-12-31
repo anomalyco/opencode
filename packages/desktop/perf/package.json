@@ -1,0 +1,10 @@
+{
+  "name": "rune-desktop-perf",
+  "private": true,
+  "scripts": {
+    "pre-release": "bun run pre-release.ts"
+  },
+  "devDependencies": {
+    "@hona/strobe": "0.44.1"
+  }
+}

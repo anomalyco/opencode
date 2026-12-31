@@ -1,13 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
-import { ai, type Freeform, LanguageModel, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, type Freeform, type Model, StreamEvent, Message, ToolCallPart } from "../../src/effect.js"
 import * as AmazonBedrock from "../../src/providers/amazon-bedrock.js"
 import * as Anthropic from "../../src/providers/anthropic.js"
 import * as Azure from "../../src/providers/azure.js"
 import * as DigitalOcean from "../../src/providers/digitalocean.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
-import * as OpenAICompatibleResponses from "../../src/providers/openai-compatible-responses.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import * as Venice from "../../src/providers/venice.js"
 import * as VercelAIGateway from "../../src/providers/vercel-ai-gateway.js"
@@ -17,6 +16,7 @@ import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const GRAMMAR = 'start: "ZZ" /[0-9]{3}/'
 
@@ -35,14 +35,15 @@ const lark = tools({ type: "lark", grammar: GRAMMAR })
 // The same tool without `freeform`, as a caller declares it for a model without custom tools.
 const plain = tools()
 
-const body = (model: LanguageModel, freeform = lark) =>
+const body = (model: Model, freeform = lark) =>
   compileRequest(
     ai.request({ model, prompt: "Run it.", tools: freeform, toolChoice: { type: "tool", name: "run" } }),
   ).pipe(Effect.map((prepared) => prepared.body))
 
 // A model only takes freeform tools in the formats its capabilities list.
-const withFreeform = <Model extends LanguageModel>(model: Model) =>
-  LanguageModel.update(model, {
+const withFreeform = <M extends Model>(model: M) =>
+  languageModel({
+    ...model,
     capabilities: {
       ...model.capabilities,
       tools: { ...model.capabilities?.tools, freeform: ["text", "lark", "regex"] },
@@ -115,7 +116,9 @@ describe("freeform tools", () => {
         Azure.azure({ ...settings, resourceName: "fixture" }).model("gpt-5.4", { api: "responses" }),
         AmazonBedrock.amazonBedrock({ ...settings, region: "us-east-1" }).model("openai.gpt-5.4", { api: "responses" }),
         VercelAIGateway.vercelAIGateway(settings).model("openai/gpt-5.4", { api: "responses" }),
-        OpenAICompatibleResponses.model("gpt-5.4", { ...settings, baseURL: "https://responses.test/v1" }),
+        OpenAICompatible.openaiCompatible({ ...settings, baseURL: "https://responses.test/v1" }).model("gpt-5.4", {
+          api: "responses",
+        }),
         OpenRouter.openrouter(settings).model("openai/gpt-5.4", { api: "responses" }),
         DigitalOcean.digitalocean(settings).model("openai-gpt-5.4", { api: "responses" }),
         Venice.venice(settings).model("openai-gpt-54", { api: "responses" }),
@@ -264,35 +267,42 @@ describe("freeform tools", () => {
 
       expect(yield* input(lark, custom)).toEqual([
         { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
-        { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(plain, custom)).toEqual([
         { type: "function_call", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
-        { type: "function_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(lark, { itemId: "fc_1" })).toEqual([
         { type: "custom_tool_call", call_id: "call_1", name: "run", input: "ZZ123", status: "completed" },
-        { type: "custom_tool_call_output", call_id: "call_1", output: '"ok"' },
+        { type: "custom_tool_call_output", call_id: "call_1", output: "ok" },
       ])
       expect(yield* input(plain, { itemId: "fc_1" })).toEqual([
-        { type: "function_call", id: "fc_1", call_id: "call_1", name: "run", arguments: '{"code":"ZZ123"}', status: "completed" },
-        { type: "function_call_output", call_id: "call_1", output: '"ok"' },
+        {
+          type: "function_call",
+          id: "fc_1",
+          call_id: "call_1",
+          name: "run",
+          arguments: '{"code":"ZZ123"}',
+          status: "completed",
+        },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
       ])
 
-      const messages = (model: LanguageModel, declared = lark) =>
+      const messages = (model: Model, declared = lark) =>
         compileRequest(ai.request({ model, messages: history(custom), tools: declared })).pipe(
           Effect.map((prepared) => prepared.body.messages.slice(1)),
         )
       expect(yield* messages(chat)).toMatchObject([
         { role: "assistant", tool_calls: [{ id: "call_1", type: "custom", custom: { name: "run", input: "ZZ123" } }] },
-        { role: "tool", tool_call_id: "call_1", content: '"ok"' },
+        { role: "tool", tool_call_id: "call_1", content: "ok" },
       ])
       expect(yield* messages(chat, plain)).toMatchObject([
         {
           role: "assistant",
           tool_calls: [{ id: "call_1", type: "function", function: { name: "run", arguments: '{"code":"ZZ123"}' } }],
         },
-        { role: "tool", tool_call_id: "call_1", content: '"ok"' },
+        { role: "tool", tool_call_id: "call_1", content: "ok" },
       ])
       expect(yield* messages(Anthropic.model("claude-sonnet-4-5", { apiKey: "test" }))).toMatchObject([
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "run", input: { code: "ZZ123" } }] },
@@ -335,7 +345,7 @@ describe("freeform tools", () => {
   const RAW = `${LINE}\nawait build()`
   const INPUT = { code: "await build()", background: true, timeout: 5 }
   const item = { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "run", input: "" }
-  const generate = (events: ReadonlyArray<unknown>, model: LanguageModel = responses) =>
+  const generate = (events: ReadonlyArray<unknown>, model: Model = responses) =>
     generateResponse(ai.request({ model, prompt: "Run it.", tools: optionsTool })).pipe(
       Effect.provide(fixedResponse(sseEvents(...events))),
     )
@@ -354,7 +364,7 @@ describe("freeform tools", () => {
         },
       })
       // A model that only takes text gets no grammar, and other protocols the JSON tool as is.
-      const text = LanguageModel.update(responses, { capabilities: { tools: { freeform: ["text"] } } })
+      const text = languageModel({ ...responses, capabilities: { tools: { freeform: ["text"] } } })
       expect((yield* body(text, optionsTool)).tools).toEqual([{ ...sent, format: { type: "text" } }])
       expect((yield* body(Anthropic.model("claude-sonnet-4-5", { apiKey: "test" }), optionsTool)).tools).toMatchObject([
         { name: "run", description: "Run code", input_schema: { properties: { background: {}, timeout: {} } } },

@@ -107,8 +107,14 @@ const layer = Layer.effect(
         const gitDirectory = AbsolutePath.make(
           path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
         )
-        const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
-          ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        const existing = new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        // A store whose object format differs from the project's can't read its objects; `create` replaces it.
+        const reusable =
+          (yield* fs.existsSafe(path.join(gitDirectory, "HEAD"))) &&
+          (yield* git.repo.objectFormat(existing).pipe(Effect.mapError((cause) => failure("capture", cause)))) ===
+            (yield* git.repo.objectFormat(source).pipe(Effect.mapError((cause) => failure("capture", cause))))
+        const snapshotRepository = reusable
+          ? existing
           : yield* git.repo
               .create({ worktree, gitDirectory, seed: source })
               .pipe(Effect.mapError((cause) => failure("capture", cause)))
@@ -130,6 +136,25 @@ const layer = Layer.effect(
 
     const enabled = () => location.vcs?.type === "git" && state.get().enabled
 
+    // A home folder or the filesystem root, opened as a Git worktree (a dotfiles repository), would be copied into the
+    // store on every turn, the store's own files included. Such a folder isn't snapshotted.
+    const tooBroad = yield* Effect.cached(
+      Effect.gen(function* () {
+        const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => path.resolve(value)))
+        const directory = yield* real(location.directory)
+        const reason =
+          directory === path.parse(directory).root
+            ? "the filesystem root"
+            : directory === (yield* real(global.home))
+              ? "the home folder"
+              : FSUtil.contains(directory, yield* real(global.data))
+                ? "a folder that holds OpenCode's own data"
+                : undefined
+        if (reason) yield* Effect.logWarning(`snapshots are off because ${directory} is ${reason}`)
+        return reason !== undefined
+      }),
+    )
+
     // `objects.pack` takes a cross-process lock, so a run that outlasts the interval never overlaps the next.
     let lastPackCheck = Number.NEGATIVE_INFINITY
     const packWhenDue = Effect.fnUntraced(function* (repository: Git.Repository) {
@@ -143,7 +168,7 @@ const layer = Layer.effect(
     })
 
     const capture = Effect.fn("Snapshot.capture")(function* () {
-      if (!enabled()) return undefined
+      if (!enabled() || (yield* tooBroad)) return undefined
       return yield* Effect.gen(function* () {
         const repo = yield* repository
         const tree = yield* git.tree.capture({
@@ -181,6 +206,7 @@ const layer = Layer.effect(
     })
 
     const files = Effect.fn("Snapshot.files")(function* (input: CompareInput) {
+      if (input.from === input.to) return []
       const compared = yield* comparison("files", input)
       const changed = yield* git.tree
         .files({ repository: compared.repository, from: compared.from, to: compared.to })
@@ -191,7 +217,7 @@ const layer = Layer.effect(
     })
 
     const diff = Effect.fn("Snapshot.diff")(function* (input: DiffInput) {
-      if (input.paths?.length === 0) return []
+      if (input.from === input.to || input.paths?.length === 0) return []
       const compared = yield* comparison("diff", input)
       // Only an explicit selection becomes a pathspec; ignored paths are dropped from the result instead.
       const diffs = yield* git.tree

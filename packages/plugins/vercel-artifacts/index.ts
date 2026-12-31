@@ -77,19 +77,20 @@ export default Plugin.define({
 
       const stores = { ...previous?.stores }
       const missing = manifest.bindings.filter((item) => stores[item.name] === undefined)
-      // An update that failed after connecting a store left it on the project under its prefix, so reuse it.
+      // An update that failed after connecting a store left it on the project under its prefix, so reuse it. The store
+      // ID is in the variable's content hint, so the list is read without decrypting any secret values.
       const env =
         previous !== undefined && missing.length > 0
           ? (
-              await call<{ envs: { key: string; value?: string }[] }>(
+              await call<{ envs: { key: string; contentHint?: { storeId: string } }[] }>(
                 "GET",
-                `/v10/projects/${project.id}/env?decrypt=true`,
+                `/v10/projects/${project.id}/env`,
                 { team, signal },
               )
             ).envs
           : []
       for (const binding of missing) {
-        const connected = env.find((item) => item.key === `${binding.name}_STORE_ID`)?.value
+        const connected = env.find((item) => item.key === `${binding.name}_STORE_ID`)?.contentHint?.storeId
         if (connected) {
           stores[binding.name] = connected
           continue

@@ -1,12 +1,13 @@
 import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, LanguageModel, Message } from "../../src/effect.js"
+import { ai, Message } from "../../src/effect.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { Groq } from "../../src/providers/groq.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { weatherTool } from "../recorded-scenarios.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
   Effect.gen(function* () {
@@ -27,8 +28,8 @@ it.effect("Groq reuses Chat streaming and defaults to parsed reasoning", () =>
 
 it.effect("Groq lowers its own options for custom catalog identities and endpoints", () =>
   Effect.gen(function* () {
-    const model = LanguageModel.update(
-      Groq.model("qwen/qwen3.6-27b", {
+    const model = languageModel({
+      ...Groq.model("qwen/qwen3.6-27b", {
         apiKey: "fixture",
         baseURL: "https://gateway.example/v1",
         headers: { "x-client": "test" },
@@ -38,8 +39,8 @@ it.effect("Groq lowers its own options for custom catalog identities and endpoin
         serviceTier: "flex",
         user: "test-user",
       }),
-      { provider: "custom-groq" },
-    )
+      provider: "custom-groq",
+    })
     const compiled = yield* compileRequest(
       ai.request({
         model,
@@ -118,6 +119,35 @@ it.effect("Groq omits reasoning_format for the GPT-OSS family by default", () =>
       expect(compiled.body.reasoning_format).toBeUndefined()
       expect(compiled.body.include_reasoning).toBeUndefined()
     }
+  }),
+)
+
+it.effect("Groq omits reasoning_format for non-reasoning models", () =>
+  Effect.gen(function* () {
+    const provider = Groq.groq({ apiKey: "fixture" })
+    for (const id of ["allam-2-7b", "meta-llama/llama-prompt-guard-2-22m", "meta-llama/llama-prompt-guard-2-86m"]) {
+      const compiled = yield* compileRequest(ai.request({ model: provider.model(id), prompt: "Hello" }))
+      expect(compiled.body.reasoning_format).toBeUndefined()
+    }
+
+    const unsupported = languageModel({
+      ...provider.model("llama-3.3-70b-versatile"),
+      capabilities: { reasoning: { supported: false } },
+    })
+    expect(
+      (yield* compileRequest(ai.request({ model: unsupported, prompt: "Hello" }))).body.reasoning_format,
+    ).toBeUndefined()
+
+    const supported = languageModel({
+      ...provider.model("allam-2-7b"),
+      capabilities: { reasoning: { supported: true } },
+    })
+    expect((yield* compileRequest(ai.request({ model: supported, prompt: "Hello" }))).body.reasoning_format).toBe(
+      "parsed",
+    )
+
+    const standalone = yield* compileRequest(ai.request({ model: provider.model("qwen/qwen3-32b"), prompt: "Hello" }))
+    expect(standalone.body.reasoning_format).toBe("parsed")
   }),
 )
 

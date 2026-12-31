@@ -500,13 +500,14 @@ async fn bulk_history(mode: &str) {
     data.message_sync(&session).await.unwrap();
     let load = {
         let (data, session) = (data.clone(), session.clone());
-        let options = if join { LoadMore::default() } else { LoadMore { all: true, cancel: Some(cancel.clone()) } };
+        let options =
+            if join { LoadMore::default() } else { LoadMore { all: true, cancel: Some(cancel.clone()), keep: None } };
         tokio::spawn(data.message_load_more(&session, options))
     };
     tokio::task::yield_now().await;
     let joined = {
         let (data, session, cancel) = (data.clone(), session.clone(), cancel.clone());
-        tokio::spawn(data.message_load_more(&session, LoadMore { all: true, cancel: Some(cancel) }))
+        tokio::spawn(data.message_load_more(&session, LoadMore { all: true, cancel: Some(cancel), keep: None }))
     };
     let limit =
         |query: &Vec<(String, String)>| query.iter().find(|(key, _)| key == "limit").map(|(_, value)| value.clone());
@@ -538,7 +539,7 @@ async fn bulk_history(mode: &str) {
         "cancel-retry" | "cancel-page" => {
             let (data, session) = (data.clone(), session.clone());
             let all = mode == "cancel-retry";
-            Some(tokio::spawn(data.message_load_more(&session, LoadMore { all, cancel: None })))
+            Some(tokio::spawn(data.message_load_more(&session, LoadMore { all, cancel: None, keep: None })))
         }
         _ => None,
     };
@@ -1180,4 +1181,72 @@ async fn deltas_are_kept_while_listened_and_bounded() {
     data.apply(vec![delta(10)]);
     let fourth = data.listen_deltas();
     assert!(fourth.take(<[_]>::is_empty), "kept with no listener");
+}
+
+#[tokio::test(flavor = "local")]
+async fn side_parent_tracks_forks_lookups_and_deletions() {
+    let calls = Log::<String>::default();
+    let seen = calls.clone();
+    let data = data(
+        handler(move |req: Req| {
+            seen.push(req.path.clone());
+            async move {
+                match req.path.as_str() {
+                    "/api/experimental/session/ses_lookup/side/metadata" => {
+                        ok(json!({ "data": { "mainSessionID": "ses_main" } }))
+                    }
+                    _ => Reply::Text(404, "Not Found".into()),
+                }
+            }
+        }),
+        Options::default(),
+    );
+    let fork_info = |sid: &str, forked: bool| {
+        let mut value = session(0);
+        value["id"] = json!(sid);
+        if forked {
+            value["fork"] = json!({ "sessionID": "ses_main", "boundary": { "type": "before", "messageID": "msg_1" } });
+        }
+        info(value)
+    };
+    let forked = |sid: &str, side: bool| {
+        let mut value = durable(
+            "session.forked",
+            "evt_f",
+            1,
+            json!({ "sessionID": sid, "parentID": "ses_main", "boundary": { "type": "before", "messageID": "msg_1" } }),
+        );
+        if side {
+            value["metadata"] = json!({ "sideThread": true });
+        }
+        value
+    };
+    emit(&data, forked("ses_side", true));
+    emit(&data, forked("ses_plain", false));
+    assert_eq!(data.read(|s| s.side_parent("ses_side").cloned()), Some(id("ses_main")));
+    assert_eq!(data.read(|s| s.side_parent("ses_plain").cloned()), None);
+
+    for (sid, is_fork) in [("ses_root", false), ("ses_plain", true), ("ses_lookup", true), ("ses_old", true)] {
+        data.remember(fork_info(sid, is_fork));
+    }
+    let mut taken = Taken::default();
+    taken.take(&data);
+    data.sync_side_parent(&id("ses_root")).await.unwrap();
+    data.sync_side_parent(&id("ses_plain")).await.unwrap();
+    let (a, b) =
+        futures_util::future::join(data.sync_side_parent(&id("ses_lookup")), data.sync_side_parent(&id("ses_lookup")))
+            .await;
+    a.and(b).unwrap();
+    assert_eq!(data.read(|s| s.side_parent("ses_lookup").cloned()), Some(id("ses_main")));
+    assert!(taken.take(&data).1.has("ses_lookup", Touched::INFO));
+    data.sync_side_parent(&id("ses_old")).await.unwrap();
+    data.sync_side_parent(&id("ses_old")).await.unwrap();
+    assert_eq!(data.read(|s| s.side_parent("ses_old").cloned()), None);
+    assert_eq!(
+        calls.get(),
+        ["/api/experimental/session/ses_lookup/side/metadata", "/api/experimental/session/ses_old/side/metadata"]
+    );
+
+    emit(&data, durable("session.deleted", "evt_d", 2, json!({ "sessionID": "ses_side" })));
+    assert!(data.read(|s| s.is_missing("ses_side") && s.side_parent("ses_side") == Some(&id("ses_main"))));
 }

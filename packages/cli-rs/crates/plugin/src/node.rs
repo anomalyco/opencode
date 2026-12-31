@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opencode_plugin_abi::{self as abi, Fence, Fenced, Line, v2};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::theme::Theme;
 use opentui::input::{MouseButton, MouseEventKind};
 use opentui::keymap::Disposer;
 use opentui::prelude::*;
@@ -149,12 +149,14 @@ impl Mount {
     }
 
     pub fn draw(&self, host: &dyn Host, changed: &abi::Changed) {
-        let input = self.input.borrow().clone();
-        let node = match (self.render)(host, &input, changed) {
+        let render = (self.render)(host, &self.input.borrow(), changed);
+        let theme = host.theme();
+        let node = match render {
             // A render that keeps what it showed still takes a new theme: its colors are tokens.
-            abi::Render::Keep => match self.shown.borrow().clone() {
-                Some(shown) if !self.tree.borrow().styled_in(&host.theme()) => shown,
-                _ => return,
+            abi::Render::Keep if self.tree.borrow().styled_in(&theme) => return,
+            abi::Render::Keep => match &*self.shown.borrow() {
+                Some(shown) => shown.clone(),
+                None => return,
             },
             abi::Render::Hide => None,
             abi::Render::Show(node) if fits(&node) => Some(node),
@@ -163,7 +165,6 @@ impl Mount {
                 return;
             }
         };
-        let theme = host.theme();
         let hidden = matches!(&*self.shown.borrow(), Some(None)) && node.is_none();
         if hidden || (self.shown.borrow().as_ref() == Some(&node) && self.tree.borrow().styled_in(&theme)) {
             return;
@@ -174,8 +175,8 @@ impl Mount {
             Some(node) => {
                 // TS's `<Slot>` is a fragment, so the node's own layout places it in the slot's parent: the root takes
                 // it, and the node fills the root, which stretches it across.
-                let mut inner = node.clone();
-                if let abi::Node::Box { layout, .. } | abi::Node::Text { layout, .. } = &mut inner {
+                let mut inner = v2::Node::from(node.clone());
+                if let v2::Node::Box { layout, .. } | v2::Node::Text { layout, .. } = &mut inner {
                     let taken = take_layout(layout);
                     if self.layout.get() != Some(taken) {
                         root_layout(&self.root, &taken);
@@ -227,7 +228,7 @@ impl Mount {
                 };
                 // A render's tree has no ids and no keeps, so nothing in it can be refused.
                 let mut applied = Ok(());
-                (self.charge.1)(&mut || applied = tree.apply(&env, &self.root, &[v2::Node::from(inner.clone())]));
+                (self.charge.1)(&mut || applied = tree.apply(&env, &self.root, std::slice::from_ref(&inner)));
                 if let Err(refused) = applied {
                     log::error!("a claim in slot {}: {refused}", self.path);
                 }
@@ -369,7 +370,7 @@ pub fn add(
         abi::Node::Slot { path } => slot(parent, path),
         abi::Node::Markdown { text } => drop(parent.add(&markdown(text))),
         abi::Node::Spinner { label } => {
-            let spinner = opencode_ui::motion::Spinner::new(app).color(theme.interactive().step(200)).label(label);
+            let spinner = opencode_tui_ui::motion::Spinner::new(app).color(theme.interactive().step(200)).label(label);
             parent.add(&spinner);
         }
         abi::Node::Box {
@@ -1029,7 +1030,7 @@ pub(crate) fn color(theme: &Theme, value: Option<&abi::Color>) -> Option<Color> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opencode_ui::theme::{Catalog, ThemeMode};
+    use opencode_tui_ui::theme::{Catalog, ThemeMode};
     use opentui::testing::TestApp;
 
     #[test]
@@ -1229,7 +1230,7 @@ mod tests {
         let shown = |widths: &[u16]| {
             let app = TestApp::new(widths[0], 20);
             let (fences, dark) = (Fences::default(), theme.clone());
-            let mut renderers = opencode_ui::markdown::CodeBlockRenderers::default();
+            let mut renderers = opencode_tui_ui::markdown::CodeBlockRenderers::default();
             let render = move |block: &CodeBlock<'_>| {
                 fences.render(block, &dark, |fence| {
                     // Folds once, as a diagram does: some widths give the same rows, and a narrow one cuts them.
@@ -1240,8 +1241,8 @@ mod tests {
                 })
             };
             renderers.register("x", Rc::new(render));
-            let syntax = opencode_ui::code::syntax_theme(&theme);
-            let view = opencode_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
+            let syntax = opencode_tui_ui::code::syntax_theme(&theme);
+            let view = opencode_tui_ui::markdown::view(&app, &theme, &syntax, &renderers, true, false);
             app.root().add(&view.set_markdown("```x\n```\n\n> ```x\n> ```"));
             app.render();
             for width in &widths[1..] {

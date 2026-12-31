@@ -50,6 +50,7 @@ import {
 } from "../lib/comparison-pages"
 import { baseUrl } from "../lib/language"
 import { providerIconId } from "../lib/provider-icon"
+import { compareOgCard, ogImageAlt, ogImageUrl } from "../og/card-data"
 import { runStatsEffect } from "../stats-runtime"
 import { breadcrumbList, FormatLinks, JsonLd } from "./agent-meta"
 import { NotFoundMeta } from "./not-found-meta"
@@ -192,6 +193,19 @@ export default function ModelCompareDetailPage(props: ModelCompareDetailPageProp
     return canonicalModelComparisonPath(comparisonCatalogEntry(models()[0]), comparisonCatalogEntry(models()[1]))
   })
   const canonicalUrl = createMemo(() => new URL(canonicalPath(), baseUrl).toString())
+  // The share card names this page's own path, not the canonical one, which sorts the models: the /og.png request
+  // loads the same two models in the order this page shows them.
+  const ogCard = createMemo(() =>
+    compareOgCard({
+      path: props.family
+        ? `/data/compare/${params.firstFamily}/${params.secondFamily}`
+        : `/data/compare/${firstLabParam()}/${firstModelParam()}/${secondLabParam()}/${secondModelParam()}`,
+      catalog: { labs: catalog()?.labs ?? [] },
+      models: models()
+        .slice(0, 2)
+        .map((model) => ({ entry: model.catalog, stats: model.stats })),
+    }),
+  )
   const detailSections = createMemo(() => buildComparisonDetailSections(models()))
   const relatedPairs = createMemo(() => buildRelatedPairs(catalog(), models()[0], models()[1]))
   const selectorModels = createMemo(() =>
@@ -262,7 +276,20 @@ export default function ModelCompareDetailPage(props: ModelCompareDetailPageProp
           <Meta property="og:title" content={title()} />
           <Meta property="og:description" content={description()} />
           <Meta property="og:url" content={canonicalUrl()} />
-          <Meta name="twitter:card" content="summary" />
+          <Show when={ogCard()}>
+            {(card) => (
+              <>
+                <Meta property="og:image" content={ogImageUrl(card())} />
+                <Meta property="og:image:alt" content={ogImageAlt(card())} />
+                <Meta name="twitter:image" content={ogImageUrl(card())} />
+                <Meta name="twitter:image:alt" content={ogImageAlt(card())} />
+              </>
+            )}
+          </Show>
+          <Meta property="og:image:type" content="image/png" />
+          <Meta property="og:image:width" content="1200" />
+          <Meta property="og:image:height" content="630" />
+          <Meta name="twitter:card" content="summary_large_image" />
           <Meta name="twitter:title" content={title()} />
           <Meta name="twitter:description" content={description()} />
           <FormatLinks path={canonicalPath()} json={false} />

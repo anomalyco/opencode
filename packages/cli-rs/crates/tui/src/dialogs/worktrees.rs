@@ -5,10 +5,10 @@ use opencode_api::generated::{
     WorktreeListInput, WorktreeRefreshInput, WorktreeRemoveInput,
 };
 use opencode_store::Location;
-use opencode_ui::dialog::DIALOG_LIST_INSET;
-use opencode_ui::motion::Spinner;
-use opencode_ui::path::{Flavor, abbreviate_home};
-use opencode_ui::select::{ActionRun, Select, SelectAction, Truncate};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::path::{Flavor, abbreviate_home};
+use opencode_tui_ui::select::{ActionRun, Select, SelectAction, Truncate};
 
 use super::file_changes::{self, Choice};
 use super::session_list::dialog_theme;

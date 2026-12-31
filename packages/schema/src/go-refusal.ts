@@ -3,11 +3,23 @@ export * as GoRefusal from "./go-refusal.js"
 import { Effect, Option, Schema } from "effect"
 
 /** The next step OpenCode Console offers on a Go refusal; clients label it by kind and open its URL. */
-export const ActionKind = Schema.Literals(["renew", "pay", "update_payment", "resume", "extra_usage", "upgrade"])
+export const ActionKind = Schema.Literals([
+  "renew",
+  "pay",
+  "update_payment",
+  "resume",
+  "extra_usage",
+  "upgrade",
+  "add_balance",
+])
 export type ActionKind = typeof ActionKind.Type
 
 export const Action = Schema.Struct({ kind: ActionKind, url: Schema.String })
 export type Action = typeof Action.Type
+
+/** What an empty-balance refusal (402) needed balance for: Go's Use balance fallback, or OpenCode API billing. */
+export const FundingSource = Schema.Literals(["go_balance", "balance"])
+export type FundingSource = typeof FundingSource.Type
 
 /** Why a Go subscription refused: none without one, otherwise the access phase that refused. */
 export const Reason = Schema.Literals(["none", "upcoming", "lapsed", "paused", "ended"])
@@ -27,6 +39,7 @@ const decodeBody = Schema.decodeUnknownOption(
         resumesAt: lenient(Schema.String),
         limitName: lenient(Schema.String),
         product: lenient(Schema.String),
+        source: lenient(FundingSource),
         action: lenient(Action),
         secondary: lenient(Action),
       }),
@@ -59,6 +72,13 @@ function consoleAction(action: Action | undefined) {
 }
 
 export type Info = NonNullable<ReturnType<typeof decode>>
+
+/** The plan a refusal's `product` names, as notices and steps say it: Go, Go Plus or Go Teams. */
+export function planName(product: string | undefined) {
+  if (product === "go-teams") return "Go Teams"
+  if (product === "go-plus") return "Go Plus"
+  return "Go"
+}
 
 /** The workspace's Go page in OpenCode Console, or Console's own Go page when the refusal names no workspace. */
 export function goPage(workspace: string | undefined) {

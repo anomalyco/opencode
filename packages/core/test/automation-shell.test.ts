@@ -5,6 +5,7 @@ import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Flag } from "@opencode/core/flag"
 import { Instance } from "@opencode/core/instance/service"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -27,15 +28,18 @@ import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Automation.node, Bus.node, Database.node, Instance.node, Session.node]), [
+const appLayer = AppNodeBuilder.build(
+  LayerNode.group([Automation.node, Bus.node, Database.node, Instance.node, Session.node]),
+  [
     offlineModels,
     PersistentPty.node.replace(disabledPersistentPtyLayer),
     SessionExecution.node.replace(
       Layer.mock(SessionExecution.Service, { wake: () => Effect.die("Shell actions must not wake a session") }),
     ),
-  ]),
+  ],
 )
+const it = testEffect(appLayer)
+const noFullCodeModeIt = testEffect(appLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "-full_codemode"))))
 
 const command = "echo automation-output; exit 7"
 const trigger = { type: "every", every: "1 hour" } as const
@@ -134,6 +138,30 @@ it.live("reports a manual shell run as running until its command exits", () =>
         Effect.timeout("10 seconds"),
       )
     expect(finished).toMatchObject({ lastOutcome: "fired", lastOutput: expect.stringContaining("slow-done") })
+
+    // A command past the automation's timeout is stopped and fails the run; the next run still goes ahead.
+    const limited = yield* automations.create({
+      name: "limited",
+      sessionID: session.id,
+      trigger,
+      action: { type: "shell", command: "sleep 30; echo late" },
+      timeout: "1 second",
+    })
+    expect(limited.timeout).toBe("1 second")
+    yield* automations.runNow(limited.id)
+    const stopped = yield* automations
+      .get(limited.id)
+      .pipe(
+        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+    expect(stopped).toMatchObject({
+      status: "active",
+      runCount: 1,
+      lastOutcome: "failed",
+      lastOutput: "Timed out after 1 second",
+    })
+    expect(yield* automations.runNow(limited.id)).toMatchObject({ runCount: 2, running: true })
   }),
 )
 
@@ -319,7 +347,7 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
           type: "code",
           args: server.url.href,
           code: `
-              const file = Bun.file(path.resolve("fixture.txt"))
+              const file = Bun.file("fixture.txt")
               const files = await new Bun.Glob("*.txt").scan()
               await Bun.write("result.txt", await file.text())
               const shell = await tools.shell({ command: "echo automation-output", description: "Print a test line" })
@@ -362,5 +390,54 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
       state: { files: ["fixture.txt"], output: "automation-output", exitCode: 0, text: "ready" },
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).text())).toBe("fixture contents")
+  }),
+)
+
+noFullCodeModeIt.live("scheduled code enables full Code Mode file helpers with -full_codemode", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const automations = yield* Automation.Service
+    const instances = yield* Instance.Service
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permission: {
+            execute: "allow",
+            read: "allow",
+            external_directory: "allow",
+          },
+        }),
+      ),
+    )
+    yield* Effect.promise(() => Bun.write(path.join(directory, "fixture.txt"), "fixture contents"))
+    const session = yield* sessions.create({ location: { directory } })
+    expect(yield* Flag.enabled("full_codemode").pipe(instances.provide(session))).toBe(false)
+    const created = yield* automations.create({
+      name: "check full codemode runtime",
+      sessionID: session.id,
+      trigger,
+      action: {
+        type: "code",
+        code: `
+          const fromBun = await Bun.file("fixture.txt").text()
+          const fromFile = await file("fixture.txt").text()
+          return { state: { fromBun, fromFile, hasAgent: typeof agent !== "undefined" }, done: true }
+        `,
+      },
+    })
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    expect(yield* automations.get(created.id)).toMatchObject({
+      status: "done",
+      lastOutcome: "fired",
+      state: { fromBun: "fixture contents", fromFile: "fixture contents", hasAgent: false },
+    })
   }),
 )

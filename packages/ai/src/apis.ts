@@ -8,14 +8,12 @@ import { MistralChat } from "./protocols/mistral-chat.js"
 import { OpenAIChat } from "./protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "./protocols/openai-embeddings.js"
 import { OpenAIImages } from "./protocols/openai-images.js"
-import { OpenAIResponses } from "./protocols/openai-responses.js"
 import { OpenResponses } from "./protocols/open-responses.js"
 import { SystemOne } from "./protocols/system-one.js"
 
 // Each is shown by name and kind only: how it encodes requests and reaches its host stays internal.
 const chatCompletions: Api.Public<typeof OpenAIChat.api> = OpenAIChat.api
-const responses: Api.Public<typeof OpenAIResponses.api> = OpenAIResponses.api
-const openResponses: Api.Public<typeof OpenResponses.api> = OpenResponses.api
+const responses: Api.Public<typeof OpenResponses.api> = OpenResponses.api
 const messages: Api.Public<typeof AnthropicMessages.api> = AnthropicMessages.api
 const gemini: Api.Public<typeof Gemini.api> = Gemini.api
 const interactions: Api.Public<typeof GoogleInteractions.api> = GoogleInteractions.api
@@ -33,7 +31,6 @@ const systemOne: Api.Public<typeof SystemOne.api> = SystemOne.api
 export {
   chatCompletions as ChatCompletions,
   responses as Responses,
-  openResponses as OpenResponses,
   messages as Messages,
   gemini as Gemini,
   interactions as Interactions,

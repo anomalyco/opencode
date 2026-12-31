@@ -137,7 +137,7 @@ export const dict = {
   "home.noRetentionTitle": "無留存數據",
   "home.noRetentionDescription": "待完整的一週回訪數據可用後，就會顯示留存率。",
   "home.comparisonsTitle": "模型比較",
-  "home.comparisonsDescription": "排行榜上熱門的模型配對。",
+  "home.comparisonsDescription": "根據所有 OpenCode 產品的用量。",
   "table.rank": "排名",
   "newModels.releasedBy": "{{author}}，發布於 {{date}}",
   "newModels.released": "發布於 {{date}}",
@@ -152,7 +152,7 @@ export const dict = {
   "retention.aria": "{{model}}，每週留存率為 {{rate}}，符合資格的使用者週數為 {{users}}",
   "compare.detail.topTwo": "近期用量前二名",
   "compare.detail.leaderChallenger": "領先者對挑戰者",
-  "compare.detail.adjacent": "排行榜相鄰組合",
+  "compare.detail.adjacent": "第二名與第三名比較",
   "compare.detail.topAlternative": "頂尖模型的替代選擇",
   "lab.title": "{{lab}} AI 模型使用量與排名 | OpenCode 數據",
   "lab.description":

@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
+import { ai, type Model, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Google } from "../../src/providers/google.js"
@@ -10,7 +9,7 @@ import { XAI } from "../../src/providers/xai.js"
 import { tool } from "../../src/tool.js"
 import { runTools } from "../lib/tool-runtime.js"
 import { recordedTests } from "../recorded-test.js"
-import { generateResponse } from "../lib/response.js"
+import { generateResponse, responseOf, type TestResponse } from "../lib/response.js"
 
 const CODE = "ORCHID-7391"
 const PDF =
@@ -33,7 +32,7 @@ const targets: ReadonlyArray<{
   readonly requires: string
   readonly filename: string
   readonly maxTokens: number
-  readonly model: LanguageModel
+  readonly model: Model
 }> = [
   {
     id: "openai",
@@ -63,7 +62,7 @@ const targets: ReadonlyArray<{
     requires: "GOOGLE_API_KEY",
     filename: "verification.pdf",
     maxTokens: 256,
-    model: google.model("gemini-3.5-flash"),
+    model: google.model("gemini-3.5-flash", { api: "generate-content" }),
   },
   {
     id: "xai",
@@ -111,7 +110,7 @@ const readPdfRuntime = tool({
   ],
 })
 
-const expectCode = (response: LLMResponse) => {
+const expectCode = (response: TestResponse) => {
   expect(response.finish.reason).toBe("stop")
   expect(response.text.toUpperCase()).toContain(CODE)
 }
@@ -132,7 +131,7 @@ describe("PDF recorded", () => {
           yield* generateResponse(
             ai.request({
               model: target.model,
-              cache: "none",
+              cache: target.provider === "google" ? undefined : "none",
               maxTokens: target.maxTokens,
               temperature: 0,
               messages: [
@@ -165,7 +164,6 @@ describe("PDF recorded", () => {
                 system:
                   "Call read_pdf exactly once with path verification.pdf, then reply only with the verification code from its PDF.",
                 prompt: "Use read_pdf with path verification.pdf and return the verification code.",
-                cache: "none",
                 maxTokens: target.maxTokens,
                 temperature: 0,
               }),
@@ -173,7 +171,7 @@ describe("PDF recorded", () => {
             }).pipe(Stream.runCollect),
           )
           expect(events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
-          expect(LLMResponse.text({ events }).toUpperCase()).toContain(CODE)
+          expect(responseOf(events)?.text.toUpperCase()).toContain(CODE)
           return
         }
 

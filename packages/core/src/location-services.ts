@@ -3,7 +3,6 @@ import {
   Deferred,
   Duration,
   Effect,
-  Equal,
   Exit,
   Fiber,
   Layer,
@@ -16,7 +15,9 @@ import {
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import { EnvironmentHost } from "./environment/host.js"
 import { Instance } from "./instance/service.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -30,6 +31,10 @@ export type LocationServices = Instance.Services
 const HELD_WARNING_AFTER = "30 seconds"
 
 const loadInstance = lazy(() => import("./instance.js"))
+const loadColdConfig = lazy(async () => {
+  const [{ Config }, { FileSystem }] = await Promise.all([import("./config.js"), import("./filesystem.js")])
+  return { Config, FileSystem }
+})
 
 /** A cached instance: a Location's default one, or a private one a registered builder keyed within the Location. */
 interface Key {
@@ -227,13 +232,12 @@ export function buildLocationServiceMap(
         contextEffectOption: (ref) =>
           Effect.suspend(() => (reentrant() ? Effect.die(reentrantError()) : inner.contextEffectOption(at(ref)))),
         cachedContexts: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
           return Effect.suspend(() =>
             reentrant()
               ? Effect.die(reentrantError())
               : Effect.flatMap(cached, (keys) =>
                   Effect.forEach(
-                    keys.filter((key) => Equal.equals(key.ref, target)),
+                    keys.filter((key) => LocationServiceMap.equal(key.ref, ref)),
                     // Isolate failures/defects per key so one broken sibling never kills a sweep or hides a healthy one.
                     (key) =>
                       inner.contextEffectOption(key).pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
@@ -242,20 +246,15 @@ export function buildLocationServiceMap(
                 ),
           )
         },
-        invalidate: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.flatMap(cached, (keys) => evictAll(keys.filter((key) => Equal.equals(key.ref, target))))
-        },
+        invalidate: (ref) =>
+          Effect.flatMap(cached, (keys) => evictAll(keys.filter((key) => LocationServiceMap.equal(key.ref, ref)))),
         reload: Effect.gen(function* () {
           const keys = yield* cached
           yield* evictAll(keys)
           yield* LocationServiceMap.settle(keys.map(contextEffect))
         }),
         keys: Effect.map(cached, (keys) => Array.from(MutableHashSet.fromIterable(keys.map((key) => key.ref)))),
-        has: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.map(cached, (keys) => keys.some((key) => Equal.equals(key.ref, target)))
-        },
+        has: (ref) => Effect.map(cached, (keys) => keys.some((key) => LocationServiceMap.equal(key.ref, ref))),
         instances: (build) =>
           Effect.sync(() => {
             const owner = privateBuilds.push(build) - 1
@@ -268,6 +267,35 @@ export function buildLocationServiceMap(
               has: (ref, instance) => RcMap.has(inner.rcMap, key(ref, instance)),
             }
           }),
+        configEntries: (ref) => {
+          const target = LocationServiceMap.canonical(ref)
+          return Effect.suspend(() =>
+            reentrant()
+              ? Effect.die(reentrantError())
+              : Effect.scoped(
+                  Effect.gen(function* () {
+                    const cached = yield* inner.contextEffectOption(at(target))
+                    const modules = yield* Effect.promise(loadColdConfig)
+                    if (Option.isSome(cached)) return yield* Context.get(cached.value, modules.Config.Service).entries()
+                    if (target.workspaceID !== undefined)
+                      return yield* Effect.flatMap(inner.contextEffect(at(target)), (ctx) =>
+                        Context.get(ctx, modules.Config.Service).entries(),
+                      )
+                    const resolved = yield* host
+                    const envHost = Context.getOrUndefined(resolved.context, EnvironmentHost.Service)
+                    const fs = Context.getOrUndefined(resolved.context, FSUtil.Service)
+                    if (envHost?.available && fs) yield* modules.FileSystem.verifyDirectory(fs, target.directory)
+                    const layer = LayerNode.compileChild(modules.Config.node, {
+                      host: resolved,
+                      replacements: [Location.node.replace(Location.boundNode(target, { persist: false }))],
+                    })
+                    return yield* Effect.flatMap(Layer.build(layer), (ctx) =>
+                      Context.get(ctx, modules.Config.Service).entries(),
+                    ).pipe(Effect.provideService(modules.Config.Watch, false))
+                  }),
+                ),
+          )
+        },
         onBoot: (listener) => {
           listeners.add(listener)
           return () => {

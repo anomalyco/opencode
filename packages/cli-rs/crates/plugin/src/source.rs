@@ -25,16 +25,23 @@ pub enum Carrier {
 }
 
 /// Picks the carrier for a directory holding `plugin.toml`:
+/// - A 1.x `contract` is the desktop app's `./gui-experimental` manifest, which no carrier runs: `None`, so the
+///   directory loads as a TypeScript plugin, from its TUI module if it has one.
 /// - An explicit `entry = "..."` ending in `.luau` selects [`Carrier::Luau`]; anything else selects [`Carrier::Script`].
-/// - Without `entry`, `init.js` or `init.ts` wins over `init.luau`; [`Manifest::parse`] then refuses a `.ts` one.
+/// - Without `entry`, `init.js` or `init.ts` wins over `init.luau`.
 pub fn carrier(dir: &Path) -> Option<Carrier> {
     let manifest = dir.join(MANIFEST);
     if !manifest.is_file() {
         return None;
     }
-    if let Ok(text) = std::fs::read_to_string(&manifest)
-        && let Some(entry) = manifest_entry(&text)
-    {
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let desktop = manifest_value(&text, "contract")
+        .and_then(|contract| contract.strip_prefix("1."))
+        .is_some_and(|minor| !minor.is_empty() && minor.bytes().all(|byte| byte.is_ascii_digit()));
+    if desktop {
+        return None;
+    }
+    if let Some(entry) = manifest_value(&text, "entry") {
         return Some(if entry.ends_with(".luau") { Carrier::Luau } else { Carrier::Script });
     }
     if dir.join("init.ts").is_file() || dir.join("init.js").is_file() {
@@ -46,23 +53,32 @@ pub fn carrier(dir: &Path) -> Option<Carrier> {
     Some(Carrier::Script)
 }
 
-fn manifest_entry(text: &str) -> Option<&str> {
+/// The top-level string `key` of a manifest, from the lines before its first table: a `"…"` or `'…'` string that only
+/// a comment may follow. A string with an escaped quote reads as none, which neither key the carrier reads needs.
+fn manifest_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.starts_with('#') {
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if key.trim() != "entry" {
+        if line.starts_with('[') {
+            return None;
+        }
+        let Some((name, value)) = line.split_once('=') else { continue };
+        if name.trim() != key {
             continue;
         }
-        return value.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|first| matches!(first, '"' | '\''))?;
+        let body = &value[1..];
+        let end = body.find(quote)?;
+        let rest = body[end + 1..].trim_start();
+        return (rest.is_empty() || rest.starts_with('#')).then_some(&body[..end]);
     }
     None
 }
 
-/// A script plugin's files, read once: `plugin.toml`, its `.js` sources, and any `.ts` left so the refusal can name
-/// it, by path with `/`.
+/// A script plugin's files, read once: `plugin.toml` and its `.js` and `.ts` sources, by path with `/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub(crate) files: BTreeMap<String, Vec<u8>>,
@@ -139,13 +155,6 @@ fn read_dir(
     Ok(())
 }
 
-/// What a script plugin is refused with when it names TypeScript: script plugins are JavaScript, so `path` is
-/// renamed to the `.js` module the carrier compiles.
-pub(crate) fn javascript_only(path: &str) -> String {
-    let js = path.strip_suffix(".ts").unwrap_or(path);
-    format!("script plugins are JavaScript: rename {path} to {js}.js and remove its types")
-}
-
 /// Flat `key = "string"` manifest parsed from `plugin.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -157,8 +166,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Parses `plugin.toml` from `sources`, defaulting `entry` to `init.js`. Script plugins are JavaScript: a `.ts` entry
-    /// is refused, naming the `.js` to rename it to.
+    /// Parses `plugin.toml` from `sources`, defaulting `entry` to `init.js`, or to `init.ts` when only it is there.
     pub fn parse(sources: &Sources) -> Result<Self, String> {
         let mut fields = BTreeMap::new();
         for (number, line) in sources.text(MANIFEST)?.lines().enumerate() {
@@ -178,7 +186,6 @@ impl Manifest {
         if let Some(contract) = fields.get("contract").filter(|c| c.split('.').next() != Some("2")) {
             return Err(format!("plugin.toml asks for contract {contract}; this opencode-native serves 2.x"));
         }
-        // `init.js` is the entry; `init.ts` is only selected so the refusal below can name it.
         let default =
             if sources.text("init.js").is_ok() || sources.text("init.ts").is_err() { "init.js" } else { "init.ts" };
         let entry = fields.remove("entry").unwrap_or_else(|| default.to_owned());
@@ -188,10 +195,7 @@ impl Manifest {
         if entry.split('/').any(|part| part.is_empty() || part == "..")
             || !(entry.ends_with(".js") || entry.ends_with(".ts"))
         {
-            return Err(format!("plugin.toml's entry {entry:?} is not a .js file of the plugin"));
-        }
-        if entry.ends_with(".ts") {
-            return Err(javascript_only(&entry));
+            return Err(format!("plugin.toml's entry {entry:?} is not a .js or .ts file of the plugin"));
         }
         Ok(Self {
             id,
@@ -222,18 +226,6 @@ mod builds {
     const STACK: usize = 8 << 20;
     const READS: u32 = 20;
     const IDLE: Duration = Duration::from_millis(100);
-
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[allow(unsafe_code)]
-    fn trim() {
-        // SAFETY: glibc's `malloc_trim` locks each arena and releases only pages of free chunks.
-        unsafe {
-            libc::malloc_trim(0);
-        }
-    }
-
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    fn trim() {}
 
     /// Compiles script plugins off the UI thread on one on-demand worker; newer saves supersede pending builds.
     pub(crate) struct Builds {
@@ -328,7 +320,6 @@ mod builds {
                         wake();
                         running.fetch_sub(1, Ordering::SeqCst);
                     }
-                    trim();
                 });
             if spawned.is_err() {
                 return false;

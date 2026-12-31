@@ -6,6 +6,7 @@ import type { EventLog } from "@opencode/schema/event-log"
 import { and, asc, eq, gt, lte, sql } from "drizzle-orm"
 import { Database } from "./database/database.js"
 import { EventSequenceTable, EventTable } from "./event/sql.js"
+import { SessionInboxTable, SessionMessageTable } from "./session/sql.js"
 import type { Location } from "@opencode/schema/location"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -14,21 +15,38 @@ import { isSqlError } from "effect/sql/SqlError"
 import { Durable } from "@opencode/schema/durable-event-manifest"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
-import type { SessionID } from "@opencode/schema/session-id"
+import { SessionID } from "@opencode/schema/session-id"
 import { AbsolutePath } from "@opencode/schema/schema"
 
 export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
 export type Unsubscribe = Effect.Effect<void>
 
-export const latestSequence = Effect.fnUntraced(function* (
-  db: Database.Interface["db"],
-  aggregateID: string,
-) {
-  const row = yield* db
-    .select({ seq: EventSequenceTable.seq })
+const isSession = Schema.is(SessionID)
+
+const cursor = (db: Database.Interface["db"], aggregateID: string) =>
+  db
+    .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
     .from(EventSequenceTable)
     .where(eq(EventSequenceTable.aggregate_id, aggregateID))
     .get()
+    .pipe(Effect.orDie)
+
+export const latestSequence = Effect.fnUntraced(function* (db: Database.Interface["db"], aggregateID: string) {
+  if (!isSession(aggregateID)) return (yield* cursor(db, aggregateID))?.seq ?? -1
+
+  // A missing or rewound cursor must not reuse a sequence still occupied by a projection.
+  // Event retention is optional, so check each indexed tail in the same statement.
+  const row = yield* db
+    .get<{ seq: number }>(
+      sql`
+        SELECT max(
+          coalesce((SELECT seq FROM ${EventSequenceTable} WHERE aggregate_id = ${aggregateID}), -1),
+          coalesce((SELECT max(seq) FROM ${EventTable} WHERE aggregate_id = ${aggregateID}), -1),
+          coalesce((SELECT max(seq) FROM ${SessionMessageTable} WHERE session_id = ${aggregateID}), -1),
+          coalesce((SELECT max(enqueued_seq) FROM ${SessionInboxTable} WHERE session_id = ${aggregateID}), -1)
+        ) AS seq
+      `,
+    )
     .pipe(Effect.orDie)
   return row?.seq ?? -1
 })
@@ -302,48 +320,54 @@ export function configured(options?: Options) {
           }),
         )
 
-        function commitDurableEvent<E = never>(
-          definition: Event.DurableDefinition,
-          event: Event.Payload,
+        type PendingEvent<E> = {
+          readonly definition: Event.DurableDefinition
+          readonly event: Event.Payload
+          readonly commit?: (seq: number) => Effect.Effect<void, E>
+        }
+
+        function commitDurableEvents<E = never>(
+          items: readonly PendingEvent<E>[],
+          aggregateID: string,
           input?: {
             readonly seq: number
             readonly aggregateID: string
             readonly ownerID?: string
             readonly strictOwner?: boolean
           },
-          commit?: (seq: number) => Effect.Effect<void, E>,
         ) {
           return Effect.gen(function* () {
-            const durable = definition.durable
-            const aggregateID = yield* requireAggregateID(event.type, durable.aggregate, event.data)
-            if (input && input.aggregateID !== aggregateID) {
-              yield* Effect.die(
-                new InvalidDurableEventError({
-                  type: event.type,
-                  message: `Aggregate mismatch: expected ${input.aggregateID}, got ${aggregateID}`,
-                }),
+            const first = items[0]
+            if (input) {
+              const actual = yield* requireAggregateID(
+                first.event.type,
+                first.definition.durable.aggregate,
+                first.event.data,
               )
+              if (input.aggregateID !== actual) {
+                yield* Effect.die(
+                  new InvalidDurableEventError({
+                    type: first.event.type,
+                    message: `Aggregate mismatch: expected ${input.aggregateID}, got ${actual}`,
+                  }),
+                )
+              }
             }
-            const list = projectors.get(versionedType(definition.type, durable.version)) ?? []
             return yield* Effect.uninterruptible(
               Effect.gen(function* () {
                 const committed = yield* db
                   .transaction(
                     () =>
                       Effect.gen(function* () {
-                        const row = yield* db
-                          .select({ seq: EventSequenceTable.seq, ownerID: EventSequenceTable.owner_id })
-                          .from(EventSequenceTable)
-                          .where(eq(EventSequenceTable.aggregate_id, aggregateID))
-                          .get()
-                          .pipe(Effect.orDie)
-                        const latest = row?.seq ?? -1
-                        const encode = () =>
-                          Schema.encodeUnknownSync(definition.data)(event.data) as Record<string, unknown>
+                        // Replay validates the supplied sequence against the owner's actual cursor.
+                        const row = input ? yield* cursor(db, aggregateID) : undefined
+                        const latest = input ? (row?.seq ?? -1) : yield* latestSequence(db, aggregateID)
+                        const encode = (item: PendingEvent<E>) =>
+                          Schema.encodeUnknownSync(item.definition.data)(item.event.data) as Record<string, unknown>
                         if (input?.strictOwner && row?.ownerID && row.ownerID !== input.ownerID) {
                           yield* Effect.die(
                             new InvalidDurableEventError({
-                              type: event.type,
+                              type: first.event.type,
                               message: `Replay owner mismatch for aggregate ${aggregateID}: expected ${row.ownerID}, got ${input.ownerID ?? "none"}`,
                             }),
                           )
@@ -357,11 +381,11 @@ export function configured(options?: Options) {
                             .get()
                             .pipe(Effect.orDie)
                           if (
-                            stored?.id === event.id &&
-                            stored.type === versionedType(definition.type, durable.version) &&
-                            stored.created === (event.created ?? 0) &&
+                            stored?.id === first.event.id &&
+                            stored.type === versionedType(first.definition.type, first.definition.durable.version) &&
+                            stored.created === (first.event.created ?? 0) &&
                             // Rows written before a payload rename compare in their upgraded shape.
-                            isDeepStrictEqual(SessionLegacy.event(definition.type, stored.data), encode())
+                            isDeepStrictEqual(SessionLegacy.event(first.definition.type, stored.data), encode(first))
                           ) {
                             if (input.ownerID && row?.ownerID == null) {
                               yield* db
@@ -375,7 +399,7 @@ export function configured(options?: Options) {
                           }
                           yield* Effect.die(
                             new InvalidDurableEventError({
-                              type: event.type,
+                              type: first.event.type,
                               message: `Replay diverged at aggregate ${aggregateID} sequence ${input.seq}`,
                             }),
                           )
@@ -383,67 +407,79 @@ export function configured(options?: Options) {
                         if (input && row?.ownerID && row.ownerID !== input.ownerID) {
                           return
                         }
-                        const seq = input?.seq ?? latest + 1
-                        if (input && seq !== latest + 1) {
+                        const firstSeq = input?.seq ?? latest + 1
+                        if (input && firstSeq !== latest + 1) {
                           yield* Effect.die(
                             new InvalidDurableEventError({
-                              type: event.type,
-                              message: `Sequence mismatch for aggregate ${aggregateID}: expected ${latest + 1}, got ${seq}`,
+                              type: first.event.type,
+                              message: `Sequence mismatch for aggregate ${aggregateID}: expected ${latest + 1}, got ${firstSeq}`,
                             }),
                           )
                         }
-                        if (persist) {
-                          const stored = yield* db
-                            .select({ aggregateID: EventTable.aggregate_id, seq: EventTable.seq })
-                            .from(EventTable)
-                            .where(eq(EventTable.id, event.id))
-                            .get()
-                            .pipe(Effect.orDie)
-                          if (stored)
-                            yield* Effect.die(
-                              new InvalidDurableEventError({
-                                type: event.type,
-                                message: `Event ${event.id} already exists at aggregate ${stored.aggregateID} sequence ${stored.seq}`,
-                              }),
-                            )
+                        const finalSeq = firstSeq + items.length - 1
+                        const queued = items.map((item, index) => ({
+                          ...item.event,
+                          durable: envelope(aggregateID, firstSeq + index, item.definition.durable.version),
+                        }))
+                        const route = yield* prepareRoutes(queued)
+                        const rows = new Array<typeof EventTable.$inferInsert>()
+                        const ids = new Set<Event.ID>()
+                        for (const [index, item] of items.entries()) {
+                          const seq = firstSeq + index
+                          if (persist) {
+                            if (ids.has(item.event.id))
+                              yield* Effect.die(
+                                new InvalidDurableEventError({
+                                  type: item.event.type,
+                                  message: `Event ${item.event.id} appears more than once in the batch`,
+                                }),
+                              )
+                            ids.add(item.event.id)
+                            const stored = yield* db
+                              .select({ aggregateID: EventTable.aggregate_id, seq: EventTable.seq })
+                              .from(EventTable)
+                              .where(eq(EventTable.id, item.event.id))
+                              .get()
+                              .pipe(Effect.orDie)
+                            if (stored)
+                              yield* Effect.die(
+                                new InvalidDurableEventError({
+                                  type: item.event.type,
+                                  message: `Event ${item.event.id} already exists at aggregate ${stored.aggregateID} sequence ${stored.seq}`,
+                                }),
+                              )
+                          }
+                          const event = queued[index]
+                          for (const projector of projectors.get(
+                            versionedType(item.definition.type, item.definition.durable.version),
+                          ) ?? []) {
+                            yield* projector(event)
+                          }
+                          if (item.commit) yield* item.commit(seq)
+                          if (persist)
+                            rows.push({
+                              id: event.id,
+                              aggregate_id: aggregateID,
+                              seq,
+                              created: event.created ?? 0,
+                              type: versionedType(item.definition.type, item.definition.durable.version),
+                              data: encode(item),
+                            })
                         }
-                        const committed = {
-                          ...event,
-                          durable: { aggregateID, seq, version: durable.version },
-                        } as Event.Payload
-                        const route = yield* prepareRoutes([committed])
-                        for (const projector of list) {
-                          yield* projector(committed)
-                        }
-                        if (commit) yield* commit(seq)
                         yield* db
                           .insert(EventSequenceTable)
-                          .values([{ aggregate_id: aggregateID, seq, owner_id: input?.ownerID }])
+                          .values([{ aggregate_id: aggregateID, seq: finalSeq, owner_id: input?.ownerID }])
                           .onConflictDoUpdate({
                             target: EventSequenceTable.aggregate_id,
                             set: {
-                              seq: sql`max(${EventSequenceTable.seq}, ${seq})`,
+                              seq: sql`max(${EventSequenceTable.seq}, ${finalSeq})`,
                               ...(input?.ownerID && row?.ownerID == null ? { owner_id: input.ownerID } : {}),
                             },
                           })
                           .run()
                           .pipe(Effect.orDie)
-                        if (persist)
-                          yield* db
-                            .insert(EventTable)
-                            .values([
-                              {
-                                id: event.id,
-                                aggregate_id: aggregateID,
-                                seq,
-                                created: event.created ?? 0,
-                                type: versionedType(definition.type, durable.version),
-                                data: encode(),
-                              },
-                            ])
-                            .run()
-                            .pipe(Effect.orDie)
-                        return { aggregateID, seq, event: committed, route }
+                        if (persist) yield* db.insert(EventTable).values(rows).run().pipe(Effect.orDie)
+                        return { events: queued, route }
                       }),
                     { behavior: "immediate" },
                   )
@@ -451,13 +487,39 @@ export function configured(options?: Options) {
                 if (committed) {
                   committed.route()
                   yield* Effect.forEach(
-                    pubsub.durable.get(committed.aggregateID) ?? [],
+                    pubsub.durable.get(aggregateID) ?? [],
                     (wake) => PubSub.publish(wake, undefined),
                     { discard: true },
                   )
                 }
                 return committed
               }),
+            )
+          })
+        }
+
+        function publishDurableEvents<E>(items: readonly PendingEvent<E>[], uninterruptible = false) {
+          return Effect.gen(function* () {
+            const aggregateIDs = yield* Effect.forEach(items, (item) =>
+              requireAggregateID(item.event.type, item.definition.durable.aggregate, item.event.data),
+            )
+            const aggregateID = aggregateIDs[0]
+            if (aggregateIDs.some((id) => id !== aggregateID)) {
+              return yield* Effect.die(
+                new InvalidDurableEventError({
+                  type: items[0].event.type,
+                  message: "Published events must belong to the same aggregate",
+                }),
+              )
+            }
+            const publish = Effect.gen(function* () {
+              const committed = yield* commitDurableEvents(items, aggregateID)
+              if (!committed) return []
+              yield* Effect.forEach(committed.events, (event) => notify(event, true), { discard: true })
+              return committed.events
+            })
+            return yield* durableLocks.withLock(aggregateID)(
+              uninterruptible ? Effect.uninterruptible(publish) : publish,
             )
           })
         }
@@ -476,16 +538,10 @@ export function configured(options?: Options) {
                 }),
               )
             if (definition.durable) {
-              const aggregateID = yield* requireAggregateID(event.type, definition.durable.aggregate, event.data)
-              return yield* durableLocks.withLock(aggregateID)(
-                Effect.gen(function* () {
-                  const committed = yield* commitDurableEvent(definition, event as Event.Payload, undefined, commit)
-                  if (!committed) return event
-                  event = committed.event as Event.Payload<D>
-                  yield* notify(event as Event.Payload, true)
-                  return event
-                }),
-              )
+              const committed = yield* publishDurableEvents([
+                { definition, event: event as Event.Payload, commit },
+              ])
+              return (committed[0] ?? event) as Event.Payload<D>
             }
             const route = yield* prepareRoutes([event as Event.Payload])
             route()
@@ -554,118 +610,15 @@ export function configured(options?: Options) {
         function publishAll<const I extends readonly [AnyPublishInput, ...AnyPublishInput[]]>(events: I) {
           return Effect.gen(function* () {
             const payloads = yield* Effect.forEach(events, ([definition, data, options]) =>
-              Effect.gen(function* () {
-                const aggregateID = yield* requireAggregateID(definition.type, definition.durable.aggregate, data)
-                return {
-                  definition,
-                  aggregateID,
-                  // The tuple's own commit types are what PublishError<I> reads; the loop erases them to unknown.
-                  commit: options?.commit as PublishOptions<PublishError<I>>["commit"],
-                  event: yield* makePayload(definition, data, options),
-                }
-              }),
+              Effect.map(makePayload(definition, data, options), (event) => ({
+                definition,
+                // The tuple's own commit types are what PublishError<I> reads; the loop erases them to unknown.
+                commit: options?.commit as PublishOptions<PublishError<I>>["commit"],
+                event,
+              })),
             )
-            const aggregateID = payloads[0].aggregateID
-            if (payloads.some((item) => item.aggregateID !== aggregateID)) {
-              return yield* Effect.die(
-                new InvalidDurableEventError({
-                  type: payloads[0].definition.type,
-                  message: "Published events must belong to the same aggregate",
-                }),
-              )
-            }
-            return yield* durableLocks.withLock(aggregateID)(
-              Effect.uninterruptible(
-                Effect.gen(function* () {
-                  const committed = yield* db
-                    .transaction(
-                      () =>
-                        Effect.gen(function* () {
-                          const row = yield* db
-                            .select({ seq: EventSequenceTable.seq })
-                            .from(EventSequenceTable)
-                            .where(eq(EventSequenceTable.aggregate_id, aggregateID))
-                            .get()
-                            .pipe(Effect.orDie)
-                          const firstSeq = (row?.seq ?? -1) + 1
-                          const finalSeq = firstSeq + payloads.length - 1
-                          const queued = payloads.map((item, index) => ({
-                            ...item.event,
-                            durable: envelope(aggregateID, firstSeq + index, item.definition.durable.version),
-                          }))
-                          const route = yield* prepareRoutes(queued)
-                          const rows = new Array<typeof EventTable.$inferInsert>()
-                          const ids = new Set<Event.ID>()
-                          for (const [index, item] of payloads.entries()) {
-                            const seq = firstSeq + index
-                            if (persist) {
-                              if (ids.has(item.event.id))
-                                yield* Effect.die(
-                                  new InvalidDurableEventError({
-                                    type: item.event.type,
-                                    message: `Event ${item.event.id} appears more than once in the batch`,
-                                  }),
-                                )
-                              ids.add(item.event.id)
-                              const stored = yield* db
-                                .select({ aggregateID: EventTable.aggregate_id, seq: EventTable.seq })
-                                .from(EventTable)
-                                .where(eq(EventTable.id, item.event.id))
-                                .get()
-                                .pipe(Effect.orDie)
-                              if (stored)
-                                yield* Effect.die(
-                                  new InvalidDurableEventError({
-                                    type: item.event.type,
-                                    message: `Event ${item.event.id} already exists at aggregate ${stored.aggregateID} sequence ${stored.seq}`,
-                                  }),
-                                )
-                            }
-                            const event = queued[index]
-                            for (const projector of projectors.get(
-                              versionedType(item.definition.type, item.definition.durable.version),
-                            ) ?? []) {
-                              yield* projector(event)
-                            }
-                            if (item.commit) yield* item.commit(seq)
-                            if (persist)
-                              rows.push({
-                                id: event.id,
-                                aggregate_id: aggregateID,
-                                seq,
-                                created: event.created,
-                                type: versionedType(item.definition.type, item.definition.durable.version),
-                                data: Schema.encodeUnknownSync(item.definition.data)(item.event.data) as Record<
-                                  string,
-                                  unknown
-                                >,
-                              })
-                          }
-                          yield* db
-                            .insert(EventSequenceTable)
-                            .values([{ aggregate_id: aggregateID, seq: finalSeq }])
-                            .onConflictDoUpdate({ target: EventSequenceTable.aggregate_id, set: { seq: finalSeq } })
-                            .run()
-                            .pipe(Effect.orDie)
-                          if (persist) yield* db.insert(EventTable).values(rows).run().pipe(Effect.orDie)
-                          return { events: queued, route }
-                        }),
-                      { behavior: "immediate" },
-                    )
-                    .pipe(Effect.catchIf(isSqlError, Effect.die))
-                  committed.route()
-                  yield* Effect.forEach(
-                    pubsub.durable.get(aggregateID) ?? [],
-                    (wake) => PubSub.publish(wake, undefined),
-                    {
-                      discard: true,
-                    },
-                  )
-                  yield* Effect.forEach(committed.events, (event) => notify(event, true), { discard: true })
-                  return committed.events as PublishResult<I>
-                }),
-              ),
-            )
+            const committed = yield* publishDurableEvents(payloads, true)
+            return committed as PublishResult<I>
           })
         }
 
@@ -687,14 +640,14 @@ export function configured(options?: Options) {
                   type: definition.type,
                   data: decodeStoredData(definition, event.data),
                 } as Event.Payload
-                const committed = yield* commitDurableEvent(definition, payload, {
+                const committed = yield* commitDurableEvents([{ definition, event: payload }], event.aggregateID, {
                   seq: event.seq,
                   aggregateID: event.aggregateID,
                   ownerID: options?.ownerID,
                   strictOwner: options?.strictOwner,
                 })
                 if (committed && options?.publish) {
-                  yield* notify(committed.event, true)
+                  yield* notify(committed.events[0], true)
                 }
               }),
             )
@@ -899,7 +852,10 @@ export function configured(options?: Options) {
             })
           })
 
-        const project = <D extends Event.Definition>(definition: D, projector: Subscriber<D>): Effect.Effect<Unsubscribe> =>
+        const project = <D extends Event.Definition>(
+          definition: D,
+          projector: Subscriber<D>,
+        ): Effect.Effect<Unsubscribe> =>
           Effect.sync(() => {
             const key = definition.durable
               ? versionedType(definition.type, definition.durable.version)

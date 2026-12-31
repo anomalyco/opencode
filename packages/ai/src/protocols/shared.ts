@@ -1,19 +1,14 @@
-import { Tool } from "@opencode/schema/tool"
 import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaTransformation } from "effect"
 import { Headers, HttpClientRequest } from "effect/http"
 import { Media } from "../media.js"
 import {
-  InvalidProviderOutputError,
-  InvalidRequestError,
-  UnsupportedOperationError,
   AIError,
   AssistantMessage,
-  type LanguageModel,
-  type LLMRequest,
+  type TextRequest,
   SystemMessage,
-  ToolDefinition,
   ToolMessage,
   type ContentPart,
+  type FinishReason,
   MediaPart,
   type OpenString,
   type ProviderID,
@@ -21,13 +16,16 @@ import {
   type TextPart,
   type ToolCallPart,
   type ToolEntry,
+  type ToolFileContent,
   type ToolResultPart,
   Usage,
 } from "../schema/index.js"
 import { Json, decodeJson, encodeJson } from "../utils/json.js"
 import { isRecord } from "../utils/record.js"
-import { foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
+import { flattenTools, foldTools, toolsUpdate, withdrawnTools } from "../tool-updates.js"
+import { reportedCode } from "../utils/provider-codes.js"
 export { Json, decodeJson, encodeJson, isRecord }
+export { flattenTools }
 
 const isJson = Schema.is(Schema.Json)
 export const JsonObject = Schema.Record(Schema.String, Schema.Unknown)
@@ -117,19 +115,19 @@ export const knownString = <Known extends string>() =>
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64
 
 // Whether the model accepts request affinity in the body; undefined leaves it to the protocol's default.
-export const acceptsAffinity = (model: LLMRequest["model"]) => {
+export const acceptsAffinity = (model: TextRequest["model"]) => {
   const cache = model.capabilities?.cache
   return cache === false ? undefined : cache?.affinity
 }
 
 // Body-level `prompt_cache_key` is off when caching is disabled or the model
 // explicitly rejects the field. Header-based affinity is unaffected.
-export const sendsPromptCacheKey = (request: LLMRequest) =>
+export const sendsPromptCacheKey = (request: TextRequest) =>
   request.cache !== "none" && acceptsAffinity(request.model) !== false
 
 // OpenAI limits `prompt_cache_key` to 64 chars; DeepSeek and Zai inherit the same
 // limit via their OpenAI-compatible APIs. Clamp with unicode-aware slicing.
-export const promptCacheKey = (request: LLMRequest): string | undefined => {
+export const promptCacheKey = (request: TextRequest): string | undefined => {
   if (!sendsPromptCacheKey(request) || request.affinity === undefined) return undefined
   const chars = Array.from(request.affinity)
   if (chars.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return request.affinity
@@ -246,7 +244,7 @@ export const fitThinkingBudget = (budget: number, maxTokens: number | undefined,
 
 export const eventError = (route: string, message: string, body?: string, cause?: unknown) =>
   new AIError({
-    reason: new InvalidProviderOutputError({ route, message, body, cause }),
+    reason: new AIError.InvalidOutput({ route, message, body, cause, code: reportedCode(body, undefined) }),
   })
 
 export const parseJson = (route: string, input: string, message: string) =>
@@ -280,7 +278,7 @@ export const wrapSystemUpdate = (parts: ReadonlyArray<{ readonly text: string }>
  * raw retrieved, tool, or web content into privileged updates: keep untrusted
  * data in ordinary user/tool messages instead.
  */
-export const systemUpdateText = Effect.fnUntraced(function* (route: string, message: LLMRequest["messages"][number]) {
+export const systemUpdateText = Effect.fnUntraced(function* (route: string, message: TextRequest["messages"][number]) {
   const content: TextPart[] = []
   for (const part of message.content) {
     if (!supportsContent(part, ["text"])) return yield* unsupportedContent(route, "system", ["text"])
@@ -292,7 +290,7 @@ export const systemUpdateText = Effect.fnUntraced(function* (route: string, mess
 /** Lower an unsupported privileged update into visible, in-order user text. */
 export const wrappedSystemUpdate = Effect.fnUntraced(function* (
   route: string,
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
 ) {
   const content = yield* systemUpdateText(route, message)
   return { type: "text" as const, text: wrapSystemUpdate(content), cache: content.at(-1)?.cache }
@@ -348,15 +346,8 @@ export const mediaReference = (
  * Lift a tool-result file into a `MediaPart`. Tool files carry either a data URL, a URI, or raw base64 in
  * `uri`; the declared `mime` wins over any data-URL prefix so tool authors control the type the model sees.
  */
-export const toolFileMedia = (item: Tool.FileContent): MediaPart => {
-  const parsed = Media.parseDataUrl(item.uri)
-  const asset = parsed
-    ? Media.from({ ...parsed.source, mediaType: item.mime })
-    : item.uri.includes("://")
-      ? Media.url(item.uri, { mediaType: item.mime })
-      : Media.base64(item.uri, item.mime)
-  return MediaPart.make(asset, { filename: item.name })
-}
+export const toolFileMedia = (item: ToolFileContent): MediaPart =>
+  MediaPart.make(Media.fromToolFile(item), { filename: item.name })
 
 export const toolResultText = (part: ToolResultPart) => {
   if (part.result.type === "text") return String(part.result.value)
@@ -384,7 +375,7 @@ export const errorText = (error: unknown) => {
  */
 export const invalidRequest = (message: string, cause?: unknown) =>
   new AIError({
-    reason: new InvalidRequestError({ message, cause }),
+    reason: new AIError.InvalidRequest({ message, cause }),
   })
 
 /**
@@ -401,7 +392,7 @@ export const unsupportedOperation = (input: {
   readonly cause?: unknown
 }) =>
   new AIError({
-    reason: new UnsupportedOperationError({
+    reason: new AIError.Unsupported({
       operation: input.operation,
       message: input.message,
       provider: input.provider,
@@ -411,26 +402,11 @@ export const unsupportedOperation = (input: {
   })
 
 /**
- * Lower namespaces to flat definitions for protocols without a native
- * namespace construct. Leaf names join their namespace path with `_` because
- * `.` is not broadly accepted in provider tool names. A no-op on tools `flattenRequest` already flattened; adapters call
- * it to type their tools.
- */
-export const flattenTools = (tools: ReadonlyArray<ToolEntry>, path: ReadonlyArray<string> = []) => {
-  const flat = tools.flatMap((tool): ReadonlyArray<ToolDefinition> => {
-    if (tool.type === "namespace") return flattenTools(tool.tools, [...path, tool.name])
-    if (path.length === 0) return [tool]
-    return [new ToolDefinition({ ...tool, name: [...path, tool.name].join("_") })]
-  })
-  return [...new Map(flat.map((tool) => [tool.name, tool])).values()]
-}
-
-/**
  * The request as a protocol without native namespaces sees it: tools, tool updates, past calls and a forced choice all
  * use flattened names. `Protocol.make` applies it before `body.from` for such protocols, so adapters only see flat
  * requests.
  */
-export const flattenRequest = (request: LLMRequest): LLMRequest => {
+export const flattenRequest = (request: TextRequest): TextRequest => {
   const all = [...request.tools, ...request.messages.flatMap((message) => toolsUpdate(message)?.add ?? [])]
   const declared = new Set(flattenTools(all).map((tool) => tool.name))
   const flatten = <Part extends ToolCallPart | ToolResultPart>(part: Part) => flattenToolName(part, declared)
@@ -464,7 +440,7 @@ export const flattenRequest = (request: LLMRequest): LLMRequest => {
 
 // A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened definition.
 const flattenToolChoice = (
-  choice: LLMRequest["toolChoice"],
+  choice: TextRequest["toolChoice"],
   tools: ReadonlyArray<ToolEntry>,
   declared: ReadonlySet<string>,
 ) => {
@@ -499,7 +475,7 @@ const sameParts = (next: ReadonlyArray<ContentPart>, previous: ReadonlyArray<Con
   next.every((part, index) => part === previous[index])
 
 export const matchToolChoice = <Auto, None, Required, Tool>(
-  toolChoice: NonNullable<LLMRequest["toolChoice"]>,
+  toolChoice: NonNullable<TextRequest["toolChoice"]>,
   cases: {
     readonly auto: () => Auto
     readonly none: () => None
@@ -524,11 +500,11 @@ const formatContentTypes = (types: ReadonlyArray<ContentType>) => {
 export const supportsContent = <const Type extends ContentType>(
   part: ContentPart,
   types: ReadonlyArray<Type>,
-): part is Extract<ContentPart, { readonly type: Type }> => (types as ReadonlyArray<ContentType>).includes(part.type)
+): part is Extract<ContentPart, { readonly type: Type }> => types.some((type) => type === part.type)
 
 export const unsupportedContent = (
   route: string,
-  role: LLMRequest["messages"][number]["role"],
+  role: TextRequest["messages"][number]["role"],
   types: ReadonlyArray<ContentType>,
 ) => invalidRequest(`${route} ${role} messages only support ${formatContentTypes(types)} content for now`)
 
@@ -554,32 +530,29 @@ const buildJsonPost = (
   input: JsonPostInput,
   compressed: { readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined,
 ) => {
-  const headers = Headers.set(Headers.fromInput(input.headers), "content-type", "application/json")
+  const base = Headers.fromInput(input.headers)
+  const contentType = base["content-type"] ?? "application/json"
+  const headers = Headers.set(base, "content-type", contentType)
   if (!compressed)
     return HttpClientRequest.post(input.url).pipe(
       HttpClientRequest.setHeaders(headers),
-      HttpClientRequest.bodyText(input.body, "application/json"),
+      HttpClientRequest.bodyText(input.body, contentType),
     )
   return HttpClientRequest.post(input.url).pipe(
     HttpClientRequest.setHeaders(Headers.set(headers, "content-encoding", compressed.encoding)),
-    HttpClientRequest.bodyUint8Array(compressed.body, "application/json"),
+    HttpClientRequest.bodyUint8Array(compressed.body, contentType),
   )
 }
 
 /**
- * Build an HTTP POST with a JSON body. Sets `content-type: application/json`
- * automatically after caller-supplied headers so routes cannot accidentally
- * send JSON with a stale content type. The body is passed pre-encoded so
+ * Build an HTTP POST with a JSON body. Defaults `content-type` to
+ * `application/json` unless caller-supplied headers already set it
+ * (case-insensitively). The body is passed pre-encoded so
  * routes can choose between
  * `Schema.encodeSync(payload)` and `ProviderShared.encodeJson(payload)`.
- * A `zstd` or `gzip` encoding compresses the body and sets `content-encoding`;
+ * A `zstd` or `gzip` encoding compresses the body off the JS event loop via async `node:zlib`, so large
+ * multimodal payloads do not stall concurrent sessions, PTYs, or UI streams, and sets `content-encoding`;
  * it falls back to plain JSON when the runtime has no zlib.
- */
-export const jsonPost = (input: JsonPostInput) => buildJsonPost(input, compressBody(input.body, input.encoding))
-
-/**
- * Effectful variant of `jsonPost` that runs gzip/zstd compression off the JS event loop via async `node:zlib`
- * so large multimodal payloads do not stall concurrent sessions, PTYs, or UI streams.
  */
 export const jsonPostEffect = (input: JsonPostInput) =>
   Effect.map(compressBodyAsync(input.body, input.encoding), (compressed) => buildJsonPost(input, compressed))
@@ -587,25 +560,13 @@ export const jsonPostEffect = (input: JsonPostInput) =>
 const fastGzipThreshold = 2 * 1024 * 1024
 const gzipOptions = (text: string) => (text.length > fastGzipThreshold ? { level: 1 } : {})
 
-function compressBody(text: string, encoding: RequestEncoding | undefined) {
-  if (encoding === undefined || encoding === "none") return undefined
-  // Looked up at call time instead of imported: a runtime without node:zlib or its zstd export
-  // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
-  const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
-  try {
-    const body = encoding === "zstd" ? zlib?.zstdCompressSync?.(text) : zlib?.gzipSync(text, gzipOptions(text))
-    return body && { encoding, body }
-  } catch {
-    // Compression is an optimization, so a failure sends plain JSON instead of failing the request.
-    return undefined
-  }
-}
-
-function compressBodyAsync(
+export function compressBodyAsync(
   text: string,
   encoding: RequestEncoding | undefined,
 ): Effect.Effect<{ readonly encoding: RequestEncoding; readonly body: Uint8Array } | undefined> {
   if (encoding === undefined || encoding === "none") return Effect.succeed(undefined)
+  // Looked up at call time instead of imported: a runtime without node:zlib or its zstd export
+  // (browsers, older Node, some workerd setups) sends plain JSON rather than failing to load this module.
   const zlib = globalThis.process?.getBuiltinModule?.("node:zlib")
   if (!zlib) return Effect.succeed(undefined)
   return Effect.callback((resume) => {
@@ -627,10 +588,7 @@ function compressBodyAsync(
   })
 }
 
-/** The model's base URL once it is read; protocols see requests whose model URL is resolved. */
-export const baseURL = (model: LanguageModel) => {
-  const url = model.api.baseURL
-  return typeof url === "string" ? url : undefined
-}
+/** Whether a finish reason confirms completed tool calls for finalization or dispatch. */
+export const canFinalizeTools = (reason: FinishReason | undefined) => reason === "stop" || reason === "tool-calls"
 
 export * as ProviderShared from "./shared.js"

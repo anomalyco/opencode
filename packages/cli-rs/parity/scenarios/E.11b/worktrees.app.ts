@@ -4,7 +4,7 @@
 import { defineApp } from "../../lib/app"
 
 // The home placeholder picks a random example.
-const placeholder = [{ x: 16, y: 16, width: 74, height: 1, reason: "random placeholder example" }]
+const placeholder = [{ x: 16, y: 14, width: 74, height: 1, reason: "random placeholder example" }]
 
 export default defineApp({
   routes: [
@@ -19,7 +19,7 @@ export default defineApp({
     { checkpoint: "home", until: "Ask anything", masks: placeholder },
     { type: "/worktrees" },
     // Enter waits for the popup.
-    { checkpoint: "slash", until: "Manage workspaces" },
+    { checkpoint: "slash", until: "Manage workspaces", deviation: [{ file: "X03-automations-dialog", cells: 18 }] },
     { keys: ["enter"] },
     { checkpoint: "list", until: "opencode-spike" },
     { keys: ["down", "ctrl+d"] },

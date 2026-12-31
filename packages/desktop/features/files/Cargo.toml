@@ -1,0 +1,25 @@
+[package]
+name = "opencode-feature-files"
+version = "0.0.1"
+description = "Workspace file tree, file viewer, Markdown/HTML/table/Mermaid/image/video previews, link resolution, and file watcher engine for OpenCode (Rune)"
+edition = "2024"
+license.workspace = true
+publish = false
+
+[dependencies]
+harness-log = { path = "../../crates/harness-log" }
+browser-policy = { path = "../../crates/browser-policy" }
+opencode-code-view = { path = "../../crates/opencode-code-view" }
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-search = { path = "../../crates/opencode-search" }
+opencode-ui = { path = "../../crates/opencode-ui" }
+rune.workspace = true
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
