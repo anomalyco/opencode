@@ -271,6 +271,8 @@ import type {
   ExperimentalPersistentPtyConnectTokenOutput,
   ExperimentalMediaGetInput,
   ExperimentalMediaGetOutput,
+  ExperimentalMediaVariantInput,
+  ExperimentalMediaVariantOutput,
   ExperimentalBlobListInput,
   ExperimentalBlobListOutput,
   ExperimentalBlobCreateInput,
@@ -1358,6 +1360,18 @@ export function make(options: ClientOptions) {
               path: `/api/experimental/media/${encodeURIComponent(input.hash)}`,
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
+        variant: (input: ExperimentalMediaVariantInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalMediaVariantOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/media/${encodeURIComponent(input.hash)}/${encodeURIComponent(input.variant)}`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 503],
               empty: false,
               binary: true,
             },

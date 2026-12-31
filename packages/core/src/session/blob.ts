@@ -3,7 +3,7 @@ export * as SessionBlob from "./blob.js"
 import { existsSync } from "node:fs"
 import { readFile, stat } from "node:fs/promises"
 import { and, eq, exists, gte, inArray, not, type SQL, sql } from "drizzle-orm"
-import { Cause, Context, Effect, Option, Schema } from "effect"
+import { Cause, Context, Effect, Option, Schema, Stream } from "effect"
 import { map } from "effect/Array"
 import type { Attachment, FileAttachment } from "@opencode/schema/prompt"
 import type { Tool } from "@opencode/schema/tool"
@@ -366,6 +366,52 @@ export const read = Effect.fnUntraced(function* (db: DatabaseService, hash: Blob
     }
   }
   return (yield* legacyBlobData(db, [hash], true)).get(hash)
+})
+
+/** What the media route needs to serve a blob in parts, without reading it whole. Finds the same blobs as {@link read}. */
+export const open = Effect.fnUntraced(function* (db: DatabaseService, hash: BlobStore.Hash) {
+  const store = yield* blobStore
+  if (store !== undefined) {
+    const blob = yield* db
+      .select({ id: BlobV2Table.id, mime: BlobV2Table.mime })
+      .from(BlobV2Table)
+      .where(and(eq(BlobV2Table.hash, hash), referenced))
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie)
+    const file = blob && (yield* Effect.promise(() => stat(store.path(hash)).catch(() => undefined)))
+    if (blob && file)
+      return {
+        mime: blob.mime,
+        bytes: file.size,
+        // Deleted since: the response breaks off, as it does for a file that goes while it is read.
+        content: (range: BlobStore.Range) => Stream.unwrap(store.content(blob.id, range)).pipe(Stream.orDie),
+      }
+  }
+  const legacy = yield* db
+    .select({ mime: LegacyBlobTable.mime, bytes: sql<number>`length(${LegacyBlobTable.data})` })
+    .from(LegacyBlobTable)
+    .where(and(eq(LegacyBlobTable.hash, hash), legacyReferenced))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return (
+    legacy && {
+      ...legacy,
+      content: ({ offset, length }: BlobStore.Range) =>
+        Stream.unwrap(
+          db
+            .select({ data: sql<Uint8Array>`substr(${LegacyBlobTable.data}, ${offset + 1}, ${length})` })
+            .from(LegacyBlobTable)
+            .where(eq(LegacyBlobTable.hash, hash))
+            .get()
+            .pipe(
+              Effect.orDie,
+              Effect.map((row) => (row ? Stream.succeed(new Uint8Array(row.data)) : Stream.die("Media blob is gone"))),
+            ),
+        ),
+    }
+  )
 })
 
 /** The row a ref keeps its blob alive for: a message at its `seq`, or a pending inbox row at its `enqueued_seq`. */
