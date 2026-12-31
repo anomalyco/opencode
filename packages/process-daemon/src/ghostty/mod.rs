@@ -205,7 +205,17 @@ impl Terminal {
     }
 
     pub fn format(&self, format: Format) -> Result<Vec<u8>> {
-        let formatter = Formatter::new(self, format, None)?;
+        Self::format_alloc(&Formatter::new(self, format, None)?)
+    }
+
+    /// Every row in VT format, without the modes and other state that `format` adds around them.
+    pub fn format_vt_rows(&self) -> Result<Vec<u8>> {
+        let last = u32::try_from(self.total_rows()? - 1).context("terminal row exceeds u32")?;
+        let selection = self.selection((0, 0), (self.cols()? - 1, last))?;
+        Self::format_alloc(&Formatter::new(self, Format::Vt, Some(&selection))?)
+    }
+
+    fn format_alloc(formatter: &Formatter) -> Result<Vec<u8>> {
         let mut ptr = ptr::null_mut();
         let mut len = 0;
         // SAFETY: formatter is live, out pointers are valid, allocator matches Allocation::drop.
