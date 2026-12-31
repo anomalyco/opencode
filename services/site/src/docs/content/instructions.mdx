@@ -98,6 +98,7 @@ AGENTS.md changes
 → next prompt
 ```
 
+- If a merge leaves conflict markers in `AGENTS.md`, resolve them before sending the next prompt. OpenCode can include both sides of the conflict in the update, even before you commit the merge.
 - Removing every ambient `AGENTS.md` tells the session that the previous ambient instructions no longer apply.
 - A temporary read failure preserves the last known instructions instead of treating them as deleted.
 - Moving a session retains its instruction state, so guidance at the destination is introduced as an update.
