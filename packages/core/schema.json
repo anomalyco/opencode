@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "31328d57-9368-4733-a5fb-37f9ae814dda",
-  "prevIds": ["84cdee43-fdf1-4e5d-a919-5e126244029f"],
+  "id": "e8b783c8-cd91-4bdd-9131-d9aba3f54a43",
+  "prevIds": ["31328d57-9368-4733-a5fb-37f9ae814dda"],
   "ddl": [
     {
       "name": "account_state",
@@ -3890,6 +3890,28 @@
       "where": null,
       "origin": "manual",
       "name": "session_message_session_type_seq_idx",
+      "entityType": "indexes",
+      "table": "session_message"
+    },
+    {
+      "columns": [
+        {
+          "value": "session_id",
+          "isExpression": false
+        },
+        {
+          "value": "type",
+          "isExpression": false
+        },
+        {
+          "value": "seq",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": "\"session_message\".\"type\" = 'assistant' and case when json_valid(\"session_message\".\"data\") then json_extract(\"session_message\".\"data\", '$.time.completed') is null else 0 end",
+      "origin": "manual",
+      "name": "session_message_incomplete_assistant_idx",
       "entityType": "indexes",
       "table": "session_message"
     },

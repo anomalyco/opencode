@@ -1,4 +1,5 @@
 import { blob, sqliteTable, text, integer, index, primaryKey, real, uniqueIndex } from "drizzle-orm/sqlite-core"
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core"
 import { sql } from "drizzle-orm"
 import { directoryColumn, pathColumn } from "../database/path.js"
 import { ProjectTable } from "../project/sql.js"
@@ -100,6 +101,13 @@ export const SessionTable = sqliteTable(
   ],
 )
 
+/**
+ * Shared by `session_message_incomplete_assistant_idx` and its query: SQLite uses a partial index only when the query
+ * repeats its condition exactly. Unguarded, malformed JSON would fail message writes and the index's migration.
+ */
+export const messageIncomplete = (data: AnySQLiteColumn) =>
+  sql`case when json_valid(${data}) then json_extract(${data}, '$.time.completed') is null else 0 end`
+
 export const SessionMessageTable = sqliteTable(
   "session_message",
   {
@@ -116,6 +124,9 @@ export const SessionMessageTable = sqliteTable(
   (table) => [
     uniqueIndex("session_message_session_seq_idx").on(table.session_id, table.seq),
     index("session_message_session_type_seq_idx").on(table.session_id, table.type, table.seq),
+    index("session_message_incomplete_assistant_idx")
+      .on(table.session_id, table.type, table.seq)
+      .where(sql`${table.type} = 'assistant' and ${messageIncomplete(table.data)}`),
     index("session_message_session_time_created_id_idx").on(table.session_id, table.time_created, table.id),
     index("session_message_time_created_idx").on(table.time_created),
   ],

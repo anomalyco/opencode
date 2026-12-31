@@ -499,6 +499,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         `CREATE INDEX \`session_message_session_type_seq_idx\` ON \`session_message\` (\`session_id\`,\`type\`,\`seq\`);`,
       )
       yield* tx.run(
+        `CREATE INDEX \`session_message_incomplete_assistant_idx\` ON \`session_message\` (\`session_id\`,\`type\`,\`seq\`) WHERE "session_message"."type" = 'assistant' and case when json_valid("session_message"."data") then json_extract("session_message"."data", '$.time.completed') is null else 0 end;`,
+      )
+      yield* tx.run(
         `CREATE INDEX \`session_message_session_time_created_id_idx\` ON \`session_message\` (\`session_id\`,\`time_created\`,\`id\`);`,
       )
       yield* tx.run(`CREATE INDEX \`session_message_time_created_idx\` ON \`session_message\` (\`time_created\`);`)
