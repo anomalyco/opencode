@@ -8,10 +8,11 @@ mod adapter;
 #[cfg(not(target_arch = "wasm32"))]
 mod context;
 
-pub use adapter::{
-    MCP_APPS, McpAppsFeature, append_context_to_prompt, context_chips, context_stamp,
-    has_pending_work, on_ime, on_rest, panel_version,
-};
+pub use adapter::{MCP_APPS, McpAppsFeature, has_pending_work, on_ime, on_rest, panel_version};
+#[cfg(not(target_arch = "wasm32"))]
+pub use context::{append_context_to_prompt, context_chips, context_stamp};
+#[cfg(target_arch = "wasm32")]
+pub use adapter::{append_context_to_prompt, context_chips, context_stamp};
 pub use opencode_feature_mcp_apps::PLUGIN;
 
 #[cfg(not(target_arch = "wasm32"))]

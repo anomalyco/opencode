@@ -342,28 +342,11 @@ mod native {
     pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
         state::on_ime(app, ime)
     }
-
-    pub fn context_chips(app: &App, palette: &Pal) -> Vec<El> {
-        super::super::context::context_chips(app, palette)
-    }
-
-    pub fn context_stamp(app: &App) -> u64 {
-        super::super::context::context_stamp(app)
-    }
-
-    pub fn append_context_to_prompt(
-        app: &App,
-        session: Option<&str>,
-        base_text: String,
-    ) -> String {
-        super::super::context::append_context_to_prompt(app, session, base_text)
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    MCP_APPS, McpAppsFeature, active_visible_tab_ids, append_context_to_prompt, close_all,
-    context_chips, context_stamp, forget_session_on,
+    MCP_APPS, McpAppsFeature, active_visible_tab_ids, close_all, forget_session_on,
     group_height, has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed,
     on_flag_disabled, on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
     panel_tab_on_active_server, panel_version, render, render_group, stamp,

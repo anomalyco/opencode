@@ -1,6 +1,6 @@
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{Delivery, Message, Transcript};
-use rune::{TextEdit, Tx};
+use rune::Tx;
 
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source, attachments};
@@ -39,6 +39,14 @@ impl<'a> PromptOrigin<'a> {
             Self::Editor | Self::Deferred | Self::McpApp => None,
             Self::Dictation(key) | Self::Comment(key) => key,
         }
+    }
+
+    fn preserves_draft(self) -> bool {
+        matches!(self, Self::Comment(_) | Self::McpApp)
+    }
+
+    fn allows_slash_commands(self) -> bool {
+        !matches!(self, Self::McpApp)
     }
 }
 
@@ -205,7 +213,7 @@ impl App {
     }
 
     fn send_prompt(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
-        let clear_draft = !matches!(origin, PromptOrigin::Comment(_) | PromptOrigin::McpApp);
+        let clear_draft = !origin.preserves_draft();
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if clear_draft && self.hold_submit(mode) { return; }
@@ -285,7 +293,7 @@ impl App {
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
         let is_cd = matches!(trimmed.split_whitespace().next(), Some("/cd"));
-        if !matches!(origin, PromptOrigin::McpApp) && self.run_slash_with_mode(&wire.text, mode, tx) {
+        if origin.allows_slash_commands() && self.run_slash_with_mode(&wire.text, mode, tx) {
             if has_slash_args && !is_cd && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
@@ -302,7 +310,7 @@ impl App {
         let sub_mode = match mode { SubmitMode::Default => "default", SubmitMode::Alternate => "alternate", SubmitMode::InPlace => "in-place", SubmitMode::QueueFirst => "queue-first" };
         let sub_sid = self.active_session_id().map(str::to_owned);
         let sub_dir = self.composer_directory();
-        let command = (!matches!(origin, PromptOrigin::McpApp)).then(|| self.slash_command(&wire.text)).flatten();
+        let command = origin.allows_slash_commands().then(|| self.slash_command(&wire.text)).flatten();
         // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
         // prompts when no available model is selected so the composer stays intact and no empty
         // session starts.
@@ -534,7 +542,7 @@ impl App {
                         self.composer_ext.attach.paths.extend(paths);
                         self.composer_ext.attach.context.extend(saved_context);
                         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-                        crate::queue::split::seal_replay_start(self, !matches!(origin, PromptOrigin::Comment(_) | PromptOrigin::McpApp));
+                        crate::queue::split::seal_replay_start(self, !origin.preserves_draft());
                         return;
                     }
                 } else {
@@ -654,47 +662,18 @@ impl App {
         let quote = self.kernel.slots.get(&crate::quote::QUOTE).items.iter().find(|q| q.key == key)?.clone();
         let before = self.newest_send(None);
         // What the composer holds steps aside while the comment goes on its own.
-        let composer = std::mem::replace(&mut *self.composer, TextEdit::new(""));
-        let saved_lc = self.active_session_id().map(str::to_owned).and_then(|sid| {
-            let server = self.comment_server_for_session(&sid);
-            let list = self
-                .kernel
-                .slots
-                .get(&crate::line_comments::LINE_COMMENTS)
-                .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
-                .list()
-                .to_vec();
-            Some((server, sid, list))
-        });
-        let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-        let others: Vec<_> = q.items.iter().filter(|q| q.key != key).cloned().collect();
-        q.items = vec![quote.clone()];
-        let comment = std::mem::take(&mut q.comment);
-        let files = std::mem::take(&mut self.composer_ext.attach.files);
-        let paths = std::mem::take(&mut self.composer_ext.attach.paths);
-        let context = std::mem::take(&mut self.composer_ext.attach.context);
+        let session = self.active_session_id().map(str::to_owned);
+        let mut saved_draft = super::draft_snapshot::DraftSnapshot::save(self, session, "");
+        saved_draft.quotes.retain(|q| q.key != key);
+        self.kernel.slots.get_mut(&crate::quote::QUOTE).items = vec![quote.clone()];
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, PromptOrigin::Comment(launch_from), tx);
-        if let Some((server, sid, list)) = saved_lc
-            && let Some(session) = self
-                .kernel
-                .slots
-                .get_mut(&crate::line_comments::LINE_COMMENTS)
-                .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
-        {
-            session.replace_list(list);
-        }
-        let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
-        let went = q.items.is_empty();
-        q.comment = comment;
-        q.items = others;
+        saved_draft.restore_line_comments(self);
+        let went = self.kernel.slots.get(&crate::quote::QUOTE).items.is_empty();
         // In its place, until its send settles.
-        let at = q.items.iter().position(|q| q.key > key).unwrap_or(q.items.len());
-        q.items.insert(at, quote);
-        *self.composer = composer;
-        self.composer_ext.attach.files = files;
-        self.composer_ext.attach.paths = paths;
-        self.composer_ext.attach.context = context;
+        let at = saved_draft.quotes.iter().position(|q| q.key > key).unwrap_or(saved_draft.quotes.len());
+        saved_draft.quotes.insert(at, quote);
+        saved_draft.restore(self);
         went.then(|| self.newest_send(before.as_deref()))
     }
 

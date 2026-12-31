@@ -542,30 +542,13 @@ impl ModelContextUpdate {
     }
 }
 
-/// Validated `ui/message` request submitted by an MCP App view as a visible user turn.
-#[derive(Clone, Debug, PartialEq)]
-pub struct UserMessageRequest {
-    pub content: Vec<Map<String, Value>>,
-}
-
-impl UserMessageRequest {
-    pub fn render_text(&self) -> String {
-        render_content_blocks_text(&self.content)
-    }
-}
-
 /// Validates and decodes `ui/update-model-context` params.
 ///
 /// Accepts optional `content` (`ContentBlock[]`) and optional `structuredContent` (JSON object),
 /// enforcing `MAX_MODEL_CONTEXT_BYTES` (64 KiB) on the serialized params object.
 pub fn decode_model_context_update(params: Option<&Value>) -> Result<ModelContextUpdate, &'static str> {
-    let Some(params_value) = params else {
-        return Err("Missing params");
-    };
-    let Some(params_object) = params_value.as_object() else {
-        return Err("Params must be a JSON object");
-    };
-    validate_serialized_size(params_value, MAX_MODEL_CONTEXT_BYTES, "Model context exceeds 64 KiB size limit")?;
+    let params_object =
+        validate_params_object(params, MAX_MODEL_CONTEXT_BYTES, "Model context exceeds 64 KiB size limit")?;
 
     let content = match params_object.get("content") {
         None | Some(Value::Null) => Vec::new(),
@@ -586,14 +569,9 @@ pub fn decode_model_context_update(params: Option<&Value>) -> Result<ModelContex
 ///
 /// Requires `role: "user"` and `content` as either a single `ContentBlock` object or a non-empty
 /// `ContentBlock[]` array, enforcing `MAX_USER_MESSAGE_BYTES` (64 KiB) on serialized params.
-pub fn decode_user_message_request(params: Option<&Value>) -> Result<UserMessageRequest, &'static str> {
-    let Some(params_value) = params else {
-        return Err("Missing params");
-    };
-    let Some(params_object) = params_value.as_object() else {
-        return Err("Params must be a JSON object");
-    };
-    validate_serialized_size(params_value, MAX_USER_MESSAGE_BYTES, "Message exceeds 64 KiB size limit")?;
+pub fn decode_user_message_request(params: Option<&Value>) -> Result<String, &'static str> {
+    let params_object =
+        validate_params_object(params, MAX_USER_MESSAGE_BYTES, "Message exceeds 64 KiB size limit")?;
 
     let role = params_object.get("role").and_then(Value::as_str);
     if role != Some("user") {
@@ -606,23 +584,29 @@ pub fn decode_user_message_request(params: Option<&Value>) -> Result<UserMessage
     if content.is_empty() {
         return Err("Message content must not be empty");
     }
-    let request = UserMessageRequest { content };
-    if request.render_text().trim().is_empty() {
+    let message_text = render_content_blocks_text(&content);
+    if message_text.trim().is_empty() {
         return Err("Message content must include non-empty text");
     }
-    Ok(request)
+    Ok(message_text)
 }
 
-fn validate_serialized_size(
-    value: &Value,
-    max_bytes: usize,
+fn validate_params_object<'a>(
+    params: Option<&'a Value>,
+    maximum_bytes: usize,
     overflow_message: &'static str,
-) -> Result<(), &'static str> {
-    let serialized = serde_json::to_vec(value).map_err(|_| "Invalid JSON payload")?;
-    if serialized.len() > max_bytes {
+) -> Result<&'a Map<String, Value>, &'static str> {
+    let Some(params_value) = params else {
+        return Err("Missing params");
+    };
+    let Some(params_object) = params_value.as_object() else {
+        return Err("Params must be a JSON object");
+    };
+    let serialized = serde_json::to_vec(params_value).map_err(|_| "Invalid JSON payload")?;
+    if serialized.len() > maximum_bytes {
         return Err(overflow_message);
     }
-    Ok(())
+    Ok(params_object)
 }
 
 fn validate_content_blocks(

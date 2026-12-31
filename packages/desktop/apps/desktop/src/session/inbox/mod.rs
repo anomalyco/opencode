@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod branches;
+pub(crate) mod draft_snapshot;
 pub mod model;
 pub mod moves;
 pub mod queue;

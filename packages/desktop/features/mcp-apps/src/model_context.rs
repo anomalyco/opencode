@@ -4,7 +4,7 @@ use opencode_kit::servers::ServerKey;
 
 use super::host::McpAppsHost;
 pub use super::protocol::ModelContextUpdate;
-use super::state::{ViewKey, bump_session_rev};
+use super::state::{McpApps, ViewKey, bump_session_rev};
 
 /// Snapshot of an active MCP App view's latest `ui/update-model-context` entry for a session.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,45 +14,44 @@ pub struct ActiveModelContext {
     pub update: ModelContextUpdate,
 }
 
-/// Stores or clears a view's `model_context` using SEP-1865 latest-wins semantics.
+impl McpApps {
+    fn update_model_context(&mut self, key: &ViewKey, context: Option<ModelContextUpdate>) -> bool {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return false;
+        };
+        if entry.model_context == context {
+            return false;
+        }
+        entry.model_context = context;
+        self.bump_model_context_revision();
+        true
+    }
+
+    pub(super) fn bump_model_context_revision(&mut self) {
+        self.model_context_rev = self.model_context_rev.wrapping_add(1).max(1);
+    }
+}
+
+/// Stores or clears a view's model context using SEP-1865 latest-wins semantics.
 pub(super) fn set_model_context(
     host: &mut dyn McpAppsHost,
     key: &ViewKey,
     update: ModelContextUpdate,
 ) -> bool {
     let next_context = (!update.is_empty()).then_some(update);
-    let state = host.mcp_apps_mut();
-    let Some(entry) = state.entries.get_mut(key) else {
-        return false;
-    };
-    if entry.model_context == next_context {
-        return false;
-    }
-    entry.model_context = next_context;
-    state.model_context_rev = state.model_context_rev.wrapping_add(1).max(1);
-    true
+    host.mcp_apps_mut().update_model_context(key, next_context)
 }
 
 /// Clears a view's active model context when the user dismisses its composer chip.
 pub fn clear_model_context(host: &mut dyn McpAppsHost, key: &ViewKey) -> bool {
-    let cleared = {
-        let state = host.mcp_apps_mut();
-        let Some(entry) = state.entries.get_mut(key) else {
-            return false;
-        };
-        let had_context = entry.model_context.take().is_some();
-        if had_context {
-            state.model_context_rev = state.model_context_rev.wrapping_add(1).max(1);
-        }
-        had_context
-    };
+    let cleared = host.mcp_apps_mut().update_model_context(key, None);
     if cleared {
         bump_session_rev(host, &key.server, &key.session);
     }
     cleared
 }
 
-/// Returns all active model context entries for `(server, session)` in deterministic tab order.
+/// Returns all active model context entries/// Returns all active model context entries for `(server, session)` in deterministic tab order.
 pub fn active_model_contexts(
     host: &dyn McpAppsHost,
     server: &ServerKey,

@@ -46,19 +46,33 @@ pub(super) fn handle_inbound(
     };
     match msg.id {
         None => handle_notification(host, &key, &pkt.token, &msg, &srv, touched_sessions),
-        Some(ref id) => handle_request(
+        Some(ref id) if msg.method == "ui/update-model-context" => handle_update_model_context(
             host,
             &key,
             &pkt.token,
             id,
-            &msg,
-            &pkt.time_zone,
-            dark,
-            locale,
+            msg.params.as_ref(),
             &srv,
             touched_sessions,
-            tx,
         ),
+        Some(ref id) if msg.method == "ui/message" => {
+            handle_user_message(host, &key, &pkt.token, id, msg.params.as_ref(), &srv, tx)
+        }
+        Some(ref id) => {
+            handle_request(
+                host,
+                &key,
+                &pkt.token,
+                id,
+                &msg,
+                &pkt.time_zone,
+                dark,
+                locale,
+                &srv,
+                tx,
+            );
+            false
+        }
     }
 }
 
@@ -141,9 +155,8 @@ fn handle_request(
     dark: bool,
     locale: &'static str,
     srv: &Arc<McpAppHttpServer>,
-    touched_sessions: &mut HashSet<(ServerKey, String)>,
     tx: &mut Tx,
-) -> bool {
+) {
     let params = msg.params.as_ref();
     match msg.method.as_str() {
         "ui/initialize" => {
@@ -182,20 +195,10 @@ fn handle_request(
                 },
             });
             srv.push_rpc(token, &rpc_result(id, result));
-            false
         }
-        "ping" => {
-            srv.push_rpc(token, &rpc_result(id, json!({})));
-            false
-        }
-        "tools/call" => {
-            dispatch_tool_call(host, key, token, id, params, srv);
-            false
-        }
-        "resources/read" => {
-            dispatch_resource_read(host, key, token, id, params, srv);
-            false
-        }
+        "ping" => srv.push_rpc(token, &rpc_result(id, json!({}))),
+        "tools/call" => dispatch_tool_call(host, key, token, id, params, srv),
+        "resources/read" => dispatch_resource_read(host, key, token, id, params, srv),
         "ui/open-link" => {
             let valid = params
                 .and_then(|p| p.get("url"))
@@ -203,26 +206,19 @@ fn handle_request(
                 .and_then(validate_external_link);
             let Some(url) = valid else {
                 srv.push_rpc(token, &rpc_error(id, -32602, "Invalid URL"));
-                return false;
+                return;
             };
             host.open_external_url(tx, &url);
             srv.push_rpc(token, &rpc_result(id, json!({})));
-            false
         }
         "ui/request-display-mode" => {
             srv.push_rpc(token, &rpc_result(id, json!({ "mode": "inline" })));
-            false
         }
-        "ui/update-model-context" => {
-            handle_update_model_context(host, key, token, id, params, srv, touched_sessions)
-        }
-        "ui/message" => handle_user_message(host, key, token, id, params, srv, tx),
         _ => {
             srv.push_rpc(
                 token,
                 &rpc_error(id, -32601, format!("Method not found: {}", msg.method)),
             );
-            false
         }
     }
 }
@@ -260,14 +256,13 @@ fn handle_user_message(
     srv: &McpAppHttpServer,
     tx: &mut Tx,
 ) -> bool {
-    let request = match decode_user_message_request(params) {
-        Ok(request) => request,
+    let message_text = match decode_user_message_request(params) {
+        Ok(message_text) => message_text,
         Err(reason) => {
             srv.push_rpc(token, &rpc_error(id, -32602, reason));
             return false;
         }
     };
-    let message_text = request.render_text();
     match host.submit_mcp_app_message(&key.server, &key.session, &message_text, tx) {
         Ok(()) => {
             srv.push_rpc(token, &rpc_result(id, json!({})));

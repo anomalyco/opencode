@@ -289,7 +289,7 @@ pub(super) fn remove_keys(
                 continue;
             };
             if entry.model_context.is_some() {
-                state.model_context_rev = state.model_context_rev.wrapping_add(1).max(1);
+                state.bump_model_context_revision();
             }
             if entry.placement == Placement::SidePanel {
                 touched_panel = true;
