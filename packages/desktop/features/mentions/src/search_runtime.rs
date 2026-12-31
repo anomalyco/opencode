@@ -709,9 +709,9 @@ fn direct_reference_child<'a>(
     Some((direct, rel))
 }
 
-/// Lists entries inside a referenced directory by walking actual directory entries via raw
-/// `/api/fs/list` in the active location—never activating a separate location, following symlinks,
-/// corrupting POSIX backslashes, or leaking workspace files.
+/// Lists entries inside a referenced directory by walking directory entries via raw `/api/fs/list`
+/// in the active location—never activating a separate location, corrupting POSIX backslashes, or
+/// leaking workspace files (symlinked directories are followed one typed segment at a time).
 async fn list_reference_entries(
     server: &Server,
     directory: &str,
