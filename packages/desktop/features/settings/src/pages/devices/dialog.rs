@@ -62,7 +62,7 @@ fn copy_box<H: SettingsHost + 'static>(
         .fill(p.layer2)
         .gap(10.0)
         .center_y()
-        .child(text(content).font(font).color(p.text).wrap().grow(1.0).min_w(0.0))
+        .child(text(content).font(font).color(p.text).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
         .child(
             widgets::button(if copied { t!("common.copied") } else { btn_label }, ButtonVariant::Neutral)
                 .control_size(ControlSize::Regular)
