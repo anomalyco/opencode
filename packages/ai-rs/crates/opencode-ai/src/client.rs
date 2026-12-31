@@ -20,7 +20,9 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
-use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
+use crate::protocols::shared::{
+    apply_request_headers, build_request_url, flatten_request, project_tool_schemas,
+};
 use crate::provider::AuthSource;
 use crate::retry::{RetryKind, RetryOptions, retry_future, retry_stream};
 use crate::schema::events::{
@@ -1364,14 +1366,7 @@ fn compile_language_request(
 
     validate_request(&resolved)?;
 
-    let mut query = resolved.model.query().clone();
     let merged_http = resolved.model.http().merge(&resolved.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
 
     let mut body = if protocol.supports_namespaces() {
         protocol.encode_request(&resolved)?
@@ -1388,36 +1383,29 @@ fn compile_language_request(
         .path
         .clone()
         .unwrap_or_else(|| protocol.request_path(&resolved, &body));
-    let url = join_url(base_url, &path, &query)?;
+    let url = build_request_url(base_url, &path, &resolved.model, &merged_http)?;
 
     let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
 
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    if let Some(resolve_headers) = &resolved.model.api().overrides.request_headers {
-        for (k, v) in resolve_headers(&resolved) {
-            http_request.set_header(k, v);
-        }
-    }
-    for (k, v) in resolved.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    if auth_mode == AuthResolution::Sync
-        && let Some((auth_header, auth_value)) = resolved
+    let auth_header = match auth_mode {
+        AuthResolution::Sync => resolved
             .model
             .auth()
-            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
+            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?,
+        AuthResolution::Deferred => None,
+    };
+    let mut http_request = HttpRequest::new("POST", url);
+    http_request.set_header("content-type", "application/json");
+    apply_request_headers(
+        &mut http_request,
+        &resolved.model,
+        protocol.fixed_headers(),
+        Some(&resolved),
+        auth_header,
+        &merged_http,
+    );
     for (k, v) in protocol.extra_headers(&resolved, &body, &http_request.headers) {
         http_request.set_header(k, v);
     }
@@ -2644,7 +2632,7 @@ mod tests {
     fn join_url_replaces_existing_query_param_without_duplicates() {
         let mut query = std::collections::BTreeMap::new();
         query.insert("deployment".to_owned(), "private".to_owned());
-        let url = join_url(
+        let url = crate::protocols::shared::join_url(
             "https://gateway.example/v1",
             "/chat/completions?deployment=old&keep=1",
             &query,
