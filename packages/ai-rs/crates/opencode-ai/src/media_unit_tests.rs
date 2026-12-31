@@ -2881,7 +2881,6 @@ async fn alibaba_video_submit_poll_cancel_and_status_mapping() {
             },
             "parameters": {
                 "resolution": "720P",
-                "ratio": "adaptive",
                 "duration": 5,
                 "audio": true,
                 "seed": 7,

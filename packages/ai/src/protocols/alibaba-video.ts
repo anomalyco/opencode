@@ -170,7 +170,9 @@ const fromRequest = Effect.fn("AlibabaVideo.fromRequest")(function* (request: Re
           {
             // DashScope spells resolution tiers in uppercase (`480P`, `720P`, `1080P`, `4K`).
             resolution: request.resolution?.toUpperCase(),
-            ratio: request.aspect === "auto" ? "adaptive" : request.aspect,
+            // Omit `ratio` for `auto`: `happywan*` and `wan3.0-video*` default to `adaptive`, while `happyhorse-*`
+            // and `wan2.7-*` do not accept `adaptive` (i2v follows the first frame when omitted).
+            ratio: request.aspect === "auto" ? undefined : request.aspect,
             duration: request.duration,
             audio: request.sound,
           },

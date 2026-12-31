@@ -300,13 +300,12 @@ impl VideoRouteProtocol for AlibabaVideoProtocol {
                 Value::String(res.as_str().to_ascii_uppercase()),
             );
         }
-        if let Some(aspect) = &request.aspect {
-            let ratio = if aspect == "auto" {
-                "adaptive"
-            } else {
-                aspect.as_str()
-            };
-            parameters.insert("ratio".into(), Value::String(ratio.to_owned()));
+        if let Some(aspect) = &request.aspect
+            && aspect != "auto"
+        {
+            // Omit `ratio` for `auto`: `happywan*` and `wan3.0-video*` default to `adaptive`, while
+            // `happyhorse-*` and `wan2.7-*` do not accept `adaptive` (i2v follows the first frame).
+            parameters.insert("ratio".into(), Value::String(aspect.as_str().to_owned()));
         }
         if let Some(dur) = request.duration
             && let Some(num) = json_number_f64(dur.as_secs_f64())

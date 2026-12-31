@@ -99,7 +99,6 @@ describe("Alibaba Video", () => {
         },
         parameters: {
           resolution: "720P",
-          ratio: "adaptive",
           duration: 5,
           audio: true,
           seed: 7,
