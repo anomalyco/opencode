@@ -308,14 +308,14 @@ fn files_wrap_sensitive(
 ) -> Option<bool> {
     let default_open = ctx.detail.expanded(crate::detail::Category::Edit);
     let expanded = (host.expanded)();
-    let eff = script_loc.filter(|_| ctx.script_diffs && !ctx.flatten_cm);
+    let eff = script_loc.filter(|_| !ctx.flatten_cm);
     let hi = eff.map_or(0, |sl| sl.entry).max(group.last()?.entry);
     let slice = t.messages.get(start..(start + hi as usize + 1).min(t.messages.len()))?;
     if !default_open && expanded.none_touched() {
-        return group.iter().try_fold(false, |acc, l| Some(acc || step_has_diag(&l.step(slice, ctx.script_diffs)?)));
+        return group.iter().try_fold(false, |acc, l| Some(acc || step_has_diag(&l.step(slice)?)));
     }
-    let script = match eff { Some(sl) => Some(sl.step(slice, ctx.script_diffs)?), None => None };
-    let steps = group_hash::steps_from_locs(group, slice, ctx.script_diffs)?;
+    let script = match eff { Some(sl) => Some(sl.step(slice)?), None => None };
+    let steps = group_hash::steps_from_locs(group, slice)?;
     let session_dir = (!expanded.none_touched()).then(|| (host.session_dir)()).flatten();
     Some(files_steps_wrap(&steps, script.as_ref(), expanded, default_open, session_dir))
 }
@@ -485,7 +485,7 @@ fn spec_sig_inner(
                         let first = group[0];
                         let hi = (*start + first.entry as usize + 1).min(t.messages.len());
                         let Some(Step::Thought { msg, index, .. }) =
-                            first.step(t.messages.get(*start..hi)?, ctx.script_diffs)
+                            first.step(t.messages.get(*start..hi)?)
                         else {
                             return None;
                         };
@@ -501,7 +501,7 @@ fn spec_sig_inner(
                         let slice = t.messages.get(*start..)?;
                         let mut has_fence = false;
                         for loc in group.iter() {
-                            let step = loc.step(slice, ctx.script_diffs)?;
+                            let step = loc.step(slice)?;
                             if let Step::Thought { body, .. } = step
                                 && body.may_have_fence()
                             {
@@ -551,7 +551,7 @@ fn spec_sig_inner(
                 TurnRowKind::Question { loc } => {
                     let hi = (*start + loc.entry as usize + 1).min(t.messages.len());
                     let Some(Step::Tool { id, .. }) =
-                        loc.step(t.messages.get(*start..hi)?, ctx.script_diffs)
+                        loc.step(t.messages.get(*start..hi)?)
                     else {
                         return None;
                     };
@@ -579,7 +579,7 @@ fn spec_sig_inner(
                         || expanded.any_shutting_parts(&r.key, ":item-", "")
                         || expanded.any_shutting_parts(&r.key, ":solo:", "")
                         || t.messages.get(*start..).is_none_or(|m| {
-                            group_hash::has_started_shell(m, group.as_ref(), ctx.script_diffs)
+                            group_hash::has_started_shell(m, group.as_ref())
                         })
                     {
                         return None;
@@ -589,7 +589,7 @@ fn spec_sig_inner(
                 }
                 TurnRowKind::Subagent { loc } if !turn_live => {
                     let hi = (*start + loc.entry as usize + 1).min(t.messages.len());
-                    let step = loc.step(t.messages.get(*start..hi)?, ctx.script_diffs)?;
+                    let step = loc.step(t.messages.get(*start..hi)?)?;
                     let (sub_stamp, running) = (host.subagent_stamp)(&step);
                     if running {
                         return None;

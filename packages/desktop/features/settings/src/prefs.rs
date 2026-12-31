@@ -200,7 +200,7 @@ impl crate::Settings {
     }
 
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
-    /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
+    /// flatten Code Mode scripts into native timeline rows instead of flat `Execute` blocks (on by
     /// default unless turned off).
     pub fn new_code_mode_timeline(&self) -> bool {
         self.new_code_mode_timeline.unwrap_or(true)

@@ -49,7 +49,6 @@ pub(super) trait Host {
     fn diagrams(&self) -> &Diagrams;
     fn code_wrap_row_info(&self, row_key: &str) -> (u64, bool);
     fn user_status_version(&self, id: &str) -> u64;
-    fn full_codemode(&self, session: &str) -> bool;
     fn flatten_code_mode(&self) -> bool;
     fn has_open_fallback(&self, session: &str, steps: &[Step<'_>]) -> bool;
     fn reply_index(&self, session: &str) -> Option<&ReplyIndex>;
@@ -127,9 +126,6 @@ impl<S: TimelineHost> Host for S {
     }
     fn user_status_version(&self, id: &str) -> u64 {
         <S as TimelineHost>::user_status_version(self, id)
-    }
-    fn full_codemode(&self, session: &str) -> bool {
-        <S as TimelineHost>::full_codemode(self, session)
     }
     fn flatten_code_mode(&self) -> bool {
         <S as TimelineHost>::flatten_code_mode(self)
@@ -431,14 +427,14 @@ pub(super) fn shape(
         else {
             return None;
         };
-        let (script_diffs, flatten_cm) = (s.full_codemode(&t.session), s.flatten_code_mode());
-        let eff_script = script_loc.filter(|_| script_diffs && !flatten_cm);
+        let flatten_cm = s.flatten_code_mode();
+        let eff_script = script_loc.filter(|_| !flatten_cm);
         let last_entry = group.last()?.entry;
         let hi_entry = eff_script.map_or(last_entry, |sl| sl.entry.max(last_entry));
         let slice = t
             .messages
             .get(*start..(*start + hi_entry as usize + 1).min(t.messages.len()))?;
-        let steps = group_hash::steps_from_locs(group, slice, script_diffs)?;
+        let steps = group_hash::steps_from_locs(group, slice)?;
         let expanded = s.expanded();
         if steps.iter().any(|st| {
             st.tool_ref()
@@ -451,7 +447,7 @@ pub(super) fn shape(
         let mut h = DefaultHasher::new();
         let mut script_step = None;
         if let Some(sl) = eff_script {
-            let st = sl.step(slice, script_diffs)?;
+            let st = sl.step(slice)?;
             let tp = st.tool_ref()?;
             if *tp.status != ToolStatus::Completed
                 || expanded.any_shutting_parts("tool:", tp.id, "")
@@ -495,7 +491,6 @@ pub(super) fn shape(
                 *after_changes,
                 eff_script,
                 group.as_ref(),
-                script_diffs,
                 flatten_cm,
                 session_dir,
                 disc,
@@ -681,11 +676,7 @@ pub(super) fn estimate(
                     TurnRowKind::Group { group, .. } => group,
                     _ => return None,
                 };
-                let steps = group_hash::steps_from_locs(
-                    locs,
-                    t.messages.get(*start..)?,
-                    s.full_codemode(&t.session),
-                )?;
+                let steps = group_hash::steps_from_locs(locs, t.messages.get(*start..)?)?;
                 let height = s.app_height(&t.session, &steps);
                 return (height > 0.0)
                     .then_some(height + 28.0)
@@ -703,7 +694,7 @@ pub(super) fn estimate(
             let slice = t
                 .messages
                 .get(*start..(*start + last.entry as usize + 1).min(t.messages.len()))?;
-            let steps = group_hash::steps_from_locs(group, slice, s.full_codemode(&t.session))?;
+            let steps = group_hash::steps_from_locs(group, slice)?;
             s.estimate_files_row_lower_bound(&t.session, &steps)
                 .and_then(finalize_estimate)
         }
