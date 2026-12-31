@@ -764,6 +764,8 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
             let _ = touch_keys::reset_ctrl_latch(host);
         }
         crate::grid::evict_tab_rows(pty_id);
+        // A plugin stream's exit leaves its workspace empty; nothing else would remove it.
+        ops::prune_empty_plugin_workspaces(host);
         if wk.is_none_or(|k| wk_matches_server(k, ops::server_id_str(host))) {
             persist::queue_terminal_save(host);
         }

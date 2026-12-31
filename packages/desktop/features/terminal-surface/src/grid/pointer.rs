@@ -121,7 +121,15 @@ fn handle_key(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, na
     if side_ops::terminal_focus(host).is_none() {
         ops::focus_terminal_surface(host);
     }
-    side_ops::key_terminal_in(host, narrow.then_some((ws_key, tab_id)), ev, tx)
+    // A plugin's stream workspace has no strip entry and no active-session fallback, so the
+    // viewport that holds the keyboard is the only place its keys resolve: hand it the target.
+    let plugin = host
+        .terminal_untracked()
+        .workspaces
+        .get(ws_key)
+        .is_some_and(|ws| ws.plugin_stream);
+    let target = if narrow || plugin { Some((ws_key, tab_id)) } else { None };
+    side_ops::key_terminal_in(host, target, ev, tx)
 }
 
 fn tab_is_already_focused(

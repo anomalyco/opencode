@@ -353,6 +353,11 @@ fn scan_cold_workspaces(
             continue;
         }
         let Some(ws) = pane.workspaces.get(wk.as_str()) else { continue };
+        // Plugin streams are never detachable (only PersistentPty tabs are) and must not spend
+        // the background budget real terminals idle-detach under.
+        if ws.plugin_stream {
+            continue;
+        }
         let has_attached = ws.tabs.iter().any(|t| t.session.is_attached());
         if !has_attached {
             continue;
@@ -442,7 +447,11 @@ pub(crate) fn poll_idle_detach(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
 
     let is_live = !host.is_story_stage() && host.live_server().is_some();
     let min_for_cold = MAX_MOUNTED_BG_WORKSPACES + usize::from(active_workspace_key_ref(host).is_some());
-    if !is_live || host.terminal().workspaces.len() <= min_for_cold {
+    // Plugin-stream workspaces never idle-detach; keep them out of the cold-path gate's count.
+    let plugin_workspaces = host.terminal().workspaces.values().filter(|ws| ws.plugin_stream).count();
+    if !is_live
+        || host.terminal().workspaces.len().saturating_sub(plugin_workspaces) <= min_for_cold
+    {
         if host.terminal().idle_detach != IdleDetach::Idle {
             drop(host.terminal_mut().idle_detach.step(IdleDetachEvent::Clear));
         }

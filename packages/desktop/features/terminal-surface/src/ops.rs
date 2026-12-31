@@ -276,6 +276,8 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
 
     let _ = crate::touch_keys::reset_ctrl_latch(host);
     grid::evict_tab_rows(tab_id);
+    // A plugin stream's tab closing leaves its workspace empty; nothing else would remove it.
+    prune_empty_plugin_workspaces(host);
     tx.instant();
     persist::queue_terminal_save(host);
 }
@@ -613,20 +615,42 @@ pub fn insert_plugin_stream_tab(
     Some(id.to_owned())
 }
 
-/// Removes the workspace holding plugin stream `id`'s tab, if it is still there: the half's
-/// reap. Each stream owns its workspace (keyed by the stream's id), so the tab id finds it.
-/// Dropping the workspace drops the tab's [`TerminalSession`], whose `Drop` shuts the worker.
+/// Removes the workspace holding plugin stream `id`, if it is still there: the half's reap.
+/// The key is the stream's own (`workspace_key(server, id)`), so an empty leftover workspace —
+/// its tab died by an exit or a label menu's Close before the reap — is removed too. Dropping
+/// the workspace drops the tab's [`TerminalSession`], whose `Drop` shuts the worker.
 pub fn remove_plugin_stream(host: &mut dyn TerminalSurfaceHost, id: &str) {
+    let ws_key = workspace_key(server_id_str(host), id);
     let pane = host.terminal_mut();
-    let Some(ws_key) = pane
-        .workspaces
-        .iter()
-        .find_map(|(k, ws)| (ws.plugin_stream && ws.tabs.iter().any(|t| t.id == id)).then(|| k.clone()))
-    else {
+    if !pane.workspaces.get(&ws_key).is_some_and(|ws| ws.plugin_stream) {
         return;
-    };
+    }
     pane.workspaces.remove(&ws_key);
     pane.lru_order.retain(|key| *key != ws_key);
+    grid::evict_tab_rows(id);
+}
+
+/// Removes plugin-stream workspaces left empty by a tab removal (a stream's exit, a label
+/// menu's Close): nothing else would ever remove them, and the LRU never evicts them.
+pub fn prune_empty_plugin_workspaces(host: &mut dyn TerminalSurfaceHost) {
+    let empty: Vec<String> = host
+        .terminal_untracked()
+        .workspaces
+        .iter()
+        .filter(|(_, ws)| ws.plugin_stream && ws.tabs.is_empty())
+        .map(|(k, _)| k.clone())
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    let pane = host.terminal_mut();
+    for k in empty {
+        if let Some((_, id)) = k.split_once('\0') {
+            grid::evict_tab_rows(id);
+        }
+        pane.workspaces.remove(&k);
+        pane.lru_order.retain(|key| *key != k);
+    }
 }
 
 /// Runs a [`TerminalJob`] off-thread against the live OpenCode [`Server`].
