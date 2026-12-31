@@ -8,8 +8,8 @@ use std::sync::{Arc, mpsc};
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelInfoStatus, ModelRef, ProviderInfo,
-    SessionInfo, UsageLimitsInfo,
+    AgentInfo, AgentInfoMode, IntegrationID, IntegrationInfo, LocationQueryInput, McpServerStatus, ModelInfo,
+    ModelInfoStatus, ModelRef, ProviderInfo, SessionInfo, UsageLimitsInfo,
 };
 use opencode_local::model_pref::{self, Model, ModelPreferences, Preference};
 use opencode_local::storage::Storage;
@@ -433,6 +433,18 @@ impl Local {
     /// The integration `id`, once the integrations have loaded.
     pub fn integration(&self, id: &str) -> Option<IntegrationInfo> {
         self.catalog(|data| data?.integration.as_ref()?.iter().find(|item| item.id.0 == id).cloned())
+    }
+
+    /// Whether an MCP server waits for a sign-in to the integration `id`.
+    pub(crate) fn mcp_needs_auth(&self, id: &IntegrationID) -> bool {
+        self.catalog(|data| {
+            data?.mcp_server.as_ref().map(|servers| {
+                servers.iter().any(|server| {
+                    server.integration_id.as_ref() == Some(id) && matches!(server.status, McpServerStatus::NeedsAuth(_))
+                })
+            })
+        })
+        .unwrap_or(false)
     }
 
     /// `useUsageLimits().info`, from the store: `None` until loaded, `Some(None)` when the location is not signed in

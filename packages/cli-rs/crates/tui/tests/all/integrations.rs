@@ -127,7 +127,16 @@ fn fake(
                 }]),
             ),
         ),
-        ("GET", "/api/mcp") => (200, list(DIRECTORY, json!([]))),
+        ("GET", "/api/mcp") => (
+            200,
+            list(
+                DIRECTORY,
+                json!([{
+                    "name": "linear", "integrationID": "mcp_linear",
+                    "status": { "status": "needs_auth", "error": "Authentication required" },
+                }]),
+            ),
+        ),
         ("GET", "/api/experimental/usage/limits") => {
             drop(usage_gate.lock());
             (200, list(DIRECTORY, Value::Null))
@@ -1021,6 +1030,37 @@ fn an_mcp_sign_in_goes_straight_to_its_method() {
     kit.app.press("escape");
     kit.connect();
     assert!(!kit.app.text().contains("Notion"));
+}
+
+#[test]
+fn a_refused_mcp_sign_in_signs_in_again_and_replaces_its_account() {
+    let kit = Kit::with(
+        json!([{
+            "id": "mcp_linear", "name": "linear", "metadata": { "source": "mcp" },
+            "methods": [{ "type": "oauth", "id": "mcp", "label": "linear" }],
+            "connections": [credential("cred_work", "work", None), credential("cred_home", "home", None)],
+        }]),
+        "auto",
+    );
+    kit.tui.keymap.dispatch("mcp.list", None);
+    kit.wait_for("Sign in required");
+    kit.app.press("return");
+    kit.wait_for("Connected accounts");
+    // Accounts are sorted by label: home, work. Only "work" is active, so only it is asked to sign in.
+    assert_eq!(kit.app.text().matches("Sign in required").count(), 1);
+    kit.down(2);
+    kit.app.press("return");
+    kit.wait_for("Waiting for authorization");
+    let connect = write(
+        "POST",
+        &format!("/api/integration/mcp_linear/connect/oauth?{QUERY}"),
+        json!({ "methodID": "mcp", "label": "work" }),
+    );
+    assert_eq!(kit.writes(), std::slice::from_ref(&connect));
+    *kit.status.lock().unwrap() = json!({ "status": "complete", "time": { "created": 1, "expires": 2 } });
+    assert!(kit.poll_until(|| kit.writes().len() >= 2), "the old account was never removed: {:?}", kit.writes());
+    assert_eq!(kit.writes(), [connect, write("DELETE", "/api/credential/cred_work", Value::Null)]);
+    kit.wait_for("MCP servers");
 }
 
 #[test]

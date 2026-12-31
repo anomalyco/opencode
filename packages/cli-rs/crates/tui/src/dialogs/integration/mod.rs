@@ -68,18 +68,20 @@ pub fn show_models() -> OnConnected {
 
 /// Opens `DialogIntegration`. Without `on_connected`, a connect closes the dialog.
 pub fn show(local: &Rc<Local>, on_connected: Option<OnConnected>) {
-    open_list(Flow { local: local.clone(), on_connected }, None);
+    open_list(Flow { local: local.clone(), on_connected, label: None }, None);
 }
 
 /// Open the named integration's sign-in method directly from the MCP dialog.
 pub fn show_auto_connect(tui: &Tui, integration: &IntegrationID, on_connected: Option<OnConnected>) {
-    open_list(Flow { local: tui.local.clone(), on_connected }, Some(integration.clone()));
+    open_list(Flow { local: tui.local.clone(), on_connected, label: None }, Some(integration.clone()));
 }
 
 #[derive(Clone)]
 struct Flow {
     local: Rc<Local>,
     on_connected: Option<OnConnected>,
+    /// What an OAuth sign-in names its account, when it replaces one.
+    label: Option<String>,
 }
 
 impl Flow {
@@ -579,6 +581,11 @@ impl Manage {
         select.and_then(|select| select.selected()).map(|option| option.value)
     }
 
+    /// An MCP server reports a refused sign-in on itself, not on the account it used, which is the active one.
+    fn refused(&self, active: &[CredentialID], id: &CredentialID) -> bool {
+        active.contains(id) && self.flow.local.mcp_needs_auth(&self.members[0].id)
+    }
+
     fn options(&self, theme: &opencode_tui_ui::theme::Theme) -> Vec<SelectOption<Account>> {
         let delete_key = self.flow.local.dialogs.keymap().shortcut("dialog.integration.delete").unwrap_or_default();
         let deleting = self.deleting.borrow().clone();
@@ -596,7 +603,7 @@ impl Manage {
                 let mut option =
                     SelectOption::new(title, Account::Credential(connection.id.clone())).category("Connected accounts");
                 option.current = active.contains(&connection.id);
-                if connection.status.is_some() {
+                if connection.status.is_some() || self.refused(&active, &connection.id) {
                     option.footer = Some(SIGN_IN.into());
                     option.footer_color = Some(theme.text.feedback.warning.base);
                 }
@@ -653,7 +660,37 @@ impl Manage {
             select_method(&self.flow, self.members[0].clone(), choices);
             return;
         }
-        if active_accounts(&current).contains(id) {
+        let active = active_accounts(&current);
+        if self.refused(&active, id) {
+            let done = self.flow.on_connected.clone();
+            let id = id.clone();
+            let flow = Flow {
+                local: self.flow.local.clone(),
+                on_connected: Some(Rc::new(move |local, integration| {
+                    // Signing in again replaces this account, which stays until the new sign-in is stored.
+                    let client = local.client.clone();
+                    let input = CredentialRemoveInput { credential_id: id.clone() };
+                    local.app.spawn(
+                        async move { client.credential_remove(&input).await },
+                        bind!(local, |local, _, result| {
+                            match result {
+                                Ok(()) => local.load_integrations(),
+                                Err(error) => local.toasts.error(error.tui_message()),
+                            }
+                        }),
+                    );
+                    match &done {
+                        Some(done) => done(local, integration),
+                        None => local.dialogs.clear(),
+                    }
+                })),
+                // A shared identity names its account after whoever signs in.
+                label: identity(&connection).is_none().then(|| connection.label.clone()),
+            };
+            select_method(&flow, self.members[0].clone(), self.choices.clone());
+            return;
+        }
+        if active.contains(id) {
             return;
         }
         let client = self.flow.local.client.clone();
@@ -1315,7 +1352,7 @@ fn oauth_starting(
         location: flow.location(),
         method_id: method.id.clone(),
         answer,
-        label: None,
+        label: flow.label.clone(),
     };
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_oauth_connect(&input).await }, move |result| {

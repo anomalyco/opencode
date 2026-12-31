@@ -251,6 +251,12 @@ function manageConnections(
           .map((connection) => connection.id),
       ),
     )
+    // An MCP server reports a refused sign-in on itself, not on the account it used, which is the active one.
+    const refused = (id: string) =>
+      active().includes(id) &&
+      (data.location.mcp.server.list(location) ?? []).some(
+        (server) => server.integrationID === integration.id && server.status.status === "needs_auth",
+      )
     // An identity has one sign-in: once it is signed in, another account would only sign in again, and its label
     // belongs to everything that uses the identity.
     const identity = (id: string | undefined) =>
@@ -286,6 +292,7 @@ function manageConnections(
             )
             .map(({ member, connection }) => {
               const confirming = deleting() === connection.id
+              const signIn = connection.status !== undefined || refused(connection.id)
               return {
                 // A shared identity's sign-in belongs to every provider and MCP server that uses it.
                 title: confirming
@@ -294,8 +301,8 @@ function manageConnections(
                     : `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
                   : connection.label,
                 value: connection.id,
-                footer: connection.status ? "Sign in required →" : undefined,
-                footerColor: connection.status ? theme.text.feedback.warning.base : undefined,
+                footer: signIn ? "Sign in required →" : undefined,
+                footerColor: signIn ? theme.text.feedback.warning.base : undefined,
                 category: "Connected accounts",
                 current: active().includes(connection.id),
                 bg: confirming ? theme.background.action.destructive.focused : undefined,
@@ -310,6 +317,21 @@ function manageConnections(
                       location,
                       dialog,
                       onConnected,
+                    )
+                  if (refused(connection.id))
+                    return selectMethod(
+                      integration,
+                      choices,
+                      location,
+                      dialog,
+                      (integrationID) => {
+                        // Signing in again replaces this account, which stays until the new sign-in is stored.
+                        void client.api.credential.remove({ credentialID: connection.id }).catch(toast.error)
+                        if (onConnected) return onConnected(integrationID)
+                        dialog.clear()
+                      },
+                      // A shared identity names its account after whoever signs in.
+                      connection.experimental?.identity ? undefined : connection.label,
                     )
                   if (active().includes(connection.id)) return
                   void client.api.credential.activate({ credentialID: connection.id }).catch(toast.error)
@@ -379,8 +401,10 @@ function selectMethod(
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
+  label?: string,
 ) {
-  if (choices.length === 1) return openMethod(choices[0].integration, choices[0].method, location, dialog, onConnected)
+  if (choices.length === 1)
+    return openMethod(choices[0].integration, choices[0].method, location, dialog, onConnected, label)
   dialog.replace(() => {
     const newDesigns = useNewDesigns()
     return (
@@ -391,7 +415,7 @@ function selectMethod(
           title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
           value: choice.method.type === "key" ? "key" : choice.method.id,
           footer: choice.integration.id === "opencode" && choice.method.type === "oauth" ? "Recommended" : undefined,
-          onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
+          onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected, label),
         }))}
       />
     )
@@ -404,6 +428,7 @@ function openMethod(
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
+  label?: string,
 ) {
   if (method.type === "key") {
     void beginKey(integration, method, location, dialog, onConnected)
@@ -425,7 +450,7 @@ function openMethod(
     void beginExternal(integration, method, location, dialog, onConnected)
     return
   }
-  void beginOAuth(integration, method, location, dialog, onConnected)
+  void beginOAuth(integration, method, location, dialog, onConnected, label)
 }
 
 async function beginExternal(
@@ -905,6 +930,7 @@ async function beginOAuth(
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
+  label?: string,
 ) {
   const answer = method.form ? await formAnswer(dialog, method.label, method.form) : undefined
   if (answer === null) return
@@ -914,6 +940,7 @@ async function beginOAuth(
       method={method}
       location={location}
       answer={answer}
+      label={label}
       onConnected={onConnected}
     />
   ))
@@ -924,6 +951,7 @@ function OAuthStarting(props: {
   method: IntegrationOAuthMethod
   location: LocationRef
   answer?: FormAnswer
+  label?: string
   onConnected?: OnIntegrationConnected
 }) {
   const dialog = useDialog()
@@ -945,6 +973,7 @@ function OAuthStarting(props: {
         location: locationQuery(props.location),
         methodID: props.method.id,
         ...(answer ? { answer } : {}),
+        ...(props.label ? { label: props.label } : {}),
       })
       .then((result) => {
         if (closed) {
