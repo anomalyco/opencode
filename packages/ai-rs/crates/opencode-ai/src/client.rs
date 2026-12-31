@@ -243,11 +243,7 @@ impl Client {
                 resolved.http = merged_http;
                 validate_request(&resolved)?;
                 let pricing = PricingContext::from_request(&resolved, None);
-                let route = format!(
-                    "{}/{}",
-                    resolved.model.provider(),
-                    resolved.model.api().name()
-                );
+                let route = resolved.model.route_label();
                 let flat = match flatten_request(&resolved) {
                     std::borrow::Cow::Borrowed(_) => resolved,
                     std::borrow::Cow::Owned(flat) => flat,
@@ -272,11 +268,7 @@ impl Client {
                 let timeouts = merged_http.timeout.unwrap_or_default();
                 timeouts.validate()?;
                 let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
-                let route = format!(
-                    "{}/{}",
-                    resolved.model.provider(),
-                    resolved.model.api().name()
-                );
+                let route = resolved.model.route_label();
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -688,55 +680,19 @@ impl Client {
 }
 
 macro_rules! define_request_call {
-    (
-        $(#[$meta:meta])*
-        pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
-            run = $run_method:ident;
-            websocket = true;
-        }
-    ) => {
-        $(#[$meta])*
-        #[must_use = "call builders do nothing unless you `.await` them"]
-        pub struct $Name<'a> {
-            client: &'a Client,
-            request: $Req,
-            options: RunOptions,
-        }
-
-        impl<'a> $Name<'a> {
-            /// Attach a per-call HTTP middleware (applied inside client-wide middlewares).
-            pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
-                self.options = self.options.middleware(middleware);
-                self
-            }
-
-            /// Route this call over a WebSocket session.
-            pub fn websocket(mut self, options: WebSocketOptions) -> Self {
-                self.options = self.options.websocket(options);
-                self
-            }
-
-            /// Merge an existing [`RunOptions`] value into this call.
-            pub fn run_options(mut self, options: RunOptions) -> Self {
-                self.options = self.options.merge(options);
-                self
-            }
-        }
-
-        impl<'a> std::future::IntoFuture for $Name<'a> {
-            type Output = Result<$Out>;
-            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
-
-            fn into_future(self) -> Self::IntoFuture {
-                Box::pin(self.client.$run_method(self.request, self.options))
-            }
+    (@websocket true) => {
+        /// Route this call over a WebSocket session.
+        pub fn websocket(mut self, options: WebSocketOptions) -> Self {
+            self.options = self.options.websocket(options);
+            self
         }
     };
+    (@websocket false) => {};
     (
         $(#[$meta:meta])*
         pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
             run = $run_method:ident;
-            websocket = false;
+            websocket = $ws:tt;
         }
     ) => {
         $(#[$meta])*
@@ -753,6 +709,8 @@ macro_rules! define_request_call {
                 self.options = self.options.middleware(middleware);
                 self
             }
+
+            define_request_call!(@websocket $ws);
 
             /// Merge an existing [`RunOptions`] value into this call.
             pub fn run_options(mut self, options: RunOptions) -> Self {

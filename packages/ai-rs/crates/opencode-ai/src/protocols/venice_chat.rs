@@ -19,6 +19,7 @@ use crate::protocols::shared::{json_number_f64, sends_prompt_cache_key};
 use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{EventStream, ReasoningDeltaEvent, StreamEvent};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage};
+use crate::schema::native_options::{VeniceOptions, deserialize_options};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeMetadata};
 use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
@@ -61,7 +62,30 @@ impl LanguageProtocol for VeniceChatProtocol {
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
-        let opts = parse_options(&request.native_raw)?;
+        let opts: VeniceOptions = deserialize_options(&request.native_raw, "Venice")?;
+        let reasoning_opt = request
+            .native_raw
+            .get("reasoning")
+            .map(parse_reasoning)
+            .transpose()?;
+        let venice_parameters = request
+            .native_raw
+            .get("veniceParameters")
+            .map(|v| {
+                v.as_object().cloned().ok_or_else(|| {
+                    AiError::invalid_request("Venice `veniceParameters` must be an object")
+                })
+            })
+            .transpose()?;
+        let response_format = request
+            .native_raw
+            .get("responseFormat")
+            .map(|v| {
+                v.as_object().cloned().ok_or_else(|| {
+                    AiError::invalid_request("Venice `responseFormat` must be an object")
+                })
+            })
+            .transpose()?;
         let assistant_transform = |source: &AssistantMessage, mut message: Map<String, Value>| {
             if message.get("role").and_then(Value::as_str) != Some("assistant") {
                 return message;
@@ -141,16 +165,12 @@ impl LanguageProtocol for VeniceChatProtocol {
             body.insert("max_completion_tokens".into(), Value::Number(max_ct.into()));
         }
 
-        let reasoning = match (opts.reasoning_effort, opts.reasoning) {
+        let reasoning = match (opts.reasoning_effort, reasoning_opt) {
             (None, None) => None,
             (None, Some(r)) => Some(r),
-            (Some(effort), Some(mut r)) => {
-                r.insert("effort".into(), Value::String(effort));
-                Some(r)
-            }
-            (Some(effort), None) => {
-                let mut r = Map::new();
-                r.insert("effort".into(), Value::String(effort));
+            (Some(effort), existing) => {
+                let mut r = existing.unwrap_or_default();
+                r.insert("effort".into(), Value::String(effort.as_str().to_owned()));
                 Some(r)
             }
         };
@@ -161,7 +181,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         // Match Venice SDK default: include_venice_system_prompt = false unless explicitly overridden.
         let mut vp = Map::new();
         let mut include_sys = false;
-        if let Some(params) = opts.venice_parameters {
+        if let Some(params) = venice_parameters {
             for (k, v) in params {
                 if k == "includeVeniceSystemPrompt" {
                     if let Some(b) = v.as_bool() {
@@ -199,7 +219,10 @@ impl LanguageProtocol for VeniceChatProtocol {
             body.insert("repetition_penalty".into(), v);
         }
         if let Some(ids) = opts.stop_token_ids {
-            body.insert("stop_token_ids".into(), Value::Array(ids));
+            body.insert(
+                "stop_token_ids".into(),
+                Value::Array(ids.into_iter().map(Value::from).collect()),
+            );
         }
         if let Some(b) = opts.logprobs {
             body.insert("logprobs".into(), Value::Bool(b));
@@ -213,7 +236,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         if let Some(v) = opts.min_temp.and_then(json_number_f64) {
             body.insert("min_temp".into(), v);
         }
-        if let Some(rf) = opts.response_format {
+        if let Some(rf) = response_format {
             body.insert("response_format".into(), Value::Object(rf));
         }
         if let Some(u) = opts.user {
@@ -497,187 +520,36 @@ fn camel_to_snake(s: &str) -> String {
     out
 }
 
-#[derive(Default)]
-struct VeniceOptions {
-    reasoning_effort: Option<String>,
-    reasoning: Option<Map<String, Value>>,
-    venice_parameters: Option<Map<String, Value>>,
-    prompt_cache_key: Option<String>,
-    prompt_cache_retention: Option<String>,
-    parallel_tool_calls: Option<bool>,
-    max_completion_tokens: Option<u64>,
-    max_tokens: Option<u64>,
-    min_p: Option<f64>,
-    repetition_penalty: Option<f64>,
-    stop_token_ids: Option<Vec<Value>>,
-    logprobs: Option<bool>,
-    top_logprobs: Option<u64>,
-    max_temp: Option<f64>,
-    min_temp: Option<f64>,
-    response_format: Option<Map<String, Value>>,
-    user: Option<String>,
-}
-
-fn parse_options(native: &Map<String, Value>) -> Result<VeniceOptions> {
-    let mut opts = VeniceOptions::default();
-    if let Some(v) = native.get("reasoningEffort") {
-        opts.reasoning_effort = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `reasoningEffort` must be a string")
-                })?
-                .to_owned(),
-        );
-    }
-    if let Some(v) = native.get("reasoning") {
-        let obj = v
-            .as_object()
-            .ok_or_else(|| AiError::invalid_request("Venice `reasoning` must be an object"))?;
-        let mut out = Map::new();
-        if let Some(e) = obj.get("effort") {
-            out.insert(
-                "effort".into(),
-                Value::String(
-                    e.as_str()
-                        .ok_or_else(|| {
-                            AiError::invalid_request("Venice `reasoning.effort` must be a string")
-                        })?
-                        .to_owned(),
-                ),
-            );
-        }
-        if let Some(en) = obj.get("enabled") {
-            out.insert(
-                "enabled".into(),
-                Value::Bool(en.as_bool().ok_or_else(|| {
-                    AiError::invalid_request("Venice `reasoning.enabled` must be a boolean")
-                })?),
-            );
-        }
-        if let Some(s) = obj.get("summary") {
-            out.insert(
-                "summary".into(),
-                Value::String(
-                    s.as_str()
-                        .ok_or_else(|| {
-                            AiError::invalid_request("Venice `reasoning.summary` must be a string")
-                        })?
-                        .to_owned(),
-                ),
-            );
-        }
-        opts.reasoning = Some(out);
-    }
-    if let Some(v) = native.get("veniceParameters") {
-        let obj = v.as_object().ok_or_else(|| {
-            AiError::invalid_request("Venice `veniceParameters` must be an object")
+fn parse_reasoning(v: &Value) -> Result<Map<String, Value>> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| AiError::invalid_request("Venice `reasoning` must be an object"))?;
+    let mut out = Map::new();
+    if let Some(e) = obj.get("effort") {
+        let s = e.as_str().ok_or_else(|| {
+            AiError::invalid_request("Venice `reasoning.effort` must be a string")
         })?;
-        opts.venice_parameters = Some(obj.clone());
+        out.insert("effort".into(), Value::String(s.to_owned()));
     }
-    if let Some(v) = native.get("promptCacheKey") {
-        opts.prompt_cache_key = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `promptCacheKey` must be a string")
-                })?
-                .to_owned(),
-        );
-    }
-    if let Some(v) = native.get("promptCacheRetention") {
-        opts.prompt_cache_retention = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `promptCacheRetention` must be a string")
-                })?
-                .to_owned(),
-        );
-    }
-    if let Some(v) = native.get("parallelToolCalls") {
-        opts.parallel_tool_calls = Some(v.as_bool().ok_or_else(|| {
-            AiError::invalid_request("Venice `parallelToolCalls` must be a boolean")
-        })?);
-    }
-    if let Some(v) = native.get("maxCompletionTokens") {
-        opts.max_completion_tokens = Some(v.as_u64().ok_or_else(|| {
-            AiError::invalid_request("Venice `maxCompletionTokens` must be an integer")
-        })?);
-    }
-    if let Some(v) = native.get("maxTokens") {
-        opts.max_tokens =
-            Some(v.as_u64().ok_or_else(|| {
-                AiError::invalid_request("Venice `maxTokens` must be an integer")
-            })?);
-    }
-    if let Some(v) = native.get("minP") {
-        opts.min_p = Some(
-            v.as_f64()
-                .ok_or_else(|| AiError::invalid_request("Venice `minP` must be a number"))?,
-        );
-    }
-    if let Some(v) = native.get("repetitionPenalty") {
-        opts.repetition_penalty = Some(v.as_f64().ok_or_else(|| {
-            AiError::invalid_request("Venice `repetitionPenalty` must be a number")
-        })?);
-    }
-    if let Some(v) = native.get("stopTokenIds") {
-        let arr = v.as_array().ok_or_else(|| {
-            AiError::invalid_request("Venice `stopTokenIds` must be an array of numbers")
+    if let Some(en) = obj.get("enabled") {
+        let b = en.as_bool().ok_or_else(|| {
+            AiError::invalid_request("Venice `reasoning.enabled` must be a boolean")
         })?;
-        if !arr.iter().all(Value::is_number) {
-            return Err(AiError::invalid_request(
-                "Venice `stopTokenIds` must contain only numbers",
-            ));
-        }
-        opts.stop_token_ids = Some(arr.clone());
+        out.insert("enabled".into(), Value::Bool(b));
     }
-    if let Some(v) = native.get("logprobs") {
-        opts.logprobs = Some(
-            v.as_bool()
-                .ok_or_else(|| AiError::invalid_request("Venice `logprobs` must be a boolean"))?,
-        );
+    if let Some(s) = obj.get("summary") {
+        let s = s.as_str().ok_or_else(|| {
+            AiError::invalid_request("Venice `reasoning.summary` must be a string")
+        })?;
+        out.insert("summary".into(), Value::String(s.to_owned()));
     }
-    if let Some(v) = native.get("topLogprobs") {
-        opts.top_logprobs =
-            Some(v.as_u64().ok_or_else(|| {
-                AiError::invalid_request("Venice `topLogprobs` must be an integer")
-            })?);
-    }
-    if let Some(v) = native.get("maxTemp") {
-        opts.max_temp = Some(
-            v.as_f64()
-                .ok_or_else(|| AiError::invalid_request("Venice `maxTemp` must be a number"))?,
-        );
-    }
-    if let Some(v) = native.get("minTemp") {
-        opts.min_temp = Some(
-            v.as_f64()
-                .ok_or_else(|| AiError::invalid_request("Venice `minTemp` must be a number"))?,
-        );
-    }
-    if let Some(v) = native.get("responseFormat") {
-        opts.response_format = Some(
-            v.as_object()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `responseFormat` must be an object")
-                })?
-                .clone(),
-        );
-    }
-    if let Some(v) = native.get("user") {
-        opts.user = Some(
-            v.as_str()
-                .ok_or_else(|| AiError::invalid_request("Venice `user` must be a string"))?
-                .to_owned(),
-        );
-    }
-    Ok(opts)
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::providers::Venice;
-    use crate::schema::native_options::VeniceOptions as PublicVeniceOptions;
     use crate::schema::options::CachePolicy;
 
     #[test]
@@ -686,7 +558,7 @@ mod tests {
 
         let req = TextRequest::prompt(model.clone(), "Hello")
             .affinity("session-123")
-            .native(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
+            .native(VeniceOptions::new().prompt_cache_key("explicit-key"));
         let body = crate::client::compile_request_standalone(&req)
             .expect("compiled")
             .body;
@@ -697,7 +569,7 @@ mod tests {
 
         let disabled = TextRequest::prompt(model, "Hello")
             .cache(CachePolicy::None)
-            .native(PublicVeniceOptions::new().prompt_cache_key("explicit-key"));
+            .native(VeniceOptions::new().prompt_cache_key("explicit-key"));
         let body = crate::client::compile_request_standalone(&disabled)
             .expect("compiled")
             .body;

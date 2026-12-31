@@ -12,8 +12,8 @@ use crate::protocols::open_responses::{
     self, DialectAdapter, ParserState, ProviderAdapter, emit_hosted_tool_done,
     is_common_hosted_item,
 };
-use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_str};
 use crate::schema::events::{EventStream, StreamEvent};
+use crate::schema::native_options::{AlibabaResponsesOptions, deserialize_options};
 use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolDefinition;
 use crate::transport::ExecutedResponse;
@@ -55,24 +55,6 @@ impl AlibabaHostedTool {
             Self::WebExtractor => "web_extractor",
             Self::CodeInterpreter => "code_interpreter",
         }
-    }
-}
-
-struct AlibabaResponsesOptions<'a> {
-    enable_thinking: Option<bool>,
-    previous_response_id: Option<&'a str>,
-    conversation: Option<&'a str>,
-}
-
-impl<'a> AlibabaResponsesOptions<'a> {
-    fn parse(native: &'a Map<String, Value>) -> Result<Self> {
-        let _reasoning_effort = parse_opt_str(native, "reasoningEffort")?;
-        let _store = parse_opt_bool(native, "store")?;
-        Ok(Self {
-            enable_thinking: parse_opt_bool(native, "enableThinking")?,
-            previous_response_id: parse_opt_str(native, "previousResponseId")?,
-            conversation: parse_opt_str(native, "conversation")?,
-        })
     }
 }
 
@@ -201,7 +183,8 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
-        let opts = AlibabaResponsesOptions::parse(&request.native_raw)?;
+        let opts: AlibabaResponsesOptions =
+            deserialize_options(&request.native_raw, "Alibaba Responses")?;
         let mut body =
             open_responses::encode_request_with_dialect(request, &AlibabaResponsesAdapter)?;
 
@@ -209,10 +192,10 @@ impl LanguageProtocol for AlibabaResponsesProtocol {
             body.insert("enable_thinking".into(), Value::Bool(v));
         }
         if let Some(v) = opts.previous_response_id {
-            body.insert("previous_response_id".into(), Value::String(v.to_owned()));
+            body.insert("previous_response_id".into(), Value::String(v));
         }
         if let Some(v) = opts.conversation {
-            body.insert("conversation".into(), Value::String(v.to_owned()));
+            body.insert("conversation".into(), Value::String(v));
         }
 
         // Model Studio expresses named tool selection through `allowed_tools`.

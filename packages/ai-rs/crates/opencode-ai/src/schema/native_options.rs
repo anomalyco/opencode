@@ -19,6 +19,26 @@ fn serialize_options<T: Serialize>(options: &T) -> Map<String, Value> {
     }
 }
 
+#[cfg(any(
+    feature = "alibaba",
+    feature = "google-vertex",
+    feature = "minimax",
+    feature = "mistral",
+    feature = "moonshot",
+    feature = "venice",
+    feature = "zai",
+))]
+pub(crate) fn deserialize_options<T: serde::de::DeserializeOwned + Default>(
+    native: &Map<String, Value>,
+    label: &str,
+) -> Result<T> {
+    if native.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_value(Value::Object(native.clone()))
+        .map_err(|err| AiError::invalid_request(format!("Invalid {label} options: {err}")))
+}
+
 fn mismatch_error(option_name: &str, protocol_id: &str) -> AiError {
     AiError::invalid_request(format!(
         "{option_name} cannot be used with protocol `{protocol_id}`"

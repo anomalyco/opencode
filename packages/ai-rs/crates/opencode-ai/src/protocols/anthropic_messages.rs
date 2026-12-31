@@ -683,14 +683,24 @@ pub fn api() -> Api {
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
 /// used by compatible hosts (Moonshot, MiniMax, Vercel AI Gateway).
 #[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
     feature = "minimax",
     feature = "moonshot",
-    feature = "vercel-ai-gateway"
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
-    #[cfg_attr(not(feature = "minimax"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "alibaba", feature = "minimax", feature = "zai-coding-plan")),
+        allow(dead_code)
+    )]
     Send,
+    #[cfg_attr(
+        not(any(feature = "meta", feature = "moonshot", feature = "vercel-ai-gateway")),
+        allow(dead_code)
+    )]
     Omit,
 }
 
@@ -706,18 +716,24 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
 }
 
 #[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
     feature = "minimax",
     feature = "moonshot",
-    feature = "vercel-ai-gateway"
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
 ))]
 pub(crate) struct PlainAnthropicMessagesProtocol {
     pub(crate) version_header: VersionHeader,
 }
 
 #[cfg(any(
+    feature = "alibaba",
+    feature = "meta",
     feature = "minimax",
     feature = "moonshot",
-    feature = "vercel-ai-gateway"
+    feature = "vercel-ai-gateway",
+    feature = "zai-coding-plan"
 ))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {

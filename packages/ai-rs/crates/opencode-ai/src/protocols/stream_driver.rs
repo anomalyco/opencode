@@ -342,11 +342,7 @@ pub(crate) mod resumable {
         F: FnOnce(String, String, HttpContext) -> M + Send + 'static,
     {
         Box::pin(async move {
-            let route = format!(
-                "{}/{}",
-                request.model.provider(),
-                request.model.api().name()
-            );
+            let route = request.model.route_label();
             let url = compiled.http_request.url.clone();
             let resp = executor
                 .execute(compiled.http_request.clone(), timeouts, &call_middlewares)
