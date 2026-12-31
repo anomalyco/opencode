@@ -251,6 +251,23 @@ test.each(["café", "A/B~C% D#E"])("Effect tool schemas inline URI-encoded defin
   })
 })
 
+test("Effect Standard Schemas without a JSON Schema converter describe and execute tools", async () => {
+  const tool: Info = {
+    name: "increment",
+    description: "Increment a number",
+    input: Schema.toStandardSchemaV1(Schema.Struct({ value: Schema.NumberFromString })),
+    output: Schema.toStandardSchemaV1(Schema.NumberFromString),
+    execute: ({ value }) => Effect.succeed({ output: value + 1 }),
+  }
+
+  expect(definition(tool)).toMatchObject({
+    inputSchema: { type: "object", properties: { value: { type: "string" } }, required: ["value"] },
+    outputSchema: { type: "string" },
+  })
+  const result = await Effect.runPromise(execute(tool, { value: "41" }, context))
+  expect(result.output).toBe("42")
+})
+
 test("portable schemas validate and describe typed tools", async () => {
   const input = {
     "~standard": {
