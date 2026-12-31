@@ -3,6 +3,7 @@ import { Effect, Stream } from "effect"
 import { AI, ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
 // #endregion
+import { StreamEvent } from "@opencode/ai/effect"
 
 // #region stream
 const request = ai.request({ model: openai().model("gpt-4.1-mini"), prompt: "Count from 1 to 5.", temperature: 0 })
@@ -15,7 +16,7 @@ const streamed = ai.stream(request).pipe(
 // #endregion
 
 // #region collect
-const collected = ai.collect(ai.stream(request))
+const collected = ai.stream(request).pipe(StreamEvent.collect)
 // #endregion
 
 export const program = Effect.gen(function* () {

@@ -22,8 +22,9 @@ use crate::host::{NotificationReply, NotificationsHost};
 /// What a request's toast can answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
-    /// A tool wants to run: `what` is the action and what it acts on.
-    Permission { request: String, what: String },
+    /// A tool wants to run: `what` is the action and what it acts on; `can_save` reflects whether
+    /// the request has a non-empty `save` list (matching the in-app permission dock).
+    Permission { request: String, what: String, can_save: bool },
     /// One question: its field and how it's answered.
     Question { request: String, title: String, field: String, choice: Choice },
     /// A form the toast doesn't answer: it opens.
@@ -58,15 +59,14 @@ pub(crate) fn ask_from_pending(pending: &Pending) -> Ask {
         // Open the session so unattended automations (full command/code and schedule) cannot be
         // approved blindly from a clipped OS toast.
         Pending::Permission { id, automation: Some(_), .. } => Ask::Form { request: id.clone() },
-        Pending::Permission { id, action, resources, .. } => {
+        Pending::Permission { id, action, resources, can_save, .. } => {
             let what = if resources.is_empty() {
                 action.clone()
             } else {
                 format!("{action}: {}", resources.join(", "))
             };
-            Ask::Permission { request: id.clone(), what: clip(&what) }
+            Ask::Permission { request: id.clone(), what: clip(&what), can_save: *can_save }
         }
-        Pending::Form { id, secret: Some(_), .. } => Ask::Form { request: id.clone() },
         Pending::Form { id, title, fields, .. } => {
             let [f] = fields.as_slice() else {
                 return Ask::Form { request: id.clone() };
@@ -109,11 +109,17 @@ pub fn body(session: &str, ask: &Ask) -> String {
 pub fn buttons(n: rune_notify::Notification, ask: &Ask) -> rune_notify::Notification {
     let n = n.info("request", ask.request());
     match ask {
-        Ask::Permission { .. } => n
-            .info("kind", "permission")
-            .action("once", opencode_i18n::t!("ui.permission.allowOnce"))
-            .action("always", opencode_i18n::t!("ui.permission.allowAlways"))
-            .action("reject", opencode_i18n::t!("ui.permission.deny")),
+        Ask::Permission { can_save, .. } => {
+            let n = n
+                .info("kind", "permission")
+                .action("once", opencode_i18n::t!("ui.permission.allowOnce"));
+            let n = if *can_save {
+                n.action("always", opencode_i18n::t!("ui.permission.allowAlways"))
+            } else {
+                n
+            };
+            n.action("reject", opencode_i18n::t!("ui.permission.deny"))
+        }
         Ask::Question { field, choice, .. } => {
             let n = n.info("kind", "question").info("field", field);
             match choice {
@@ -481,14 +487,28 @@ fn step_wait(state: &mut WaitState, WaitEvent::Check { now, status }: WaitEvent)
 }
 
 /// Arms or replaces this window's keyed wake for the earliest waiting click deadline, or cancels
-/// it once no click waits (skipping `Tx::cancel_wake` when already disarmed so idle polls do not
-/// allocate `TxCold`).
-pub(crate) fn sync_wait_wake(armed: &Cell<bool>, earliest_due: Option<Instant>, tx: &mut Tx) {
+/// it once no click waits (skipping `Tx::wake_at_key` while the same deadline's wake stays ahead
+/// of `tx.clock()` and `Tx::cancel_wake` when already disarmed to avoid allocating `TxCold`).
+pub(crate) fn sync_wait_wake(
+    armed: &Cell<Option<(Instant, f64)>>,
+    earliest_due: Option<Instant>,
+    tx: &mut Tx,
+) {
     if let Some(due) = earliest_due {
-        tx.wake_after_key(WAIT_WAKE_KEY, due.saturating_duration_since(Instant::now()));
-        armed.set(true);
-    } else if armed.get() {
-        armed.set(false);
+        let clock = tx.clock();
+        if clock.is_finite() {
+            if armed.get().is_some_and(|(armed_due, due_clock)| armed_due == due && due_clock > clock) {
+                return;
+            }
+            let due_clock = clock + due.saturating_duration_since(Instant::now()).as_secs_f64();
+            if due_clock.is_finite() {
+                armed.set(Some((due, due_clock)));
+                tx.wake_at_key(WAIT_WAKE_KEY, due_clock);
+                return;
+            }
+        }
+    }
+    if armed.take().is_some() {
         tx.cancel_wake(WAIT_WAKE_KEY);
     }
 }
@@ -596,6 +616,9 @@ pub fn act(host: &mut dyn NotificationsHost, click: &rune_notify::Click, wait: &
     }
     match click.get("kind") {
         Some("permission") if matches!(action, "once" | "always" | "reject") => {
+            if action == "always" && !host.can_save_permission_on(&server, request) {
+                return Outcome::Open;
+            }
             host.reply_permission_or_question_on(&server, request, NotificationReply::Permission(action));
         }
         Some("question") => {

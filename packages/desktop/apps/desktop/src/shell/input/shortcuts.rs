@@ -68,7 +68,7 @@ const fn direct(
 }
 
 /// Every static built-in shortcut in one table, ordered by match priority within each [`Phase`].
-const TABLE: &[Entry] = &[
+const TABLE_INIT: &[Entry] = &[
     // ── Window accelerators (non-macOS menu accelerators without a palette command) ──────────────
     direct(Bind::WindowNew, Phase::WindowAccelerator, false, |s, _| {
         crate::windows::new_window(s);
@@ -179,6 +179,15 @@ const TABLE: &[Entry] = &[
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
     // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
     direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
+    direct(Bind::PanelChatOnly, Phase::Global, true, |s, tx| {
+        set_panel_layout(s, crate::shell::focus_mode::PanelLayout::Closed, tx)
+    }),
+    direct(Bind::PanelSplit, Phase::Global, true, |s, tx| {
+        set_panel_layout(s, crate::shell::focus_mode::PanelLayout::Split, tx)
+    }),
+    direct(Bind::PanelFull, Phase::Global, true, |s, tx| {
+        set_panel_layout(s, crate::shell::focus_mode::PanelLayout::Expanded, tx)
+    }),
     // Toggles Home, focusing its search on the way in.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
         if s.toggle_home(tx) {
@@ -188,19 +197,28 @@ const TABLE: &[Entry] = &[
     }),
     direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),
 ];
+static TABLE: &[Entry] = TABLE_INIT;
 
 // Compile-time check: a `Bind` can appear at most once in `TABLE`.
 const _: () = {
     let mut i = 0;
-    while i < TABLE.len() {
+    while i < TABLE_INIT.len() {
         let mut j = i + 1;
-        while j < TABLE.len() {
-            assert!(TABLE[i].bind as usize != TABLE[j].bind as usize, "shortcuts::TABLE contains a duplicate Bind");
+        while j < TABLE_INIT.len() {
+            assert!(TABLE_INIT[i].bind as usize != TABLE_INIT[j].bind as usize, "shortcuts::TABLE contains a duplicate Bind");
             j += 1;
         }
         i += 1;
     }
 };
+
+fn set_panel_layout(s: &mut App, layout: crate::shell::focus_mode::PanelLayout, tx: &mut Tx) -> bool {
+    if !rune::Tracked::untracked(&s.settings).full_panel() || s.narrow() || s.settings_open() || !matches!(&*s.route, crate::Route::Session { .. }) {
+        return false;
+    }
+    crate::shell::focus_mode::set_panel_layout(s, layout, tx);
+    true
+}
 
 fn dispatch(s: &mut App, entry: Entry, tx: &mut Tx) -> bool {
     match entry.target {
@@ -257,7 +275,11 @@ pub(crate) fn dispatch_shortcut(
         return true;
     }
     if tx.focused().is_some() && Bind::PastePlain.matches_tx(ev, tx) {
-        tx.request_paste();
+        if tx.focused() == Some("prompt") {
+            crate::type_to_compose::request_paste_plain_focused(s, tx);
+        } else {
+            tx.request_paste();
+        }
         return true;
     }
     if let Some(forward) = crate::history::bracket(ev, tx) {
@@ -336,6 +358,8 @@ pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
         || TABLE.iter().any(|e| {
             matches!(e.phase, Phase::WindowAccelerator | Phase::Global)
                 && e.claims_from_browser
+                && (!matches!(e.bind, Bind::PanelChatOnly | Bind::PanelSplit | Bind::PanelFull)
+                    || opencode_ui::keymap::panel_layout_enabled())
                 && e.bind.matches_tx(ev, tx)
         })
 }

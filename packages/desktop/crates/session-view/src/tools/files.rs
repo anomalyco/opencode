@@ -27,7 +27,7 @@ use caches::{cached_chained_counts, cached_chained_diff, cached_edit_counts, cac
 
 use opencode_ui::virtual_key::with_replaced_key;
 use rune::{El, Span, col, el, icon, rich, row, text};
-use rune_kit::diff::{FileDiff, parse};
+use rune_kit::diff::{FileDiff, LineKind, parse};
 
 use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
 
@@ -135,8 +135,28 @@ impl<'a> Source<'a> {
         if h.old_start + u32::from(h.old_count == 0) > 1 || h.new_start + u32::from(h.new_count == 0) > 1 {
             return None;
         }
-        let side = |keep: rune_kit::diff::LineKind| h.lines.iter().filter(|l| l.kind != keep).map(|l| format!("{}\n", l.text)).collect::<String>();
-        Some((side(rune_kit::diff::LineKind::Added), side(rune_kit::diff::LineKind::Removed)))
+        let (mut before_cap, mut after_cap) = (0usize, 0usize);
+        for l in &h.lines {
+            let line_len = l.text.len() + 1;
+            if l.kind != LineKind::Added {
+                before_cap += line_len;
+            }
+            if l.kind != LineKind::Removed {
+                after_cap += line_len;
+            }
+        }
+        let (mut before, mut after) = (String::with_capacity(before_cap), String::with_capacity(after_cap));
+        for l in &h.lines {
+            if l.kind != LineKind::Added {
+                before.push_str(&l.text);
+                before.push('\n');
+            }
+            if l.kind != LineKind::Removed {
+                after.push_str(&l.text);
+                after.push('\n');
+            }
+        }
+        Some((before, after))
     }
 }
 
@@ -181,11 +201,33 @@ impl Item<'_> {
         h.finish()
     }
 
+    fn can_chain(&self) -> bool {
+        self.entries.len() >= 2 && self.entries.iter().all(|e| e.source.can_chain())
+    }
+
+    /// Whether this row holds an unresolved `LazyPatch` whose decode is not gated on
+    /// `cached_chained_diff` (chain-eligible rows stay lazy until `compute_chained` misses so
+    /// cache hits never decompress metadata).
+    fn needs_group_patch_prefetch(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(&e.source, Source::LazyPatch { patch, .. } if patch.get().is_none()))
+            && !self.can_chain()
+    }
+
+    fn prefetch_lazy_patches(&self) {
+        if self.entries.len() < 2 {
+            return;
+        }
+        prefetch_lazy_patches(&[self]);
+    }
+
     /// The net diff when each change starts where the one before ended (unmemoized compute).
     fn compute_chained(&self) -> Option<FileDiff> {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return None;
         }
+        self.prefetch_lazy_patches();
         let contents: Vec<(String, String)> = self.entries.iter().map(|e| e.source.contents()).collect::<Option<_>>()?;
         contents.windows(2).all(|w| w[0].1 == w[1].0).then(|| FileDiff::from_texts_with_context(self.path, &contents[0].0, &contents[contents.len() - 1].1, TEXT_CONTEXT))
     }
@@ -193,7 +235,7 @@ impl Item<'_> {
     /// Memoized net diff for open multi-edit cards, returning a stable `Rc<FileDiff>` so
     /// `diff_cache::prepare` hits Tier-1 `Weak<FileDiff>` without re-diffing or dual-hashing.
     fn chained(&self, session: &str) -> Option<Rc<FileDiff>> {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return None;
         }
         let digest = self.chain_digest();
@@ -208,7 +250,7 @@ impl Item<'_> {
     }
 
     fn collapsed_update_counts(&self) -> (u64, u64) {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return self.counts(None);
         }
         let key = self.chain_digest();
@@ -225,12 +267,63 @@ impl Item<'_> {
     fn patch_diffs(&self, chained: Option<Rc<FileDiff>>) -> Vec<Rc<FileDiff>> {
         match chained {
             Some(fd) => vec![fd],
-            None => self
-                .entries
-                .iter()
-                .filter(|e| !matches!(e.source, Source::LazyFile { .. }))
-                .map(|e| e.source.diff(e.path, e.kind))
-                .collect(),
+            None => {
+                self.prefetch_lazy_patches();
+                self.entries
+                    .iter()
+                    .filter(|e| !matches!(e.source, Source::LazyFile { .. }))
+                    .map(|e| e.source.diff(e.path, e.kind))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// Batches unresolved `LazyPatch` entries that share a `ToolPayload` (2+ slots) across `items` so
+/// each payload's compressed metadata is decompressed and streamed once. Singleton groups remain
+/// lazy so rows whose patches are never read avoid decompression.
+fn prefetch_lazy_patches(items: &[&Item<'_>]) {
+    type Slot<'a> = (usize, &'a OnceCell<Option<String>>);
+    type Group<'a> = (&'a opencode_kit::model::ToolPayload, Slot<'a>, Vec<Slot<'a>>);
+    let mut first: Option<(usize, &opencode_kit::model::ToolPayload, Slot<'_>)> = None;
+    let mut groups: rustc_hash::FxHashMap<usize, Group<'_>> = rustc_hash::FxHashMap::default();
+    for item in items {
+        for entry in &item.entries {
+            let Source::LazyPatch { call, raw_index, patch, .. } = &entry.source else { continue };
+            if patch.get().is_some() {
+                continue;
+            }
+            // Key by inner `ToolPayload` address (via `summary()` inside its `Arc`) so cloned
+            // handles to the same payload batch together without `unsafe`.
+            let key = std::ptr::from_ref(call.payload.summary()).addr();
+            let slot = (*raw_index, patch);
+            if groups.is_empty() {
+                match first.take() {
+                    None => {
+                        first = Some((key, call.payload, slot));
+                        continue;
+                    }
+                    Some((fk, fp, fslot)) => {
+                        groups.insert(fk, (fp, fslot, Vec::new()));
+                    }
+                }
+            }
+            groups.entry(key).and_modify(|g| g.2.push(slot)).or_insert((call.payload, slot, Vec::new()));
+        }
+    }
+    for (payload, first_slot, rest) in groups.into_values() {
+        if rest.is_empty() {
+            continue;
+        }
+        let mut indices = Vec::with_capacity(1 + rest.len());
+        indices.push(first_slot.0);
+        indices.extend(rest.iter().map(|&(raw_index, _)| raw_index));
+        let mut values = payload.file_patches_for(&indices).into_iter();
+        if let Some(value) = values.next() {
+            first_slot.1.get_or_init(|| value);
+        }
+        for ((_, patch), value) in rest.into_iter().zip(values) {
+            patch.get_or_init(|| value);
         }
     }
 }
@@ -448,10 +541,30 @@ fn group_entries<'a, S: TimelineHost>(
     render::group_entries_inner(s, p, cx, &mut entries, spec)
 }
 
+fn append_change_summary(out: &mut String, kind: Kind, (add, del): (u64, u64)) {
+    let mut push = |part: &str| {
+        if !part.is_empty() {
+            if !out.is_empty() { out.push(' '); }
+            out.push_str(part);
+        }
+    };
+    match kind {
+        Kind::Add => push(opencode_i18n::t!("ui.patch.action.created")),
+        Kind::Delete => push(opencode_i18n::t!("ui.patch.action.deleted")),
+        Kind::Update => {
+            if add > 0 { push(&format!("+{add}")); }
+            if del > 0 { push(&format!("-{del}")); }
+        }
+    }
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: Option<El>, has_actions: bool) -> El {
+fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), action_slots: usize) -> El {
     let (name, words) = path_name_and_label(p, shown);
+    let mut label = shown.to_owned();
+    append_change_summary(&mut label, change.0, change.1);
+    let change = change_badge(p, change.0, change.1);
     // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
     // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
     // balance the file icon on the left.
@@ -466,11 +579,11 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
         .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text))
         .child(words)
         .children(change);
-    // Keep the menu and disclosure separate tab stops. Reserve the button's 24 pt and
-    // a 6 pt gap beside the grabber without changing the height of a sticky header.
+    // Keep the action buttons and disclosure separate tab stops. Reserve each 24 pt button and
+    // its 6 pt gap beside the grabber without changing the height of a sticky header.
     let marks = row()
         .key("marks")
-        .pl(if has_actions { 30.0 } else { 0.0 })
+        .pl(30.0 * action_slots as f32)
         .h_full()
         .center_y()
         .child(icon(&rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL, 16.0).key("grabber").mr(-4.0).color(p.text));
@@ -479,7 +592,7 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
     row()
         .key(row_key)
         .role("button")
-        .label(shown.to_owned())
+        .label(label)
         .expanded(open)
         .w_full()
         .h(32.0)
@@ -500,13 +613,23 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
         .child(marks)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct TailFoldState {
+    pub(super) rising_bottom: bool,
+    pub(super) rising_tail: bool,
+    pub(super) settling_tail: bool,
+    pub(super) feather: f32,
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
+fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring, tail: TailFoldState) -> (El, Option<El>) {
     // Only attach `sticky_top` (and track it for `sticky_fade`) while open or closing; a
     // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
+    let view_right = if actions.is_some() { 61.0 } else { 31.0 };
     let mut header = row().key("head").w_full().fill(p.bg_base)
         .child(trigger)
+        .children(view.map(|button| button.pin(None, Some(4.0), Some(view_right), None)))
         .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     let mut head_anchor = None;
     if show_body {
@@ -522,8 +645,12 @@ fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body
     out = out.children(head_anchor).child(header);
     if let Some(views) = views {
         let corner = if shape.last && errors.is_none() { RADIUS } else { 0.0 };
-        let body = col().key("body").w_full().child(readable(p, views));
-        let section = stacked_section(p, "content", p.layer1, corner, body, corner > 0.0)
+        let inner_tail = col().key("tail").w_full();
+        let inner_tail = if tail.rising_bottom { inner_tail.ride_bottom(f32::NEG_INFINITY) } else { inner_tail };
+        let inner_tail = if tail.settling_tail { inner_tail.instant_changes() } else { inner_tail };
+        let body = col().key("body").w_full().child(inner_tail.child(readable(p, views)));
+        let top_feather = if tail.rising_tail && !tail.settling_tail { tail.feather } else { 0.0 };
+        let section = stacked_section(p, "content", p.layer1, corner, body, corner > 0.0, top_feather)
             .transition(rune::Transition::none());
         let section = if closing { section.inert() } else { section };
         out = out.child(crate::disclosure::body_slot(section, closing));
@@ -534,8 +661,9 @@ fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body
         let err_r = if shape.last { RADIUS } else { 0.0 };
         let err_inner = (err_r - 1.0).max(0.0);
         let errors = if err_inner > 0.0 { errors.corners([0.0, 0.0, err_inner, err_inner]) } else { errors };
-        with_replaced_key("err-", shown, b"/\\", b':', |ek| stacked_section(p, ek, p.bg_base, err_r, errors, false))
+        with_replaced_key("err-", shown, b"/\\", b':', |ek| stacked_section(p, ek, p.bg_base, err_r, errors, false, 0.0))
     });
+    let fold = if tail.settling_tail { rune::Spring::NONE } else { fold };
     let out = out.fold_glide(fold).fold_feather(0.0);
     (if closing { out.clip_soft(0.0) } else { out }, err_row)
 }
@@ -543,10 +671,11 @@ fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body
 // Axis-aligned `clip_soft(0.0)` keeps multi-hundred-line diffs off ancestor `clip_corners`, while
 // bottom-most leaf rows round themselves to `corner - 1` so the outer corner area stays transparent
 // over highlighted timeline rows (`row_build.rs:119`).
-fn stacked_section(p: &Pal, key: &str, fill: rune::Color, corner: f32, body: El, clamp_bottom: bool) -> El {
+fn stacked_section(p: &Pal, key: &str, fill: rune::Color, corner: f32, body: El, clamp_bottom: bool, top_feather: f32) -> El {
     let mut out = col().key(key).w_full().mt(-1.0).fill(fill).corners([0.0, 0.0, corner, corner]).clip_soft(0.0); // motion-check: ok
+    let clip_body = |el: El| if top_feather > 0.0 { el.clip_fade_linear(0.0, top_feather, 0.0, 0.0) } else { el.clip_soft(0.0) };
     if corner > 0.0 {
-        let mut inner = body.clip_soft(0.0);
+        let mut inner = clip_body(body);
         let mut border = el().key("border").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .corners([0.0, 0.0, corner, corner]).border(1.0, p.border).a11y_hidden();
         if clamp_bottom {
@@ -556,7 +685,7 @@ fn stacked_section(p: &Pal, key: &str, fill: rune::Color, corner: f32, body: El,
         }
         out = out.padding(1.0).child(inner).child(border);
     } else {
-        out = out.border(1.0, p.border).border_layout().child(body.clip_soft(0.0));
+        out = out.border(1.0, p.border).border_layout().child(clip_body(body));
     }
     out
 }

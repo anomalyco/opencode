@@ -486,6 +486,14 @@ impl BrowserHost {
         }
     }
 
+    /// The scheme last given to [`Self::set_color_scheme`], if the app has drawn yet.
+    pub fn is_dark(&self) -> Option<bool> {
+        match self.color_scheme.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            scheme => Some(scheme == 2),
+        }
+    }
+
     /// Records the window's settled Rune render tier for `--cpu-frames` negotiation, and selects
     /// retained `Pixels` (over `El::native_surface`) on `SoftwareCpu` or unsettled CPU frames.
     /// Cheap to call every frame (relaxed atomic loads when unchanged).
@@ -796,4 +804,5 @@ impl BrowserHost {
     pub fn recover_transient_fault(&mut self) -> bool { false }
     pub(crate) fn ensure_connected(&mut self) {}
     pub fn prepare(&mut self, _hold: std::time::Duration) {}
+    pub fn prepare_for_maintenance(&mut self, _hold: std::time::Duration) {}
 }

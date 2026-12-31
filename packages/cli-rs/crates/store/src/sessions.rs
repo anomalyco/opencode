@@ -4,8 +4,9 @@ use std::ops::{Index, IndexMut};
 use indexmap::IndexMap;
 use opencode_api::generated::*;
 
+use crate::assets::SessionAssets;
 use crate::changes::Touched;
-use crate::core::{Effect, Info, Ticket};
+use crate::core::{Effect, Info, SideRead, Ticket};
 use crate::inbox::{PendingUpdate, now};
 use crate::location::Location;
 use crate::messages::{Cut, HeadRead, Transcript, from_event};
@@ -107,8 +108,23 @@ pub(crate) struct Session {
     pub(crate) job_tree: Option<HashSet<String>>,
     /// The job read of the tree in flight, with the job events that overtook it.
     pub(crate) job_read: Option<Overlay<JobInfo>>,
+    /// Indexed visual media assets for sessions whose gallery was opened.
+    pub(crate) assets: Option<SessionAssets>,
+    /// Highest `durable.seq` seen on a compaction settlement, so replays cannot duplicate or settle the next one.
+    pub(crate) compaction_seq: Option<i64>,
+    /// `/btw` side-thread parent, kept apart from `SessionInfo`: `None` while unknown, `Some(None)` for a confirmed
+    /// ordinary fork, `Some(Some(main))` for a side thread.
+    pub(crate) side_parent: Option<Option<SessionID>>,
     /// Live events add no rows while no transcript is loaded or read: a subagent nobody opened, or an evicted session.
     pub(crate) unfollowed: bool,
+}
+
+/// Location fields applied by `session.moved` while a session or family read is in flight.
+#[derive(Clone)]
+pub(crate) struct SessionMove {
+    location: LocationPublicRef,
+    project_id: ProjectID,
+    subpath: Option<RelativePath>,
 }
 
 /// Where a session stands between this client's creation of it and its deletion.
@@ -234,6 +250,9 @@ impl Session {
             compacting,
             job_tree,
             job_read,
+            assets,
+            compaction_seq,
+            side_parent,
             unfollowed: _,
         } = self;
         matches!(life, Life::Known)
@@ -257,6 +276,9 @@ impl Session {
             && compacting.is_none()
             && job_tree.is_none()
             && job_read.is_none()
+            && assets.is_none()
+            && compaction_seq.is_none()
+            && side_parent.is_none()
     }
 }
 
@@ -402,6 +424,42 @@ impl State {
         self.sessions.get(id.as_ref())?.info.as_ref()
     }
 
+    /// The main session of a `/btw` side thread (`session.sideParent`). Kept through deletion until its tombstone
+    /// ages out so `session.deleted` handlers can still recognize a deleted side thread.
+    pub fn side_parent(&self, id: &(impl AsRef<str> + ?Sized)) -> Option<&SessionID> {
+        self.sessions.get(id.as_ref())?.side_parent.as_ref()?.as_ref()
+    }
+
+    /// True when `id` is a loaded fork whose `/btw` side-thread parent has not been resolved yet.
+    pub(crate) fn needs_side_parent(&self, id: &SessionID) -> bool {
+        self.sessions.get(id).is_some_and(|session| {
+            session.side_parent.is_none() && session.info.as_ref().is_some_and(|info| info.fork.is_some())
+        })
+    }
+
+    pub(crate) fn set_side_parent(&mut self, id: &SessionID, parent: Option<SessionID>) {
+        let key = self.sessions.entry(id);
+        let changed = self.sessions[key].side_parent.as_ref().and_then(Option::as_ref) != parent.as_ref();
+        self.sessions[key].side_parent = Some(parent);
+        if changed {
+            self.touch_key(key, Touched::INFO);
+        }
+    }
+
+    pub(crate) fn begin_side_read(&mut self, ticket: Ticket) -> SideRead {
+        let id = self.sessions[ticket.session()].id.clone();
+        SideRead { ticket, id, started: self.deletion_epoch }
+    }
+
+    pub(crate) fn complete_side_read(&mut self, read: SideRead, parent: Option<SessionID>) {
+        if self.deleted_since(&read.id, read.started)
+            || self.sessions.get(&read.id).is_some_and(|session| session.side_parent.is_some())
+        {
+            return;
+        }
+        self.set_side_parent(&read.id, parent);
+    }
+
     /// True when the session is known to be deleted.
     pub fn is_missing(&self, id: &(impl AsRef<str> + ?Sized)) -> bool {
         self.sessions.get(id.as_ref()).is_some_and(|session| session.life.deleted().is_some())
@@ -537,12 +595,18 @@ impl State {
         self.end_transcript(key);
         let session = &mut self.sessions[key];
         session.reads.invalidate();
+        session.reads[SessionRead::Messages].forget();
         for item in &session.pending {
             self.outbox.remove(item.id());
         }
         session.info = None;
+        if session.life.deleted().is_none() {
+            session.side_parent = None;
+        }
         session.status = None;
+        session.message_load = None;
         session.head_read = None;
+        session.compaction_seq = None;
         session.transcript = None;
         (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
         (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
@@ -552,6 +616,7 @@ impl State {
         self.permissions.forget(id.as_str());
         self.forms.forget(id.as_str());
         self.remove_job_tree(key);
+        self.remove_assets(key);
         for (root, session) in self.sessions.entries_mut() {
             if session.family.contains(id) {
                 // The family and cost of its root change.
@@ -570,6 +635,7 @@ impl State {
             return;
         }
         self.drop_transcript(key);
+        self.remove_assets(key);
         let session = &mut self.sessions[key];
         session.reads[SessionRead::Pending].invalidate();
         session.pending.retain(|item| self.outbox.contains(item.id()));
@@ -589,16 +655,17 @@ impl State {
             || session.message_load.is_some()
             || session.cursor.is_some()
             || session.newer.is_some()
-            || matches!(session.reads[SessionRead::Messages], ReadState::Done);
+            || session.reads[SessionRead::Messages].has();
         if session.life.unacknowledged() || !held {
             return;
         }
         self.end_transcript(key);
         let session = &mut self.sessions[key];
         session.unfollowed = true;
-        session.reads[SessionRead::Messages].invalidate();
+        session.reads[SessionRead::Messages].forget();
         session.message_load = None;
         session.head_read = None;
+        session.compaction_seq = None;
         (session.cursor, session.cursor_asc, session.newer) = (None, false, None);
         (session.cuts, session.reattaching, session.window_read) = (Vec::new(), false, 0);
         session.anchored = Anchor::None;
@@ -737,15 +804,26 @@ impl State {
         effects.push(Effect::Message(data.session_id.clone(), id));
     }
 
-    pub(crate) fn on_moved(&mut self, event: &SessionMoved) {
+    pub(crate) fn on_moved(&mut self, event: &SessionMoved, effects: &mut Vec<Effect>) {
         let data = &event.data;
+        self.invalidate_assets(&data.session_id, effects);
+        let location = LocationPublicRef { directory: data.location.directory.clone() };
+        if !self.session_reads.is_empty() {
+            let moved = SessionMove {
+                location: location.clone(),
+                project_id: data.project_id.clone(),
+                subpath: data.subpath.clone(),
+            };
+            for moves in self.session_reads.values_mut() {
+                moves.insert(data.session_id.clone(), moved.clone());
+            }
+        }
         let Some(current) = self.session(&data.session_id) else { return };
         let previous = SessionMessageLocationSwitchedPrevious {
             location: current.location.clone(),
             project_id: Some(current.project_id.clone()),
             subpath: current.subpath.clone(),
         };
-        let location = LocationPublicRef { directory: data.location.directory.clone() };
         self.edit_info(&data.session_id, |info| {
             info.location = location.clone();
             info.project_id = data.project_id.clone();
@@ -777,17 +855,19 @@ impl State {
         self.edit_info(id, |info| info.time.archived = archived);
     }
 
-    pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData) {
+    pub(crate) fn on_revert_staged(&mut self, data: &SessionRevertStagedData, effects: &mut Vec<Effect>) {
         self.edit_info(&data.session_id, |info| info.revert = Some(data.revert.clone()));
+        self.invalidate_assets(&data.session_id, effects);
     }
 
-    pub(crate) fn on_revert_cleared(&mut self, id: &SessionID) {
+    pub(crate) fn on_revert_cleared(&mut self, id: &SessionID, effects: &mut Vec<Effect>) {
         self.edit_info(id, |info| info.revert = None);
+        self.invalidate_assets(id, effects);
     }
 
     pub(crate) fn on_revert_committed(&mut self, data: &SessionRevertCommittedData, effects: &mut Vec<Effect>) {
         let id = &data.session_id;
-        self.on_revert_cleared(id);
+        self.on_revert_cleared(id, effects);
         // The projector also deletes inbox items enqueued at or after the boundary, without a
         // cancel event. Prompt IDs minted by `ascending()` sort in admission order, so this hides
         // those at once; other IDs (automation prompts are `msg_aut_*`) do not, in either
@@ -826,7 +906,6 @@ impl State {
             Outcome::Failed(error) => (SessionInfoOutcome::Failed, Some(error.clone())),
             Outcome::Interrupted { .. } => (SessionInfoOutcome::Interrupted, None),
         };
-        self.end_subagent_jobs(id);
         // Mirror the projected idle marker so turn boundaries match before the next read.
         let row = SessionMessageIdle {
             id: from_event(event_id),
@@ -847,6 +926,7 @@ impl State {
 
     /// Begins a read of the info of the session of `ticket`, and of its children for [`SessionRead::Family`].
     pub(crate) fn begin_session_read(&mut self, ticket: Ticket) -> Info {
+        self.session_reads.insert(ticket.token, HashMap::new());
         let id = self.sessions[ticket.session()].id.clone();
         let children = matches!(ticket.key, ReadKey::Session(_, SessionRead::Family));
         Info { ticket, id, children, started: self.deletion_epoch }
@@ -861,6 +941,7 @@ impl State {
         evicts: bool,
         effects: &mut Vec<Effect>,
     ) {
+        let moves = self.session_reads.remove(&read.ticket.token).unwrap_or_default();
         let (info, children) = match result {
             Ok(found) => found,
             Err(error) => {
@@ -879,9 +960,14 @@ impl State {
                 self.revalidate(&id, effects);
             }
         }
-        for session in std::iter::once(info).chain(children) {
+        for mut session in std::iter::once(info).chain(children) {
             if self.deleted_since(&session.id, read.started) {
                 continue;
+            }
+            if let Some(moved) = moves.get(&session.id) {
+                session.location = moved.location.clone();
+                session.project_id = moved.project_id.clone();
+                session.subpath = moved.subpath.clone();
             }
             self.remember(session);
         }
@@ -1058,11 +1144,13 @@ mod tests {
     fn forgotten_deletions_free_their_records() {
         let (mut state, mut dirty) = (State::default(), Dirty::default());
         for n in 0..4096 {
+            state.set_side_parent(&id(n), Some(SessionID::from("ses_main")));
             state.mark_deleted(&id(n));
             state.take(&mut dirty);
         }
         assert!(state.is_missing(&id(4095)) && state.is_missing(&id(4096 - 512)));
-        assert!(!state.is_missing(&id(4095 - 512)));
+        assert_eq!(state.side_parent(&id(4095)).map(SessionID::as_str), Some("ses_main"));
+        assert!(!state.is_missing(&id(4095 - 512)) && state.side_parent(&id(4095 - 512)).is_none());
         assert!(state.sessions.slots.len() <= 3 * 512, "{} slots", state.sessions.slots.len());
     }
 

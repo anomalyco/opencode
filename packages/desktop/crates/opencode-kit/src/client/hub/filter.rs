@@ -8,12 +8,11 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{PoisonError, RwLock};
-
-use rustc_hash::FxHashSet;
 
 /// Permissive watch mode: every session is treated as watched without locking `watched`.
 const WATCH_ALL: u8 = 0;
@@ -41,7 +40,7 @@ pub struct SseStreamFilter {
     defer_tool_progress_prep: AtomicBool,
     #[cfg(not(target_arch = "wasm32"))]
     tool_names_bytes: AtomicUsize,
-    watched: RwLock<FxHashSet<Box<str>>>,
+    watched: RwLock<HashSet<Box<str>>>,
 }
 
 impl Default for SseStreamFilter {
@@ -69,7 +68,7 @@ impl SseStreamFilter {
             defer_tool_progress_prep: AtomicBool::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             tool_names_bytes: AtomicUsize::new(0),
-            watched: RwLock::new(FxHashSet::default()),
+            watched: RwLock::new(HashSet::new()),
         }
     }
 
@@ -139,7 +138,7 @@ impl SseStreamFilter {
     /// remain watched.
     #[inline]
     pub fn replace_watched<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
-        let mut next = FxHashSet::default();
+        let mut next = HashSet::new();
         for id in ids {
             if !id.is_empty() {
                 next.insert(id);
@@ -148,7 +147,7 @@ impl SseStreamFilter {
         self.replace_watched_set(next);
     }
 
-    fn replace_watched_set(&self, mut next: FxHashSet<&str>) {
+    fn replace_watched_set(&self, mut next: HashSet<&str>) {
         let mut set = self.watched.write().unwrap_or_else(PoisonError::into_inner);
         if next.is_empty() {
             set.clear();

@@ -479,21 +479,6 @@ pub(super) fn turn_tail_extra_version<'a>(app: &'a App, session: &str) -> Option
 }
 
 #[inline]
-pub(super) fn secret_form_pending(
-    app: &App,
-    call_id: &str,
-    name: &str,
-) -> Option<session_view::dock::secret::PendingSecretForm> {
-    let _paused = rune::tracked::Paused::new();
-    app.pending_secret_form(call_id, name)
-}
-
-#[inline]
-pub(super) fn secret_draft<'a>(app: &'a App, form_id: &str) -> Option<&'a session_view::dock::secret::Draft> {
-    app.kernel.slots.untracked(&crate::question::QUESTION).secret.get(form_id)
-}
-
-#[inline]
 pub(super) fn code_links(
     app: &App,
     session: &str,
@@ -525,7 +510,7 @@ pub(super) fn composer_rim_card(app: &App) -> bool {
         .get(id)
         .is_some_and(|i| i.queued().next().is_some());
     let has_ops = app.kernel.slots.untracked(&crate::queue::QUEUE_OPS).has(app, id);
-    !((has_queued || has_ops) && !crate::queue::rows(app, id).is_empty())
+    !((has_queued || has_ops) && crate::queue::has_rows(app, id))
         && !crate::go_limit::shown_for(app, id)
 }
 
@@ -636,7 +621,7 @@ pub(crate) fn unpin_script_file_impl(app: &App, session: &str, key: &str) {
 pub(super) fn open_script_file(app: &mut App, session: &str, path: &str, tx: &mut Tx) {
     let dir = app.session_untracked(session).map(|i| i.directory.as_str());
     let Some(key) = script_doc_path(path, dir) else { return };
-    app.open_workspace_file_viewer(session, &key, false, None, true, tx);
+    app.open_workspace_file_from(session, &key, false, None, true, crate::files::ops::OpenOrigin::Timeline, tx);
 }
 
 /// Returns the first user prompt of the run containing `msg` (matching `TurnDiffs`'s storage key

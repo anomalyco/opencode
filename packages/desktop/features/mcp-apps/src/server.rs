@@ -331,7 +331,7 @@ impl McpAppHttpServer {
 
     /// Registers a prepared view document under a fresh 128-bit random token, queueing its initial
     /// theme background packet so the SSE stream applies it immediately upon connecting.
-    pub fn register(&self, doc_html: &str, dark: bool, bg_hex: &str) -> Result<(String, String), String> {
+    pub fn register(&self, doc_html: Arc<str>, dark: bool, bg_hex: &str) -> Result<(String, String), String> {
         let token = random_token()?;
         let url = format!("http://127.0.0.1:{}/{token}/host", self.shared.port);
         let mut queue = VecDeque::with_capacity(8);
@@ -339,7 +339,7 @@ impl McpAppHttpServer {
             queue.push_back(line);
         }
         let ch = Arc::new(ViewChannel {
-            doc_html: Arc::from(doc_html),
+            doc_html,
             outbound: Mutex::new(OutboundState {
                 revoked: false,
                 sse_active: false,
@@ -584,7 +584,10 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
                 write_status(&mut stream, "400 Bad Request");
                 return;
             };
-            let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+            let Some(parsed) = std::str::from_utf8(&body)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            else {
                 write_status(&mut stream, "400 Bad Request");
                 return;
             };

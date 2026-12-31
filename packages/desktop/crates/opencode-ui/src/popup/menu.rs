@@ -3,6 +3,7 @@
 
 use rune::{Align, Icon, PopupEntry, PopupItem, PopupMenu, Side, TextStyle};
 use crate::popover::MENU;
+use crate::virtual_key::{format_u64, with_prefixed_key, with_u64_key};
 
 use super::{GROUP, MIN_W, SELECT_MAX_H, SELECT_MIN_W};
 
@@ -102,6 +103,7 @@ impl Item {
         Self::new_inner(id.into(), title.into())
     }
 
+    #[inline(never)]
     fn new_inner(id: String, title: String) -> Item {
         Item {
             id,
@@ -339,6 +341,8 @@ pub struct Menu {
     pub(super) side: Side,
     /// Remembers the field focused as it opens, for its Edit items (`windows-menu.tsx`).
     pub(super) remembers_focus: bool,
+    /// Leaves focus on the active field while open (touch text-field menus keep the soft keyboard).
+    pub(super) keep_focus: bool,
     /// Its distance from the element it opens beside (Kobalte's `gutter`), when not the default.
     pub(super) gap: Option<f32>,
     /// Its rows' start padding, when not the look's (`.settings-server-switcher-menu`'s 8).
@@ -375,6 +379,7 @@ impl Menu {
         Self::new_inner(label.into())
     }
 
+    #[inline(never)]
     fn new_inner(label: String) -> Menu {
         Menu {
             label,
@@ -387,6 +392,7 @@ impl Menu {
             look: Look::Menu,
             side: Side::Bottom,
             remembers_focus: false,
+            keep_focus: false,
             gap: None,
             item_inset: None,
             item_end: None,
@@ -457,6 +463,7 @@ impl Menu {
         })
     }
 
+    #[inline(never)]
     fn picker_inner(
         label: String,
         selected: &str,
@@ -622,12 +629,19 @@ impl Menu {
         self
     }
 
+    /// Opens without moving focus away from the active text field, keeping the soft keyboard and
+    /// selection intact on touch devices.
+    pub fn keep_focus(mut self) -> Menu {
+        self.keep_focus = true;
+        self
+    }
+
     /// Converts this menu into a native [`PopupMenu`] for `Tx::popup_menu`.
     pub fn native(&self) -> PopupMenu {
         let menu = self.entries.iter().fold(PopupMenu::new(), |m, e| match e {
             Entry::Item(i) => m.item(PopupItem::new(i.id.clone(), i.title.clone()).enabled(i.enabled).checked(i.checked)),
             Entry::Separator => m.separator(),
-            Entry::Group(title) => m.item(PopupItem::new(format!("group-{title}"), title.clone()).enabled(false)),
+            Entry::Group(title) => m.item(PopupItem::new(["group-", title.as_str()].concat(), title.clone()).enabled(false)),
             Entry::Sub(sub) if sub.enabled => m.submenu(sub.title.clone(), sub.menu.native()),
             Entry::Sub(sub) => m.item(PopupItem::new(sub.id.clone(), sub.title.clone()).enabled(false)),
         });
@@ -679,7 +693,7 @@ impl Menu {
 }
 
 pub(super) fn row_key(id: &str) -> String {
-    format!("popup-item-{id}")
+    ["popup-item-", id].concat()
 }
 
 /// The key of row `n` of `menu`: an item's or a submenu's.
@@ -710,9 +724,9 @@ pub(super) fn hug_width(menu: &Menu) -> f32 {
             let lead = if i.glyph.is_some() || i.project.is_some() { 16.0 + item_look.gap } else { 0.0 };
             let check = if i.checked || matches!(i.glyph, Some(Glyph::Status(_))) { item_look.gap + 16.0 } else { 0.0 };
             let keycaps = if i.keycaps.is_empty() { 0.0 } else { item_look.gap + crate::keycap::chord_width(&i.keycaps, crate::keycap::Size::Md) };
-            let hint = i.hint.as_deref().map_or(0.0, |t| 4.0 + w(&format!("· {t}"), ui));
+            let hint = i.hint.as_deref().map_or(0.0, |t| 4.0 + with_prefixed_key("· ", t, |s| w(s, ui)));
             let note = i.note.as_deref().map_or(0.0, |t| 2.0 * item_look.gap + w(t, ui));
-            let diff = i.diff.map_or(0.0, |(a, d)| item_look.gap + w("·", ui) + 8.0 + w(&format!("+{a}"), diff_count) + 8.0 + w(&format!("-{d}"), diff_count));
+            let diff = i.diff.map_or(0.0, |(a, d)| item_look.gap + w("·", ui) + 8.0 + with_u64_key("+", u64::from(a), |s| w(s, diff_count)) + 8.0 + with_u64_key("-", u64::from(d), |s| w(s, diff_count)));
             item_look.pad_l + lead + w(&i.title, font) + hint + note + diff + check + keycaps + item_look.pad_r
         }
         Entry::Group(t) => MENU.pad_l + w(t, GROUP) + MENU.pad_r,
@@ -747,8 +761,9 @@ fn convert_popup_entries(mut menu: Menu, entries: &[PopupEntry], prefix: &str) -
             }
             PopupEntry::Separator => menu = menu.separator(),
             PopupEntry::Submenu { title, menu: sub, enabled } => {
-                let sub_id = format!("{prefix}sub-{idx}");
-                let sub_prefix = format!("{sub_id}-");
+                let mut idx_buf = [0u8; 20];
+                let sub_id = [prefix, "sub-", format_u64(idx as u64, &mut idx_buf)].concat();
+                let sub_prefix = [sub_id.as_str(), "-"].concat();
                 let converted = convert_popup_entries(Menu::new(title.clone()), sub.entries(), &sub_prefix);
                 menu = menu.submenu_enabled(sub_id, title.clone(), *enabled, converted);
             }

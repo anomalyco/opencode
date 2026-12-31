@@ -30,14 +30,7 @@ fn fs_result(res: Result<(), String>) -> spec::WriteFileResult {
     }
 }
 
-fn require_writable_root(caller: Caller<'_>, api: &str) -> Result<String, String> {
-    if !caller.allows(spec::Capability::WorkspaceWrite) {
-        return Err(opencode_plugin_runtime::capabilities::denied_error(
-            caller.id,
-            api,
-            spec::Capability::WorkspaceWrite,
-        ));
-    }
+fn require_writable_root() -> Result<String, String> {
     let persists = with_host_opt(|host| host.persists()).unwrap_or(false);
     if !persists {
         return Err("this window does not persist workspace writes".into());
@@ -46,12 +39,11 @@ fn require_writable_root(caller: Caller<'_>, api: &str) -> Result<String, String
 }
 
 pub(super) fn create_dir_spec(
-    caller: Caller<'_>,
     path: String,
     recursive: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root(caller, "Workspace.CreateDirAsync") {
+    let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -106,12 +98,11 @@ fn create_dir_confined(root: &str, raw_path: &str, recursive: bool) -> Result<()
 }
 
 pub(super) fn delete_file_spec(
-    caller: Caller<'_>,
     path: String,
     recursive: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root(caller, "Workspace.DeleteFileAsync") {
+    let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -177,13 +168,12 @@ pub(super) fn delete_confined(root: &str, raw_path: &str, recursive: bool) -> Re
 }
 
 pub(super) fn rename_file_spec(
-    caller: Caller<'_>,
     from: String,
     to: String,
     overwrite: bool,
     done: TypedCompleter<spec::WriteFileResult>,
 ) {
-    let root = match require_writable_root(caller, "Workspace.RenameFileAsync") {
+    let root = match require_writable_root() {
         Ok(r) => r,
         Err(e) => {
             done.resolve(fs_result(Err(e)));
@@ -331,7 +321,7 @@ pub(super) fn read_bytes_spec(path: String, done: TypedCompleter<Option<Bytes>>)
 /// (preventing FIFO/named-pipe stalls), post-open `fstat`, and a bounded `take` against TOCTOU
 /// growth. Returns `Err((observed_size, message))` without leaking canonical host paths.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+pub(super) fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -401,10 +391,6 @@ pub(super) fn save_file_as_spec(
     bytes: Vec<u8>,
     done: TypedCompleter<bool>,
 ) {
-    if !caller.allows(spec::Capability::WorkspaceWrite) {
-        done.resolve(false);
-        return;
-    }
     let persists = with_host_opt(|host| host.persists()).unwrap_or(false);
     if !persists {
         done.resolve(false);

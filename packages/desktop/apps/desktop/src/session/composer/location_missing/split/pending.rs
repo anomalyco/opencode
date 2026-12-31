@@ -6,7 +6,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use opencode_kit::model::AttachedSecret;
 use opencode_kit::servers::ServerKey;
 use rune::machine::Attempt;
 use rune::{Tracked, Waker};
@@ -60,11 +59,6 @@ impl GuardOrigin {
             (route, session_dir, draft_dir)
         };
         Self { origin, exact_server, route, session_dir, nav_index: s.nav.index(), draft_dir }
-    }
-
-    #[inline]
-    pub(super) fn token_alive(&self) -> bool {
-        self.origin.token_alive()
     }
 
     pub(super) fn is_server_valid(&self, s: &App) -> bool {
@@ -272,61 +266,6 @@ impl StaleGoTray {
     }
 }
 
-pub(super) enum PendingSecret {
-    Add { origin: Box<GuardOrigin>, scope: String, initial_name: String },
-    Rotate { origin: Box<GuardOrigin>, scope: String, secret: AttachedSecret },
-}
-
-impl PendingSecret {
-    fn origin(&self) -> &GuardOrigin {
-        match self {
-            Self::Add { origin, .. } | Self::Rotate { origin, .. } => origin,
-        }
-    }
-
-    #[inline]
-    pub(super) fn origin_token_alive(&self) -> bool {
-        self.origin().token_alive()
-    }
-
-    pub(super) fn scope(&self) -> &str {
-        match self {
-            Self::Add { scope, .. } | Self::Rotate { scope, .. } => scope,
-        }
-    }
-
-    pub(super) fn into_stale(self) -> StaleSecret {
-        match self {
-            Self::Add { origin, scope, .. } | Self::Rotate { origin, scope, .. } => {
-                StaleSecret { origin, scope }
-            }
-        }
-    }
-
-    pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
-        secret_origin_valid(self.origin(), self.scope(), s, tracked)
-    }
-
-    pub(super) fn belongs_to_server(&self, key: &ServerKey) -> bool {
-        self.origin().belongs_to_server(key)
-    }
-}
-
-pub(super) struct StaleSecret {
-    pub(super) origin: Box<GuardOrigin>,
-    pub(super) scope: String,
-}
-
-impl StaleSecret {
-    pub(super) fn is_valid(&self, s: &App, tracked: bool) -> bool {
-        secret_origin_valid(&self.origin, &self.scope, s, tracked)
-    }
-
-    pub(super) fn belongs_to_server(&self, key: &ServerKey) -> bool {
-        self.origin.belongs_to_server(key)
-    }
-}
-
 /// Single highest-priority eligible category popped per replay step so lower-priority queued
 /// actions remain intact across subsequent ticks/deliveries.
 pub(super) enum ReplayBatch {
@@ -334,7 +273,6 @@ pub(super) enum ReplayBatch {
     LocationAction(PendingLocationAction),
     DeepLinkDrain(PendingDeepLinkDrain),
     GoFailure(PendingGoFailure),
-    Secret(PendingSecret),
 }
 
 /// True when neither `orig` nor any listed peer alias for `orig` is currently signed out.
@@ -362,34 +300,6 @@ fn draft_dir_matches(s: &App, expected: Option<&str>) -> bool {
     matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir()) == expected
 }
 
-/// Permanent composer target check (ignores temporary Settings overlays, permission/question
-/// docks, narrow non-conversation panes, and held opening-session transcripts).
-fn composer_target_valid(s: &App, tracked: bool) -> bool {
-    let check = || !s.window.is_settings() && !is_missing_ignoring_dock(s) && s.composer_mounted();
-    if tracked {
-        check()
-    } else {
-        let _paused = rune::tracked::Paused::new();
-        check()
-    }
-}
-
-fn secret_origin_valid(origin: &GuardOrigin, scope: &str, s: &App, tracked: bool) -> bool {
-    if !origin.is_target_valid(s, tracked) || !composer_target_valid(s, tracked) {
-        return false;
-    }
-    let check = || {
-        crate::session::meta::flags::env_secrets_for_composer(s)
-            && crate::session::composer::secrets::scope_key(s) == scope
-    };
-    if tracked {
-        check()
-    } else {
-        let _paused = rune::tracked::Paused::new();
-        check()
-    }
-}
-
 /// Eligibility gate (not permanent invalidation): returns `true` when no transient popup, picker,
 /// menu, narrow drawer, Settings overlay, permission/question dock, or modal overlay blocks replay.
 pub(super) fn surface_is_clear(s: &App) -> bool {
@@ -403,23 +313,6 @@ pub(super) fn surface_is_clear(s: &App) -> bool {
         && s.composer_ext.pickers.open().is_none()
         && !s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU).is_some_and(|m| m.open())
         && !(s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
-}
-
-/// Like [`surface_is_clear`], also requiring the conversation composer pane to be active on narrow
-/// viewports and the target session's own transcript (not a held previous session) to be displayed.
-pub(super) fn secret_surface_is_clear(s: &App) -> bool {
-    if !surface_is_clear(s) {
-        return false;
-    }
-    let _paused = rune::tracked::Paused::new();
-    match &*s.route {
-        Route::Session { id, .. } => {
-            (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
-                && s.displayed_session(id) == Some(id.as_str())
-        }
-        Route::Draft(_) => true,
-        Route::Home | Route::Automations => false,
-    }
 }
 
 /// Like [`surface_is_clear`], permitting the deep-link confirmation overlay itself so accepted

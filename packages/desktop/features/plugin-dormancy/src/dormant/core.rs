@@ -218,8 +218,9 @@ pub fn wake(host: &mut dyn PluginDormancyHost, id: &str, why: Why) -> bool {
     let running = host.plugin_slot(i, ReadMode::Tracked).running();
     #[cfg(debug_assertions)]
     {
+        use std::io::Write as _;
         let when = match why { Why::Use => "first use", Why::Near => "next turn (a session near, or a surface showing it)", Why::Idle => "idle time" };
-        eprintln!("plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros());
+        writeln!(std::io::stderr(), "plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros()).ok();
     }
     #[cfg(not(debug_assertions))]
     let _ = why;

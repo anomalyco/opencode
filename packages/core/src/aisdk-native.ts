@@ -4,7 +4,7 @@ import { Effect, Option, Schema, Struct } from "effect"
 import { isRecord } from "@opencode/util/record"
 import type { Provider } from "./provider.js"
 
-export const AISDK_PREFIX = "aisdk:"
+const AISDK_PREFIX = "aisdk:"
 export const SAP_AI_CORE_PACKAGES: readonly string[] = [
   "@jerome-benoit/sap-ai-provider-v2",
   "@jerome-benoit/sap-ai-provider",
@@ -298,9 +298,12 @@ function bedrockRequest(modelID: string | undefined, settings: Legacy): Pick<Ove
   const additional = settings.additionalModelRequestFields ?? {}
   const reasoning = settings.reasoningConfig
   const anthropic = modelID?.includes("anthropic") ?? false
-  const openai = modelID?.includes("openai.") ?? false
-  // gpt-oss (Harmony) takes the flat chat-completions `reasoning_effort`; GPT-5.6+ take Responses-style `reasoning.effort`.
-  const harmony = modelID?.includes("openai.gpt-oss") ?? false
+  const nova = modelID?.includes("amazon.nova") ?? false
+  // Newer OpenAI (excluding gpt-oss), xAI, and Amazon Ergo take Responses-style `reasoning.effort`; others take flat `reasoning_effort`.
+  const nested =
+    ((modelID?.includes("openai.") ?? false) && !(modelID?.includes("openai.gpt-oss") ?? false)) ||
+    (modelID?.includes("xai.") ?? false) ||
+    (modelID?.includes("amazon.ergo") ?? false)
   const effort = reasoning?.maxReasoningEffort
   const type = reasoning?.type
   const budget = reasoning?.budgetTokens
@@ -312,11 +315,7 @@ function bedrockRequest(modelID: string | undefined, settings: Legacy): Pick<Ove
       ? { thinking: { type: "adaptive", ...(display === undefined ? {} : { display }) } }
       : {}),
     ...(anthropic && effort !== undefined ? { output_config: { ...additional.output_config, effort } } : {}),
-    ...(!anthropic && openai && harmony && effort !== undefined ? { reasoning_effort: effort } : {}),
-    ...(!anthropic && openai && !harmony && effort !== undefined
-      ? { reasoning: { ...additional.reasoning, effort } }
-      : {}),
-    ...(!anthropic && !openai && effort !== undefined
+    ...(!anthropic && nova && effort !== undefined
       ? {
           reasoningConfig: {
             ...(type === undefined || type === "adaptive" ? {} : { type }),
@@ -325,6 +324,10 @@ function bedrockRequest(modelID: string | undefined, settings: Legacy): Pick<Ove
           },
         }
       : {}),
+    ...(!anthropic && !nova && nested && effort !== undefined
+      ? { reasoning: { ...additional.reasoning, effort } }
+      : {}),
+    ...(!anthropic && !nova && !nested && effort !== undefined ? { reasoning_effort: effort } : {}),
   })
   const body = {
     ...(fields && Object.keys(fields).length > 0 ? { additionalModelRequestFields: fields } : {}),

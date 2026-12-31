@@ -86,7 +86,7 @@ test("a resize away from the bottom unmounts rows far from the viewport", async 
   }
   await waitForHighlightedFrame(app, (frame) => !frame.includes("Prompt 119"))
   // Page halfway up the fully mounted transcript; every row stays mounted on the way.
-  for (let page = 0; page < 40; page++) {
+  for (let page = 0; page < 20; page++) {
     app.mockInput.pressKey("k", { ctrl: true, shift: true })
     await app.renderOnce()
   }

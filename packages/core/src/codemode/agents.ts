@@ -17,7 +17,7 @@ import {
   Scope,
 } from "effect"
 import { Instructions } from "../instructions/index.js"
-import { CodeModeExecution } from "./execution.js"
+import { CodeModeExecution, later } from "./execution.js"
 
 /** Key stored in a child session's metadata when started by Code Mode's `agent()` or `agent.start()`. */
 export const METADATA_KEY = "codemodeAgent"
@@ -195,6 +195,7 @@ export interface LlmInput {
 export class CallError extends Schema.TaggedError<CallError>()("CodeModeAgents.CallError", {
   message: Schema.String,
   limit: Schema.Boolean,
+  retryable: Schema.optional(Schema.Boolean),
 }) {}
 
 type Execution = CodeModeExecution.Service["Service"]
@@ -245,7 +246,7 @@ export const unavailable = Service.of({ register: () => Effect.void, current: Ef
 const guide = `## agent(), agent.start() and llm() in Code Mode
 
 Inside \`execute\`, these globals accept an optional options object. Unknown keys are errors.
-- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` stops anything it left running when the call ends.
+- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` waits for the child's background work to finish, then stops anything still running when the call ends.
 - \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the checked value, so do not parse it. Use it to classify, extract, summarize or judge text the script already has.
 
@@ -538,18 +539,14 @@ const gateCall = <A>(run: RunState, kind: "agent" | "llm", retries: number, call
         ? call
         : Effect.fail(new CallError({ message: `an earlier call hit a limit (${run.stopped})`, limit: true })),
     )
-    return yield* attempt.pipe(Effect.retry({ times: retries, while: (error) => !error.limit }), recordLimit(run))
+    return yield* attempt.pipe(
+      Effect.retry({ times: retries, while: (error) => !error.limit && error.retryable !== false }),
+      recordLimit(run),
+    )
   })
 
 const runCall = (run: RunState, kind: "agent" | "llm", retries: number, call: Effect.Effect<unknown, CallError>) =>
   gateCall(run, kind, retries, call).pipe(toError)
-
-// A handle's own asynchronous method: returning an Effect inside Effect.succeed hands the script a Promise rather
-// than blocking the VM synchronously (matching CodeModeBun's BunFile methods).
-const later =
-  <Args extends ReadonlyArray<unknown>, A, E, R>(run: (...args: Args) => Effect.Effect<A, E, R>) =>
-  (...args: Args) =>
-    Effect.succeed(run(...args))
 
 const makeHandle = (run: RunState, worker: Worker) => ({
   id: worker.id,

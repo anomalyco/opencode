@@ -10,8 +10,8 @@ import { openai } from "@opencode/ai/providers"
 export async function main(fetch?: typeof globalThis.fetch) {
   const ai = AI.make({ fetch })
   // #region decisions
-  const photo = await ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
-  const response = await ai.decision.generate({
+  const photo = await ai.media.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+  const response = await ai.decide({
     model: openai().decision("gpt-6-luna"),
     input: [
       { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
@@ -41,7 +41,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
 export async function docsExample() {
   // #region docs
-  const { answers } = await ai.decision.generate({
+  const { answers } = await ai.decide({
     model: openai().decision("gpt-6-luna"),
     input: [{ type: "text", text: "I was charged twice." }],
     questions: [

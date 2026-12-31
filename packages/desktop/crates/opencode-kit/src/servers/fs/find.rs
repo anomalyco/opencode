@@ -9,12 +9,12 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::mem::size_of;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rune_core::time::Instant;
-use rustc_hash::FxHashMap;
 
 use super::cache::{AuthKey, auth_key, is_prefix, shrink};
 
@@ -172,7 +172,7 @@ struct Entry {
 
 #[derive(Default)]
 struct State {
-    entries: FxHashMap<FindKey, Entry>,
+    entries: HashMap<FindKey, Entry>,
     bytes: usize,
     tick: u64,
     epoch: u64,

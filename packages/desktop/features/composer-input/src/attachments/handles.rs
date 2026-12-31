@@ -20,8 +20,10 @@ use rune::machine::Attempt;
 use session_view::composer::attachments::audio;
 
 use super::transfer::{
-    PreparedUpload, UploadSource, attach_path, execute_upload, fail_prepared_upload, prepare_upload,
+    PreparedUpload, UploadSource, execute_upload, fail_prepared_upload, prepare_upload,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::transfer::attach_path;
 use super::{
     AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, mime_for, native_mime, native_mime_for,
 };
@@ -162,18 +164,18 @@ fn canonical_native_mime(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Resolves the inline native-modality MIME for `handle` against the selected model's `input`:
-/// checks extension first via [`native_mime_for`], then falls back to `handle.mime()` for
+/// Resolves the inline native-modality MIME for a pathless file against the selected model's
+/// `input`: checks extension first via [`native_mime_for`], then falls back to `raw_mime` for
 /// extensionless providers such as Android `content://` documents.
 fn native_mime_for_handle(
     name: &str,
-    handle: &rune::FileHandle,
+    raw_mime: Option<&str>,
     input: opencode_kit::model::AttachmentInput,
 ) -> Option<&'static str> {
     if let Some(mime) = native_mime_for(Path::new(name), input) {
         return Some(mime);
     }
-    let mime = canonical_native_mime(handle.mime()?)?;
+    let mime = canonical_native_mime(raw_mime?)?;
     match mime {
         "application/pdf" if input.pdf => Some("application/pdf"),
         m if m.starts_with("image/") && input.image => Some(m),
@@ -182,12 +184,12 @@ fn native_mime_for_handle(
     }
 }
 
-/// Resolves a known MIME type for a server-uploaded handle without blocking I/O:
-/// prefers extension-derived [`native_mime`], then normalized `handle.mime()`.
+/// Resolves a known MIME type for a server-uploaded pathless file without blocking I/O:
+/// prefers extension-derived [`native_mime`], then normalized `raw_mime`.
 /// Returns `None` when the upload worker should sniff the first 4 KB via [`mime_for`].
-pub(crate) fn known_upload_mime(name: &str, handle: &rune::FileHandle) -> Option<String> {
+fn known_upload_mime(name: &str, raw_mime: Option<&str>) -> Option<String> {
     native_mime(Path::new(name)).map(str::to_owned).or_else(|| {
-        handle.mime().and_then(|raw| {
+        raw_mime.and_then(|raw| {
             canonical_native_mime(raw)
                 .map(str::to_owned)
                 .or_else(|| normalized_mime(raw))
@@ -195,10 +197,61 @@ pub(crate) fn known_upload_mime(name: &str, handle: &rune::FileHandle) -> Option
     })
 }
 
+enum PathlessFile {
+    Handle(rune::FileHandle),
+    #[cfg(target_arch = "wasm32")]
+    Web(rune::WebFile),
+}
+
+impl PathlessFile {
+    fn name(&self) -> &str {
+        match self {
+            Self::Handle(h) => h.name(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(f) => f.name(),
+        }
+    }
+
+    fn mime(&self) -> Option<&str> {
+        match self {
+            Self::Handle(h) => h.mime(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(f) => (!f.mime().is_empty()).then(|| f.mime()),
+        }
+    }
+
+    fn size(&self) -> Option<u64> {
+        match self {
+            Self::Handle(h) => h.size(),
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(f) => Some(f.size()),
+        }
+    }
+
+    async fn read_inline(&self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Handle(h) => h.read_range(0, MAX_BYTES + 1).await,
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(f) => f
+                .read(MAX_BYTES + 1)
+                .await
+                .ok_or_else(|| std::io::Error::other("could not read pasted file")),
+        }
+    }
+
+    fn into_upload_source(self, known_mime: Option<String>) -> UploadSource {
+        match self {
+            Self::Handle(handle) => UploadSource::Handle { handle, known_mime },
+            #[cfg(target_arch = "wasm32")]
+            Self::Web(file) => UploadSource::WebFile { file, known_mime },
+        }
+    }
+}
+
 enum PickedJob {
     InlineCandidate {
         read_id: Attempt,
-        handle: rune::FileHandle,
+        handle: PathlessFile,
         name: String,
         mime: &'static str,
         fallback_attempt: Attempt,
@@ -298,16 +351,36 @@ impl Drop for PendingReadGuard {
 /// fast paths for path-backed handles and executing all pathless handles (inline and uploaded)
 /// sequentially in one worker so mixed selections complete in strict selection order.
 pub fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHandle>) {
-    let input = host.attachment_input();
-    let live_server = host.live_server();
-    let mut jobs = Vec::new();
+    let mut pathless = Vec::new();
     for handle in handles {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = handle.path() {
             attach_path(host, path);
             continue;
         }
+        pathless.push(PathlessFile::Handle(handle));
+    }
+    attach_pathless(host, pathless);
+}
+
+/// Attaches browser clipboard [`rune::WebFile`]s through the same sequential inline/upload
+/// pipeline as picked and dropped [`rune::FileHandle`]s.
+#[cfg(target_arch = "wasm32")]
+pub fn attach_web_files(host: &mut dyn AttachmentsHost, files: Vec<rune::WebFile>) {
+    attach_pathless(host, files.into_iter().map(PathlessFile::Web).collect());
+}
+
+fn attach_pathless(host: &mut dyn AttachmentsHost, files: Vec<PathlessFile>) {
+    if files.is_empty() {
+        return;
+    }
+    let input = host.attachment_input();
+    let live_server = host.live_server();
+    let mut jobs = Vec::new();
+    for handle in files {
         let name = normalized_handle_name(handle.name());
-        if let Some(mime) = native_mime_for_handle(&name, &handle, input)
+        let raw_mime = handle.mime();
+        if let Some(mime) = native_mime_for_handle(&name, raw_mime, input)
             && handle.size().is_none_or(|n| n <= MAX_BYTES as u64)
         {
             let (read_id, fallback_attempt) = {
@@ -317,7 +390,7 @@ pub fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHan
             jobs.push(PickedJob::InlineCandidate { read_id, handle, name, mime, fallback_attempt });
         } else if live_server.is_some() {
             host.on_draft_edited();
-            let known_mime = known_upload_mime(&name, &handle);
+            let known_mime = known_upload_mime(&name, raw_mime);
             let initial_mime = known_mime
                 .clone()
                 .unwrap_or_else(|| "application/octet-stream".to_owned());
@@ -327,7 +400,7 @@ pub fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHan
                 name,
                 initial_mime,
                 size,
-                UploadSource::Handle { handle, known_mime },
+                handle.into_upload_source(known_mime),
             ) {
                 let read_id = host.attach_mut().runner.seq.next();
                 jobs.push(PickedJob::Upload { read_id, prepared });
@@ -380,7 +453,7 @@ fn spawn_handle_batch(
             match job {
                 PickedJob::InlineCandidate { read_id, handle, name, mime, fallback_attempt } => {
                     guard.send(Copied::HandlePhase(read_id, PendingHandlePhase::Reading));
-                    match handle.read_range(0, MAX_BYTES + 1).await {
+                    match handle.read_inline().await {
                         Ok(bytes) => {
                             let inline_ok = bytes.len() <= MAX_BYTES
                                 && (!mime.starts_with("audio/") || audio::has_magic(mime, &bytes));
@@ -401,7 +474,7 @@ fn spawn_handle_batch(
                                 );
                             } else if let Some(ref server) = live_server {
                                 let (fallback_mime, size, source) = if bytes.len() <= MAX_BYTES {
-                                    let fallback_mime = known_upload_mime(&name, &handle)
+                                    let fallback_mime = known_upload_mime(&name, handle.mime())
                                         .unwrap_or_else(|| {
                                             let head_len = bytes.len().min(4096);
                                             mime_for(Path::new(&name), &bytes[..head_len]).to_owned()
@@ -409,13 +482,10 @@ fn spawn_handle_batch(
                                     let size = bytes.len() as u64;
                                     (fallback_mime, size, Arc::new(UploadSource::Clipboard(bytes)))
                                 } else {
-                                    let fallback_mime = known_upload_mime(&name, &handle)
+                                    let fallback_mime = known_upload_mime(&name, handle.mime())
                                         .unwrap_or_else(|| mime.to_owned());
                                     let size = handle.size().unwrap_or(0);
-                                    let source = Arc::new(UploadSource::Handle {
-                                        handle,
-                                        known_mime: Some(fallback_mime.clone()),
-                                    });
+                                    let source = Arc::new(handle.into_upload_source(Some(fallback_mime.clone())));
                                     (fallback_mime, size, source)
                                 };
                                 let id = opencode_kit::client::message_id();

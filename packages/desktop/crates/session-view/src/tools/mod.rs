@@ -25,7 +25,6 @@ pub(crate) mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod save;
 pub mod script;
-pub mod secret;
 mod trigger_inner;
 
 use opencode_kit::model::{ToolPayload, ToolStatus, ToolSummary};
@@ -49,6 +48,7 @@ pub(crate) use execute::{
     enter_viewable_pass, error as execute_error, flat_output_prefix, has_error as execute_has_error, has_script_output,
     is_output_open as is_execute_output_open, shown_calls,
 };
+pub(crate) use diff::ROW as DIFF_ROW_H;
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
 pub(crate) use log::INLINE as LOG_INLINE;
 
@@ -109,6 +109,11 @@ pub(crate) fn raw_output<S: TimelineHost>(s: &S, session: &str, id: &str) -> Opt
     console::with_call(s, session, id, |c| {
         console::current_output(s, &c).into_owned()
     })
+}
+
+#[inline]
+pub(crate) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    execute::can_view_code(s, session, id)
 }
 
 /// Unchanged lines around each change in a diff of two texts: jsdiff's default, which Desktop's
@@ -307,7 +312,6 @@ fn render_route<S: TimelineHost>(
 ) -> El {
     match route {
         ops::ToolRoute::ErrorCard => error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset),
-        ops::ToolRoute::Wait => console::job_result(s, p, cx, c),
         ops::ToolRoute::ShellMessage => shell_message(s, p, cx, c),
         ops::ToolRoute::Shell => console::shell(s, p, cx, c),
         ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),
@@ -339,7 +343,7 @@ pub(crate) fn view_in<S: TimelineHost>(
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
     let (cx, is_shell_msg) = ops::normalize_shell_ctx(cx, c);
     cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), || {
-        render_route(s, p, cx, c, ops::classify_tool(s, cx, c, is_shell_msg), (after_changes, inset))
+        render_route(s, p, cx, c, ops::classify_tool(s, c, is_shell_msg), (after_changes, inset))
     })
 }
 

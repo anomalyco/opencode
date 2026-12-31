@@ -66,10 +66,6 @@ pub(super) fn collect(
         push("app.panels.root_cache", root_cache.retained_bytes());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(rpc) = app.kernel.slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
-        push("app.browser.rpc_reconcile_scratch", rpc.reconcile_scratch_bytes());
-    }
-    #[cfg(not(target_arch = "wasm32"))]
     push(
         "app.browser.rx_buf",
         Tracked::untracked(&app.workspace_panes.browser)
@@ -335,6 +331,9 @@ fn mcp_hub_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
             total = total
                 .saturating_add(sign_in.name().len())
                 .saturating_add(sign_in.attempt().len());
+        }
+        if let Some(sign_out) = &mcp.sign_out {
+            total = total.saturating_add(sign_out.dir.capacity()).saturating_add(sign_out.name.capacity());
         }
         for (server, dir, list) in mcp.iter_servers() {
             total = total.saturating_add(server.as_str().len());

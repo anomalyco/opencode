@@ -37,8 +37,6 @@ pub enum LiveActivity {
     WaitingShell,
     /// The step's last call is a running Code Mode script the run can move to the background.
     WaitingScript,
-    /// The agent explicitly paused for a background job to finish.
-    WaitingBackground,
     /// The run waits on its foreground subagents: the step's last calls. A `background: true`
     /// launch never counts.
     WaitingSubagents { count: usize },
@@ -58,7 +56,6 @@ impl LiveActivity {
             LiveActivity::Thinking => opencode_i18n::t!("ui.sessionTurn.status.thinking"),
             LiveActivity::WaitingUser(Waiting::Approval) => opencode_i18n::t!("session.timeline.status.waitingApproval"),
             LiveActivity::WaitingUser(Waiting::Answer) => opencode_i18n::t!("session.timeline.status.waitingAnswer"),
-            LiveActivity::WaitingBackground => opencode_i18n::t!("rune.session.status.waitingBackground"),
             LiveActivity::WaitingShell => opencode_i18n::t!("session.timeline.status.waitingShell"),
             LiveActivity::WaitingSubagents { count: 1 } => opencode_i18n::t!("rune.session.status.waitingSubagent"),
             LiveActivity::WaitingSubagents { count: 2.. } => opencode_i18n::t!("rune.session.status.waitingSubagents"),
@@ -156,7 +153,6 @@ mod ops {
         fn session_revert(&self, session: &str) -> Option<&str>;
         fn is_session_executing(&self, session: &str) -> bool;
         fn turn_diffs(&self) -> bool;
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn is_session_stopped(&self, session: &str) -> bool;
         fn is_session_live(&self, session: &str) -> bool;
@@ -175,7 +171,6 @@ mod ops {
         fn session_revert(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, session) }
         fn is_session_executing(&self, session: &str) -> bool { <S as TimelineHost>::is_session_executing(self, session) }
         fn turn_diffs(&self) -> bool { <S as TimelineHost>::turn_diffs(self) }
-        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
         fn is_session_stopped(&self, session: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, session) }
         fn is_session_live(&self, session: &str) -> bool { <S as TimelineHost>::is_session_live(self, session) }
@@ -249,7 +244,7 @@ fn thought_folded_in_group_in(s: &dyn ops::RunStateOps, session: &str, detail: &
             detail,
             executing,
             &|| s.turn_diffs(),
-            &|| (s.full_codemode(session), s.flatten_code_mode()),
+            &|| s.flatten_code_mode(),
         )
     }) == Some(true)
 }
@@ -266,7 +261,7 @@ fn thought_folded_in_transcript(
     detail: &crate::detail::Detail,
     executing: bool,
     turn_diffs: &dyn Fn() -> bool,
-    code_mode: &dyn Fn() -> (bool, bool),
+    flatten_code_mode: &dyn Fn() -> bool,
 ) -> bool {
     use crate::detail::{Placement, notice_placement};
     use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
@@ -289,8 +284,7 @@ fn thought_folded_in_transcript(
         Entry::Idle => Some(false),
         Entry::Notice(_) | Entry::Skip => None,
     }).unwrap_or(false);
-    let (full_codemode, flatten_code_mode) = code_mode();
-    let blocks = fold_with_flags((session, start), &entries, live, detail, full_codemode, flatten_code_mode);
+    let blocks = fold_with_flags((session, start), &entries, live, detail, flatten_code_mode());
     blocks.iter().rev().find_map(|b| match b {
         Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
         Block::Thought { .. } => Some(false),
@@ -372,7 +366,6 @@ fn step_activity_in(
     });
     match step {
         Some((Call::Shell, _)) => LiveActivity::WaitingShell,
-        Some((Call::Wait, _)) => LiveActivity::WaitingBackground,
         Some((Call::Script, _)) => LiveActivity::WaitingScript,
         Some((Call::Subagent, count)) => LiveActivity::WaitingSubagents { count },
         Some((Call::Other, _)) | None => LiveActivity::Working,
@@ -383,7 +376,6 @@ fn step_activity_in(
 enum Call {
     Shell,
     Script,
-    Wait,
     Subagent,
     Other,
 }
@@ -410,7 +402,6 @@ fn running(p: &Part) -> Option<Call> {
     let sum = t.payload.summary();
     Some(match crate::activity::rules::current_name(&t.name) {
         "shell" => Call::Shell,
-        "wait" => Call::Wait,
         "subagent" if sum.input.input_background == Some(true) => return None,
         "subagent" => Call::Subagent,
         "execute" if sum.meta_background == Some(true) => Call::Script,

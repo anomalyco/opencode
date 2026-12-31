@@ -13,7 +13,7 @@ use opencode_kit::servers::ServerKey;
 use rune::{PopupAnchor, Tracked, Tx};
 
 use super::super::MENUS;
-use super::SessionMenuModule;
+use super::{ExportFormat, SessionMenuModule};
 use crate::servers::runtime::{same_peer_key, signed_out, with_server_no_snap};
 use crate::{App, Route, Source};
 
@@ -488,7 +488,7 @@ pub(super) struct PendingBulkDelete {
 }
 
 pub(super) enum CommandKind {
-    Export { session: String },
+    Export { session: String, format: ExportFormat },
     RegenerateTitle { session: String },
     SetTitle { session: String, words: String },
 }
@@ -547,8 +547,13 @@ pub(super) fn interactive_valid_shallow(s: &App, item: &PendingInteractive) -> b
     }
     match &item.kind {
         InteractiveKind::OpenMenu { target, .. }
-        | InteractiveKind::BeginRename { target }
         | InteractiveKind::Run { target, .. } => target.spot != Spot::Tab || tab_exists_exact(s, target),
+        InteractiveKind::BeginRename { target } => {
+            target.spot != Spot::Tab
+                || tab_exists_exact(s, target)
+                || (!Tracked::untracked(&s.layout).narrow.is_narrow()
+                    && Tracked::untracked(&s.settings).new_navigation.recent_list())
+        }
     }
 }
 
@@ -688,9 +693,9 @@ pub(super) fn replay_commands(s: &mut App, m: SessionMenuModule, commands: VecDe
             continue;
         }
         match cmd.kind {
-            CommandKind::Export { session } => {
+            CommandKind::Export { session, format } => {
                 if cmd.server_origin.matches_server(s) && cmd.target_origin.matches_on(s) {
-                    (m.export_session_on)(s, &cmd.server_origin.requested, &session);
+                    (m.export_session)(s, &cmd.server_origin.requested, &session, format);
                     replayed = true;
                 }
             }

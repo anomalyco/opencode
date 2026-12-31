@@ -3,10 +3,11 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import FastCheck from "fast-check"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { McpEvent } from "@opencode/schema/mcp-event"
 import { Integration } from "@opencode/core/integration"
 import { McpPool } from "@opencode/core/mcp/pool"
 import { isRecord } from "@opencode/util/record"
-import { Duration, Effect, Layer, Schema } from "effect"
+import { Deferred, Duration, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
@@ -107,13 +108,14 @@ describe("MCP pool", () => {
       for (const place of [a, b]) expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
       expect(server.seen.lists).toBe(1)
 
-      // A Location that reconnects joins the open connection, and gets its catalogs announced again.
+      // A Location that reconnects joins the open connection, refreshes its catalogs, and gets them announced again.
       yield* b.mcp.disconnect("fixture")
       yield* until("the prompt command to go", b.commands.get("fixture:greet"), (command) => command === undefined)
       expect(yield* a.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
       yield* b.mcp.connect("fixture")
       yield* until("the prompt command", b.commands.get("fixture:greet"), Boolean)
-      expect(server.seen.lists).toBe(1)
+      expect(server.seen.discovers).toBe(1)
+      expect(server.seen.lists).toBe(2)
 
       // The last Location to let go closes it; the next one opens a new one.
       yield* a.close
@@ -121,7 +123,105 @@ describe("MCP pool", () => {
       yield* b.close
       const c = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: config } })
       expect(yield* c.settled("fixture")).toEqual({ status: "connected" })
+      expect(server.seen.discovers).toBe(2)
+      expect(server.seen.lists).toBe(3)
+    }),
+  )
+
+  it.live("refreshes a shared connection's tools for every holder when one Location reconnects", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const places = yield* world
+      const config = remote(server.url, { pool: true })
+      const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: config } })
+      const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: config } })
+      for (const place of [a, b]) expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+      expect(server.seen.discovers).toBe(1)
+      expect(server.seen.lists).toBe(1)
+
+      // Hold an in-flight call from `a` while `b` disconnects and reconnects.
+      const entered = Deferred.makeUnsafe<void>()
+      const gate = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+      const stop = server.intercept(async (_, body) => {
+        if (body?.method !== "tools/call") return undefined
+        Deferred.doneUnsafe(entered, Exit.void)
+        await gate.promise
+        return undefined
+      })
+      const calling = yield* a.mcp
+        .callTool({ server: "fixture", name: "echo", args: { text: "still here" } })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+
+      // Server adds a tool without sending notifications/tools/list_changed.
+      const before = a.published(McpEvent.ToolsChanged).length
+      server.state.added.push("extra")
+      yield* b.run(b.mcp.disconnect("fixture"))
+      yield* b.run(b.mcp.connect("fixture"))
+
+      expect(server.seen.discovers).toBe(1)
       expect(server.seen.lists).toBe(2)
+      expect((yield* b.mcp.tools()).map((tool) => tool.name)).toContain("extra")
+      expect((yield* a.mcp.tools()).map((tool) => tool.name)).toContain("extra")
+      yield* until(
+        "other holder tools changed event",
+        Effect.sync(() => a.published(McpEvent.ToolsChanged).length),
+        (count) => count > before,
+      )
+      yield* until(
+        "other holder tool registry update",
+        a.tools.list().pipe(Effect.map((list) => list.map((tool) => tool.id))),
+        (ids) => ids.includes("fixture_extra"),
+      )
+
+      gate.resolve()
+      stop()
+      expect(yield* Fiber.join(calling)).toMatchObject({ isError: false })
+
+      // Calling connect directly while already connected also refreshes without dropping the shared slot.
+      server.state.added.push("another")
+      yield* b.run(b.mcp.connect("fixture"))
+      expect(server.seen.discovers).toBe(1)
+      expect(server.seen.lists).toBe(3)
+      expect((yield* b.mcp.tools()).map((tool) => tool.name)).toContain("another")
+      expect((yield* a.mcp.tools()).map((tool) => tool.name)).toContain("another")
+    }),
+  )
+
+  it.live("reports a shared auth refusal while another Location is relisting tools on reconnect", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const places = yield* world
+      const config = remote(server.url, { oauth: undefined })
+      const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: config } })
+      const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: config } })
+      for (const place of [a, b]) expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+
+      const entered = Deferred.makeUnsafe<void>()
+      const gate = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+      server.intercept(async (_, body) => {
+        if (body?.method === "tools/call") return new Response(null, { status: 401 })
+        if (body?.method !== "tools/list") return undefined
+        Deferred.doneUnsafe(entered, Exit.void)
+        await gate.promise
+        return undefined
+      })
+
+      const reconnecting = yield* b.run(b.mcp.connect("fixture")).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+      const calling = yield* a.mcp
+        .callTool({ server: "fixture", name: "echo" })
+        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+
+      // The refusal must settle without the server ever answering the outstanding tools/list.
+      yield* until("needs_auth", a.status("fixture"), (status) => status?.status === "needs_auth")
+      yield* Fiber.join(calling)
+      gate.resolve()
+      yield* Fiber.join(reconnecting)
+      expect((yield* b.status("fixture"))?.status).toBe("needs_auth")
+      expect(server.seen.discovers).toBe(1)
     }),
   )
 
@@ -193,6 +293,12 @@ describe("MCP pool", () => {
       for (const place of [a, b])
         yield* until("sign-in", place.status("fixture"), (status) => status?.status === "connected")
       expect(yield* b.mcp.callTool({ server: "fixture", name: "echo" })).toMatchObject({ isError: false })
+
+      // A revoked credential discovered during an explicit reconnect also signs every holder out.
+      token.accepted = "best"
+      yield* b.run(b.mcp.connect("fixture"))
+      expect((yield* b.status("fixture"))?.status).toBe("needs_auth")
+      yield* until("needs_auth", a.status("fixture"), (status) => status?.status === "needs_auth")
     }),
   )
 

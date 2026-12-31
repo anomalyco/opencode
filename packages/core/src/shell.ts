@@ -15,7 +15,7 @@ import {
   type PlatformError,
   Schema,
   Schedule,
-  type Scope,
+  Scope,
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
@@ -34,12 +34,11 @@ import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { FileRetention } from "./file-retention.js"
 import { Location } from "./location.js"
+import { LocationLifecycle } from "./location-lifecycle.js"
 import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
-import { EnvSecret } from "./env-secret.js"
-import { Flag } from "./flag.js"
 import { ShellCapture } from "./shell/capture.js"
 import { ShellResult } from "./shell/result.js"
 import { ShellSelect } from "./shell/select.js"
@@ -85,6 +84,13 @@ const NON_INTERACTIVE_ENV = {
 
 type Info = Shell.Info
 export type StopReason = "timeout" | "killed"
+export type ResultOptions = {
+  readonly wait?: Duration.Input
+  // Acts as a floor against config.tool_output.max_bytes (clamped to ShellCapture.MAX_RESULT_BYTES).
+  readonly maxBytes?: number
+  // null disables line capping.
+  readonly maxLines?: number | null
+}
 /** The tool call that started a command, so a server that took over can settle it. */
 export const ToolCall = Schema.Struct({
   sessionID: Schema.String,
@@ -145,6 +151,7 @@ type Run = {
   timeoutFiber?: Fiber.Fiber<void>
   stopping?: Fiber.Fiber<void>
   wait?: Fiber.Fiber<void>
+  hold?: Scope.Closeable
 }
 type RunCreateInput = {
   readonly info: Info
@@ -182,10 +189,7 @@ export interface Interface {
   readonly wait: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
   // A known shell's terminal state and bounded tail. Missing capture remains distinct from its exit status.
   // With `wait`, stops waiting for the exit after that long and returns the output so far, still running.
-  readonly result: (
-    started: Shell.Info,
-    options?: { readonly wait?: Duration.Input },
-  ) => Effect.Effect<ShellResult.Result>
+  readonly result: (started: Shell.Info, options?: ResultOptions) => Effect.Effect<ShellResult.Result>
   // Replaces the running command's timeout from now; zero clears it. Ignored once the command has
   // ended or timed out, even while its process is still being killed or its output captured.
   readonly timeout: (id: Shell.ID, duration: number) => Effect.Effect<Shell.Info, NotFoundError>
@@ -304,6 +308,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly persistent: boolean
   readonly lost: string
   readonly stopGrace?: Duration.Input
+  readonly retainLocation?: Effect.Effect<void, never, Scope.Scope>
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
   const runs = new Map<Shell.ID, Run>()
@@ -341,6 +346,14 @@ const makeRunPool = <E, Extra = {}>(options: {
         ),
       ) ?? Effect.void
 
+  const releaseHold = (run: Run) =>
+    Effect.suspend(() => {
+      const hold = run.hold
+      if (!hold) return Effect.void
+      run.hold = undefined
+      return Scope.close(hold, Exit.void)
+    })
+
   // Eviction keeps the output file, since the model may still read the path it was given; the age sweep deletes it
   // later. Only an explicit remove deletes it now.
   const forget = Effect.fnUntraced(function* (id: Shell.ID, removeFile = false) {
@@ -349,6 +362,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     if (index !== -1) exitOrder.splice(index, 1)
     if (!run) return
     runs.delete(id)
+    yield* releaseHold(run)
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     if (run.stopping) yield* Fiber.interrupt(run.stopping)
     // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
@@ -394,6 +408,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     })
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
+    yield* releaseHold(run)
     // Resolve waiters before retention eviction so an evicted command still reports its terminal Info.
     yield* Deferred.succeed(run.done, run.info)
     yield* options.bus.publish(
@@ -449,6 +464,11 @@ const makeRunPool = <E, Extra = {}>(options: {
   })
 
   const attach = Effect.fnUntraced(function* (run: Run, duration: number | undefined) {
+    if (options.retainLocation) {
+      const hold = yield* Scope.make()
+      yield* options.retainLocation.pipe(Scope.provide(hold))
+      run.hold = hold
+    }
     run.wait = yield* options.fork(
       run.process.wait().pipe(
         Effect.map((exit) => {
@@ -472,6 +492,7 @@ const makeRunPool = <E, Extra = {}>(options: {
           )
         }),
         Effect.flatMap((outcome) => (outcome ? finish(run, outcome) : Effect.void)),
+        Effect.ensuring(releaseHold(run)),
       ),
     )
     // A stop interrupted by a restart lost its grace period: kill now.
@@ -579,7 +600,10 @@ const makeRunPool = <E, Extra = {}>(options: {
     const pending = Array.from(runs.values())
     runs.clear()
     exitOrder.length = 0
-    for (const run of pending) yield* Deferred.interrupt(run.done)
+    for (const run of pending) {
+      yield* releaseHold(run)
+      yield* Deferred.interrupt(run.done)
+    }
   })
 
   return {
@@ -708,6 +732,7 @@ const layer = () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
       const location = yield* Location.Service
+      const lifecycle = yield* LocationLifecycle.Service
       const global = yield* Global.Service
       const fs = yield* FSUtil.Service
       const shell = yield* ShellSelect.Service
@@ -716,8 +741,6 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
-      const envSecrets = yield* EnvSecret.Service
-      const flags = yield* Flag.Service
       const daemon = yield* Daemon
       // Command fibers belong to the Location: closing it interrupts them, which releases (kills) their processes.
       const runFork = yield* FiberSet.makeRuntime()
@@ -748,6 +771,9 @@ const layer = () =>
         persistent: false,
         lost: "Command was killed",
         stopGrace,
+        // Spawned processes die when this Location closes, so keep the idle sweep from evicting it while they run
+        // (for example, after the owning session moves to another directory). Daemon runs outlive the Location.
+        retainLocation: lifecycle.retain,
         start: (input) => spawnProcess(runFork, input, scheduleRemoteSweep),
       })
       yield* Effect.addFinalizer(() => spawned.teardown)
@@ -823,61 +849,15 @@ const layer = () =>
         const first = ToolOutput.splitCharacter(bytes, from, running)?.end ?? from
         const last = ToolOutput.splitCharacter(bytes, to, running)
         const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
-        const nextCursor = offset + Math.max(first, end)
-        if (!(yield* flags.enabled("env_secrets"))) {
-          return {
-            output: bytes.toString("utf8", first, end),
-            cursor: nextCursor,
-            size,
-            truncated: false,
-          }
-        }
-        const redactor = yield* envSecrets.redactor(location.project.id)
-        if (!redactor.active) {
-          return {
-            output: bytes.toString("utf8", first, end),
-            cursor: nextCursor,
-            size,
-            truncated: false,
-          }
-        }
-        // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
-        // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
-        const overlap = redactor.maxNeedleLength
-        const safeByteLimit = running ? Math.max(start, size - overlap) : size
-        const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
-        const safeCursor = offset + Math.max(first, safeEnd)
-        const body = bytes.toString("utf8", first, safeEnd)
-        if (body.length === 0) {
-          return {
-            output: "",
-            cursor: start,
-            size,
-            truncated: false,
-          }
-        }
-        const absStart = offset + first
-        const absEnd = offset + safeEnd
-        const prefixStart = Math.max(0, absStart - overlap)
-        const suffixEnd = Math.min(size, absEnd + overlap)
-        const [prefixBytes, suffixBytes] = yield* Effect.all([
-          run.process.output.read(prefixStart, absStart - prefixStart),
-          run.process.output.read(absEnd, suffixEnd - absEnd),
-        ])
         return {
-          output: redactor.window(prefixBytes.toString("utf8"), body, suffixBytes.toString("utf8"), {
-            emitLeading: false,
-          }),
-          cursor: safeCursor,
+          output: bytes.toString("utf8", first, end),
+          cursor: offset + Math.max(first, end),
           size,
           truncated: false,
         }
       })
 
-      const result = Effect.fn("Shell.result")(function* (
-        started: Shell.Info,
-        options?: { readonly wait?: Duration.Input },
-      ) {
+      const result = Effect.fn("Shell.result")(function* (started: Shell.Info, options?: ResultOptions) {
         yield* annotate(started)
         const info = yield* (
           options?.wait === undefined
@@ -894,8 +874,14 @@ const layer = () =>
         yield* annotate(info)
         const capture = yield* Effect.gen(function* () {
           const limits = Config.latest(yield* config.entries(), "tool_output")
-          const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
-          const maxBytes = Math.min(limits?.max_bytes ?? ToolOutput.MAX_BYTES, ShellCapture.MAX_RESULT_BYTES)
+          const maxLines =
+            options?.maxLines === null ? undefined : (options?.maxLines ?? limits?.max_lines ?? ToolOutput.MAX_LINES)
+          const configuredBytes = limits?.max_bytes
+          const requestedBytes =
+            options?.maxBytes !== undefined && configuredBytes !== undefined
+              ? Math.max(options.maxBytes, configuredBytes)
+              : (options?.maxBytes ?? configuredBytes ?? ToolOutput.MAX_BYTES)
+          const maxBytes = Math.min(requestedBytes, ShellCapture.MAX_RESULT_BYTES)
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
           const written = yield* store.size()
@@ -914,9 +900,6 @@ const layer = () =>
               })
             : written
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
-          const redactor = (yield* flags.enabled("env_secrets"))
-            ? yield* envSecrets.redactor(location.project.id)
-            : undefined
           const formatStoppedEarly = () => {
             const outputError = store.error()
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
@@ -924,11 +907,11 @@ const layer = () =>
           const killed = run.killed ? { killed: run.killed } : {}
           if (
             whole &&
-            ToolOutput.newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines
+            (maxLines === undefined ||
+              ToolOutput.newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines)
           ) {
             const stoppedEarly = formatStoppedEarly()
-            const rawText = whole.toString("utf8")
-            const text = redactor?.active ? redactor.text(rawText) : rawText
+            const text = whole.toString("utf8")
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
@@ -950,28 +933,13 @@ const layer = () =>
             newlines === undefined || (size > 0 && tail.length === 0)
               ? undefined
               : newlines + (tail.at(-1) === 10 ? 0 : 1)
-          let startText = ends.start.toString("utf8")
-          let endText = ends.end.toString("utf8")
-          if (redactor?.active) {
-            const overlap = redactor.maxNeedleLength
-            const startSuffixLen = Math.min(size - ends.start.length, overlap)
-            const endAbsStart = size - ends.end.length
-            const endPrefixStart = Math.max(0, endAbsStart - overlap)
-            const [startSuffix, endPrefix] = yield* Effect.all(
-              [
-                startSuffixLen > 0 ? store.read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
-                endAbsStart > endPrefixStart
-                  ? store.read(endPrefixStart, endAbsStart - endPrefixStart)
-                  : Effect.succeed(Buffer.alloc(0)),
-              ],
-              { concurrency: "unbounded" },
-            )
-            startText = redactor.window("", startText, startSuffix.toString("utf8"), { emitLeading: true })
-            endText = redactor.window(endPrefix.toString("utf8"), endText, "", { emitLeading: true })
-          }
           return {
             output:
-              [startText, ToolOutput.cutNote(ends, total, `full output saved to ${info.file}`), endText]
+              [
+                ends.start.toString(),
+                ToolOutput.cutNote(ends, total, `full output saved to ${info.file}`),
+                ends.end.toString(),
+              ]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -1295,6 +1263,7 @@ export const node = makeLocationNode({
   deps: [
     Bus.node,
     Location.node,
+    LocationLifecycle.node,
     Global.node,
     FSUtil.node,
     ShellSelect.node,
@@ -1302,8 +1271,6 @@ export const node = makeLocationNode({
     PluginHooks.node,
     SessionEnvironment.node,
     Config.node,
-    EnvSecret.node,
-    Flag.node,
     daemonNode,
     cleanupNode,
   ],

@@ -17,7 +17,7 @@ export const program = Effect.gen(function* () {
     },
     { poll: { interval: "5 seconds", timeout: "10 minutes" } },
   )
-  const video = yield* ai.materialize(videos[0])
+  const video = yield* ai.media.materialize(videos[0])
   return { mediaType: video.mediaType, source: video.source.type }
 })
 // #endregion

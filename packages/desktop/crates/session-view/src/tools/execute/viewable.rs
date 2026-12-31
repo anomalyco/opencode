@@ -1,6 +1,7 @@
 //! Index the execute calls whose code can be viewed in a session.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use opencode_kit::model::ToolStatus;
 
@@ -19,12 +20,12 @@ const VIEWABLE_KEPT: usize = 4;
 const VIEWABLE_MAX_BYTES: usize = 2 << 20;
 
 /// `(source, session)`, transcript version, viewable `execute` call ids (frozen `Box<str>` ids
-/// in an `FxHashSet`; call ids come from the app's own server), and per-entry heap byte count.
+/// in a SipHash `HashSet`), and per-entry heap byte count.
 struct ViewableEntry {
     source: u64,
     session: String,
     version: u64,
-    ids: rustc_hash::FxHashSet<Box<str>>,
+    ids: HashSet<Box<str>>,
     bytes: usize,
 }
 
@@ -104,7 +105,7 @@ struct TransientViewable {
     source: u64,
     session: String,
     version: u64,
-    ids: rustc_hash::FxHashSet<Box<str>>,
+    ids: HashSet<Box<str>>,
 }
 
 /// Scoped guard enabling single-pass reuse of oversized uncached `VIEWABLE` sets; dropping the
@@ -128,7 +129,7 @@ pub(crate) fn enter_viewable_pass() -> ViewablePass {
     ViewablePass
 }
 
-fn entry_bytes(session_cap: usize, ids: &rustc_hash::FxHashSet<Box<str>>) -> usize {
+fn entry_bytes(session_cap: usize, ids: &HashSet<Box<str>>) -> usize {
     // `hashbrown` allocates power-of-two buckets (max load factor 7/8): account for full backing
     // table buckets plus control bytes and boxed call-id strings.
     let buckets = if ids.capacity() == 0 {
@@ -226,7 +227,7 @@ fn has_viewable_execute(t: &opencode_kit::model::Transcript, id: &str) -> bool {
 }
 
 #[inline(never)]
-fn collect_viewable_execute(t: &opencode_kit::model::Transcript) -> rustc_hash::FxHashSet<Box<str>> {
+fn collect_viewable_execute(t: &opencode_kit::model::Transcript) -> HashSet<Box<str>> {
     assistant_parts(t).filter_map(is_viewable_execute).map(Box::<str>::from).collect()
 }
 
@@ -250,7 +251,7 @@ fn can_view_code_cached(
     ver: u64,
     session: &str,
     id: &str,
-    load: &mut dyn FnMut() -> Option<rustc_hash::FxHashSet<Box<str>>>,
+    load: &mut dyn FnMut() -> Option<HashSet<Box<str>>>,
 ) -> bool {
     const KEPT: usize = VIEWABLE_KEPT;
     if let Some(hit) = TRANSIENT.with_borrow(|(depth, slot)| {

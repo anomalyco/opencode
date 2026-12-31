@@ -145,9 +145,9 @@ const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
     config,
     imageLayer,
   )
-const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const noFlagOverrides = Layer.succeed(Flag.Overrides, "-full_codemode")
 const it = testEffect(readLayer(imageLayer).pipe(Layer.provide(noFlagOverrides)))
-const codeModeIt = testEffect(readLayer(imageLayer).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+const directRead = { tools: { direct: new Set(["read"]) } }
 // Real-file tests provide their own layer per temp folder.
 const live = testEffect(noFlagOverrides)
 // Reads through the real filesystem with the location at `directory`.
@@ -203,11 +203,14 @@ describe("ReadTool", () => {
     Effect.gen(function* () {
       const registry = yield* Tool.Service
 
-      const direct = yield* toolDefinitions(registry)
+      const direct = yield* toolDefinitions(registry, undefined, directRead)
       expect(direct.map((tool) => tool.name)).toEqual(["read", "execute"])
       expect(direct[0]?.description).toContain("Each text line is prefixed by its 1-based line number")
+      expect(direct[0]?.inputSchema.properties).toMatchObject({
+        limit: { type: "integer", exclusiveMinimum: 0 },
+      })
       expect(
-        (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }])).map(
+        (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }], directRead)).map(
           (tool) => tool.name,
         ),
       ).toEqual(["execute"])
@@ -227,19 +230,18 @@ describe("ReadTool", () => {
     }),
   )
 
-  codeModeIt.effect("places read in Code Mode with full_codemode unless demoted to direct", () =>
+  it.effect("places read in Code Mode unless demoted to direct", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       const inCodeMode = yield* registry.snapshot()
       expect(inCodeMode.definitions.map((tool) => tool.name)).toEqual(["execute"])
-      expect(inCodeMode.codeModeCatalog?.tools[0]).toMatchObject({
-        type: "tool",
-        name: "read",
-        pinned: true,
-        signature: expect.not.stringContaining("lineCount"),
-      })
+      const readCatalog = inCodeMode.codeModeCatalog?.tools[0]
+      expect(readCatalog).toMatchObject({ type: "tool", name: "read", pinned: true })
+      if (readCatalog?.type !== "tool") return
+      expect(readCatalog.signature).not.toContain("lineCount")
+      expect(readCatalog.signature).toContain("@integer @exclusiveMinimum 0")
       expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
-        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
+        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `file(path)` to read files without these limits.",
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
@@ -250,14 +252,21 @@ describe("ReadTool", () => {
   it.effect("rejects a zero limit before reading", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
-      const result = yield* executeTool(registry, {
-        sessionID,
-        ...toolIdentity,
-        call: { type: "tool-call", id: "call-zero-limit", name: "read", input: { path: "README.md", limit: 0 } },
-      })
+      const result = yield* executeTool(
+        registry,
+        {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-zero-limit", name: "read", input: { path: "README.md", limit: 0 } },
+        },
+        directRead,
+      )
       expect(result).toMatchObject({
         status: "error",
-        error: { message: "Limit must be a positive integer" },
+        error: {
+          message:
+            'Invalid arguments for tool "read":\n- limit: Expected a value greater than 0\n\nArguments provided:\n{\n  "path": "README.md",\n  "limit": 0\n}\n\nUpdate the arguments and call the tool again.',
+        },
       })
       expect(assertions).toEqual([])
       expect(readPaths()).toEqual([])

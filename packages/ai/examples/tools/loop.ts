@@ -32,9 +32,9 @@ export async function main(fetch?: typeof globalThis.fetch) {
     // #endregion
 
     // #region loop-collect
-    const result = await ai.collect(
-      ai.loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] }),
-    )
+    const result = await ai
+      .loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] })
+      .collect()
     result.messages // each step's assistant message and tool results, ready to append to the next request
     // #endregion
     return Message.text(result.message)
@@ -52,13 +52,13 @@ export async function docsExample() {
     }),
   })
 
-  const result = await ai.collect(
-    ai.loop({
+  const result = await ai
+    .loop({
       model: openai().model("gpt-4.1-mini"),
       prompt: "How warm is Paris?",
       tools: [weather],
-    }),
-  )
+    })
+    .collect()
   console.log(Message.text(result.message))
   // #endregion
 }

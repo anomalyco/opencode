@@ -72,12 +72,26 @@ fn memo_hash(
         (Action::RemoteSession { server, id }, _) => Some((server, id, sw.remotes.iter().find(|r| r.server == *server))),
         _ => None,
     };
-    if let Action::Project { server, .. } | Action::NewSession { server, .. } = &e.action {
-        s.avatar_memo_version().hash(&mut v);
-        if let Some(proj) = project_of(s, server, &e.project) {
-            (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);
+    match &e.action {
+        Action::Project { server, id, .. } => {
+            (crate::scope::picking(s) && crate::scope::is_checked(s, server, id)).hash(&mut v);
+            s.avatar_memo_version().hash(&mut v);
+            if let Some(proj) = project_of(s, server, &e.project) {
+                (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);
+            }
         }
+        Action::AllProjects => {
+            (crate::scope::picking(s) && sw.filter.is_none()).hash(&mut v);
+        }
+        Action::NewSession { server, .. } => {
+            s.avatar_memo_version().hash(&mut v);
+            if let Some(proj) = project_of(s, server, &e.project) {
+                (&proj.name, &proj.directory, &proj.icon.color, proj.icon.source(&proj.id)).hash(&mut v);
+            }
+        }
+        _ => {}
     }
+    super::hides_session_description(s, e).hash(&mut v);
     if let Some((server, id, remote)) = session {
         let (marks, open) = match &e.action {
             Action::RemoteSession { server, .. } => (s.remote_session_marks(server, id, remote.and_then(|r| r.session(id))), false),

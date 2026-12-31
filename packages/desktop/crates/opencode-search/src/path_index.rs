@@ -85,6 +85,7 @@ impl PathIndex {
     pub fn from_packed(paths: Arc<PackedPaths>) -> Self {
         let mut arena = SearchArena::from_packed(Arc::clone(&paths));
         arena.prepare_first_letters(MOST);
+        arena.compact();
         Self { storage: PathStorage::Shared(paths), arena }
     }
 

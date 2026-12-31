@@ -241,7 +241,7 @@ pub fn status_mark(p: &Pal, ind: Indicator) -> El {
         Indicator::Unreachable => dot(widgets::status_ink(p, "failed")),
         Indicator::Unknown => dot(p.icon_faint),
         Indicator::Auth => slot().label_static(t!("server.status.authentication")).child(icon(&ic::LOCK, 12.0).color(p.icon_muted)),
-        Indicator::Connecting => slot().label_static(t!("server.status.connecting")).child(rune_kit::Loader::new().size(12.0).build(&kit(p))),
+        Indicator::Connecting => slot().label_static(t!("server.status.connecting")).child(widgets::loader().size(12.0).build(&kit(p))),
         Indicator::Incompatible => icon(&ic::WARNING, 16.0).color(p.v1_icon_warning),
     }
 }
@@ -309,11 +309,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let single = servers.len() <= 1;
     let sections = if single {
         match servers.first() {
-            Some(own) => {
-                let conn = connection_row(s, p, own, false);
-                let shells = own.availability.pages_connection().is_some().then(|| shell_row(s, p, own, "settings-shell"));
-                servers_single_sections(p, conn, shells)
-            }
+            Some(own) => servers_single_sections(p, connection_row(s, p, own, false), None),
             None => Vec::new(),
         }
     } else {
@@ -325,13 +321,21 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     servers_page_frame(s, p, single, add, sections)
 }
 
-fn shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, target: &str) -> Vec<El> {
+/// Terminal shell row for the currently selected reachable server, rendered on Settings › Terminal.
+pub(crate) fn selected_shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<(&'static str, El)> {
+    let server = inventory::selected(s);
+    server.availability.pages_connection()?;
     let st = s.settings_pages().servers.shells.get(&server.key).cloned().unwrap_or_default();
     let key = server.key.clone();
     let control = with_prefixed_key("settings-shell-select-", server.key.as_str(), |anchor| {
         select_cb(s, p, anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value))
     });
-    super::rows(s, p, 20.0, vec![(target, setting(p, target, t!("settings.general.row.shell.title"), t!("settings.general.row.shell.description"), control))])
+    let desc = if count(s) > 1 {
+        format!("{} ({})", t!("settings.general.row.shell.description"), server.name)
+    } else {
+        t!("settings.general.row.shell.description").to_owned()
+    };
+    Some(("settings-shell", setting(p, "settings-shell", t!("rune.settings.terminal.row.shell"), &desc, control)))
 }
 
 fn card(p: &Pal, rows: Vec<El>) -> El {
@@ -491,13 +495,14 @@ fn handle_server_menu_pick(
 fn server_dots<H: SettingsHost + PopupHost + 'static>(
     p: &Pal,
     anchor: String,
+    label: &str,
     server_key: ServerKey,
     http_url: Option<String>,
     shell_key: Option<ServerKey>,
     open: bool,
 ) -> El {
     let anchor_open = anchor.clone();
-    crate::dots_menu_button::<H>(p, anchor, 20.0, open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, format!("{}: {label}", t!("common.moreOptions")), 20.0, open, move |s: &mut H, tx: &mut Tx| {
         if let Some(key) = &shell_key
             && !s.settings_pages().servers.shells.contains_key(key)
         {
@@ -560,7 +565,7 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
     let disabled = s.local_server_disabled();
     let forced = s.local_server_forced_disabled();
     let open = s.popup().open_at("settings-server-menu");
-    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
+    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), &server.name, server.key.clone(), None, shell_key, open);
     let enable = (disabled && s.can_toggle_local_server()).then(|| {
         let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
@@ -598,7 +603,7 @@ fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden:
 fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>, shell_key: Option<ServerKey>, open: bool, hidden: bool) -> El {
     let anchor = format!("settings-server-menu-{}", server.url);
     let server_key = ServerConn::http_server(&server.url).map_or_else(|| ServerKey::new(&server.url), |c| c.key());
-    let dots = server_dots::<H>(p, anchor, server_key, Some(server.url.clone()), shell_key, open);
+    let dots = server_dots::<H>(p, anchor, server.name.as_deref().unwrap_or(&server.url), server_key, Some(server.url.clone()), shell_key, open);
     let authenticate = is_unauthorized(health).then(|| {
         let url = server.url.clone();
         let btn = widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)

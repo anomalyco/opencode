@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 পরের প্যানে নিয়ে যায়। Ctrl+F6 টার্মিনালে F6 পাঠায়।",
   "rune.a11y.terminal.output": "{{count}}টি লাইন। শেষ: {{last}}",
   "rune.a11y.turn": "প্রম্পট {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "শেষ থেকে {{back}} নং প্রম্পট: {{text}}",
+  "rune.a11y.turnFromEnd": "লোড করা প্রম্পট {{turn}} / {{turns}}: {{text}}",
   "rune.a11y.working": "কাজ চলছে",
   "rune.attach.failed": "ফাইল সংযুক্ত করা যায়নি",
   "rune.attach.folder": "{{name}} একটি ফোল্ডার। শুধু ফাইল সংযুক্ত করা যায়।",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview-তে খুলুন",
   "rune.image.save": "ছবি এভাবে সংরক্ষণ করুন…",
   "rune.jobs.readOnly": "এই উইন্ডোটি শুধু পড়ার জন্য। কাজ করতে --read-only ছাড়া আবার চালু করুন।",
+  "rune.location.home": "হোম ফোল্ডার",
   "rune.menu.edit.find": "খুঁজুন…",
   "rune.menu.edit.findNext": "পরবর্তীটি খুঁজুন",
   "rune.menu.edit.findPrevious": "পূর্ববর্তীটি খুঁজুন",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "আবার সংযোগ করা হচ্ছে…",
   "rune.session.slowCopy": "এই সার্ভার উত্তর দিতে দেরি করছে · যা সংরক্ষিত ছিল তা দেখানো হচ্ছে",
   "rune.session.untitled": "শিরোনামহীন সেশন",
+  "rune.settings.experimental.row.homeFolder.description": "প্রজেক্ট পিকারে আপনার হোম ফোল্ডার পিন করুন এবং কোনো প্রজেক্ট নির্বাচিত না থাকলে নতুন সেশন সেখানেই শুরু করুন।",
+  "rune.settings.experimental.row.homeFolder.title": "হোম ফোল্ডার",
   "rune.settings.experimental.row.smoothTimeline.description": "অপেক্ষমাণ ও সারিবদ্ধ বার্তাগুলো পৌঁছানোর সাথে সাথে মসৃণভাবে জায়গায় বসান।",
   "rune.settings.experimental.row.smoothTimeline.title": "মসৃণ টাইমলাইন",
   "rune.settings.general.row.terminalMarks.description": "{{shell}} এমন একটি স্ক্রিপ্ট দিয়ে চালু করে যা প্রতিটি কমান্ড, সেটি কীভাবে শেষ হলো ও তার ফোল্ডার চিহ্নিত করে, যাতে আপনি এগুলোর মধ্যে যেতে পারেন। আপনার প্রোফাইল বদলায় না।",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "দেখান",
   "rune.rename.auto": "স্বয়ংক্রিয়",
   "rune.sections.addTo": "সেকশনে যোগ করুন",
-  "rune.sidebar.unsentDraft": "অপ্রেরিত খসড়া"
+  "rune.sidebar.unsentDraft": "অপ্রেরিত খসড়া",
+  "rune.settings.appearance.row.screenReader.title": "স্ক্রিন রিডার",
+  "rune.settings.appearance.row.screenReader.description": "চ্যাটের অবস্থা ঘোষণা করুন এবং স্ক্রিন রিডার সমর্থন চালু করুন, অথবা স্বয়ংক্রিয়ভাবে শনাক্ত করুন"
 }

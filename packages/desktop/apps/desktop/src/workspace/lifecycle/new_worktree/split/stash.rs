@@ -8,9 +8,7 @@
 
 #![deny(unsafe_code)]
 
-use opencode_feature_workspace_tools::new_worktree::{
-    self, DraftWorktree, NewWorktree, NewWorktreeHost,
-};
+use opencode_feature_workspace_tools::new_worktree::{self, NewWorktree, NewWorktreeHost};
 use opencode_kit::client::Request;
 use opencode_kit::model::Project;
 use rune::{KeyEvent, Tracked, Tx};
@@ -18,9 +16,7 @@ use rune::{KeyEvent, Tracked, Tx};
 use super::actions::request_cycle_location;
 use super::lazy::{request_load_inner, restore_phase_if_idle};
 use super::pending::{DraftMirror, ServerOrigin, WorktreesMirror, hash_str};
-use super::super::{
-    draft_worktree_setting, last_used_destination_for, nw, nw_mut, set_last_used_destination_for,
-};
+use super::super::{nw, nw_mut};
 use super::{WORKSPACE_TOOLS_SPLIT, ready_module};
 use crate::keymap::Bind;
 use crate::servers::runtime::active;
@@ -42,10 +38,9 @@ impl NewWorktreeHost for SlotMutHost<'_> {
     fn draft_id(&self) -> Option<&str> { self.draft_id }
     fn draft_dir(&self) -> &str { "" }
     fn set_draft_dir(&mut self, _directory: String) {}
+    fn update_draft_dir(&mut self, _directory: String) {}
     fn draft_project(&self) -> Option<&Project> { None }
-    fn projects(&self) -> &[Project] { &[] }
     fn project(&self, _id: &str) -> Option<&Project> { None }
-    fn project_at(&self, _dir: &str) -> Option<&Project> { None }
     fn touch_project(&mut self, _id: &str) {}
     fn set_composer_focused(&mut self, _focused: bool) {}
     fn open_git_location(&mut self, _base: bool, _tx: &mut Tx) {}
@@ -55,7 +50,7 @@ impl NewWorktreeHost for SlotMutHost<'_> {
 fn insert_new_worktree_draft(s: &mut App, server_origin: ServerOrigin, draft_id: String) {
     {
         let mut host = SlotMutHost { nw: nw_mut(s), draft_id: Some(&draft_id) };
-        new_worktree::choose_new_worktree(&mut host, "", String::new());
+        new_worktree::mark_new_worktree(&mut host);
     }
     let key = (server_origin.requested.clone(), draft_id);
     s.kernel
@@ -204,42 +199,24 @@ pub(in super::super) fn draft_git_unloaded(s: &App) -> bool {
         || s.sidebar_inbox.branches.get(active(s), s.draft_dir()).is_some()
 }
 
-pub(in super::super) fn note_destination_unloaded(s: &mut App, dir: &str, place: &str) {
-    let Some(id) = s.project_at(dir).map(|p| p.id.clone()) else { return };
-    if last_used_destination_for(s, &id) != Some(place) {
-        set_last_used_destination_for(s, id, place);
-    }
-}
-
 pub(in super::super) fn choose_new_worktree_unloaded(s: &mut App, project: &str, directory: String) {
     let active_key = s.checkout.active_untracked().clone();
     let Some(server_origin) = ServerOrigin::capture_for(s, &active_key) else { return };
-    s.set_draft_dir(directory);
+    s.update_draft_dir(directory);
     crate::view::draft_location::mark_used(s);
     let draft_id = match Tracked::untracked(&s.route) { Route::Draft(id) => Some(id.clone()), _ => None };
     if let Some(draft_id) = draft_id {
         insert_new_worktree_draft(s, server_origin, draft_id);
         request_load_inner(s, false, false, None);
     }
-    let dir = s.draft_dir().to_owned();
-    note_destination_unloaded(s, &dir, "workspace");
     s.touch_project(project);
 }
 
-pub(in super::super) fn apply_default_destination_unloaded(s: &mut App) {
+pub(in super::super) fn mark_new_worktree_unloaded(s: &mut App) {
     let draft_id = match Tracked::untracked(&s.route) { Route::Draft(id) => id.clone(), _ => return };
     let active_key = s.checkout.active_untracked().clone();
     let Some(server_origin) = ServerOrigin::capture_for(s, &active_key) else { return };
-    let dir = s.draft_dir().to_owned();
-    let Some(project_id) = s.project_at(&dir).map(|p| p.id.clone()) else { return };
-    let new = match draft_worktree_setting(s) {
-        DraftWorktree::New => true,
-        DraftWorktree::Default => false,
-        DraftWorktree::LastUsed => last_used_destination_for(s, &project_id) == Some("workspace"),
-    };
-    if new {
-        insert_new_worktree_draft(s, server_origin, draft_id);
-    }
+    insert_new_worktree_draft(s, server_origin, draft_id);
 }
 
 pub(in super::super) fn project_worktrees_unloaded(s: &App, project: &str, root: &str) -> Vec<String> {

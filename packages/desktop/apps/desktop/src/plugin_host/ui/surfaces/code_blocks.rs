@@ -13,6 +13,7 @@ use super::super::tooltip;
 use super::{hash_dep_scoped, render_opt_lazy, want_asleep};
 use crate::App;
 use crate::palette::Pal;
+use crate::plugin_host::runtime::engine;
 use crate::plugin_host::services::map;
 use crate::plugin_host::{PluginHost, SurfaceScope, Tier, contrib, cx, dormant, scope_epoch, sources};
 
@@ -68,8 +69,21 @@ fn wake_later_matching(app: &App, plugins: &PluginHost, language: &str, exclude_
     }
 }
 
+/// Resolved running `AddCodeBlock` candidate forwarded across `PsychoscriptEngine`.
+pub type CodeBlockCandidate = (usize, String, Option<JsFn>);
+
+/// Render arguments forwarded across `PsychoscriptEngine` for a live plugin code block.
+#[derive(Clone, Copy)]
+pub struct CodeBlockInput<'a> {
+    pub language: &'a str,
+    pub key: &'a str,
+    pub code: &'a str,
+    pub streaming: bool,
+    pub version: u64,
+}
+
 struct ResolvedCodeBlocks {
-    candidates: Vec<(usize, String, Option<JsFn>)>,
+    candidates: Vec<CodeBlockCandidate>,
     any_match: bool,
 }
 
@@ -116,7 +130,7 @@ pub fn take_native() -> Option<El> {
 }
 
 /// The first running plugin and code block that render ```` ```language ```` blocks.
-fn code_block_of(app: &App, language: &str) -> Option<(usize, String, Option<JsFn>)> {
+fn code_block_of(app: &App, language: &str) -> Option<CodeBlockCandidate> {
     resolve_code_blocks(app, language, false, true).candidates.into_iter().next()
 }
 
@@ -129,19 +143,25 @@ pub fn code_block_lang(app: &App, language: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub fn code_block(app: &App, p: &Pal, language: &str, key: &str, code: &str, streaming: bool, version: u64, native: El) -> Option<El> {
     let Some((i, spec_id, Some(f))) = code_block_of(app, language) else { return Some(native) };
+    let Some(eng) = engine::ready(app) else { return Some(native) };
+    (eng.code_block_in)(app, p, i, &spec_id, &f, CodeBlockInput { language, key, code, streaming, version }, native)
+}
+
+/// Live-VM [`code_block`] body invoked through `PsychoscriptEngine`.
+pub fn code_block_impl(app: &App, p: &Pal, i: usize, spec_id: &str, f: &JsFn, input: CodeBlockInput<'_>, native: El) -> Option<El> {
     let sid = app.active_session_id();
     let mut ph = DefaultHasher::new();
-    (code, language, sid, streaming, version).hash(&mut ph);
+    (input.code, input.language, sid, input.streaming, input.version).hash(&mut ph);
     let _restore_native = RestoreNative(NATIVE.replace(Some(native)));
     let sid_str = sid.unwrap_or_default();
-    with_stack_key_parts(&["code:", &spec_id, ":", sid_str, ":", key], |surf| {
-        render_opt_lazy(app, p, i, surf, &f, ph.finish(), || {
+    with_stack_key_parts(&["code:", spec_id, ":", sid_str, ":", input.key], |surf| {
+        render_opt_lazy(app, p, i, surf, f, ph.finish(), || {
             map([
-                ("code", Data::String(code.to_owned())),
-                ("language", Data::String(language.to_ascii_lowercase())),
+                ("code", Data::String(input.code.to_owned())),
+                ("language", Data::String(input.language.to_ascii_lowercase())),
                 ("sessionId", sid.map_or(Data::Nil, |s| Data::String(s.to_owned()))),
-                ("streaming", Data::Bool(streaming)),
-                ("revision", Data::Integer(version as i64)),
+                ("streaming", Data::Bool(input.streaming)),
+                ("revision", Data::Integer(input.version as i64)),
             ])
         })
     })
@@ -254,46 +274,59 @@ pub fn markdown_code_block(p: &Pal, language: &str, key: &str, code: &str, strea
         return None;
     }
     cx::with_view_app(|app, displayed_sid| {
-        markdown_code_block_in(app, displayed_sid, p, language, key, code, streaming)
+        let resolved = resolve_code_blocks(app, language, true, false);
+        if !resolved.any_match {
+            return None;
+        }
+        if !resolved.candidates.is_empty()
+            && let Some(eng) = engine::ready(app)
+            && let Some(built) = (eng.markdown_code_block_in)(
+                app,
+                displayed_sid,
+                p,
+                &resolved.candidates,
+                CodeBlockInput { language, key, code, streaming, version: 0 },
+            )
+        {
+            return Some(built);
+        }
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        wake_later_matching(app, plugins, language, true);
+        None
     })
     .flatten()
 }
 
-fn markdown_code_block_in(
+/// Live-VM [`markdown_code_block`] body invoked through `PsychoscriptEngine`.
+pub fn markdown_code_block_impl(
     app: &App,
     displayed_sid: Option<&str>,
     p: &Pal,
-    language: &str,
-    key: &str,
-    code: &str,
-    streaming: bool,
+    candidates: &[CodeBlockCandidate],
+    input: CodeBlockInput<'_>,
 ) -> Option<El> {
-    let resolved = resolve_code_blocks(app, language, true, false);
-    if !resolved.any_match {
-        return None;
-    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let sid = displayed_sid.or_else(|| app.active_session_id());
     let sid_str = sid.unwrap_or_default();
     let mut ph = DefaultHasher::new();
-    (code, language, sid, streaming, 0u64).hash(&mut ph);
+    (input.code, input.language, sid, input.streaming, input.version).hash(&mut ph);
     let props_hash = ph.finish();
     let _restore_native = RestoreNative(NATIVE.replace(None));
-    for (i, spec_id, f) in resolved.candidates {
-        let (Some(f), Some(vm)) = (f, plugins.list[i].adopted_script()) else {
+    for (i, spec_id, f) in candidates {
+        let (Some(f), Some(vm)) = (f.as_ref(), plugins.list[*i].adopted_script()) else {
             continue;
         };
         if vm.is_entered() || vm.vm_id().is_some_and(cx::is_vm_active) || cx::is_vm_active(f.vm_id()) {
             continue;
         }
-        let built = with_stack_key_parts(&["code:", &spec_id, ":", sid_str, ":", key], |surf| {
-            render_opt_lazy(app, p, i, surf, &f, props_hash, || {
+        let built = with_stack_key_parts(&["code:", spec_id.as_str(), ":", sid_str, ":", input.key], |surf| {
+            render_opt_lazy(app, p, *i, surf, f, props_hash, || {
                 map([
-                    ("code", Data::String(code.to_owned())),
-                    ("language", Data::String(language.to_ascii_lowercase())),
+                    ("code", Data::String(input.code.to_owned())),
+                    ("language", Data::String(input.language.to_ascii_lowercase())),
                     ("sessionId", sid.map_or(Data::Nil, |s| Data::String(s.to_owned()))),
-                    ("streaming", Data::Bool(streaming)),
-                    ("revision", Data::Integer(0)),
+                    ("streaming", Data::Bool(input.streaming)),
+                    ("revision", Data::Integer(input.version as i64)),
                 ])
             })
         });
@@ -301,6 +334,5 @@ fn markdown_code_block_in(
             return built;
         }
     }
-    wake_later_matching(app, plugins, language, true);
     None
 }

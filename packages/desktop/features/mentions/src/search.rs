@@ -171,6 +171,47 @@ pub fn step(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> Effects<Effe
     }
 }
 
+/// Like [`step`], also returning whether `state` changed without cloning `Search` (and its
+/// potentially large `Found::paths` vector) for an equality comparison.
+pub(crate) fn step_changed(seq: &mut Seq, state: &mut Search, event: Event<'_>) -> (bool, Effects<Effect>) {
+    let changed = will_change(state, &event);
+    (changed, step(seq, state, event))
+}
+
+fn will_change(state: &Search, event: &Event<'_>) -> bool {
+    match event {
+        Event::Changed { query, root, sessions: sessions_live, .. } => !matches!(
+            state,
+            Search::Active { query: was, root: was_root, sessions, .. }
+                if was.as_str() == *query
+                    && was_root == root
+                    && !matches!(sessions, Sessions::Disabled) == *sessions_live
+        ),
+        Event::Closed => !matches!(state, Search::Closed),
+        Event::Due { now } => match state {
+            Search::Closed => false,
+            Search::Active { files, sessions, .. } => {
+                let late = |due: f64| *now + 1e-9 >= due;
+                matches!(sessions, Sessions::Loading { due, .. } if late(*due))
+                    || matches!(files, Files::Debouncing { due, .. } | Files::Loading { due, .. } if late(*due))
+            }
+        },
+        Event::Files { attempt, .. } => {
+            matches!(state, Search::Active { files: Files::Loading { attempt: a, .. }, .. } if a == attempt)
+        }
+        Event::Sessions { attempt } => {
+            matches!(state, Search::Active { sessions: Sessions::Loading { attempt: a, .. }, .. } if a == attempt)
+        }
+        Event::Cancelled { files: drop_files, sessions: drop_sessions } => match state {
+            Search::Closed => false,
+            Search::Active { files, sessions, .. } => {
+                (*drop_files && !matches!(files, Files::Idle))
+                    || (*drop_sessions && !matches!(sessions, Sessions::Disabled))
+            }
+        },
+    }
+}
+
 fn changed(seq: &mut Seq, state: &mut Search, input: Changed<'_>) -> Effects<Effect> {
     let Changed { query, root, files: files_live, sessions: sessions_live, literal, now } = input;
     let (files, sessions) = match std::mem::take(state) {

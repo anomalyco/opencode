@@ -74,8 +74,12 @@ export const Plugin = define({
               : []),
           ]
         : []
-      for (const file of new Set(candidates)) {
-        const updates = yield* watcher.subscribe({ path: file, type: "file" })
+      for (const [directory, files] of Map.groupBy(candidates, (file) => path.dirname(file))) {
+        const updates = yield* watcher.subscribe({
+          path: directory,
+          type: "entries",
+          names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
+        })
         yield* updates.pipe(Stream.runForEach(publish), Effect.forkScoped({ startImmediately: true }))
       }
 
@@ -105,7 +109,7 @@ export const Plugin = define({
       // Relative patterns search upward from the location to the project root. Without
       // project discovery they resolve against the global config directory instead.
       const match = Effect.fn("ConfigInstructionPlugin.match")(function* (source: string) {
-        const expanded = source.startsWith("~/") ? path.join(global.home, source.slice(2)) : source
+        const expanded = FSUtil.expandHome(source, global.home)
         const options = { absolute: true, include: "file", dot: true } as const
         if (path.isAbsolute(expanded)) {
           // Keep literal directories working as before. When no literal parent exists, treat
@@ -221,7 +225,7 @@ export const Plugin = define({
               loaded.current.type === "available" ? loaded.current.files.map((item) => item.path) : "unavailable",
           })
         },
-        (effect, ..._args: [file?: string]) => lock.withPermit(effect),
+        (effect, _file?: string) => lock.withPermit(effect),
       )
 
       // Editor saves arrive as bursts of watcher events; settle before rescanning once. Subscribe

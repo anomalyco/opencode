@@ -1,9 +1,10 @@
 //! Zero-dependency RFC 8259 parser for schema-hashed dense web locale catalogs emitted by
-//! `scripts/web-i18n.mjs`: `["<fnv1a64_hex16>", <bootMap>, [<string|null>, ...]]`.
+//! `scripts/web-i18n.mjs`: `["<fnv1a64_hex16>", <bootMap>, [<string|null|run>, ...]]`.
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0100_0000_01b3;
 const MAX_SKIP_DEPTH: usize = 16;
+const MISSING_SPAN: [u8; 8] = [0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0];
 
 const fn keys_hash_hex(keys: &[&str]) -> [u8; 16] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -156,6 +157,19 @@ impl Parser<'_> {
         self.pos > start
     }
 
+    fn parse_run(&mut self, first: u8) -> Result<usize, String> {
+        let mut run = usize::from(first - b'0');
+        self.pos += 1;
+        while let Some(b) = self.peek().filter(u8::is_ascii_digit) {
+            run = run
+                .checked_mul(10)
+                .and_then(|n| n.checked_add(usize::from(b - b'0')))
+                .ok_or_else(|| "fallback run count overflow".to_owned())?;
+            self.pos += 1;
+        }
+        Ok(run)
+    }
+
     fn skip_number(&mut self) -> Result<(), String> {
         if self.peek() == Some(b'-') { self.pos += 1; }
         match self.peek() {
@@ -201,8 +215,16 @@ impl Parser<'_> {
     }
 }
 
-/// Parses a dense web locale tuple `["<fnv1a64_hex16>", <boot>, [<string|null>, ...]]` into the
-/// `(text, spans)` buffers expected by `rune_i18n::Catalog::load_blob_owned`.
+fn push_missing(spans: &mut Vec<u8>, count: usize) {
+    for _ in 0..count {
+        spans.extend_from_slice(&MISSING_SPAN);
+    }
+}
+
+/// Parses a dense web locale tuple `["<fnv1a64_hex16>", <boot>, [<string|null|run>, ...]]` into
+/// the `(text, spans)` buffers expected by `rune_i18n::Catalog::load_blob_owned`, expanding
+/// positive integer `run` gaps, legacy `null` entries, and elided trailing slots into missing
+/// `(u32::MAX, 0)` spans.
 pub(crate) fn parse_dense_catalog(json: &str, expected_hash: &str, key_count: usize) -> Result<(String, Vec<u8>), String> {
     let mut parser = Parser { src: json, bytes: json.as_bytes(), pos: 0 };
     parser.expect_byte(b'[')?;
@@ -221,24 +243,35 @@ pub(crate) fn parse_dense_catalog(json: &str, expected_hash: &str, key_count: us
         parser.pos += 1;
     } else {
         loop {
-            count += 1;
-            if count > key_count { return Err("catalog array exceeds expected key count".to_owned()); }
+            let remaining = key_count - count;
+            if remaining == 0 { return Err("catalog array exceeds expected key count".to_owned()); }
             parser.skip_ws();
-            let (start, len) = match parser.peek() {
-                Some(b'n') => { parser.expect_bytes(b"null")?; (u32::MAX, 0) }
+            match parser.peek() {
+                Some(b'n') => {
+                    parser.expect_bytes(b"null")?;
+                    push_missing(&mut spans, 1);
+                    count += 1;
+                }
+                Some(first @ b'1'..=b'9') => {
+                    let run = parser.parse_run(first)?;
+                    if run > remaining { return Err("catalog array exceeds expected key count".to_owned()); }
+                    push_missing(&mut spans, run);
+                    count += run;
+                }
                 Some(b'"') => {
                     let start = u32::try_from(text.len()).ok().filter(|&n| n != u32::MAX).ok_or_else(|| "catalog text too large".to_owned())?;
                     parser.parse_string_into(Some(&mut text))?;
-                    (start, u32::try_from(text.len() - start as usize).map_err(|_| "catalog text too large".to_owned())?)
+                    let len = u32::try_from(text.len() - start as usize).map_err(|_| "catalog text too large".to_owned())?;
+                    spans.extend_from_slice(&start.to_le_bytes());
+                    spans.extend_from_slice(&len.to_le_bytes());
+                    count += 1;
                 }
-                _ => return Err("expected string or null in catalog array".to_owned()),
-            };
-            spans.extend_from_slice(&start.to_le_bytes());
-            spans.extend_from_slice(&len.to_le_bytes());
+                _ => return Err("expected string, null, or positive integer in catalog array".to_owned()),
+            }
             if !parser.next_step(b']')? { break; }
         }
     }
-    if count != key_count { return Err(format!("catalog array has {count} entries, expected {key_count}")); }
+    push_missing(&mut spans, key_count - count);
     parser.expect_byte(b']')?;
     parser.skip_ws();
     if parser.pos != parser.bytes.len() { return Err("trailing data after dense catalog".to_owned()); }

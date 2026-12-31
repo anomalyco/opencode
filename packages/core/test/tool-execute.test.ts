@@ -7,7 +7,7 @@ import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../ai/test/lib/testing"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Permission } from "@opencode/core/permission"
@@ -85,12 +85,12 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
   expect(failed.output.output).toEndWith(
-    'Failed call: echo({"text":""})\n\nTool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+    'Failed call: echo({"text":""})\n\nThe following tool calls already ran before the script failed:\n- send({"text":"first"})',
   )
 
   const thrown = await Effect.runPromise(codeMode.execute({ code: 'await tools.send("first"); null.x' }, context))
   expect(thrown.output.output).toEndWith(
-    'Tool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+    'The following tool calls already ran before the script failed:\n- send({"text":"first"})',
   )
 })
 
@@ -121,7 +121,7 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
   expect(result.metadata).toEqual({ toolCalls: result.output.toolCalls })
 })
 
-test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
+test("raw-text models set execute's timeout and background on a first line", async () => {
   const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = languageModel({
     ...base,
@@ -144,7 +144,7 @@ test("with full_codemode, raw-text models set execute's timeout and background o
   )
   expect(tool.format.definition).toContain('ff_pair: "\\"timeout\\"" " "* ":" " "* /[1-9][0-9]*/')
   expect(tool.format.definition).toContain('| "\\"background\\"" " "* ":" " "* ("true" | "false")')
-  // Without `full_codemode` the code is the only parameter, and goes out as plain text.
+  // Without `full_codemode`, execute still carries optional timeout and background.
   const plain = await Effect.runPromise(
     compileRequest(
       ai.request({
@@ -154,19 +154,43 @@ test("with full_codemode, raw-text models set execute's timeout and background o
       }),
     ),
   )
-  expect(plain.body.tools[0]).toMatchObject({ type: "custom", name: "execute", format: { type: "text" } })
+  expect(plain.body.tools[0]).toMatchObject({
+    type: "custom",
+    name: "execute",
+    format: { type: "grammar", syntax: "lark", definition: tool.format.definition },
+  })
 })
 
-test("with full_codemode, execute names Bun's file APIs instead of ruling out filesystem access", () => {
+test("with full_codemode, execute names file(path) instead of ruling out filesystem access", () => {
   const description = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd())).description
   expect(description).toContain(
-    "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
+    "Use `fetch` for HTTP requests, and `file(path)` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
   )
   expect(description).not.toContain("direct filesystem access")
   expect(description.split("\n")[0]).toBe(
     "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.",
   )
+  const carryOver = "Input blocks only exist for the call that defines them and do not carry over."
   expect(description).not.toContain("variables stay in the REPL")
+  expect(description).toContain("at the top of `code`")
+  expect(description).not.toContain(carryOver)
+  expect(description).toContain(
+    "Await every call whose completion matters; pending calls are interrupted when the script ends. Minimize turns: batch all independent calls you already need in one `Promise.allSettled` (all tool calls run concurrently), and chain ready edits with their check in the same script. Do not spend a separate call on each command or edit.",
+  )
+  expect(description).not.toContain("Do as much as you can in one script")
+
+  const plain = CodeModeTool.create({
+    inventory: { tools: new Map() },
+    mode: { full: false, agents: false, repl: true },
+    executeTool: (_, tool, input, context) => execute(tool, input, context),
+    permission: allowAll,
+  }).description
+  expect(plain).not.toContain("// @input:")
+  expect(plain).not.toContain(carryOver)
+  expect(plain).toContain(
+    "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+  )
+  expect(plain).not.toContain("Minimize turns:")
 
   const longest = CodeModeTool.create({
     inventory: { tools: new Map() },
@@ -177,9 +201,55 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
   }).description
   expect(longest).toContain("Persistent REPL")
   expect(longest).toContain("Returned values and logs enter conversation context; variables stay in the REPL.")
+  expect(longest).toContain(carryOver)
   // Keep the full input-block example within the default MCP client description budget.
   expect(longest.length).toBeLessThanOrEqual(4096)
 })
+
+it.effect("hints when a script reads inputs without defining an input block in that call", () =>
+  Effect.gen(function* () {
+    const hint = "No // @input: block was defined in this call; input blocks do not carry over between calls."
+    const tool = createCodeMode(new Map(), allowAll, codeModeServices(process.cwd()))
+
+    const missing = yield* tool.execute({ code: "return inputs.foo" }, context)
+    expect(missing.output.error).toBe(true)
+    expect(missing.output.output).toContain(hint)
+
+    const other = yield* tool.execute({ code: "return other.foo" }, context)
+    expect(other.output.error).toBe(true)
+    expect(other.output.output).not.toContain(hint)
+
+    const withBlock = yield* tool.execute(
+      { code: "// @input: note <<'END'\nhi\nEND\nthrow new ReferenceError(\"Unknown identifier 'inputs'.\")" },
+      context,
+    )
+    expect(withBlock.output.error).toBe(true)
+    expect(withBlock.output.output).not.toContain(hint)
+
+    const thrown = yield* tool.execute(
+      { code: "throw new Error(\"ReferenceError: Unknown identifier 'inputs'.\")" },
+      context,
+    )
+    expect(thrown.output.error).toBe(true)
+    expect(thrown.output.output).not.toContain(hint)
+
+    const repl = yield* CodeModeRepl.make
+    const replTool = CodeModeTool.create({
+      inventory: { tools: new Map() },
+      mode: { full: true, agents: false, repl: true },
+      executeTool: () => Effect.die("The program calls no tools."),
+      permission: allowAll,
+      repl,
+    })
+    expect(
+      (yield* replTool.execute({ code: "// @input: note <<'END'\nhi\nEND\nreturn inputs.note" }, context)).output
+        .output,
+    ).toBe("hi")
+    const reused = yield* replTool.execute({ code: "return inputs.note" }, context)
+    expect(reused.output.error).toBe(true)
+    expect(reused.output.output).toContain(hint)
+  }).pipe(Effect.scoped),
+)
 
 it.effect("binds sessionID alongside input blocks and on subsequent REPL calls", () =>
   Effect.gen(function* () {
@@ -259,6 +329,58 @@ test("declared outputs cannot bypass validation and raw outputs stay JSON-compat
   )
 })
 
+test("result metadata is stored as JSON: undefined fields are dropped and other non-JSON values fail", async () => {
+  const input = Schema.Struct({})
+  const sparse = {
+    name: "sparse",
+    description: "Sparse metadata",
+    input,
+    execute: () =>
+      Effect.succeed({
+        content: "ok",
+        metadata: { advisor: { model: "x/y", question: undefined }, list: [1, undefined] },
+      }),
+  } satisfies Info<typeof input, undefined>
+  const bigint = {
+    name: "bigint",
+    description: "Non-JSON metadata",
+    input,
+    execute: () => Effect.succeed({ content: "ok", metadata: { count: 1n } }),
+  } satisfies Info<typeof input, undefined>
+
+  expect(await Effect.runPromise(execute(sparse, {}, context))).toEqual({
+    output: undefined,
+    content: [{ type: "text", text: "ok" }],
+    metadata: { advisor: { model: "x/y" }, list: [1, null] },
+  })
+  const error = await Effect.runPromise(execute(bigint, {}, context).pipe(Effect.flip))
+  expect(error).toBeInstanceOf(Tool.Error)
+  expect(error.message).toContain("Tool returned non-JSON metadata")
+})
+
+test("cyclic metadata and throwing getters are tool failures, not defects", async () => {
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  for (const metadata of [
+    cycle,
+    {
+      get note() {
+        throw new Error("unreadable")
+      },
+    },
+  ]) {
+    const tool = {
+      name: "metadata",
+      description: "Invalid metadata",
+      input: Schema.Struct({}),
+      execute: () => Effect.succeed({ content: "ok", metadata }),
+    }
+    const error = await Effect.runPromise(execute(tool, {}, context).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(Tool.Error)
+    expect(error.message).toContain("non-JSON metadata")
+  }
+})
+
 test("foreign typed failures settle as Tool.Error at the untrusted boundary", async () => {
   class ForeignFailure extends Schema.TaggedError<ForeignFailure>()("Plugin.ForeignFailure", {
     message: Schema.String,
@@ -330,36 +452,33 @@ test("execute rejects filesystem fetches", async () => {
 
 describe("path", () => {
   const directory = path.resolve("/session/dir")
-  const withPath = () => createCodeMode(new Map(), allowAll, codeModeServices(directory))
-  const run = async (code: string, codeMode = withPath()) =>
-    JSON.parse((await Effect.runPromise(codeMode.execute({ code }, context))).output.output)
 
-  test("without the experimental flag there is no path", async () => {
-    expect(await run("return [typeof path]", createCodeMode(new Map()))).toEqual(["undefined"])
+  test("is not a host global and can be declared at top level in full Code Mode", async () => {
+    const codeMode = createCodeMode(new Map(), allowAll, codeModeServices(directory))
+    const run = async (code: string) =>
+      JSON.parse((await Effect.runPromise(codeMode.execute({ code }, context))).output.output)
+
+    expect(await run("return [typeof path]")).toEqual(["undefined"])
+    expect(await run('const path = "x"; return [path]')).toEqual(["x"])
   })
 
-  test("path is the host's path module, resolving against the session's directory", async () => {
-    expect(
-      await run(
-        `return [path.resolve("a", "b"), path.relative("a", "c"), path.join("out", "..", "x.txt"), path.basename("/a/b.ts", ".ts"), path.posix.join("a", "b"), path.win32.join("a", "b"), path.sep]`,
-      ),
-    ).toEqual([path.resolve(directory, "a", "b"), path.join("..", "c"), "x.txt", "b", "a/b", "a\\b", path.sep])
-  })
-
-  test("the other platform's flavour resolves from its own root, not the server's working directory", async () => {
-    const other = path.sep === "/" ? "win32" : "posix"
-    const [resolved] = await run(`return [path.${other}.resolve("a")]`)
-    expect(resolved).toBe(path[other].resolve(path[other].sep, "a"))
-    expect(resolved).not.toContain(process.cwd())
-  })
-
-  test("path is importable by its Node module names", async () => {
-    expect(
-      await run(`import { join } from "node:path"
-        const posix = require("path").posix
-        return [join("a", "b"), posix.dirname("a/b")]`),
-    ).toEqual([path.join("a", "b"), "a"])
-  })
+  it.effect("can be declared at top level in the full Code Mode REPL", () =>
+    Effect.gen(function* () {
+      const repl = yield* CodeModeRepl.make
+      const tool = CodeModeTool.create({
+        inventory: { tools: new Map() },
+        mode: { full: true, agents: false, repl: true },
+        executeTool: () => Effect.die("The program calls no tools."),
+        permission: allowAll,
+        services: codeModeServices(directory),
+        repl,
+      })
+      expect((yield* tool.execute({ code: "typeof path" }, context)).output.output).toBe("undefined")
+      const declared = yield* tool.execute({ code: 'const path = "x"; path' }, context)
+      expect(declared.output.error).toBeUndefined()
+      expect(declared.output.output).toBe("x")
+    }).pipe(Effect.scoped),
+  )
 })
 
 describe("Bun", () => {
@@ -1029,7 +1148,7 @@ describe("Code Mode opencode:// fetch", () => {
               body: JSON.stringify({ title: "demo" }),
             })).json()
             const c = await (await fetch("opencode:///api/vcs/status?location[directory]=/query/dir")).json()
-            const d = await (await fetch(\`opencode:///api/experimental/session/\${sessionID}/context/usage?includeText=true\`)).json()
+            const d = await (await fetch(\`opencode:///api/experimental/session/\${sessionID}/wait?timeout=1\`, { method: "POST" })).json()
             return [a.ok, b.ok, c.ok, d.ok]`,
         },
         context,
@@ -1057,15 +1176,15 @@ describe("Code Mode opencode:// fetch", () => {
         body: "",
       },
       {
-        method: "GET",
-        url: `http://opencode.local/api/experimental/session/${context.sessionID}/context/usage?includeText=true`,
+        method: "POST",
+        url: `http://opencode.local/api/experimental/session/${context.sessionID}/wait?timeout=1`,
         directory: encodeURIComponent("/workspace/demo"),
         body: "",
       },
     ])
   })
 
-  test("asks as the opencode api command that would make the same call", async () => {
+  test("asks under the opencode_api permission with method and canonical path", async () => {
     const asked: Array<{ action: string; resources: ReadonlyArray<string>; save?: ReadonlyArray<string> }> = []
     const sent: Array<string> = []
     const handle = api((request) => Effect.sync(() => (sent.push(request.url), Response.json({ ok: true }))))
@@ -1082,20 +1201,20 @@ describe("Code Mode opencode:// fetch", () => {
     expect(await run(permissionService({ assert: (input) => Effect.sync(() => void asked.push(input)) }))).toBe("sent")
     expect(asked).toEqual([
       expect.objectContaining({
-        action: "shell",
-        resources: [`opencode api post /api/session/${context.sessionID}/prompt`],
-        save: ["opencode *"],
+        action: "opencode_api",
+        resources: [`POST /api/session/${context.sessionID}/prompt`],
+        save: ["POST /api/session/*/prompt"],
       }),
     ])
     const denied = permissionService({
       assert: (input) =>
         Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources })),
     })
-    expect(await run(denied)).toContain("Permission denied: shell")
+    expect(await run(denied)).toContain("Permission denied: opencode_api")
     expect(sent).toHaveLength(1)
   })
 
-  test("accepts only opencode:///api/... URLs, reports a disabled API, and fails without one", async () => {
+  test("accepts only opencode:///api/... URLs and fails when the API is unavailable", async () => {
     const run = (code: string, api?: Context.Context<CodeModeTool.Api>) =>
       Effect.runPromise(createCodeMode(new Map(), allowAll, undefined, api).execute({ code }, context)).then(
         (result) => result.output.output,
@@ -1105,13 +1224,20 @@ describe("Code Mode opencode:// fetch", () => {
       expect(await run(`try { await fetch(${JSON.stringify(url)}) } catch (e) { return e.message }`, never)).toContain(
         "use opencode:///api/...",
       )
-    const disabled = Context.add(never, CodeModeApi.Service, CodeModeApi.disabled)
-    expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`, disabled)).toContain(
-      "OPENCODE_FLAGS=opencode_api",
-    )
+    const unavailable = Context.add(never, CodeModeApi.Service, CodeModeApi.unavailable)
+    expect(
+      await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`, unavailable),
+    ).toContain("opencode:// URLs are unavailable")
     expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`)).toContain(
       "opencode:// URLs are unavailable",
     )
+    // An ambient CodeModeApi.Service must not leak in when `api` is omitted (such as in CodeModeTool.check).
+    const ambient = await Effect.runPromise(
+      createCodeMode(new Map(), allowAll)
+        .execute({ code: `try { await fetch("opencode:///api/info") } catch (e) { return e.message }` }, context)
+        .pipe(Effect.provideService(CodeModeApi.Service, { fetch: () => Effect.die("leaked ambient api") })),
+    )
+    expect(ambient.output.output).toContain("opencode:// URLs are unavailable")
   })
 })
 

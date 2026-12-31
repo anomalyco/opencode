@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url"
 import {
   type AuthProvider,
   Client,
+  InMemoryResponseCacheStore,
   InsufficientScopeError,
   OAuthError,
   OAuthErrorCode,
@@ -63,18 +64,10 @@ import {
   RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
+  toError,
 } from "./errors.js"
 
-export {
-  ConnectError,
-  EventStreamRejectedError,
-  EventStreamTerminatedError,
-  NeedsAuthError,
-  ReplyLostError,
-  RequestInterruptedError,
-  SessionExpiredError,
-  SkillMismatchError,
-}
+export { ConnectError, EventStreamTerminatedError, NeedsAuthError, SkillMismatchError }
 
 const DEFAULT_STARTUP_TIMEOUT = 30_000
 const DEFAULT_CATALOG_TIMEOUT = 30_000
@@ -87,7 +80,30 @@ export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/Probe
 })
 // SEP-2243 HeaderMismatch; the SDK does not export the constant.
 const HEADER_MISMATCH = -32020
-const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+
+// JSON object members and schema required arrays are unordered, but literal values and other arrays retain order.
+const LITERAL_KEYS = new Set(["const", "default", "example", "examples", "enum"])
+const canonicalize = (value: unknown, inLiteral = false): unknown => {
+  if (Array.isArray(value)) return value.map((entry) => canonicalize(entry, inLiteral))
+  if (!isRecord(value)) return value
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, entry]) => [
+        key,
+        !inLiteral && key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
+          ? [...entry].sort()
+          : canonicalize(entry, inLiteral || LITERAL_KEYS.has(key)),
+      ]),
+  )
+}
+
+// Fetch reports network failures as a TypeError carrying a system error code: Bun sets it on the TypeError
+// itself, Node's undici on its cause ("fetch failed" with cause ENOTFOUND, UND_ERR_CONNECT_TIMEOUT, ...).
+const networkCode = (error: TypeError) => {
+  const source = "code" in error ? error : error.cause
+  return source instanceof Object && "code" in source && typeof source.code === "string" ? source.code : undefined
+}
 
 // HTTP statuses and network error codes live on error properties and are lost once flattened to a message.
 const describe = (error: unknown) => {
@@ -95,19 +111,20 @@ const describe = (error: unknown) => {
   const detail =
     error instanceof SdkHttpError
       ? `HTTP ${error.status}`
-      : !(error instanceof SdkError) && "code" in error && typeof error.code === "string"
-        ? error.code
-        : undefined
+      : error instanceof TypeError
+        ? networkCode(error)
+        : !(error instanceof SdkError) && "code" in error && typeof error.code === "string"
+          ? error.code
+          : undefined
   return detail && !error.message.includes(detail) ? `${error.message} (${detail})` : error.message
 }
 
 // Overloaded or restarting servers and dropped connections usually recover within a second.
-// Fetch reports network failures as a TypeError carrying a system error code.
 // 501 means the server will never support the request.
 const isTransient = (error: unknown) =>
   error instanceof SdkHttpError
     ? error.status === 408 || error.status === 429 || (error.status >= 500 && error.status !== 501)
-    : error instanceof TypeError && "code" in error
+    : error instanceof TypeError && ("code" in error || networkCode(error) !== undefined)
 
 // MCP Events (SEP-3415), a beta extension on 2026-07-28. Every `notifications/events/*` names its stream by the
 // JSON-RPC id of the `events/stream` request that opened it.
@@ -120,10 +137,13 @@ const UNGRANTED_SILENCE = Duration.seconds(30 * MISSED_HEARTBEATS)
 const EVENT_LIST_PAGES = 100
 // A watch that was down for long resumes with at most this much backlog, not everything since its cursor.
 const REPLAY_LIMIT_MS = 60 * 60 * 1_000
+// Client-side floor (above SEP-3415's 1s default) keeps a server from inducing a tight poll loop.
+const POLL_INTERVAL_FLOOR_MS = 3_000
 
 /** Experimental: MCP Events is a beta extension; may change without compatibility guarantees. */
 export const EventType = Schema.Struct({
   name: Schema.String,
+  title: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   /** Any of "poll", "push" and "webhook"; modes added later pass through. */
   delivery: Schema.NonEmptyArray(Schema.String),
@@ -169,6 +189,22 @@ const EventNotification = Schema.toStandardSchemaV1(
 )
 const HeartbeatNotification = Schema.toStandardSchemaV1(Schema.Struct({ cursor: Cursor, ...Subscribed }))
 const ErrorNotification = Schema.toStandardSchemaV1(Schema.Struct({ error: EventError, ...Subscribed }))
+const PollResult = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    events: Schema.Array(
+      Schema.Struct({
+        eventId: Schema.String,
+        name: Schema.String,
+        timestamp: Schema.String.check(Schema.isPattern(ISO_8601)),
+        data: Schema.Record(Schema.String, Schema.Json),
+      }),
+    ),
+    cursor: Cursor,
+    truncated: Schema.Boolean,
+    hasMore: Schema.Boolean,
+    nextPollMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+)
 
 /**
  * One message on an event stream. Persist the latest non-null `cursor` to resume from it.
@@ -278,6 +314,7 @@ export interface Connection {
   readonly instructions: string | undefined
   readonly tools: () => Effect.Effect<Tool[], Error>
   readonly prompts: () => Effect.Effect<Prompt[], Error>
+  readonly invalidateResources: () => void
   readonly resources: () => Effect.Effect<Resource[], Error>
   readonly resourceTemplates: () => Effect.Effect<ResourceTemplateType[], Error>
   /** Resolves to undefined when the server does not advertise resources. */
@@ -313,18 +350,19 @@ export interface Events {
   /** Every event type the server offers (`events/list`), leaving out those whose schemas can't be used. */
   readonly list: () => Effect.Effect<ReadonlyArray<EventType>, Error>
   /**
-   * Fails with EventStreamRejectedError when an event type is unknown, offers no push delivery, or doesn't accept
-   * these arguments. `stream` runs the same check before opening.
+   * Fails with EventStreamRejectedError when an event type is unknown, offers neither push nor poll delivery, or
+   * doesn't accept these arguments. `stream` runs the same check before opening.
    */
   readonly check: (input: {
     readonly name: string
     readonly arguments?: Record<string, unknown>
   }) => Effect.Effect<void, Error>
   /**
-   * Push delivery (`events/stream`) from `cursor`, or from now. Ends when the server closes the stream. Fails with
-   * EventStreamRejectedError when the server refuses the subscription, EventStreamTerminatedError when it ends it,
-   * and with another error when the stream breaks or misses three heartbeats, after which it can be opened again
-   * from the last cursor. Interrupting it cancels it. Events whose name or data don't match the event type are dropped.
+   * Push delivery (`events/stream`), falling back to polling (`events/poll`) when only poll is offered, from `cursor`
+   * or from now. Ends when the server closes a push stream. Fails with EventStreamRejectedError when the server
+   * refuses the subscription, EventStreamTerminatedError when it ends a push stream, and with another error when a
+   * push stream breaks or misses three heartbeats, after which it can be opened again from the last cursor.
+   * Interrupting it cancels it. Events whose name or data don't match the event type are dropped.
    */
   readonly stream: (input: {
     readonly name: string
@@ -389,7 +427,17 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
     target.type === "attached" ? { execution: ATTACHED_EXECUTION_TIMEOUT } : target.config.timeout
   const protocol = target.type === "attached" ? (target.protocol ?? "legacy") : (target.config.protocol ?? "auto")
-  const changed = { tools: () => {}, prompts: () => {}, resources: () => {} }
+  // A change announced before its consumer registers (e.g. during the first list) is replayed on registration.
+  const missed = new Set<"tools" | "prompts" | "resources">()
+  const changed: Record<"tools" | "prompts" | "resources", () => void> = {
+    tools: () => missed.add("tools"),
+    prompts: () => missed.add("prompts"),
+    resources: () => missed.add("resources"),
+  }
+  const onChanged = (key: keyof typeof changed, callback: () => void) => {
+    changed[key] = callback
+    if (missed.delete(key)) callback()
+  }
   const listChanged = (key: keyof typeof changed) => ({
     autoRefresh: false,
     debounceMs: 0,
@@ -426,7 +474,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       Schedule.max([Schedule.exponential("250 millis", 4), Schedule.recurs(2)]).pipe(
         Schedule.setInputType<E>(),
         Schedule.while(({ input, now, duration }) =>
-          !isTransient(input) || now + Duration.toMillis(duration) >= deadline
+          !isTransient(negotiated(input)) || now + Duration.toMillis(duration) >= deadline
             ? Effect.succeed(false)
             : Effect.logWarning(`retrying ${what}`, { server, error: describe(input) }).pipe(Effect.as(true)),
         ),
@@ -443,7 +491,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
+    const cache = new InMemoryResponseCacheStore()
     const client = new Client(options.clientInfo ?? { name: "opencode", version: "unknown" }, {
+      responseCacheStore: cache,
       capabilities: {
         ...(elicitation ? { elicitation: { form: {}, url: {} } } : {}),
         // Legacy era only: roots are deprecated as of 2026-07-28 and modern servers cannot request them.
@@ -459,10 +509,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             }
           : {}),
       },
-      versionNegotiation: negotiation(
-        protocol,
-        Math.min(yield* ProbeTimeout, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
-      ),
+      versionNegotiation: negotiation(protocol, Math.min(yield* ProbeTimeout, Math.max(1, Math.floor(startup / 2)))),
       listChanged: {
         tools: listChanged("tools"),
         prompts: listChanged("prompts"),
@@ -532,7 +579,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       try: (signal) => client.connect(transport, { timeout: startup, signal }),
       catch: (error) => error,
     }).pipe(Effect.onError(() => Effect.promise(() => transport.close()).pipe(Effect.ignore)))
-    return client
+    return { client, cache }
   })
 
   // Legacy era only: the transport holds the Mcp-Session-Id the server minted, and the server answering
@@ -541,6 +588,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   // method is not mistaken for expiry. Other 400s pass through untouched.
   const session: { transport?: StreamableHTTPClientTransport; expired?: () => void; reported: boolean } = {
     reported: false,
+  }
+  // Closing a connection can still send requests, such as the legacy session's DELETE. They reuse the token last sent
+  // instead of asking for one, which could start a refresh: a refresh that shutdown cuts off loses a rotated refresh
+  // token the server has already committed.
+  const auth = { closing: false, token: undefined as string | undefined }
+  const provider = options.authProvider
+  const unauthorized = provider?.onUnauthorized?.bind(provider)
+  const authProvider: AuthProvider | undefined = provider && {
+    token: async () => (auth.closing ? auth.token : (auth.token = await provider.token())),
+    // Without onUnauthorized the transport answers a 401 with UnauthorizedError itself.
+    ...(unauthorized && {
+      onUnauthorized: (context) =>
+        auth.closing ? Promise.reject(new UnauthorizedError("the connection is closing")) : unauthorized(context),
+    }),
   }
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
@@ -589,17 +650,23 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             ...target.config.environment,
           },
         }).pipe(Effect.flatMap((transport) => initialize(transport, protocol)))
-      // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does), so respawn for initialize.
-      // A shared connection (no roots) can't be legacy, so the pool opens its own private one instead.
       return yield* spawn(protocol).pipe(
-        Effect.catchIf(
-          (error) =>
-            protocol === "auto" &&
-            options.roots !== false &&
-            error instanceof SdkError &&
-            (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed),
-          () => spawn("legacy"),
-        ),
+        Effect.catch((error) => {
+          // The pool leaves a failed shared handshake to the Location's private connection.
+          if (options.roots === false || protocol === "legacy") return Effect.fail(error)
+          // A slow server can miss every auto probe. Pin its advertised version for the full startup timeout.
+          if (protocol === "auto" && error instanceof UnsupportedProtocolVersionError)
+            return spawn(error.supported.includes("2026-07-28") ? "2026-07-28" : "legacy")
+          // A server that took the late probe for its handshake (Go SDK) rejects initialize as a duplicate.
+          if (protocol === "auto" && error instanceof ProtocolError) return spawn("legacy")
+          if (!(error instanceof SdkError)) return Effect.fail(error)
+          if (protocol !== "auto")
+            return error.code === SdkErrorCode.EraNegotiationFailed ? spawn(protocol) : Effect.fail(error)
+          // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does).
+          if (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed)
+            return spawn("legacy")
+          return Effect.fail(error)
+        }),
       )
     }
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
@@ -608,7 +675,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
-        authProvider: options.authProvider,
+        authProvider,
         fetch,
       })
       return yield* initialize(session.transport, protocol, startup)
@@ -625,7 +692,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             protocol === "auto" &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.RequestTimeout ||
-              (error instanceof SdkHttpError && error.code === SdkErrorCode.EraNegotiationFailed)),
+              (error instanceof SdkHttpError &&
+                error.code === SdkErrorCode.EraNegotiationFailed &&
+                error.status >= 500)),
           (error) =>
             Clock.currentTimeMillis.pipe(
               Effect.flatMap((now) => (now < deadline ? open(url, "legacy", deadline - now) : Effect.fail(error))),
@@ -647,7 +716,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     )
   }).pipe(Effect.exit)
   if (Exit.isSuccess(exit)) {
-    const client = exit.value
+    const { client, cache } = exit.value
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         // Close only aborts streams; the legacy session lives on until the server expires it unless
@@ -680,10 +749,15 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
       )
     // Catalog listings and resource reads are safe to retry after transient failures.
-    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>) =>
+    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>, onError = failure) =>
       retrying(what, Effect.tryPromise({ try: run, catch: (error) => error })).pipe(
-        Effect.mapError(failure),
-        Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
+        Effect.mapError(onError),
+        Effect.tapError((error) =>
+          Effect.logWarning(`failed to ${what}`, {
+            server,
+            error: error.cause instanceof SdkError ? describe(error.cause) : error.message,
+          }),
+        ),
       )
     // The SDK answers a list for an unadvertised capability with a console.debug line plus an empty
     // result, so refreshing a tools-only server prints to stdout on every catalog load. Negotiate
@@ -755,11 +829,157 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       if (!eventTypes.has(input.name)) yield* listEvents()
       const known = eventTypes.get(input.name)
       const reject = (code: number, message: string) => new EventStreamRejectedError({ server, code, message })
-      if (!known?.type.delivery.includes("push"))
-        return yield* reject(-32023, `No push event type ${input.name} on MCP server ${server}`)
+      if (!known?.type.delivery.some((mode) => mode === "push" || mode === "poll"))
+        return yield* reject(-32023, `No push or poll event type ${input.name} on MCP server ${server}`)
       if (!known.arguments(input.arguments ?? {}))
         return yield* reject(-32602, `Arguments for ${input.name} do not match its inputSchema`)
     })
+    const pushEvents: Events["stream"] = (input) =>
+      Stream.callback<EventMessage, Error>((queue) =>
+        Effect.gen(function* () {
+          const stream: OpenStream = {
+            queue,
+            heard: yield* Queue.sliding<void>(1),
+            silence: UNGRANTED_SILENCE,
+          }
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              for (const [id, open] of streams) if (open === stream) streams.delete(id)
+            }),
+          )
+          // Heartbeats, not a request timeout, tell a quiet stream from a dead one. Each message restarts
+          // the deadline, using the grant it may have just changed.
+          yield* Effect.suspend(() => Queue.take(stream.heard).pipe(Effect.timeout(stream.silence))).pipe(
+            Effect.forever,
+            Effect.catch(() =>
+              Queue.fail(queue, new Error(`MCP server ${server} stopped sending event stream heartbeats`)),
+            ),
+            Effect.forkScoped,
+          )
+          const params =
+            typeof input.cursor === "string" && input.maxAgeMs === undefined
+              ? { ...input, maxAgeMs: REPLAY_LIMIT_MS }
+              : input
+          // Interrupting the request cancels the stream; the server closing it resolves the request.
+          const request = Effect.tryPromise({
+            try: (signal) =>
+              client.request({ method: "events/stream", params }, AnyValue, {
+                signal,
+                headers: paramHeaders(eventTypes.get(input.name)?.headers ?? [], input.arguments),
+                timeout: Infinity,
+                // Routes the stream's notifications, which can arrive before the request settles.
+                onRequestId: (id) => streams.set(String(id), stream),
+              }),
+            catch: (error) => error,
+          })
+          // A modern server rejects headers mirrored from a stale or unlisted event type before opening
+          // the stream, so relist and retry once with the fresh schema.
+          yield* request.pipe(
+            Effect.catchIf(
+              (error) => error instanceof ProtocolError && error.code === HEADER_MISMATCH,
+              () => listEvents().pipe(Effect.andThen(request)),
+            ),
+            Effect.mapError((error) =>
+              error instanceof ProtocolError && EVENT_STREAM_REJECTED.has(error.code)
+                ? new EventStreamRejectedError({ server, code: error.code, message: error.message })
+                : failure(error),
+            ),
+            Effect.tapError((error) =>
+              Effect.logWarning("failed to stream MCP events", { server, error: error.message }),
+            ),
+            Effect.matchEffect({
+              onFailure: (error) => Queue.fail(queue, error),
+              onSuccess: () => Queue.end(queue),
+            }),
+            Effect.forkScoped,
+          )
+        }),
+      )
+    const pollEvents: Events["stream"] = (input) =>
+      Stream.callback<EventMessage, Error>((queue) =>
+        Effect.gen(function* () {
+          let cursor = input.cursor ?? null
+          let initial = true
+          yield* Effect.gen(function* () {
+            while (true) {
+              const params = {
+                name: input.name,
+                arguments: input.arguments,
+                cursor,
+                ...(initial && typeof input.cursor === "string" ? { maxAgeMs: input.maxAgeMs ?? REPLAY_LIMIT_MS } : {}),
+              }
+              const request = Effect.tryPromise({
+                try: (signal) =>
+                  client.request({ method: "events/poll", params }, PollResult, {
+                    ...catalog,
+                    signal,
+                    headers: paramHeaders(eventTypes.get(input.name)?.headers ?? [], input.arguments),
+                  }),
+                catch: (error) => error,
+              })
+              const result = yield* request.pipe(
+                Effect.catchIf(
+                  (error) => error instanceof ProtocolError && error.code === HEADER_MISMATCH,
+                  () =>
+                    listEvents().pipe(
+                      Effect.andThen(() => {
+                        const delivery = eventTypes.get(input.name)?.type.delivery ?? []
+                        if (delivery.some((mode) => mode === "poll")) return request
+                        // follow reopens a cleanly ended stream and selects the newly advertised push delivery.
+                        if (delivery.some((mode) => mode === "push")) return Effect.succeed(undefined)
+                        return Effect.fail(
+                          new EventStreamRejectedError({
+                            server,
+                            code: -32023,
+                            message: `No push or poll event type ${input.name} on MCP server ${server}`,
+                          }),
+                        )
+                      }),
+                    ),
+                ),
+                Effect.mapError((error) =>
+                  error instanceof EventStreamRejectedError
+                    ? error
+                    : error instanceof ProtocolError && EVENT_STREAM_REJECTED.has(error.code)
+                      ? new EventStreamRejectedError({ server, code: error.code, message: error.message })
+                      : failure(error),
+                ),
+              )
+              if (!result) return yield* Queue.end(queue)
+              const messages: EventMessage[] = [
+                ...(initial || result.truncated
+                  ? [
+                      {
+                        type: "active" as const,
+                        // A batch cursor is safe only after every event before it has been delivered.
+                        cursor: result.events.length === 0 ? result.cursor : cursor,
+                        truncated: result.truncated,
+                      },
+                    ]
+                  : []),
+                ...result.events.map((event, index) => ({
+                  type: "event" as const,
+                  ...event,
+                  cursor: index === result.events.length - 1 ? result.cursor : cursor,
+                })),
+                // The payload filter can drop the last event, so always finish the batch with its checkpoint.
+                { type: "heartbeat", cursor: result.cursor },
+              ]
+              const progress = result.events.length > 0 || result.cursor !== cursor
+              initial = false
+              cursor = result.cursor
+              yield* Effect.forEach(messages, (message) => Queue.offer(queue, message), { discard: true })
+              if (!result.hasMore || !progress) yield* Effect.sleep(Math.max(POLL_INTERVAL_FLOOR_MS, result.nextPollMs))
+            }
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("failed to poll MCP events", { server, error: error.message }),
+            ),
+            Effect.catch((error) => Queue.fail(queue, error)),
+            Effect.forkScoped,
+          )
+        }),
+      )
     // MCP Skills (SEP-2640), a beta extension, serves skill files as resources.
     const skills =
       options.skills && advertised("resources") ? new SkillsClient(client, { skipInvalid: true }) : undefined
@@ -777,71 +997,17 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               list: listEvents,
               check: checkEvent,
               stream: (input) =>
-                Stream.callback<EventMessage, Error>((queue) =>
-                  Effect.gen(function* () {
-                    const stream: OpenStream = {
-                      queue,
-                      heard: yield* Queue.sliding<void>(1),
-                      silence: UNGRANTED_SILENCE,
-                    }
-                    yield* Effect.addFinalizer(() =>
-                      Effect.sync(() => {
-                        for (const [id, open] of streams) if (open === stream) streams.delete(id)
-                      }),
-                    )
-                    // Heartbeats, not a request timeout, tell a quiet stream from a dead one. Each message restarts
-                    // the deadline, using the grant it may have just changed.
-                    yield* Effect.suspend(() => Queue.take(stream.heard).pipe(Effect.timeout(stream.silence))).pipe(
-                      Effect.forever,
-                      Effect.catch(() =>
-                        Queue.fail(queue, new Error(`MCP server ${server} stopped sending event stream heartbeats`)),
-                      ),
-                      Effect.forkScoped,
-                    )
-                    const params =
-                      typeof input.cursor === "string" && input.maxAgeMs === undefined
-                        ? { ...input, maxAgeMs: REPLAY_LIMIT_MS }
-                        : input
-                    // Interrupting the request cancels the stream; the server closing it resolves the request.
-                    const request = Effect.tryPromise({
-                      try: (signal) =>
-                        client.request({ method: "events/stream", params }, AnyValue, {
-                          signal,
-                          headers: paramHeaders(eventTypes.get(input.name)?.headers ?? [], input.arguments),
-                          timeout: Infinity,
-                          // Routes the stream's notifications, which can arrive before the request settles.
-                          onRequestId: (id) => streams.set(String(id), stream),
-                        }),
-                      catch: (error) => error,
-                    })
-                    // A modern server rejects headers mirrored from a stale or unlisted event type before opening
-                    // the stream, so relist and retry once with the fresh schema.
-                    yield* checkEvent(input).pipe(
-                      Effect.andThen(
-                        request.pipe(
-                          Effect.catchIf(
-                            (error) => error instanceof ProtocolError && error.code === HEADER_MISMATCH,
-                            () => listEvents().pipe(Effect.andThen(request)),
-                          ),
-                        ),
-                      ),
-                      Effect.mapError((error) =>
-                        error instanceof EventStreamRejectedError
-                          ? error
-                          : error instanceof ProtocolError && EVENT_STREAM_REJECTED.has(error.code)
-                            ? new EventStreamRejectedError({ server, code: error.code, message: error.message })
-                            : failure(error),
-                      ),
-                      Effect.tapError((error) =>
-                        Effect.logWarning("failed to stream MCP events", { server, error: error.message }),
-                      ),
-                      Effect.matchEffect({
-                        onFailure: (error) => Queue.fail(queue, error),
-                        onSuccess: () => Queue.end(queue),
-                      }),
-                      Effect.forkScoped,
-                    )
-                  }),
+                Stream.unwrap(
+                  checkEvent(input).pipe(
+                    Effect.map(() =>
+                      eventTypes.get(input.name)?.type.delivery.includes("push")
+                        ? pushEvents(input)
+                        : pollEvents(input),
+                    ),
+                    Effect.tapError((error) =>
+                      Effect.logWarning("failed to stream MCP events", { server, error: error.message }),
+                    ),
+                  ),
                 ).pipe(
                   Stream.filterEffect((message) =>
                     message.type !== "event" ||
@@ -912,9 +1078,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (!isRecord(tool.inputSchema)) return skip("inputSchema is not an object")
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
+                  const canonical = canonicalize(tool.inputSchema) as Record<string, unknown>
                   // Match McpResilience.Saved's key order so switching to live tools preserves the prompt prefix.
-                  // Providers reject malformed top-level fields. Leave nested schemas as sent.
-                  const { type: _type, properties, required, ...rest } = tool.inputSchema
+                  // Providers reject malformed top-level fields.
+                  const { type: _type, properties, required, ...rest } = canonical
                   const schema: Types.Mutable<Tool["inputSchema"]> = { type: "object" }
                   if (isRecord(properties)) schema.properties = properties
                   if (Array.isArray(required) && required.every((key): key is string => typeof key === "string"))
@@ -928,7 +1095,11 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
-                      _meta: isRecord(tool._meta) ? tool._meta : undefined,
+                      _meta: isRecord(tool._meta)
+                        ? advertised("resources")
+                          ? tool._meta
+                          : withoutView(tool._meta)
+                        : undefined,
                     },
                   ]
                 })
@@ -942,12 +1113,18 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               }),
             )
           : Effect.succeed([]),
+      // Prompts are cached by McpConnection and only listed on connect, list_changed, or explicit reconnect,
+      // so skip the SDK response cache just like tools.
       prompts: () =>
         advertised("prompts")
-          ? read("list MCP prompts", (signal) => client.listPrompts(undefined, { ...catalog, signal })).pipe(
-              Effect.map((r) => r.prompts),
-            )
+          ? read("list MCP prompts", (signal) =>
+              client.listPrompts(undefined, { ...catalog, cacheMode: "bypass", signal }),
+            ).pipe(Effect.map((r) => r.prompts))
           : Effect.succeed([]),
+      invalidateResources: () => {
+        cache.evict("resources/list")
+        cache.evict("resources/templates/list")
+      },
       resources: () =>
         advertised("resources")
           ? read("list MCP resources", (signal) => client.listResources(undefined, { ...catalog, signal })).pipe(
@@ -962,8 +1139,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
-        return read("read MCP resource", (signal) =>
-          client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+        return read(
+          "read MCP resource",
+          (signal) => client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+          (error) =>
+            error instanceof SdkError && error.code === SdkErrorCode.InvalidResult
+              ? new Error(
+                  "The MCP server returned an invalid response to resources/read. Other tools on this server may still work.",
+                  { cause: error },
+                )
+              : failure(error),
         )
       },
       prompt: (input) =>
@@ -1019,15 +1204,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       onSessionExpired: (callback) => {
         session.expired = callback
       },
-      onToolsChanged: (callback) => {
-        changed.tools = callback
-      },
-      onPromptsChanged: (callback) => {
-        changed.prompts = callback
-      },
-      onResourcesChanged: (callback) => {
-        changed.resources = callback
-      },
+      onToolsChanged: (callback) => onChanged("tools", callback),
+      onPromptsChanged: (callback) => onChanged("prompts", callback),
+      onResourcesChanged: (callback) => onChanged("resources", callback),
     }
     // On a modern connection list changes arrive on the `subscriptions/listen` stream the SDK opened during connect,
     // which it never reopens. Held for the connection's life like the event list listen below: a listen the server
@@ -1112,6 +1291,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.forkScoped,
       )
     }
+    // Registered last so it runs first: every request closing makes, listens included, sees it.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        auth.closing = true
+      }),
+    )
     return connection
   }
 
@@ -1127,6 +1312,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   if (error instanceof UnsupportedProtocolVersionError)
     return yield* new ConnectError({
       server,
+      refusal: "answered",
       message: `${error.message}; the server supports ${error.supported.join(", ")}. Set "protocol" for this server to one of those or to "legacy".`,
     })
   return yield* new ConnectError({
@@ -1296,4 +1482,13 @@ function matcher(schema: Record<string, unknown>) {
   if (!codec) return undefined
   const decode = Schema.decodeUnknownOption(codec, { onExcessProperty: "error" })
   return (value: unknown) => Option.isSome(decode(value))
+}
+
+// MCP Apps: a view is one of its server's resources, so a server that offers none can't show one, as when a gateway
+// passes a server's tools through without its resources. Its tools answer as plain tools; who may call them stays.
+const withoutView = (meta: Record<string, unknown>) => {
+  const { "ui/resourceUri": _legacy, ...rest } = meta
+  if (!isRecord(rest.ui)) return rest
+  const { resourceUri: _uri, ...ui } = rest.ui
+  return { ...rest, ui }
 }

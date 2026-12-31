@@ -28,7 +28,19 @@ use opencode_kit::model::Model;
 use crate::Settings;
 use crate::jobs::SettingsJob;
 use crate::pages;
-use crate::types::{ReduceMotion, Renderer, RendererOverride, TextRenderer};
+use crate::types::{HardwareGpu, ReduceMotion, Renderer, RendererOverride, TextRenderer};
+
+/// One non-bundled GUI plugin row rendered inside the unified `Settings › Extensions › Plugins` card.
+pub struct GuiPluginRow {
+    pub id: String,
+    pub server_id: Option<String>,
+    pub local_dir: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub error: Option<String>,
+    pub reveal: Option<bool>,
+    pub controls: El,
+}
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -43,11 +55,6 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn can_write(&self) -> bool {
         false
     }
-    /// State of the `env_secrets` server flag for `server`: `None` while loading, `Some(true)`
-    /// when enabled, `Some(false)` when disabled/unsupported (`opencode#68325`).
-    fn env_secrets_flag(&self, _server: &ServerKey) -> Option<bool> {
-        None
-    }
     /// State of the `mcp_apps` server flag for `server`: `None` while loading or unavailable,
     /// `Some(true)` when enabled, `Some(false)` when disabled.
     fn mcp_apps_flag(&self, _server: &ServerKey) -> Option<bool> {
@@ -55,6 +62,16 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Invoked after updating the global `experimental.mcp_apps` flag and reloading locations.
     fn on_mcp_apps_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
+    /// Whether `server` loads GUI plugins over `/gui/bundle` (remote servers and `wasm32` web).
+    fn server_uses_remote_gui_plugins(&self, _server: &ServerKey) -> bool {
+        false
+    }
+    /// State of `remote_gui_plugins` on `server`, or `None` while loading or omitted by older servers.
+    fn remote_gui_plugins_flag(&self, _server: &ServerKey) -> Option<bool> {
+        None
+    }
+    /// Invoked after updating the global `experimental.remote_gui_plugins` flag on `server`.
+    fn on_remote_gui_plugins_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None
@@ -66,6 +83,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn set_zoom_level(&mut self, _level: f32) {}
     /// Reconciles the shell layout after Layout or Tab position changes.
     fn sync_tab_layout(&mut self, _tx: &mut Tx) {}
+    /// Applies a changed Worktree setting to the open new-session tab.
+    fn sync_draft_worktree(&mut self) {}
     fn narrow(&self) -> bool {
         false
     }
@@ -195,6 +214,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         opencode_ui::style::permanent_cpu_canvas()
             || self.render_tier().is_some_and(rune::RenderTier::is_software)
     }
+    /// Whether this window has settled on a hardware GPU for GPU-only text renderers (`Slug`).
+    fn hardware_gpu(&self) -> HardwareGpu;
     /// Renderer preference captured when this session launched, for restart detection.
     fn launch_renderer(&self) -> Renderer {
         Renderer::default()
@@ -269,6 +290,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         None
     }
     fn plugin_sections_for_page(&self, _p: &Pal, _page_id: &str) -> Vec<El> {
+        Vec::new()
+    }
+    fn gui_plugin_rows(&self, _p: &Pal) -> Vec<GuiPluginRow> {
         Vec::new()
     }
     fn plugin_extensions_section(&self, _p: &Pal) -> Option<El> {

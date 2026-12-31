@@ -227,10 +227,11 @@ impl List {
         self.header_inner(p, key.into(), label);
     }
 
+    #[inline(never)]
     fn header_inner(&mut self, p: &Pal, key: String, label: &str) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let mut h = DefaultHasher::new();
-        (p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+        (p.theme, p.generation, p.dark, p.forced, p.readable, crate::glass::stamp()).hash(&mut h);
         (self.key.as_str(), key.as_str(), label, top.to_bits(), self.stuck.is_some()).hash(&mut h);
         (
             self.look.inset.to_bits(),
@@ -242,7 +243,7 @@ impl List {
             .hash(&mut h);
         // `rune::memo` assigns its ID as the root element's key, preserving `key` verbatim.
         let e = rune::memo(key, h.finish(), || {
-            let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
+            let content = text(label).font(HEADER).color(p.faint).shrink().truncate();
             self.build_header_el(None, content, HEADER_H, top)
         });
         self.push(e, top + HEADER_H);
@@ -252,8 +253,13 @@ impl List {
     /// sticky band, opacity fade, and gradient shade as [`List::header`].
     #[inline]
     pub fn custom_header(&mut self, _p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
+        self.custom_header_inner(key.into(), content, content_h);
+    }
+
+    #[inline(never)]
+    fn custom_header_inner(&mut self, key: String, content: El, content_h: f32) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
-        let e = self.build_header_el(Some(key.into()), content, content_h, top);
+        let e = self.build_header_el(Some(key), content, content_h, top);
         self.push(e, top + content_h);
     }
 
@@ -271,15 +277,24 @@ impl List {
             // sliding up over the stuck one its padding never covers that label as it fades.
             Some(stuck) => {
                 let inset = self.look.inset;
-                let band = rune::Shadow { inset: true, spread: 1.0e4, color: stuck.fill, ..Default::default() };
-                base.transition(Transition::none()).h(top + content_h).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
+                let glass = crate::glass::is_active();
+                let band_color = if glass { stuck.fill.alpha(0.96) } else { stuck.fill };
+                let band = rune::Shadow { inset: true, spread: 1.0e4, color: band_color, ..Default::default() };
+                let mut label = row().key("label").grow(1.0).shrink().min_w(0.0).h_full().center_y();
+                if !glass {
+                    label = label.fill(stuck.fill);
+                }
+                let header = base.transition(Transition::none()).h(top + content_h).mx(-inset).pl(inset + self.look.pad_l + SLOT + self.look.gap).pr(inset).pt(top).pb(2.0)
                     .stuck_shadow(band).sticky_top(0.0).stuck_fade(top + content_h - 2.0 - self.look.head, 16.0)
-                    .child(row().key("label").grow(1.0).shrink().min_w(0.0).h_full().center_y().fill(stuck.fill)
-                        .child(content))
+                    .child(label.child(content));
+                if glass {
+                    header
+                } else {
                     // `::after`: the home page's 16 pt eased fade under the stuck header, faded in by
                     // how far rows have scrolled beneath it, whole at 16 (`select-dialog.tsx:817`).
-                    .child(el().key("shade").absolute(0.0, top + content_h).w_full().h(16.0)
+                    header.child(el().key("shade").absolute(0.0, top + content_h).w_full().h(16.0)
                         .linear_gradient(std::f32::consts::PI, crate::style::eased_fade(stuck.fill)).stuck_reveal(16.0))
+                }
             }
             None => base.transition(Transition::none()).h(top + content_h).w_full().pl(self.look.label_x()).pr(self.look.pad_r).pt(top).pb(2.0).child(content),
         }
@@ -313,17 +328,26 @@ impl List {
     /// Lazily builds an option row only when `lit`, `pin`, or intersecting the active
     /// [`ViewportWindow`]. Offscreen unpinned rows collapse into exact-height spacers while
     /// preserving exact `lit` highlight coordinates and total list height.
+    #[inline]
     pub fn option_lazy(&mut self, lit: bool, pin: bool, build: impl FnOnce() -> El) {
+        if let Some(h) = self.option_lazy_inner(lit, pin) {
+            let e = build();
+            self.push(e, h);
+        }
+    }
+
+    #[inline(never)]
+    fn option_lazy_inner(&mut self, lit: bool, pin: bool) -> Option<f32> {
         let top = self.next_top();
         let h = self.look.row_h;
         if lit {
             self.lit = Some(top);
         }
         if lit || pin || self.window.is_none_or(|w| w.contains(top, h)) {
-            let e = build();
-            self.push(e, h);
+            Some(h)
         } else {
             self.skip_row(h);
+            None
         }
     }
 
@@ -362,7 +386,8 @@ impl List {
         // The list's 24 point linear mask at its bottom (`search-list.css`'s `--search-list-edge`);
         // under a stuck header its gradient fades the rows instead.
         let fade = if self.stuck.is_some() {
-            rune::ScrollFade::strength(24.0).linear().end_only()
+            let linear = rune::ScrollFade::strength(24.0).linear();
+            if crate::glass::is_active() { linear } else { linear.end_only() }
         } else {
             rune::ScrollFade::strength(8.0)
         };

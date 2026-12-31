@@ -371,12 +371,9 @@ fn lane_state_inner(
     let thought_row = s.thought_row(t, detail.busy, state.status());
     let compacting = state.status() == Some(LiveActivity::Working) && live_compaction(t, s.session_revert(session));
     let working = state.status().is_some() && !thought_row && !compacting;
-    let heading = match state.status() {
-        Some(activity @ (LiveActivity::Thinking | LiveActivity::WaitingBackground)) if working => {
-            s.working_state().steady.borrow().heading(session, activity).map(str::to_owned)
-        }
-        _ => None,
-    };
+    let heading = (working && state.status() == Some(LiveActivity::Thinking))
+        .then(|| s.working_state().steady.borrow().heading(session, LiveActivity::Thinking).map(str::to_owned))
+        .flatten();
     let retry = (state.status() == Some(LiveActivity::Retrying))
         .then(|| s.open_retry_copy(t, s.session_revert(session)))
         .flatten();
@@ -481,8 +478,11 @@ fn turn_tail_inner(
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
     // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the
     // same frame the incoming `th-` row grows instead of holding `height` during the `Working` exit
-    // fade; `drawn` still keeps `status_pair` mounted until the fade settles.
-    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent { 0.0 } else { height };
+    // fade; `drawn` still keeps `status_pair` mounted until the fade settles. The lane keeps the
+    // room its words have below them beyond the thought row's, so the swap moves nothing above.
+    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent {
+        if state.thought_row { crate::working::LANE_UNDER_THOUGHT } else { 0.0 }
+    } else { height };
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let footer = s.settled_footer(p, t, FooterArgs {
         reply, sources: sources.as_ref(), interrupted, shown: state.copy, tracks, mask: state.mask, y,
@@ -529,10 +529,10 @@ fn status_hint<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, ac
 /// 5s · what failed", faint, cut to the lane's width, the whole message in a tooltip above it.
 /// The countdown moves in place (`turn_errors::poll` wakes for each second).
 fn retry_note(p: &Pal, message: &str, info: &str) -> El {
-    let line = crate::tools::plain::one_line_owned(message.to_owned());
+    let line = rune::text::collapse_whitespace(message);
     row().key("retry").h(crate::working::H).gap(4.0).center_y().shrink().min_w(0.0).role("status")
-        .hit().cursor(rune::Cursor::Help).help(message.to_owned()).help_above()
-        .child(text(info.to_owned()).key("info").font(UI.features("\"tnum\"")).color(p.faint))
+        .hit().cursor(rune::Cursor::Help).help(message).help_above()
+        .child(text(info).key("info").font(UI.features("\"tnum\"")).color(p.faint))
         .child(text("\u{00b7}").key("sep").font(UI).color(p.faint))
         .child(text(line).key("what").font(UI).color(p.faint).shrink().min_w(0.0).truncate_fade())
 }

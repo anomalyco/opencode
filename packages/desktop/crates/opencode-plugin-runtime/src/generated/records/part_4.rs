@@ -13,6 +13,22 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `TerminalOpened` (zero dynamic key interning).
+pub mod terminal_opened {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_ID: Key = Key::new("id");
+    pub const KEY_PLACEMENT: Key = Key::new("placement");
+}
+
+impl EncodeData for spec::TerminalOpened {
+    fn encode_data(self) -> Data {
+        let mut out = BTreeMap::new();
+        if let Some(v) = self.id { out.insert(terminal_opened::KEY_ID.as_str().to_owned(), v.encode_data()); }
+        out.insert(terminal_opened::KEY_PLACEMENT.as_str().to_owned(), self.placement.encode_data());
+        Data::Map(out)
+    }
+}
+
 /// Static property keys for `ThemeInfo` (zero dynamic key interning).
 pub mod theme_info {
     use rune_psychoscript::bridge::Key;
@@ -184,6 +200,7 @@ pub mod video_state {
     pub const KEY_MUTED: Key = Key::new("muted");
     pub const KEY_LOOP: Key = Key::new("loop");
     pub const KEY_VOLUME: Key = Key::new("volume");
+    pub const KEY_RATE: Key = Key::new("rate");
     pub const KEY_TIME: Key = Key::new("time");
     pub const KEY_DURATION: Key = Key::new("duration");
     pub const KEY_WIDTH: Key = Key::new("width");
@@ -198,17 +215,19 @@ impl EncodeVal for spec::VideoState {
         let v_muted = self.muted.encode_val(ctx);
         let v_loop = self.r#loop.encode_val(ctx);
         let v_volume = self.volume.encode_val(ctx);
+        let v_rate = self.rate.encode_val(ctx);
         let v_time = self.time.encode_val(ctx);
         let v_duration = self.duration.encode_val(ctx);
         let v_width = self.width.encode_val(ctx);
         let v_height = self.height.encode_val(ctx);
         let v_error = self.error.map(|v| v.encode_val(ctx));
-        record(ctx, 10, |out| {
+        record(ctx, 11, |out| {
             out.key_val(video_state::KEY_STATUS, v_status);
             out.key_val(video_state::KEY_PLAYING, v_playing);
             out.key_val(video_state::KEY_MUTED, v_muted);
             out.key_val(video_state::KEY_LOOP, v_loop);
             out.key_val(video_state::KEY_VOLUME, v_volume);
+            out.key_val(video_state::KEY_RATE, v_rate);
             out.key_val(video_state::KEY_TIME, v_time);
             out.key_val(video_state::KEY_DURATION, v_duration);
             out.key_val(video_state::KEY_WIDTH, v_width);

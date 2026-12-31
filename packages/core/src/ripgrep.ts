@@ -75,10 +75,15 @@ export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-export class InvalidGlobError extends Error {}
+export class InvalidGlobError extends globalThis.Error {}
 
 export class InvalidPatternError extends Schema.TaggedError<InvalidPatternError>()("Ripgrep.InvalidPatternError", {
   pattern: Schema.String,
+  message: Schema.String,
+}) {}
+
+/** The searched directory or file itself could not be read, so an empty result would not mean "no matches". */
+export class UnreadableError extends Schema.TaggedError<UnreadableError>()("Ripgrep.UnreadableError", {
   message: Schema.String,
 }) {}
 
@@ -117,9 +122,11 @@ export interface GrepInput {
 }
 
 export interface Interface {
-  readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error>
-  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error>
-  readonly grep: (input: GrepInput) => Effect.Effect<readonly Match[], Error | InvalidPatternError>
+  readonly find: (input: FindInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError>
+  readonly glob: (input: GlobInput) => Effect.Effect<readonly Entry[], Error | InvalidGlobError | UnreadableError>
+  readonly grep: (
+    input: GrepInput,
+  ) => Effect.Effect<readonly Match[], Error | InvalidGlobError | InvalidPatternError | UnreadableError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Ripgrep") {}
@@ -131,8 +138,32 @@ const normalizePath = (value: string, environment: Environment.Interface) => {
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
 }
 
+// rg uses gitignore glob rules, so a leading "./" never matches and stripping it to "" would drop root anchoring
+// (or turn "./!foo" into a negation and "./#foo" into a comment). Rewrite it to "/" instead, leaving a bare "./"
+// untouched because rg ignores a lone "/".
+const relativeGlob = (pattern: string) => {
+  const negated = pattern.startsWith("!")
+  const body = negated ? pattern.slice(1) : pattern
+  const stripped = body.replace(/^(?:\.\/+)+/u, "")
+  if (stripped === body || stripped.trim() === "") return pattern
+  return `${negated ? "!" : ""}/${stripped}`
+}
+
+// ripgrep also rejects patterns that parse but cannot be built: a literal newline outside multiline mode, or a
+// regex that compiles past its size limit. All of them exit 2 before searching anything.
 const isInvalidPattern = (stderr: string) =>
-  stderr.includes("regex parse error") || stderr.includes("error parsing regex")
+  stderr.includes("regex parse error") ||
+  stderr.includes("error parsing regex") ||
+  stderr.includes("is not allowed in a regex") ||
+  stderr.includes("exceeds size limit")
+
+// rg reports a path it cannot read as `rg: <path>: <reason> (os error <code>)`; rg 13 omits the program name.
+const unreadableReason = (stderr: string, target: string) =>
+  stderr
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/^rg: /u, ""))
+    .find((line) => line.startsWith(`${target}: `) && /\(os error \d+\)$/u.test(line))
+    ?.slice(target.length + 2)
 
 const layer = Layer.effect(
   Service,
@@ -147,6 +178,8 @@ const layer = Layer.effect(
       readonly signal?: AbortSignal
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
       readonly pattern?: string
+      /** The path given to rg. When set, failing to read it is an error instead of an empty result. */
+      readonly target?: string
       readonly onItem?: (item: A) => Effect.Effect<void>
     }) => {
       const program = Effect.scoped(
@@ -186,10 +219,15 @@ const layer = Layer.effect(
           if (code === 2) {
             // rg 13 omits the program name. Ignore-file diagnostics start with a path and line number.
             const prefix = /^(?:rg: )?error parsing glob /.exec(stderr)
-            if (prefix) return yield* new InvalidGlobError({ message: stderr.slice(prefix[0].length).trimEnd() })
+            if (prefix) return yield* Effect.fail(new InvalidGlobError(stderr.slice(prefix[0].length).trimEnd()))
           }
           if (input.pattern && code === 2 && isInvalidPattern(stderr)) {
             return yield* new InvalidPatternError({ pattern: input.pattern, message: stderr.trim() })
+          }
+          // Exit code 2 also covers unreadable paths below the target, which only leave the results partial.
+          if (input.target && code === 2 && rows.length === 0) {
+            const reason = unreadableReason(stderr, input.target)
+            if (reason) return yield* new UnreadableError({ message: reason })
           }
           if (code !== 0 && code !== 1 && code !== 2) {
             return yield* failure(stderr.trim() || `ripgrep failed with code ${code}`)
@@ -200,7 +238,10 @@ const layer = Layer.effect(
       const abortable = input.signal ? program.pipe(Effect.raceFirst(waitForAbort(input.signal))) : program
       return abortable.pipe(
         Effect.mapError((cause) =>
-          cause instanceof Error || cause instanceof InvalidPatternError
+          cause instanceof Error ||
+          cause instanceof InvalidGlobError ||
+          cause instanceof InvalidPatternError ||
+          cause instanceof UnreadableError
             ? cause
             : failure("ripgrep execution failed", cause),
         ),
@@ -212,6 +253,7 @@ const layer = Layer.effect(
         run<string>({
           environment: input.environment,
           cwd: input.cwd,
+          target: ".",
           limit: input.limit,
           signal: input.signal,
           args: [
@@ -219,7 +261,7 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            `--glob=${input.pattern}`,
+            `--glob=${relativeGlob(input.pattern)}`,
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
@@ -248,8 +290,8 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
-            ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
+            ...(input.pattern === "*" ? [] : [`--glob=${relativeGlob(input.pattern)}`]),
+            ...(input.exclude ?? []).map((pattern) => `--glob=${relativeGlob(`!${pattern}`)}`),
             "--glob=!**/.git/**",
             ".",
           ],
@@ -267,14 +309,15 @@ const layer = Layer.effect(
       grep: (input) =>
         run({
           ...input,
+          target: input.file ?? ".",
           args: [
             "--no-config",
             "--json",
             "--hidden",
-            "--no-messages",
+            "--no-ignore-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
-            ...(input.include ? [`--glob=${input.include}`] : []),
+            ...(input.include ? [`--glob=${relativeGlob(input.include)}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,

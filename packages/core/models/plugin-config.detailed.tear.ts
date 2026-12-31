@@ -68,7 +68,7 @@ type Action =
   | { readonly op: "pcd:pluginActivate"; readonly preset: number }
   | { readonly op: "pcd:pluginFailTransform"; readonly id: DetPluginID }
   | { readonly op: "pcd:pluginHoldRead" }
-  | { readonly op: "pcd:configUpdate"; readonly mcpApps: boolean | null; readonly envSecrets: boolean | null }
+  | { readonly op: "pcd:configUpdate"; readonly mcpApps: boolean | null }
 
 interface DetState extends PluginConfigState {
   detGen: number
@@ -88,7 +88,6 @@ interface DetState extends PluginConfigState {
   detPlugSeq: number
   detPlugMinEvents: number
   detCfgMcp: boolean | undefined
-  detCfgEnv: boolean | undefined
   detCfgSeq: number
 }
 
@@ -379,15 +378,12 @@ const detailedHost = host<CoreApp<PluginConfigServices>, Action, unknown, DetSna
         const config = yield* Config.Service
         const rt = getDetRuntime(yield* PluginHooks.Service)
         if (!config.update) return { op: action.op, gen: app.generation, skipped: true }
-        const exit = yield* config
-          .update({ experimental: { mcp_apps: action.mcpApps, env_secrets: action.envSecrets } })
-          .pipe(Effect.exit)
+        const exit = yield* config.update({ experimental: { mcp_apps: action.mcpApps } }).pipe(Effect.exit)
         return {
           op: action.op,
           gen: app.generation,
           opSeq: ++rt.seq,
           mcpApps: action.mcpApps,
-          envSecrets: action.envSecrets,
           ok: Exit.isSuccess(exit),
           error: Exit.isFailure(exit) ? String(exit.cause) : undefined,
         }
@@ -457,7 +453,6 @@ export default test({
     detPlugSeq: 0,
     detPlugMinEvents: 0,
     detCfgMcp: undefined,
-    detCfgEnv: undefined,
     detCfgSeq: 0,
   }),
   choices: (w): Choice<Action>[] => {
@@ -477,14 +472,7 @@ export default test({
     const cf = w.state.detSeq % 3
     out.push(
       choice({ op: "pcd:pluginHoldRead" }, 2),
-      choice(
-        cf === 0
-          ? { op: "pcd:configUpdate", mcpApps: true, envSecrets: true }
-          : cf === 1
-            ? { op: "pcd:configUpdate", mcpApps: false, envSecrets: null }
-            : { op: "pcd:configUpdate", mcpApps: null, envSecrets: false },
-        2,
-      ),
+      choice({ op: "pcd:configUpdate", mcpApps: cf === 0 ? true : cf === 1 ? false : null }, 2),
     )
     return out
   },
@@ -513,7 +501,6 @@ export default test({
       if (gen === w.state.detGen && (r.opSeq as number) >= w.state.detCfgSeq) {
         w.state.detCfgSeq = r.opSeq as number
         w.state.detCfgMcp = r.mcpApps === null ? undefined : (r.mcpApps as boolean)
-        w.state.detCfgEnv = r.envSecrets === null ? undefined : (r.envSecrets as boolean)
       }
       return
     }
@@ -630,11 +617,6 @@ export default test({
       s.pcFlags.mcp_apps === (w.state.detCfgMcp === true),
       "pcd.config-mcp-durable",
       JSON.stringify({ got: s.pcFlags.mcp_apps, exp: w.state.detCfgMcp === true }),
-    )
-    assert(
-      s.pcFlags.env_secrets === (w.state.detCfgEnv === true),
-      "pcd.config-env-durable",
-      JSON.stringify({ got: s.pcFlags.env_secrets, exp: w.state.detCfgEnv === true }),
     )
   },
 })

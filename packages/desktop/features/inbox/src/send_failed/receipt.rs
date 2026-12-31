@@ -152,8 +152,7 @@ impl super::Log {
                     .saturating_add(p.agents.capacity().saturating_mul(size_of::<opencode_kit::prompt::AgentInput>()))
                     .saturating_add(p.skills.capacity().saturating_mul(size_of::<opencode_kit::prompt::SkillInput>()))
                     .saturating_add(p.attachments.capacity().saturating_mul(size_of::<opencode_kit::client::PathAttachment>()))
-                    .saturating_add(p.comments.capacity().saturating_mul(size_of::<opencode_kit::model::PromptComment>()))
-                    .saturating_add(p.secrets.capacity().saturating_mul(size_of::<opencode_kit::model::AttachedSecret>()));
+                    .saturating_add(p.comments.capacity().saturating_mul(size_of::<opencode_kit::model::PromptComment>()));
                 for f in &p.files {
                     total = total
                         .saturating_add(f.uri.capacity())
@@ -191,11 +190,6 @@ impl super::Log {
                         .saturating_add(m.id.capacity())
                         .saturating_add(m.provider.capacity())
                         .saturating_add(m.variant.capacity());
-                }
-                for sec in &p.secrets {
-                    total = total
-                        .saturating_add(sec.name.capacity())
-                        .saturating_add(sec.project_id.as_ref().map_or(0, String::capacity));
                 }
             }
         }

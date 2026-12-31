@@ -38,9 +38,9 @@ pub(crate) use self::wrap::{
 pub use opencode_ui::style::*;
 
 /// Parse dialect for assistant replies, reasoning thoughts, GenUI Markdown, and tinted Markdown
-/// views: enables clickable HTTP(S) URLs inside inline code spans.
+/// views: enables clickable HTTP(S) URLs inside inline code spans and `<br>` line breaks.
 pub const REPLY_DIALECT: rune_kit::markdown::Dialect =
-    rune_kit::markdown::Dialect::new().autolink_code(true);
+    rune_kit::markdown::Dialect::new().autolink_code(true).html_breaks(true);
 
 /// Whether streaming Markdown motion (diagram piece transitions and token word-reveal) is active.
 #[inline]
@@ -254,7 +254,7 @@ struct MarkdownCoreSpec<'a> {
 
 #[inline(never)]
 fn apply_markdown_core(pal: &Pal, md: Markdown, style: MarkdownStyle, spec: MarkdownCoreSpec<'_>) -> Markdown {
-    md.autolink_code(true)
+    md.autolink_code(true).html_breaks(true)
         .style(style)
         .selectable(spec.selectable)
         .scroll_wide(true)
@@ -459,7 +459,7 @@ fn configure_markdown_offset<S: TimelineHost>(
 }
 
 /// Pre-scanned content hints from `timeline::row_height::TextScan` used to skip redundant
-/// table, session-link, image, and favicon wiring on replies without those constructs.
+/// table, session-link, image, favicon, and diagram wiring on replies without those constructs.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MarkdownHints {
     pub(crate) has_pipe: bool,
@@ -467,6 +467,7 @@ pub(crate) struct MarkdownHints {
     pub(crate) has_link: bool,
     pub(crate) has_ses_raw: bool,
     pub(crate) has_fence: bool,
+    pub(crate) has_mermaid: bool,
 }
 
 /// Like [`markdown_styled`], with explicit code-block wrapping preference and per-block overrides.
@@ -525,15 +526,16 @@ pub(crate) struct SplitMarkdownOpts {
 
 /// Whether a timeline Markdown block inside a vertical scrollport may window `> 32` blocks/rows.
 #[inline]
-pub(crate) fn allow_windowed_markdown(assistive: bool) -> bool {
-    !(cfg!(not(target_arch = "wasm32")) && assistive) && !crate::timeline::EAGER_ROWS.get()
+pub(crate) fn allow_windowed_markdown(screen_reader: bool) -> bool {
+    !(cfg!(not(target_arch = "wasm32")) && screen_reader) && !crate::timeline::EAGER_ROWS.get()
 }
 
 #[inline]
 fn mix_table_fmt_epoch(raw_epoch: u64, edit_epoch: u64) -> u64 {
+    let opt = u64::from(opencode_ui::readability::table_columns() == opencode_ui::readability::TableColumns::Optimal);
     let mixed = raw_epoch.wrapping_mul(0x517c_c1b7_2722_0a95)
         ^ edit_epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        ^ 0x7ab1_ef07_u64;
+        ^ (opt << 63) ^ 0x7ab1_ef07_u64;
     if mixed == raw_epoch { mixed ^ 1 } else { mixed }
 }
 
@@ -687,7 +689,9 @@ fn markdown_plugin_inner(
         0,
     );
     let md = wire_on_link(md);
-    outline::finish_markdown_el(p, md, a.src, false, 0.0, None, None)
+    // `finish_markdown_el` clears `selection_group` for timeline callers; plugin markdown (`/btw`)
+    // sits outside `timeline/chrome.rs`'s group, so give it its own or a drag stops at one block.
+    outline::finish_markdown_el(p, md, a.src, false, 0.0, None, None).selection_group(a.selectable)
 }
 
 /// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid

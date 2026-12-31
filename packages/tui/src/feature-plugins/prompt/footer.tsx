@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
+import { createMemo, createSignal, Match, Show, Switch, useContext } from "solid-js"
 import { contextUsage, formatContextUsage } from "../../util/session"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { TextAttributes } from "@opentui/core"
@@ -8,6 +8,7 @@ import { stringWidth } from "../../util/string-width"
 import { createGoal, GoalStatus } from "./goal"
 import { busyCounts, busyTab } from "../../routes/session/composer/tabs"
 import { useConfig } from "../../config"
+import { DataContext } from "../../context/data"
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -22,6 +23,8 @@ export function PromptFooter(props: {
   hints?: boolean
 }) {
   const dimensions = useTerminalDimensions()
+  const data = useContext(DataContext)
+  const fixedAgent = () => Boolean(props.sessionID && data?.session.sideParent(props.sessionID))
   const [liveHovered, setLiveHovered] = createSignal(false)
   const counts = createMemo(() =>
     props.sessionID
@@ -115,7 +118,7 @@ export function PromptFooter(props: {
               </Show>
             </box>
           </Match>
-          <Match when={props.showDetails && layout().shortcuts}>
+          <Match when={props.showDetails && layout().shortcuts && !fixedAgent()}>
             <text
               fg={interactive() ? props.context.theme.text.base : props.context.theme.text.action.primary.disabled}
               attributes={interactive() ? 0 : TextAttributes.DIM}

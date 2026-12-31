@@ -508,7 +508,7 @@ fn user_mentions_sig(mentions: &[opencode_kit::mention::UserMention]) -> u64 {
     let mut h = FxHasher::default();
     mentions.len().hash(&mut h);
     for m in mentions {
-        (m.range.start, m.range.end, m.kind).hash(&mut h);
+        (m.range.start, m.range.end, &m.kind).hash(&mut h);
     }
     h.finish()
 }
@@ -526,8 +526,9 @@ pub(super) fn cached_user_estimate(
     if len == 0 {
         return None;
     }
+    let oversized = len > crate::user_markdown::MAX_USER_MARKDOWN_BYTES;
     let user_md = crate::user_markdown::enabled();
-    if user_md && len > ESTIMATE_MAX_BYTES {
+    if user_md && len > ESTIMATE_MAX_BYTES && !oversized {
         return None;
     }
     let mentions = opencode_kit::mention::user_mentions(id);
@@ -578,7 +579,7 @@ pub(super) fn cached_user_estimate(
             if is_md {
                 None
             } else {
-                estimate_user(id, text_slice, col_w, fold_user)
+                estimate_user(id, text_slice, col_w, fold_user, oversized)
             }
         })
     };

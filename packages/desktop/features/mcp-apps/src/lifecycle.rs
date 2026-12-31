@@ -1,5 +1,6 @@
 //! Tab creation, teardown, LRU eviction, and async `resources/read` spawning for MCP Apps.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,7 +9,6 @@ use browser_pane::{ContextKind, EngineStatus};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune::time::Instant;
-use rustc_hash::FxHashSet;
 use serde_json::json;
 
 use super::host::McpAppsHost;
@@ -107,7 +107,7 @@ pub(super) fn spawn_resource_load(
 
 pub(super) fn register_document(
     host: &dyn McpAppsHost,
-    html: &str,
+    html: Arc<str>,
     dark: bool,
     bg_hex: &str,
 ) -> Result<(String, String), String> {
@@ -215,7 +215,8 @@ pub(super) fn is_entry_wanted(
     match entry.placement {
         Placement::Inline => {
             host.active_session_id() == Some(key.session.as_str())
-                && state.mounted_inline.borrow().contains_key(key)
+                && (state.mounted_inline.borrow().contains_key(key)
+                    || state.held_for(key).is_some())
         }
         Placement::SidePanel => {
             let pkey = panel::panel_key(&key.tab_id);
@@ -278,7 +279,7 @@ pub(super) fn remove_keys(
 ) {
     let mut removed = Vec::with_capacity(keys.len());
     let mut close_tabs: Vec<(String, String)> = Vec::new();
-    let mut sessions: FxHashSet<(ServerKey, String)> = FxHashSet::default();
+    let mut sessions: HashSet<(ServerKey, String)> = HashSet::new();
     let mut touched_panel = false;
     {
         let state = host.mcp_apps_mut();

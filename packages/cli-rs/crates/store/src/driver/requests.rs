@@ -12,7 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Data, Remote, Task, Tasks};
 use crate::core::{
-    Asks, CatalogRead, Completion, Effect, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore, Shells,
+    Asks, CatalogRead, Completion, Effect, Head, Info, Jobs, List, LocationRead, MessageRead, Projects, Restore,
+    Shells, SideRead,
 };
 use crate::forms::GLOBAL;
 use crate::inbox::Admission;
@@ -50,6 +51,9 @@ impl Data {
                 Effect::Permissions(location) => self.refresh(move |data| data.permission_sync(&location)),
                 Effect::Forms(location) => self.refresh(move |data| data.form_sync(&location)),
                 Effect::FormsReplied(location) => drop(self.form_sync(&location)),
+                Effect::Assets(id) if self.live() => drop(self.asset_sync(&id)),
+                Effect::Assets(_) => {}
+                Effect::SettleAssets(id) => self.settle_assets(id),
             }
         }
     }
@@ -85,6 +89,43 @@ impl Fetch for Info {
             Ok(found) => Completion::Session(self, Ok(found), false),
             Err((error, evicts)) => Completion::Session(self, Err(error), evicts),
         }
+    }
+}
+
+impl Fetch for SideRead {
+    async fn fetch(self, remote: &Remote) -> Completion {
+        let result = fetch_side_parent(remote.client(), &self.id).await;
+        Completion::Side(self, result)
+    }
+}
+
+async fn fetch_side_parent(client: &Client, session: &SessionID) -> Result<Option<SessionID>, Error> {
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        data: ExperimentalSessionSideMetadataOutput,
+    }
+    let input = ExperimentalSessionSideMetadataInput { session_id: session.clone() };
+    let call = Client::experimental_session_side_metadata_call(&input).map_err(Error::new)?;
+    // `reply_bytes` preserves the HTTP status on non-JSON/empty unrouted 404 responses from older servers.
+    let bytes = match client.reply_bytes(call).await {
+        Ok(bytes) => bytes,
+        Err(error) if is_unrouted_404(&error) => return Ok(None),
+        Err(error) => return Err(Error::new(error)),
+    };
+    let body: Envelope = serde_json::from_slice(&bytes)
+        .map_err(|error| Error::new(opencode_api::error::Error::MalformedResponse(error.to_string())))?;
+    Ok(body.data.map(|metadata| metadata.main_session_id))
+}
+
+fn is_unrouted_404(error: &opencode_api::error::Error) -> bool {
+    match error {
+        opencode_api::error::Error::Declared(declared) => {
+            declared.status == 404 && !declared.is::<SessionNotFoundError>()
+        }
+        opencode_api::error::Error::UnexpectedStatus { status } | opencode_api::error::Error::Status { status, .. } => {
+            *status == 404
+        }
+        _ => false,
     }
 }
 
@@ -254,6 +295,24 @@ impl Data {
         self.write(|state| state.remember(info));
     }
 
+    /// Stores a `/btw` side thread and its main session (`session.rememberSide`).
+    pub fn remember_side(&self, parent: SessionID, thread: SessionInfo) {
+        self.write(|state| {
+            let id = thread.id.clone();
+            state.remember(thread);
+            state.set_side_parent(&id, Some(parent));
+        });
+    }
+
+    /// Looks up whether a loaded fork is a `/btw` side thread (`session.syncSideParent`). Deduplicates in-flight
+    /// lookups and treats an unrouted `404` from an older server as an ordinary fork.
+    pub fn sync_side_parent(&self, id: &SessionID) -> Task<()> {
+        if !self.read(|state| state.needs_side_parent(id)) {
+            return futures_util::future::ready(Ok(())).boxed().shared();
+        }
+        self.sync(Read::Session(id.as_str(), SessionRead::Side), State::begin_side_read)
+    }
+
     pub fn set_status(&self, id: &SessionID, status: SessionStatus) {
         self.write(|state| state.set_status(id, status));
     }
@@ -316,7 +375,14 @@ impl Data {
                     Some(family) => drop(futures_util::future::try_join(own, family).await?),
                     None => own.await?,
                 }
-                remote.call(move |data| data.complete(Completion::Renamed { session, title }, |_| {})).await
+                remote
+                    .call(move |data| {
+                        if data.live() {
+                            drop(data.sync_side_parent(&session));
+                        }
+                        data.complete(Completion::Renamed { session, title }, |_| {});
+                    })
+                    .await
             }
         });
     }
@@ -625,6 +691,12 @@ async fn load_pages(
             next = older;
             if !all {
                 break;
+            }
+            if next.is_some() {
+                let (session, token) = (session.clone(), page.token);
+                if !remote.call(move |data| data.read(|state| state.owns_older(&session, token))).await? {
+                    return Ok(false);
+                }
             }
         }
         let (session, keep) = (session.clone(), keep.clone());
@@ -989,6 +1061,78 @@ impl Data {
     pub fn project_sync(&self) -> Task<()> {
         self.sync(Read::Projects, |_, ticket| Projects { ticket })
     }
+
+    /// Lazily loads or refreshes the indexed visual media assets of `session`. Returns `false` when the endpoint is
+    /// already known unavailable, a read for `session` is in flight, or the store is disposed.
+    pub fn asset_sync(&self, session: &SessionID) -> bool {
+        if self.inner.disposed.get() {
+            return false;
+        }
+        let started = self.write_tasks(|state, tasks| {
+            let (read, timers) = state.begin_asset_read(session)?;
+            for timer in timers.into_iter().flatten().filter_map(|token| tasks.timers.remove(&token)) {
+                timer.abort();
+            }
+            Some(read)
+        });
+        let Some(read) = started else { return false };
+        let remote = self.remote();
+        self.runtime().spawn(async move {
+            let result = fetch_assets(remote.client(), &read.session).await;
+            remote.post(move |data| data.complete(Completion::Assets(read, result), |_| {})).await;
+        });
+        true
+    }
+
+    fn settle_assets(&self, session: SessionID) {
+        if !self.live() {
+            return;
+        }
+        let remote = self.remote();
+        let mut store = self.lock();
+        let (key, token, previous) = store.begin_asset_settle(&session);
+        let handle = self.runtime().spawn(async move {
+            tokio::time::sleep(crate::assets::SETTLE).await;
+            remote
+                .post(move |data| {
+                    data.complete(Completion::AssetsSettled { key, token, session }, |tasks| {
+                        tasks.timers.remove(&token);
+                    })
+                })
+                .await;
+        });
+        store.tasks().timers.insert(token, handle.abort_handle());
+        if let Some(previous) = previous.and_then(|previous| store.tasks().timers.remove(&previous)) {
+            previous.abort();
+        }
+    }
+}
+
+async fn fetch_assets(client: &Client, session: &SessionID) -> Result<Vec<SessionAssetInfo>, Error> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    for _ in 0..crate::assets::MAX_PAGES {
+        let input = ExperimentalSessionAssetInput {
+            session_id: session.clone(),
+            r#type: Some(vec![SessionAssetType::Image, SessionAssetType::Video]),
+            order: Some(SessionAssetOrder::Asc),
+            distinct: Some(true),
+            limit: Some(crate::assets::PAGE_LIMIT),
+            cursor,
+            ..ExperimentalSessionAssetInput::default()
+        };
+        let call = Client::experimental_session_asset_call(&input).map_err(Error::new)?;
+        // `reply_bytes` preserves the HTTP status on non-JSON/empty unrouted 404/503 responses.
+        let bytes = client.reply_bytes(call).await.map_err(Error::new)?;
+        let page: SessionAssetListResponse = serde_json::from_slice(&bytes)
+            .map_err(|error| Error::new(opencode_api::error::Error::MalformedResponse(error.to_string())))?;
+        items.extend(page.data);
+        match page.cursor.next.flatten() {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
 }
 
 /// Drops a form that a reply or a cancel settled; the other forms of its location are read again.

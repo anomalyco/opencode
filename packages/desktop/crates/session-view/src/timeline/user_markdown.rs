@@ -22,8 +22,8 @@ pub use height::{visual_height, visual_height_capped};
 use protected::protected_spans;
 pub(in crate::timeline) use scan::{cache_bytes, rest_trim};
 pub(crate) use scan::{
-    UserMarkdownScan, content_hash, register_rest_hook, scan_prose, scan_prose_cached, scan_str,
-    scan_str_with_hash,
+    MAX_USER_MARKDOWN_BYTES, UserMarkdownScan, content_hash, register_rest_hook, scan_prose,
+    scan_prose_cached, scan_str, scan_str_with_hash,
 };
 
 use crate::TimelineHost;
@@ -57,6 +57,15 @@ pub fn enabled() -> bool {
 #[inline]
 pub fn active_on(src: &str) -> bool {
     enabled() && has_markdown(src)
+}
+
+/// Whether a user prompt of `len` bytes (`has_markdown`: whether Markdown rendering is active on
+/// this frame) renders raw text without `bubble_badges` mention/session rewriting, regardless of
+/// whether the prompt is folded or expanded.
+#[inline]
+pub fn skips_bubble_badges(len: usize, has_markdown: bool) -> bool {
+    len > MAX_USER_MARKDOWN_BYTES
+        || (!has_markdown && len > super::user_large::LARGE_EXPANDED_PLAIN_BYTES)
 }
 
 /// Like [`active_on`], avoiding `ColdStr` decompression on cached settled [`opencode_kit::model::ProseText`].
@@ -164,9 +173,14 @@ fn prepare_mentions(
 /// code blocks or table pipes, keeping narrow-pane table and code-overflow sizing accurate
 /// without subscribing ordinary bubbles to pane resize drags.
 #[inline]
-pub(crate) fn block_viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
+pub(crate) fn block_viewport<S: TimelineHost>(s: &S, session: &str, live: bool) -> f32 {
     let sid = (!session.is_empty()).then_some(session);
-    crate::genui::block_width_for(s, sid) + crate::style::sides()
+    let w = if live {
+        crate::genui::table_width_for(s, sid)
+    } else {
+        crate::genui::block_width_for(s, sid)
+    };
+    w + crate::style::sides()
 }
 
 struct MemoAuxHost<'a> {
@@ -245,7 +259,7 @@ fn memo_aux_with<S: TimelineHost>(
             code_links_version: &|| s.code_links_version(session),
             diagram_open_id: &|| s.diagrams().open_id(),
             media_store: &|| s.media_store(),
-            block_viewport: &|| block_viewport(s, session),
+            block_viewport: &|| block_viewport(s, session, scan.has_pipe()),
         },
         hidden_diagram,
     )
@@ -295,7 +309,7 @@ pub fn view<S: TimelineHost>(
     ink: Color,
     width: f32,
 ) -> El {
-    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body))
+    view_scanned(s, p, session, id, body, pending, ink, width, scan_str(body), None)
 }
 
 type CodeLinks = Rc<std::collections::HashMap<String, Option<String>>>;
@@ -309,6 +323,7 @@ struct ViewScannedArgs<'a> {
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    find_limit: Option<usize>,
 }
 
 mod ops {
@@ -327,6 +342,7 @@ mod ops {
         fn has_find_row_hits(&self, row_key: &str) -> bool;
         fn session_ref(&self, sid: &str) -> Option<SessionRef>;
         fn session_title(&self, sid: &str) -> Option<String>;
+        fn project_image(&self, dir: &str, dark: bool) -> Option<rune::Pixels>;
         fn rewrite_tracked_with_tips(&self, src: &str) -> Option<TrackedRewrite>;
         fn find_markdown_highlights(&self, p: &Pal, row_key: &str) -> Vec<(&[Range<usize>], Highlight)>;
         fn code_wrap(&self, row_key: &str) -> CodeWrap;
@@ -342,6 +358,9 @@ mod ops {
     impl<S: TimelineHost> UserMdOps for S {
         fn has_find_row_hits(&self, row_key: &str) -> bool { <S as TimelineHost>::find_row_hits(self, row_key).is_some() }
         fn session_ref(&self, sid: &str) -> Option<SessionRef> { <S as TimelineHost>::session_ref(self, sid) }
+        fn project_image(&self, dir: &str, dark: bool) -> Option<rune::Pixels> {
+            self.mention_project_image(dir, dark)
+        }
         fn session_title(&self, sid: &str) -> Option<String> { <S as TimelineHost>::session_title(self, sid) }
         fn rewrite_tracked_with_tips(&self, src: &str) -> Option<TrackedRewrite> {
             crate::session_chips::rewrite_tracked_with_tips(self, src)
@@ -376,17 +395,27 @@ pub(crate) fn view_scanned<S: TimelineHost>(
     ink: Color,
     width: f32,
     scan: UserMarkdownScan,
+    find_limit: Option<usize>,
 ) -> El {
-    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan })
+    view_scanned_inner(s, p, ViewScannedArgs { session, id, body, pending, ink, width, scan, find_limit })
 }
 
 #[inline(never)]
 fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -> El {
-    let ViewScannedArgs { session, id, body, pending, ink, width, scan } = a;
+    let ViewScannedArgs { session, id, body, pending, ink, width, scan, find_limit } = a;
     let mut row_key = String::with_capacity(2 + id.len());
     row_key.push_str("u-");
     row_key.push_str(id);
-    let has_find_hits = !pending && s.has_find_row_hits(&row_key);
+    let find_highlights = if !pending && s.has_find_row_hits(&row_key) {
+        let mut hits = s.find_markdown_highlights(p, &row_key);
+        if let Some(limit) = find_limit {
+            hits.retain(|(ranges, _)| !ranges.is_empty() && ranges.iter().all(|r| r.end <= limit));
+        }
+        hits
+    } else {
+        Vec::new()
+    };
+    let has_find_hits = !find_highlights.is_empty();
     let PreparedMentions { ranges: mut mention_ranges, rewritten: session_src, mut tips } =
         prepare_mentions(id, body, !has_find_hits, &|sid| s.session_ref(sid), &|sid| s.session_title(sid));
     let after_sessions = session_src.as_deref().unwrap_or(body);
@@ -416,8 +445,8 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
         }
         highlights.extend(mention_ranges.iter().map(|r| (std::slice::from_ref(r), chip.clone())));
     }
-    if has_find_hits {
-        highlights.extend(s.find_markdown_highlights(p, &row_key));
+    if !find_highlights.is_empty() {
+        highlights.extend(find_highlights);
     }
 
     let style = user_markdown_style(p, ink, width.max(1.0));
@@ -444,6 +473,7 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
         Markdown::borrowed().dialect(DIALECT).copy_source(!rewritten),
         MarkdownExtras { style, highlights: &highlights, copied, tips, has_session_refs, may_have_links: true, has_fence, code_links, code_wrap, link_opts, selectable: true, streaming: false, diff_index_offset: 0, diff_src: md_src },
     );
+    let md = catalog_pills(s, md, p, id, body, ink);
     let media = crate::images::markdown::MdMedia {
         message: Some(Rc::from(id)),
         scope: Some(Rc::from(row_key.as_str())),
@@ -473,4 +503,50 @@ fn view_scanned_inner(s: &dyn ops::UserMdOps, p: &Pal, a: ViewScannedArgs<'_>) -
     } else {
         build_el()
     }
+}
+
+// Markdown invokes this hook with rendered paragraphs, without source offsets.
+// Only substitute when every occurrence belongs to a picked pill; literal text
+// that happens to match a reference must not become a chip.
+fn catalog_pills(s: &dyn ops::UserMdOps, md: Markdown, p: &Pal, id: &str, body: &str, ink: Color) -> Markdown {
+    use mention::{CatalogRef, MentionKind};
+    use rune::{InlineAlign, InlineBox, text};
+    use rune_kit::{InlineBoxItem, InlineDecorations};
+
+    let mentions = mention::user_mentions(id);
+    let mut pills = Vec::new();
+    for m in recorded_mentions(body, &mentions) {
+        let MentionKind::Catalog(target) = &m.kind else { continue };
+        let raw = &body[m.range.clone()];
+        if pills.iter().any(|(token, _, _, _, _)| token == raw)
+            || body.matches(raw).count() != mentions.iter().filter(|b| b.kind == m.kind).count()
+        {
+            continue;
+        }
+        let image = match target.as_ref() {
+            CatalogRef::Project { directory, .. } => s.project_image(directory, p.dark),
+            _ => None,
+        };
+        let style = crate::user_parts::mention_style(p, m.kind.clone()).fg(ink);
+        pills.push((raw.to_string(), target.name().to_owned(), style, image, target.expansion()));
+    }
+    if pills.is_empty() { return md; }
+    md.on_inline_text(move |ctx, content| {
+        let mut out = InlineDecorations::new();
+        for (token, label, style, image, tip) in &pills {
+            for (start, _) in content.match_indices(token) {
+                let range = start..start + token.len();
+                if !ctx.is_plain(range.clone()) { continue; }
+                let (w, h) = rune::text::measure(label, &[], ctx.font(), None);
+                let slot = InlineBox::new(w.ceil() + 26.0, h).align(InlineAlign::TextCenter);
+                let chip = text(label.as_str()).font(ctx.font()).color(ink).help(tip.clone()).help_above();
+                let chip = match image {
+                    Some(image) => chip.pill_with_image(0..label.len(), *style, image.clone()),
+                    None => chip.pill(0..label.len(), *style),
+                };
+                out.push_inline_box(InlineBoxItem::replace(range, slot, chip).copy_replaced(true));
+            }
+        }
+        out
+    })
 }

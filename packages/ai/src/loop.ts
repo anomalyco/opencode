@@ -1,3 +1,4 @@
+import { canFinalizeTools } from "./protocols/shared.js"
 import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Stream } from "effect"
 import {
@@ -9,22 +10,22 @@ import {
   Usage,
   StreamEvent,
   ToolCallPart,
-  type Finish,
+  type FinishEvent,
   type FinishDetails,
-  type LLMRequest,
-  type ToolInputError,
+  type TextRequest,
+  type ToolInputErrorEvent,
 } from "./schema/index.js"
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
  * Client calls to answer after a step. A call whose input was not valid JSON carries the error the model gets back,
- * so it can retry. None are left when the step hits the output token limit, which may have cut its calls off.
+ * so it can retry. Only normal stop / tool-calls finishes confirm calls for dispatch.
  */
 export const pendingCalls = (
   response: TextResponse,
-  invalid: ReadonlyArray<ToolInputError>,
+  invalid: ReadonlyArray<ToolInputErrorEvent>,
 ): ReadonlyArray<PendingCall> => {
-  if (response.finish.reason === "length") return []
+  if (!canFinalizeTools(response.finish.reason)) return []
   const calls = Message.toolCalls(response.message).filter((call) => call.providerExecuted !== true)
   return [
     ...calls.map((call) => ({ call })),
@@ -36,7 +37,7 @@ export const pendingCalls = (
 }
 
 /** The call to replay for input that was not valid JSON. Providers require an object input, so it is empty. */
-const invalidCall = (event: ToolInputError) =>
+const invalidCall = (event: ToolInputErrorEvent) =>
   ToolCallPart.make({ id: event.id, name: event.name, namespace: event.namespace, input: {} })
 
 /** Add the replayed calls for invalid input to the assistant message, so each tool result has its call. */
@@ -73,11 +74,11 @@ export const stepMessages = (
  * `toolChoice` applies to the first step only.
  */
 export const nextRequest = (
-  request: LLMRequest,
+  request: TextRequest,
   response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
-): LLMRequest => ({
+): TextRequest => ({
   ...request,
   toolChoice:
     request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
@@ -155,7 +156,7 @@ const addFlow = <Meter extends Readonly<Record<string, number | undefined>>>(
     : { input: addCounts(left.input, right.input), output: addCounts(left.output, right.output) }
 
 /** The result of `collect`: every step of a stream from `stream` or `loop`, folded into one value. */
-export interface Collected {
+export interface LoopResponse {
   /** The final step's assistant message, the same one the terminal `finish` carries. */
   readonly message: AssistantMessage
   /** One response per model call, in order. */
@@ -168,7 +169,9 @@ export interface Collected {
 }
 
 /** Run a stream from `stream` or `loop` to the end and fold its events into the final result. */
-export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.Effect<Collected, E | AIError, R> => {
+export const collect = <E, R>(
+  events: Stream.Stream<StreamEvent, E, R>,
+): Effect.Effect<LoopResponse, E | AIError, R> => {
   return Effect.suspend(() => {
     const steps: TextResponse[] = []
     const messages: Message[] = []
@@ -179,7 +182,7 @@ export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.
     // The last step's assistant message, and its calls with invalid input that the loop may answer.
     let assistant = -1
     let invalid: ReadonlyArray<ToolCallPart> = []
-    let finish: Finish | undefined
+    let finish: FinishEvent | undefined
     const close = (finish: FinishDetails, usage: Usage | undefined) => {
       steps.push(ResponseFold.result(step.message, usage ?? step.usage, finish))
       assistant = messages.push(step.message) - 1

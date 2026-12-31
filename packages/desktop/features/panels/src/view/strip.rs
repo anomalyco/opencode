@@ -3,7 +3,6 @@
 mod trigger;
 mod widths;
 
-use std::collections::VecDeque;
 use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
@@ -70,7 +69,13 @@ const fn pane_keys(pane: SessionPane) -> &'static PaneKeys {
 
 /// A tab key as an element key.
 pub(crate) fn safe_id(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
+    prefixed_safe_id("", key)
+}
+
+/// A tab key prefixed with `prefix` as a single-allocation element key.
+pub(super) fn prefixed_safe_id(prefix: &str, key: &str) -> String {
+    let mut out = String::with_capacity(prefix.len().saturating_add(key.len()));
+    out.push_str(prefix);
     let mut last = 0;
     for (i, b) in key.bytes().enumerate() {
         let repl = match b {
@@ -147,6 +152,7 @@ fn prepare_tab_bar(
     shown_new_id: Option<&str>,
     live_new_len: usize,
     reserve_toggle: bool,
+    compact: bool,
     in_strip: bool,
     focused: bool,
 ) -> TabBarPrep {
@@ -157,7 +163,8 @@ fn prepare_tab_bar(
     // (`tab-strip-scroll.ts`).
     let keys = pane_keys(pane);
     let controls = pane == SessionPane::Bottom || reserve_toggle;
-    let room = pane_w - 24.0 - if controls { 36.0 } else { 0.0 } - 36.0;
+    let lead_inset = if pane == SessionPane::Side && !compact { host.panel_chrome().lead_inset } else { 0.0 };
+    let room = pane_w - 24.0 - lead_inset - if controls { 36.0 } else { 0.0 } - 36.0;
     let new_natural = new_tab_natural();
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
@@ -205,7 +212,7 @@ fn prepare_tab_bar(
 
 #[inline(never)]
 fn tab_list_base(keys: &'static PaneKeys) -> El {
-    row().key(keys.tab_list).role("tablist").gap(8.0).center_y()
+    row().key(keys.tab_list).role("tablist").label_static(opencode_i18n::t!("titlebar.tabs")).gap(8.0).center_y()
 }
 
 #[inline(never)]
@@ -288,22 +295,23 @@ fn bottom_hide_button_face(p: &Pal) -> El {
 }
 
 #[inline(never)]
-fn side_toggle_slot_face(in_strip: bool) -> El {
+fn side_toggle_slot_face(in_strip: bool, tray: bool) -> El {
     // Reserves space at the end of the top tab bar for the persistent floating `side-toggle` button (`size-7`).
     // While open, this slot owns the button's Tab stop right after `+` (`opencode#65213`, `UP-131`)
     // while `side-toggle` paints unclipped above it and draws its `focus_ring_for` keyboard ring.
     let slot = el().key("side-toggle-slot").size(28.0, 28.0);
-    if in_strip {
-        slot.role("button")
-            .label_static(opencode_i18n::t!("command.review.toggle"))
-            .expanded(true)
-            .help(opencode_i18n::t!("command.review.toggle"))
-            .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
-            .radius(6.0)
-            .no_focus_ring()
-    } else {
-        slot
+    if !in_strip {
+        return slot;
     }
+    let label = if tray { opencode_i18n::t!("rune.panel.toggle") } else { opencode_i18n::t!("command.review.toggle") };
+    let slot = slot
+        .role("button")
+        .label_static(label)
+        .expanded(true)
+        .radius(6.0)
+        .no_focus_ring()
+        .no_window_drag();
+    if tray { slot } else { slot.help(label).help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps()) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -316,6 +324,7 @@ fn assemble_tab_bar(
     strip: El,
     add_btn: El,
     compact: bool,
+    lead_inset: f32,
     end_slots: Vec<El>,
     trailing: Option<El>,
 ) -> El {
@@ -378,7 +387,7 @@ fn assemble_tab_bar(
     row()
         .w_full()
         .h(bar_h)
-        .pl(pad_x)
+        .pl(pad_x + lead_inset)
         .pr(pad_x)
         .gap(gap)
         .center_y()
@@ -459,7 +468,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
 #[inline(never)]
 fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabBarInput<'_>) -> El {
     let TabBarInput { pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new, reserve_toggle, compact, in_strip, focused } = args;
-    let prep = prepare_tab_bar(host, p, pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new.len(), reserve_toggle, in_strip, focused);
+    let prep = prepare_tab_bar(host, p, pane, session_id, pane_w, entries, pane_active, shown_new_id, live_new.len(), reserve_toggle, compact, in_strip, focused);
     let (slot, lead, scroll_key, total_tabs, overflowing) = (prep.slot, prep.lead, prep.scroll_key, prep.total_tabs, prep.overflowing);
     let (wheel_at, laid_at) = (prep.at.clone(), prep.at.clone());
     let sid: Rc<str> = Rc::from(session_id);
@@ -493,13 +502,15 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     let trailing = if pane == SessionPane::Bottom {
         Some(ops.wire_trailing(bottom_hide_button_face(p), true))
     } else if reserve_toggle {
-        let slot = side_toggle_slot_face(prep.toggle_in_strip);
+        let tray = host.layout_tray();
+        let slot = side_toggle_slot_face(prep.toggle_in_strip, tray);
         Some(if prep.toggle_in_strip { ops.wire_trailing(slot, false) } else { slot })
     } else {
         None
     };
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
+    let lead_inset = if pane == SessionPane::Side && !compact { host.panel_chrome().lead_inset } else { 0.0 };
+    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, lead_inset, end_slots, trailing);
     if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 
@@ -545,7 +556,7 @@ fn compact_close_face(p: &Pal, key: &str, title: &str) -> El {
     let btn = if title.is_empty() {
         btn
     } else {
-        btn.label(format!("{close_word} {title}"))
+        btn.label([close_word, " ", title].concat())
     };
     btn.help(close_word)
         .child(icon(&ic::CLOSE, 12.0).color(p.icon_muted))
@@ -553,7 +564,7 @@ fn compact_close_face(p: &Pal, key: &str, title: &str) -> El {
 
 #[inline(never)]
 fn compact_bar_frame(keys: &'static PaneKeys, grip: Option<El>, close: Option<El>) -> El {
-    let tabs = grip.map(|g| row().key(keys.compact_tab_list).role("tablist").child(g));
+    let tabs = grip.map(|g| row().key(keys.compact_tab_list).role("tablist").label_static(opencode_i18n::t!("titlebar.tabs")).child(g));
     row()
         .w_full()
         .h(crate::width::COMPACT_SIDE_BAR_H)
@@ -715,18 +726,18 @@ fn fade_width_frac(dist: f32) -> f32 {
 fn strip_fades(key: (usize, usize)) -> [Live<f32>; 2] {
     const CAP: usize = 32;
     thread_local! {
-        static FADES: std::cell::RefCell<VecDeque<((usize, usize), [Live<f32>; 2])>> =
-            const { std::cell::RefCell::new(VecDeque::new()) };
+        static FADES: std::cell::RefCell<Vec<((usize, usize), [Live<f32>; 2])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     FADES.with_borrow_mut(|entries| {
         if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
             return pair.clone();
         }
         if entries.len() >= CAP {
-            entries.pop_front();
+            entries.remove(0);
         }
         let pair = [Live::new(0.0), Live::new(0.0)];
-        entries.push_back((key, pair.clone()));
+        entries.push((key, pair.clone()));
         pair
     })
 }

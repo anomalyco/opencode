@@ -7,8 +7,8 @@ use rune::Tx;
 
 use super::super::list::CATALOG;
 use super::super::state::{
-    Entry, Row, RowKind, SpeedEvent, ValidPreset, active_row_in, current_model_inner,
-    current_preset_inner, entries_inner, is_favorite_model, listed_models, model_account_name,
+    Entry, Heading, Row, RowKind, SpeedEvent, ValidPreset, active_row_in, current_model_inner,
+    current_preset_inner, entries_inner, is_favorite_model, listed_models, model_account,
     own_id, presets_list_inner, rows_from_entries, valid_presets_inner,
 };
 use super::super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
@@ -40,7 +40,7 @@ impl<S: PickerHost> PresetOps for S {
     }
 
     fn selection(&self) -> Selection {
-        <S as PickerHost>::selection(self)
+        <S as PickerHost>::picker_selection(self)
     }
 
     fn commit_selection(&mut self, selected: Selection, kind: Kind) {
@@ -116,6 +116,7 @@ pub(super) fn init_open(s: &mut dyn PresetOps) {
         s.pickers_mut().presets_store.save(initial);
     }
     s.pickers_mut().preset_menu.reset();
+    super::super::details::dismiss(s.pickers_mut());
     let recent = s.recent_at_open();
     s.pickers_mut().preset_menu.recent = recent;
     let start = {
@@ -141,11 +142,13 @@ fn prepare_apply_preset(pk: &mut Pickers, preset: &Preset, selected: &mut Select
         .to_owned();
     m.provider().clone_into(&mut selected.model.provider);
     m.id().clone_into(&mut selected.model.id);
-    pk.prefs.set_speed(&std_key, preset.speed.as_deref());
-    pk.prefs.set_variant(&std_key, &variant);
+    if pk.target.is_none() {
+        pk.prefs.set_speed(&std_key, preset.speed.as_deref());
+        pk.prefs.set_variant(&std_key, &variant);
+        pk.prefs.picked(&std_key);
+    }
     selected.model.variant = variant;
     selected.effort = Effort::Chosen;
-    pk.prefs.picked(&std_key);
     true
 }
 
@@ -389,13 +392,15 @@ pub(in super::super) fn toggle_favorite_row(s: &mut dyn PresetOps, row_id: &str,
         let ro: &dyn PresetOps = s;
         rows(ro).into_iter().find(|r| r.id == row_id).map(|r| {
             let tid = r.tweak_id().to_owned();
-            let group = model_account_name(ro.pickers(), r.model);
+            let group = model_account(ro.pickers(), r.model);
             (r.kind, r.model.key.to_string(), r.preset, tid, group)
         })
     };
     let Some((kind, item_key, preset, tid, group)) = info else {
         return;
     };
+    // The row moves between Favorites and its group, so its card would be left beside another.
+    super::super::details::dismiss(s.pickers_mut());
     if s.pickers().search.text.trim().is_empty() {
         return toggle_favorite_in_list(s, row_id, kind, &item_key, preset, &tid, &group, tx);
     }
@@ -458,7 +463,7 @@ fn toggle_favorite_in_list(
     // Starring a model among its account's models adds a row to Favorites, above it: the list
     // holds its account's heading where it is, so the row stays under the pointer.
     if in_catalog {
-        tx.keep_on_screen(super::super::view::heading_key(group));
+        tx.keep_on_screen(super::super::view::heading_key(Heading::Account(group)));
     }
     let place = rows(s).iter().position(|r| r.id == row_id).unwrap_or(0);
     match kind {

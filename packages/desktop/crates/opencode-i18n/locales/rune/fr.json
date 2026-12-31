@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 passe au volet suivant. Ctrl+F6 envoie F6 au terminal.",
   "rune.a11y.terminal.output": "{{count}} lignes. Dernière : {{last}}",
   "rune.a11y.turn": "Invite {{turn}} sur {{turns}} : {{text}}",
-  "rune.a11y.turnFromEnd": "Invite {{back}} depuis la fin : {{text}}",
+  "rune.a11y.turnFromEnd": "Invite {{turn}} sur {{turns}} chargées : {{text}}",
   "rune.a11y.working": "En cours",
   "rune.attach.failed": "Impossible de joindre un fichier",
   "rune.attach.folder": "{{name}} est un dossier. Seuls les fichiers peuvent être joints.",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Ouvrir dans Aperçu",
   "rune.image.save": "Enregistrer l’image sous…",
   "rune.jobs.readOnly": "Cette fenêtre est en lecture seule. Relancez sans --read-only pour agir.",
+  "rune.location.home": "Dossier personnel",
   "rune.menu.edit.find": "Rechercher…",
   "rune.menu.edit.findNext": "Rechercher le suivant",
   "rune.menu.edit.findPrevious": "Rechercher le précédent",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "Reconnexion…",
   "rune.session.slowCopy": "Ce serveur tarde à répondre · affichage de ce qui a été enregistré",
   "rune.session.untitled": "Session sans titre",
+  "rune.settings.experimental.row.homeFolder.description": "Épinglez votre dossier personnel dans le sélecteur de projets, et démarrez-y les nouvelles sessions lorsqu’aucun projet n’est sélectionné.",
+  "rune.settings.experimental.row.homeFolder.title": "Dossier personnel",
   "rune.settings.experimental.row.smoothTimeline.description": "Faire glisser en douceur les messages en attente et en file à leur arrivée.",
   "rune.settings.experimental.row.smoothTimeline.title": "Chronologie fluide",
   "rune.settings.general.row.terminalMarks.description": "Lance {{shell}} avec un script qui marque chaque commande, son résultat et son dossier, pour passer de l'une à l'autre. Votre profil n'est pas modifié.",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "Afficher",
   "rune.rename.auto": "Automatique",
   "rune.sections.addTo": "Ajouter à une section",
-  "rune.sidebar.unsentDraft": "Brouillon non envoyé"
+  "rune.sidebar.unsentDraft": "Brouillon non envoyé",
+  "rune.settings.appearance.row.screenReader.title": "Lecteur d’écran",
+  "rune.settings.appearance.row.screenReader.description": "Annoncer l’état du chat et activer la prise en charge du lecteur d’écran, ou détecter automatiquement"
 }

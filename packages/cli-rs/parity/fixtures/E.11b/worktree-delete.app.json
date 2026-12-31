@@ -16,7 +16,7 @@
   {"path":"/api/vcs/status","json":{"location":{"directory":"/tmp/opencode-spike"},"data":[{"file":"src/parser.ts","additions":12,"deletions":3,"status":"modified"},{"file":"notes.md","additions":4,"deletions":0,"status":"added"},{"file":"old.txt","additions":0,"deletions":9,"status":"deleted"}]}}
  ],
  "steps": [
-  {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":16,"width":74,"height":1,"reason":"random placeholder example"}],"fixture":"E.11b/worktree-delete/home"},
+  {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":14,"width":74,"height":1,"reason":"random placeholder example"}],"fixture":"E.11b/worktree-delete/home"},
   {"type":"/worktrees"},
   {"checkpoint":"slash","until":"Manage workspaces","deviation":[{"file":"X03-automations-dialog","cells":18}],"fixture":"E.11b/worktree-delete/slash"},
   {"keys":["enter"]},

@@ -340,12 +340,13 @@ pub(super) fn parse_skill_content_bytes(
     bytes: &[u8],
     target_path: &str,
 ) -> Result<Option<String>, String> {
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    let found = SkillRootSeed(target_path)
-        .deserialize(&mut de)
-        .map_err(|e| e.to_string())?;
-    de.end().map_err(|e| e.to_string())?;
-    Ok(found)
+    crate::json::parse_utf8_with(bytes, |text| {
+        let mut de = serde_json::Deserializer::from_str(text);
+        let found = SkillRootSeed(target_path).deserialize(&mut de)?;
+        de.end()?;
+        Ok(found)
+    })
+    .map_err(|e| e.to_string())
 }
 
 struct NonEmptySeq(bool);

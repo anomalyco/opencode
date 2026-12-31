@@ -8,7 +8,6 @@
 //! Session, Header, or Panels `region_with` caches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -107,7 +106,7 @@ thread_local! {
         RefCell::new([const { None }; VERSION_CACHE_SLOTS])
     };
     static COMPOSER_VERSION_CACHE: Cell<Option<(ComposerSurfacesKey, u64)>> = const { Cell::new(None) };
-    static SCOPE_INDEX: RefCell<VecDeque<ScopeIndexEntry>> = const { RefCell::new(VecDeque::new()) };
+    static SCOPE_INDEX: RefCell<Vec<ScopeIndexEntry>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Invalidates the per-pass [`surfaces_version_for`] cache after any plugin VM entry.
@@ -214,9 +213,9 @@ fn scope_indices(app: &App, scope: SurfaceScope) -> Option<Rc<[usize]>> {
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
         entries[pos].by_scope[scope as usize].clone()
@@ -701,13 +700,8 @@ pub(in crate::plugin_host) fn session_composer_pills_semantic_hash(
                 any_shown = true;
                 let open = matches!(
                     &plugins.overlay,
-                    Overlay::PillMenu { plugin: pl_id, id: pill_id, anchor: a, .. }
-                        if *pl_id == pl.half.id
-                            && *pill_id == cp_id
-                            && a.strip_prefix("plugin-pill-")
-                                .and_then(|rest| rest.strip_prefix(session))
-                                .and_then(|rest| rest.strip_prefix('-'))
-                                == Some(key)
+                    Overlay::PillMenu { plugin: pl_id, id: pill_id, scope, .. }
+                        if *pl_id == pl.half.id && *pill_id == cp_id && scope.as_str() == session
                 );
                 (
                     (i, pl.half.id.as_ref(), key, cp_id.as_str(), vm, has_menu, has_run, open),

@@ -1,4 +1,4 @@
-//! Incremental blank, heading, and lazy content-hash state for [`super::ReasoningText`]'s `Live`
+//! Incremental blank, heading, flag, UTF-16-length, and lazy content-hash state for [`super::ReasoningText`]'s `Live`
 //! variant.
 
 #![forbid(unsafe_code)]
@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use super::{
-    clean_heading, content_hash_bytes, is_setext_underline, parse_atx_heading,
-    parse_strong_heading, strip_html_tags,
+    FLAG_BLANK, clean_heading, content_hash_bytes, is_setext_underline, parse_atx_heading,
+    parse_strong_heading, strip_html_tags, update_flags, utf16_len_of,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -32,12 +32,17 @@ pub(super) struct LiveReasoning {
     prev_line: (usize, usize),
     /// Byte offset after the last sealed line terminator (`\n`, or `\r` not at EOF).
     sealed_pos: usize,
-    pub(super) non_blank: bool,
+    pub(super) utf16_len: usize,
+    pub(super) flags: u8,
+    aux: u8,
 }
 
 impl LiveReasoning {
     pub(super) fn new(text: String) -> Self {
-        let non_blank = !text.trim().is_empty();
+        let mut flags = FLAG_BLANK;
+        let mut aux = 0u8;
+        update_flags(&text, 0, &mut flags, &mut aux);
+        let utf16_len = utf16_len_of(&text);
         let mut live = Self {
             text,
             best: None,
@@ -46,7 +51,9 @@ impl LiveReasoning {
             html: HtmlScan::Clear { pos: 0 },
             prev_line: (0, 0),
             sealed_pos: 0,
-            non_blank,
+            utf16_len,
+            flags,
+            aux,
         };
         live.advance_lines(0);
         live.advance_html(0);
@@ -57,9 +64,8 @@ impl LiveReasoning {
         let prev_len = self.text.len();
         self.text.push_str(delta);
         self.cached_hash = OnceLock::new();
-        if !self.non_blank && !delta.trim().is_empty() {
-            self.non_blank = true;
-        }
+        self.utf16_len = self.utf16_len.saturating_add(utf16_len_of(delta));
+        update_flags(&self.text, prev_len, &mut self.flags, &mut self.aux);
         self.advance_lines(prev_len);
         self.advance_html(prev_len);
     }
@@ -139,7 +145,7 @@ impl LiveReasoning {
     }
 
     pub(super) fn heading(&self) -> Option<Cow<'_, str>> {
-        if !self.non_blank {
+        if (self.flags & FLAG_BLANK) != 0 {
             return None;
         }
         let tail = self.tail_line();
@@ -156,7 +162,7 @@ impl LiveReasoning {
     }
 
     pub(super) fn take_heading(&mut self) -> Option<Box<str>> {
-        if !self.non_blank {
+        if (self.flags & FLAG_BLANK) != 0 {
             return None;
         }
         if let Some(h) = self.tail_line().and_then(|l| self.tail_md(l)) {

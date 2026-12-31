@@ -136,6 +136,7 @@ mod imp {
                 text_renderer: self.settings.text_renderer.name(),
                 scheme: self.settings.scheme.name(),
                 reduce_motion: self.settings.reduce_motion.name(),
+                screen_reader: self.settings.screen_reader.name(),
             }
         }
 
@@ -155,7 +156,6 @@ mod imp {
                     let (status, enabled, has_error) = match &p.life {
                         Life::Discovered => ("discovered", true, false),
                         Life::Refused(_) => ("refused", false, true),
-                        Life::AwaitingTrust => ("awaiting_trust", false, false),
                         Life::Disabled => ("disabled", false, false),
                         Life::Dormant => ("dormant", true, false),
                         Life::Loading => ("loading", true, false),
@@ -260,7 +260,8 @@ mod imp {
                     .and_then(|r| {
                         let mut buf = Vec::new();
                         r.write_json(&mut buf).ok()?;
-                        serde_json::from_slice::<Value>(&buf).ok()
+                        let text = std::str::from_utf8(&buf).ok()?;
+                        serde_json::from_str::<Value>(text).ok()
                     });
             PerfSnapshot {
                 panel: snap.panel(),
@@ -440,10 +441,11 @@ mod imp {
             .as_deref()
             .filter(|l| opencode_i18n::locales().iter().any(|loc| loc.id() == *l));
 
-        let mut s = Map::with_capacity(56);
+        let mut s = Map::with_capacity(57);
         s.insert("appearance".into(), st.scheme.name().into());
         s.insert("theme".into(), theme.into());
         s.insert("reduceMotion".into(), st.reduce_motion.name().into());
+        s.insert("screenReader".into(), st.screen_reader.name().into());
         s.insert("textRenderer".into(), st.text_renderer.name().into());
         s.insert("uiFont".into(), ui_font.into());
         s.insert("codeFont".into(), code_font.into());
@@ -472,6 +474,7 @@ mod imp {
                 "sidebarSort": st.new_navigation.sidebar_sort.name(),
                 "groupBy": st.new_navigation.group_by.name(),
                 "manualGroupBy": st.new_navigation.manual_group_by.name(),
+                "needsAttentionOnly": st.new_navigation.needs_attention_only,
                 "rowDetails": st.new_navigation.row_details.name(),
                 "subagents": st.new_navigation.subagents,
                 "archived": st.new_navigation.archived,

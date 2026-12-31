@@ -70,7 +70,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// focus does not escape to an unrelated control and the caret does not reset to the top.
 fn handoff_turn_heading_caret_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if cfg!(target_arch = "wasm32")
-        || !tx.assistive_technology()
+        || !crate::speech::assistive_active(s, tx)
         || tx.key_modifier_state().hyper()
         || tx.key_modifier_state().xkb_meta()
         || tx.focused() != Some("turn-heading")
@@ -153,9 +153,7 @@ fn covers_input_inner(s: &App, allow_settings_overlay: bool) -> bool {
     s.popup.is_open()
         || s.plugins.overlay.is_open()
         || other_overlay
-        || (!s.dock_shown()
-            && (crate::session::composer::secrets::has_open_draft(s)
-                || s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open()))
+        || (!s.dock_shown() && s.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_open())
         || s.pickers().open().is_some()
         || s.kernel.slots.get(&crate::add_menu::ADD_MENU).open()
         || (s.narrow() && (s.layout.narrow.tabs.is_open() || s.layout.narrow.more.is_open()))
@@ -188,7 +186,6 @@ fn overlays_and_shortcuts(s: &mut App, ev: &KeyEvent, tx: &mut Tx, include_panel
     let bare_escape = is_bare_escape(ev, tx);
     if overlay_key(s, ev, tx)
         || (ev.key == Key::Escape && !s.dock_shown() && s.suggest_key(ev, tx))
-        || crate::escape::secret(s, ev, tx)
         || ((!bare_escape || crate::dictation::is_active(s)) && crate::dictation::key(s, ev, tx))
     {
         return true;
@@ -281,7 +278,7 @@ fn assistive_arrow_key(_s: &App, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let settings_open = s.settings_open();
-    if !tx.assistive_technology()
+    if !crate::speech::assistive_active(s, tx)
         || ev.mods != rune::Mods::default()
         || tx.key_modifier_state().hyper()
         || tx.key_modifier_state().xkb_meta()
@@ -307,9 +304,6 @@ fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             || focused.starts_with("scroll-")
             || focused == "browser-surface"
             || focused == crate::terminal::grid::SCREEN_KEY
-            || focused == "settings-secret-value"
-            || focused.starts_with("secret-dock-input-")
-            || focused.starts_with("secret-input-")
             || tx.input_at_visual_edge(focused, true).is_some())
     {
         return false;

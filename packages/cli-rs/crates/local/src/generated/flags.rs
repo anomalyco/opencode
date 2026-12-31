@@ -10,39 +10,33 @@ pub const FLAGS: &[&str] = &[
     "model_promotions",
     "model_speeds",
     "full_codemode",
-    "codemode_wait",
-    "subagent_join",
     "codemode_repl",
-    "codemode_shell_timeout",
     "codemode_agents",
     "machines",
     "home_memory",
     "project_overlay",
-    "opencode_api",
-    "idle_compaction",
-    "compaction_jobs",
     "sqlite_fts",
     "portkey",
     "bifrost",
-    "identity_status",
-    "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
-    "no_project",
     "sidebar_multi_select",
-    "env_secrets",
+    "side_threads",
+    "remote_gui_plugins",
+];
+
+/// Flags that default to on in every build, including releases.
+pub const DEFAULT_ON: &[&str] = &[
+    "full_codemode",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
-    "codemode_wait",
-    "env_secrets",
     "model_speeds",
-    "idle_compaction",
+    "remote_gui_plugins",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.
 pub const LOCAL_ONLY: &[&str] = &[
-    "opencode_api",
 ];

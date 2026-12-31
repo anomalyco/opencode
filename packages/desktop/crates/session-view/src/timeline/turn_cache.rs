@@ -13,11 +13,11 @@ mod chunks;
 
 pub use chunks::turn_rows;
 
-use opencode_kit::model::Transcript;
+use opencode_kit::model::{Message, Transcript};
 
 use super::lru::SessionLru;
 use super::span::SpanBuilder;
-use super::{RowSpec, TurnMeta};
+use super::{RowContent, RowSpec, TurnMeta};
 use crate::detail::{Category, Detail, Placement};
 use crate::turns::{self, Entry};
 
@@ -31,7 +31,7 @@ const REST_KEPT: usize = 4;
 #[cfg(target_arch = "wasm32")]
 const REST_KEPT: usize = 1;
 
-type Flags = (Detail, bool, bool, bool, bool, u32);
+type Flags = (Detail, bool, bool, bool, u32);
 
 pub(super) struct Chunk {
     pub(super) end: usize,
@@ -69,14 +69,12 @@ thread_local! {
 
 fn flags_of(
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
     tiles: bool,
 ) -> Flags {
     (
         *detail,
-        script_diffs,
         flatten,
         turn_diffs,
         tiles,
@@ -105,7 +103,6 @@ pub(super) fn prefix(
     start: usize,
     limit: usize,
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
     changed_out: Option<&mut BTreeSet<String>>,
@@ -114,7 +111,7 @@ pub(super) fn prefix(
     if detail.placement(Category::Commentary) != Placement::Separate {
         return None;
     }
-    let flags = flags_of(detail, script_diffs, flatten, turn_diffs, host.tiles);
+    let flags = flags_of(detail, flatten, turn_diffs, host.tiles);
     let lookup = (
         host.source_id,
         t.session.as_str(),
@@ -152,6 +149,24 @@ pub(super) fn prefix(
     })
 }
 
+/// Returns `rows` with `reply_head` cleared without mutating a shared cached chunk.
+fn without_reply_head(rows: &Rc<[RowSpec]>) -> Rc<[RowSpec]> {
+    if !rows.iter().any(RowSpec::is_reply_head) {
+        return rows.clone();
+    }
+    let mut owned = rows.to_vec();
+    for r in &mut owned {
+        match &mut r.content {
+            RowContent::Turn { detail, .. } => detail.reply_head = false,
+            RowContent::TurnText { reply_head, .. } | RowContent::Error { reply_head, .. } => {
+                *reply_head = false;
+            }
+            _ => {}
+        }
+    }
+    owned.into()
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn rows(
@@ -164,10 +179,10 @@ pub(super) fn rows(
     end: usize,
     live: bool,
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     turn_diffs: bool,
-) {
+    allow_head: bool,
+) -> bool {
     if end > start {
         out.push_turn(TurnMeta { start, end, live });
     }
@@ -175,6 +190,10 @@ pub(super) fn rows(
     // With grouped/hidden commentary, future calls can change placement before the suffix.
     // The ordinary fold remains the authority for those turns and for unversioned hosts.
     let tiles = host.tiles;
+    let is_reply = !matches!(t.messages.get(start), Some(Message::Note { .. }))
+        && t.messages
+            .get(start..end)
+            .is_some_and(|ms| ms.iter().any(|m| matches!(m, Message::Assistant(_))));
     let visible = &t.messages[..t.visible_len(host.revert)];
     let stopped = end == visible.len() && host.stopped;
     let phase = turns::Phase::of(steps, live, stopped);
@@ -189,7 +208,9 @@ pub(super) fn rows(
         } else {
             steps
         };
-        return chunks::phase_rows(
+        let lead = allow_head && is_reply;
+        let before = out.pending.len();
+        chunks::phase_rows(
             &t.session,
             &mut out.pending,
             all,
@@ -197,15 +218,16 @@ pub(super) fn rows(
             end,
             phase,
             detail,
-            script_diffs,
             flatten,
             tiles,
+            lead,
         );
+        return lead && out.pending[before..].iter().any(RowSpec::is_reply_head);
     };
     let source_id = host.source_id;
     let msg_id = t.messages[start].id();
     let lookup = (source_id, t.session.as_str(), msg_id);
-    let flags = flags_of(detail, script_diffs, flatten, turn_diffs, tiles);
+    let flags = flags_of(detail, flatten, turn_diffs, tiles);
     let mut turn = TURNS
         .with_borrow_mut(|cache| cache.remove(&lookup as &dyn TurnKey))
         .filter(|k| k.start == start && k.flags == flags)
@@ -260,22 +282,34 @@ pub(super) fn rows(
             next,
             blocks,
             detail,
-            script_diffs,
             flatten,
             tiles,
+            is_reply && blocks == 0,
         );
         blocks += chunk.blocks;
         cursor = next;
         turn.chunks.push(chunk);
     }
+    let lead = allow_head && is_reply;
+    let chunk_head = lead
+        && turn
+            .chunks
+            .iter()
+            .any(|c| c.rows.iter().any(RowSpec::is_reply_head));
     if let Some(first) = turn.chunks.iter().find_map(|c| c.rows.first()) {
         out.flush_pending(t, Some(first));
         for chunk in &turn.chunks {
             if !chunk.rows.is_empty() {
-                out.push_chunk(chunk.rows.clone());
+                let rows = if allow_head {
+                    chunk.rows.clone()
+                } else {
+                    without_reply_head(&chunk.rows)
+                };
+                out.push_chunk(rows);
             }
         }
     }
+    let tail_before = out.pending.len();
     chunks::project_tail(
         &t.session,
         &mut out.pending,
@@ -286,16 +320,20 @@ pub(super) fn rows(
         blocks,
         phase,
         detail,
-        script_diffs,
         flatten,
         tiles,
+        lead && blocks == 0,
     );
+    let tail_head = lead
+        && !chunk_head
+        && out.pending[tail_before..].iter().any(RowSpec::is_reply_head);
     turn.version = version;
     let key = OwnedTurnKey(source_id, t.session.clone(), msg_id.to_owned());
     super::lru::ensure_rest_hook();
     TURNS.with_borrow_mut(|cache| {
         cache.insert_or_evict(key, turn);
     });
+    chunk_head || tail_head
 }
 
 const INDEX_THRESHOLD: usize = 16;

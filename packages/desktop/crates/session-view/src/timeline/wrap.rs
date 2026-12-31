@@ -9,7 +9,7 @@ use crate::TimelineHost;
 use crate::detail::{Category, Detail};
 use crate::disclosure::{Disclosure, Disclosures};
 
-use super::{RowContent, RowSpec, TurnRowKind, turn_words};
+use super::{RowContent, RowSpec, TurnRowKind, turn_heading_words};
 
 /// Bottom feather (points) for compact single-line 28 pt rows (`Subagent`, `CompactionQueued`,
 /// and closed `folds()` triggers) so a 24 pt stack mask neither buries a 28 pt arrival nor leaves
@@ -44,32 +44,53 @@ fn parts_start_with((prefix, rest): (&str, &str), needle: &str) -> bool {
 }
 
 #[inline(never)]
-fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
+fn assistive_heading_el(
+    key: &'static str,
+    level: u32,
+    focusable: bool,
+    label: std::borrow::Cow<'static, str>,
+) -> El {
     // Out of layout and drawing nothing: `rune-runtime-a11y` only emits `TextRun` children for
     // inputs or `selectable(true)` text, so keep a single-line selectable transparent child so
-    // Windows UIA's `style_id_for_node` reports `StyleId_Heading2` instead of `StyleId_Normal`
-    // (avoid `opacity(0.0)`, which `in_tree_visible` drops from the tree).
-    let heading = turn_words(turn, more, text);
-    el().key("turn-heading")
+    // Windows UIA's `style_id_for_node` reports `StyleId_Heading{level}` instead of
+    // `StyleId_Normal` (avoid `opacity(0.0)`, which `in_tree_visible` drops from the tree).
+    let node = el()
+        .key(key)
         .absolute(0.0, 0.0)
         .w(1.0)
         .h(1.0)
         .clip_soft(0.0)
         .role("heading")
-        .level(2)
-        .label(heading.clone())
-        .focusable(true)
-        .tab_index(-1)
-        .no_focus_ring()
-        .child(
-            rune::text(heading)
-                .key("text")
-                .font(crate::style::UI)
-                .color(rune::Color::TRANSPARENT)
-                .nowrap()
-                .selectable(true)
-                .selection_color(rune::Color::TRANSPARENT),
-        )
+        .level(level);
+    let node = match &label {
+        std::borrow::Cow::Borrowed(s) => node.label_static(s),
+        std::borrow::Cow::Owned(s) => node.label(s.clone()),
+    };
+    let node = if focusable { node.focusable(true).tab_index(-1).no_focus_ring() } else { node };
+    node.child(
+        rune::text(label)
+            .key("text")
+            .font(crate::style::UI)
+            .color(rune::Color::TRANSPARENT)
+            .nowrap()
+            .selectable(true)
+            .selection_color(rune::Color::TRANSPARENT),
+    )
+}
+
+#[inline]
+fn turn_heading_el(turn: (usize, usize), more: bool) -> El {
+    assistive_heading_el("turn-heading", 2, true, std::borrow::Cow::Owned(turn_heading_words(turn, more)))
+}
+
+#[inline]
+fn reply_heading_el() -> El {
+    assistive_heading_el(
+        "reply-heading",
+        3,
+        false,
+        std::borrow::Cow::Borrowed(opencode_i18n::t!("ui.sessionTurn.summary.response")),
+    )
 }
 
 struct WrapOpts {
@@ -190,6 +211,11 @@ fn wrap_row_shell(spec: &RowSpec, cx: &WrapContext<'_>, heading: Option<El>, el:
     // collapsible rows clip cleanly at their own bottom edge without overhanging padding.
     let row = col().w_full().max_w(cx.max_w);
     let row = if cx.pl > 0.0 { row.pl(cx.pl) } else { row };
+    // Reserve child index 0 on reply-head rows so toggling `assistive` keeps unkeyed row bodies
+    // at `#1` instead of re-pathing `#0 <-> #1` and dropping windowed Markdown `vblocks` state.
+    let heading = heading.or_else(|| {
+        spec.is_reply_head().then(|| rune::el().key("reply-heading").hidden(true).a11y_hidden())
+    });
     let row = row.children(heading).child(el);
     if cx.software_decorative_reduced {
         return if cx.streaming {
@@ -325,7 +351,9 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
         // Prepending a measured prefix isn't a second open. Land the outer
         // extent with the inner rows; stick_bottom or the detached keep
         // then consumes exactly this delta without cutting a live sibling.
-        let spring = if matches!(disc_state, Some(Disclosure::SettlingTail { .. })) {
+        let spring = if matches!(disc_state, Some(Disclosure::SettlingTail { .. }))
+            || spec.settling_file_diff_in(cx.expanded)
+        {
             rune::Spring::NONE
         } else if rising_tall || (smooth && edge == FoldEdge::Closed) {
             crate::knobs::growth(k)
@@ -339,7 +367,12 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
         // first five fold away under its clip while the row springs from N files to five.
         let closing = cx.expanded.has_timed() && is_shutting(spec.get_disclosure(cx.expanded));
         let row = if closing { row.clip_soft(0.0) } else { row };
-        row.fold_glide(crate::disclosure::fold(k))
+        let spring = if spec.settling_file_diff_in(cx.expanded) {
+            rune::Spring::NONE
+        } else {
+            crate::disclosure::fold(k)
+        };
+        row.fold_glide(spring)
             .fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
     } else if spec.key.starts_with("a-") || matches!(spec.content, RowContent::CompactionQueued(_))
     {
@@ -480,6 +513,27 @@ impl RowSpec {
         self.key
             .strip_prefix("q-")
             .is_some_and(|id| is_shutting(expanded.get_prefixed("tool:", id)))
+    }
+
+    #[inline]
+    fn settling_file_diff_in(&self, expanded: &Disclosures) -> bool {
+        if !expanded.has_settling_file_diff() {
+            return false;
+        }
+        if let Some(id) = self.key.strip_prefix("td-") {
+            return expanded.any_settling_file_diff_parts("tool:turn-diff-", id, "/");
+        }
+        if matches!(
+            &self.content,
+            RowContent::Turn { detail, .. }
+                if matches!(detail.kind, TurnRowKind::Calls { kind: crate::turns::Calls::Files, .. })
+        ) {
+            return true;
+        }
+        if let Some(id) = self.key.strip_prefix("p-") {
+            return expanded.any_settling_file_diff_parts("tool:", id, "/");
+        }
+        self.key.starts_with("c-") && !self.key.starts_with("c-ev-")
     }
 
     /// Only a group with its own disclosure has a rail and a virtual stack of steps.
@@ -675,18 +729,7 @@ impl RowSpec {
                 }
             }),
         };
-        let row = self.wrap_row_ops(s, None, el, WrapOpts { body_open: Some(open), ..WrapOpts::new(self.streaming) });
-        // Claimed results are standalone calls. Their inner clip feathers the
-        // ink; retain the closing row clip without fading the rim a second time.
-        if !self.streaming
-            && steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
-                t.name == "wait" && *t.status == opencode_kit::model::ToolStatus::Completed
-            })
-            && self.shutting_in(s.expanded())
-        {
-            return row.fold_feather(0.0);
-        }
-        row
+        self.wrap_row_ops(s, None, el, WrapOpts { body_open: Some(open), ..WrapOpts::new(self.streaming) })
     }
 
     #[inline(never)]
@@ -708,8 +751,8 @@ impl RowSpec {
     }
 
     #[inline(never)]
-    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
-        let heading = s.assistive().then(|| turn_heading_el(turn, more, text));
+    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, _text: &str, bubble: El) -> El {
+        let heading = s.assistive().then(|| turn_heading_el(turn, more));
         self.wrap_row_ops(s, heading, bubble, WrapOpts::new(self.streaming))
     }
 
@@ -730,6 +773,7 @@ impl RowSpec {
             max_w: opts.max_w,
             pl: opts.pl,
         };
+        let heading = heading.or_else(|| (self.is_reply_head() && s.assistive()).then(reply_heading_el));
         let mut row = wrap_row_shell(self, &cx, heading, el);
         if software_decorative_reduced {
             return row;

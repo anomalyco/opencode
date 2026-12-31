@@ -236,17 +236,6 @@ const BIT_OUTPUT_HAS_URLS: u16 = 1 << 4;
 const BIT_BG_PLACEHOLDER: u16 = 1 << 5;
 const BIT_SCRIPT_ERROR: u16 = 1 << 8;
 const BIT_MCP_APP: u16 = 1 << 9;
-const WAIT_SHIFT: u32 = 6;
-
-/// A claimed job result is delivered here instead of in a separate notice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum WaitOutput {
-    #[default]
-    StatusOnly,
-    Result,
-    FailedResult,
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq)]
 struct SummaryBits(u16);
@@ -327,13 +316,6 @@ impl ToolSummary {
     pub fn is_bg_placeholder(&self) -> bool { self.bits.0 & BIT_BG_PLACEHOLDER != 0 }
     pub fn script_error(&self) -> bool { self.bits.0 & BIT_SCRIPT_ERROR != 0 }
     pub fn has_mcp_app(&self) -> bool { self.bits.0 & BIT_MCP_APP != 0 }
-    pub fn wait_output(&self) -> WaitOutput {
-        match (self.bits.0 >> WAIT_SHIFT) & 3 {
-            1 => WaitOutput::Result,
-            2 => WaitOutput::FailedResult,
-            _ => WaitOutput::StatusOnly,
-        }
-    }
     /// Precomputed `\n`-delimited line count of cleaned, trimmed output for collapsed `execute` rows.
     pub fn clean_output_lines(&self) -> Option<usize> {
         let n = match &self.meta {

@@ -10,8 +10,8 @@ use super::list::{Context, RowEvent};
 use crate::features::session_links::{self, Links};
 use crate::prelude::*;
 
-/// Assistant text: Markdown in a box padded 3 from the left, streaming until the message
-/// completes.
+/// Assistant text: Markdown in a box padded 3 from the left, streaming until the response ends or
+/// the message completes.
 pub struct TextPart {
     root: View,
     markdown: Markdown,
@@ -111,7 +111,8 @@ impl TextPart {
             self.find.hooked();
         }
         self.markdown.conceal(cx.conceal);
-        let streaming = message.time.completed.is_none();
+        // The text is final once the provider response ends, even while tools in the same step still run.
+        let streaming = message.time.streamed.is_none() && message.time.completed.is_none();
         if cx.find.is_some() && !text.is_empty() && self.markdown.with_markdown(str::is_empty) {
             if self.streaming.replace(streaming) != streaming {
                 self.markdown.streaming(streaming);

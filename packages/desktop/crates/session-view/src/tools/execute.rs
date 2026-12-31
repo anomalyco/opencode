@@ -1,4 +1,4 @@
-//! Execute: flat `Execute` block under `full_codemode` (`anomalyco/opencode#66509`, `#67434`,
+//! Execute: flat `Execute` block (`anomalyco/opencode#66509`, `#67434`,
 //! `tool-renderer.tsx:2110-2460`, `message-part.css:1213-1240`, `timeline-next.css:71-81`) and
 //! shared helpers for `ScriptTool` (`tools/codemode.rs`), `ExecuteDetails` (`tools/details.rs`),
 //! and script change output rows (`tools/script.rs`).
@@ -32,7 +32,7 @@ use std::sync::Arc;
 use opencode_kit::json::lenient::{KeyStr, map_visitor};
 use opencode_kit::model::ToolStatus;
 use rune::{El, Tx, col, el, row, text};
-use serde_json::{Value, value::RawValue};
+use serde_json::value::RawValue;
 
 use super::console::{capped, console};
 use super::{Call, Ctx, Display, Fold, Press, Trigger, body, output, still, sub_key, trigger, trigger_inner};
@@ -133,7 +133,7 @@ pub(crate) fn flat_output_prefix<'a>(c: &Call<'a>, max_bytes: usize) -> Cow<'a, 
     }
 }
 
-/// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
+/// Whether a flat `execute` block renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
     if c.summary().execute().is_some_and(|e| e.has_any_tool_str) || has_error(c) {
         return true;
@@ -141,7 +141,7 @@ pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
     !after_changes && has_script_output(c)
 }
 
-/// Flat `Execute` block used in the New timeline when `full_codemode` is enabled
+/// Flat `Execute` block used in the New timeline when script flattening is disabled
 /// (`tool-display.tsx:84`, `tool-renderer.tsx:2155-2167`, `opencode#67434`): static muted
 /// title locked open over flush-left calls in the UI sans face, with `Output` moving after the
 /// script's file changes when `after_changes` is true.
@@ -265,16 +265,56 @@ map_visitor!('de, RawInputEntries<'de>, RawInputEntries(None), |map| {
     Ok(RawInputEntries(Some(out)))
 });
 
-fn format_raw_input_value(raw: &str) -> String {
+/// Single-pass 2-space pretty-printer for validated JSON containers; preserves raw tokens verbatim.
+fn pretty_format_json(raw: &str) -> String {
+    let push_nl = |out: &mut String, d: usize| { out.push('\n'); for _ in 0..d { out.push_str("  "); } };
+    let (bytes, mut out) = (raw.as_bytes(), String::with_capacity(raw.len() + raw.len() / 4));
+    let (mut i, mut depth, mut after_open) = (0usize, 0usize, false);
+    while let Some(&b) = bytes.get(i) {
+        if matches!(b, b' ' | b'\t' | b'\n' | b'\r') { i += 1; continue; }
+        if matches!(b, b'}' | b']') {
+            depth = depth.saturating_sub(1);
+            if !after_open { push_nl(&mut out, depth); }
+            after_open = false;
+            out.push(char::from(b));
+            i += 1;
+            continue;
+        }
+        if after_open { push_nl(&mut out, depth); after_open = false; }
+        let start = i;
+        i += 1;
+        match b {
+            b'{' | b'[' => { out.push(char::from(b)); depth += 1; after_open = true; }
+            b',' => { out.push(','); push_nl(&mut out, depth); }
+            b':' => out.push_str(": "),
+            b'"' => {
+                let mut esc = false;
+                while let Some(&c) = bytes.get(i) {
+                    i += 1;
+                    if esc { esc = false; } else if c == b'\\' { esc = true; } else if c == b'"' { break; }
+                }
+                out.push_str(&raw[start..i]);
+            }
+            _ => {
+                while bytes.get(i).is_some_and(|&c| {
+                    !matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b',' | b':' | b'{' | b'}' | b'[' | b']' | b'"')
+                }) { i += 1; }
+                out.push_str(&raw[start..i]);
+            }
+        }
+    }
+    out
+}
+
+fn format_raw_input_value(raw: &str) -> Cow<'_, str> {
+    let raw = raw.trim();
     if raw.starts_with('"') {
-        return serde_json::from_str::<String>(raw).unwrap_or_default();
+        return serde_json::from_str::<KeyStr<'_>>(raw).map_or(Cow::Borrowed(""), |k| k.0);
     }
-    if matches!(raw, "null" | "true" | "false") {
-        return raw.to_owned();
+    if !raw.starts_with(['{', '[']) || matches!(raw, "{}" | "[]") {
+        return Cow::Borrowed(raw);
     }
-    serde_json::from_str::<Value>(raw)
-        .and_then(|v| serde_json::to_string_pretty(&v))
-        .unwrap_or_default()
+    Cow::Owned(pretty_format_json(raw))
 }
 
 /// Keep the report above the calls, even when its failing call is outside the visible page.

@@ -273,7 +273,7 @@ pub(crate) fn save(s: &App) {
     let own = crate::servers::runtime::active(s);
     let pickers = &s.composer_ext.pickers;
     let catalog = &*pickers.catalog;
-    if !s.persists() || !own.is_sidecar() || s.launch.saved_list.is_some() || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) || catalog.models.is_empty() {
+    if !s.persists() || !own.is_sidecar() || s.launch.lists_saved(own.as_str()) || !matches!(s.launch.phase(own.as_str()), Some(super::super::Phase::Connected)) || catalog.models.is_empty() {
         return;
     }
     let crate::Source::Live { server, .. } = &*s.source else { return };

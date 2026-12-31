@@ -74,14 +74,18 @@ pub enum FilesJob {
         directory: String,
         target: String,
     },
-    /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
+    /// Resolves a clicked relative inline-code path against `directory` (exact folder listing first,
+    /// plus `/api/fs/find` fallback when the entry is missing and the directory is not a home/root
+    /// directory).
     ResolveCodeLink {
         session_id: String,
         server_base: String,
         directory: String,
+        home: String,
         path: String,
         code: String,
         lines: Option<(u32, u32)>,
+        origin: crate::ops::OpenOrigin,
     },
 }
 
@@ -110,6 +114,7 @@ pub enum FilesReply {
         directory: String,
         code: String,
         lines: Option<(u32, u32)>,
+        origin: crate::ops::OpenOrigin,
         target: Option<ResolvedCodeLink>,
     },
 }
@@ -384,7 +389,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         Vec::new()
     }
     /// A file tab is about to open in `sid` from `origin`, before the Open file launcher (if
-    /// it shows) gives way to it.
+    /// it shows) gives way to it. Picking from the sidebar or launcher keeps its tree shown,
+    /// opening directly from the timeline shuts it, and opening elsewhere leaves it alone.
     fn file_tab_opening(&mut self, sid: &str, origin: crate::ops::OpenOrigin) {
         let _ = (sid, origin);
     }
@@ -440,23 +446,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (p, sid, directory, path);
         None
     }
-    /// Returns the certified `RetainedLayerId` when `(sid, path)` is the window's single
-    /// designated `PoseOnly` Files HTML scroll owner right now (`None` otherwise).
-    fn html_pose_layer_id(&self, p: &Pal, sid: &str, path: &str) -> Option<rune::present::RetainedLayerId> {
+    /// Returns a host-provided live browser preview for HTML file `(sid, path)`, when the host
+    /// lends the Files viewer a real embedded browser. `None` falls back to the inert static HTML
+    /// preview.
+    fn browser_file_viewer(&self, p: &Pal, sid: &str, path: &str) -> Option<El> {
         let _ = (p, sid, path);
         None
     }
-    /// Returns the certified `RetainedLayerId` when the narrow Files view's selected source file
-    /// `(sid, path)` is the window's single designated `PoseOnly` scroll owner right now (`None`
-    /// otherwise, and always for docked or plugin `ui.codeView` tabs).
-    fn code_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        let _ = (p, sid, path);
-        None
+    /// Returns whether `(sid, path)` is the window's single designated `PoseOnly` Files HTML scroll
+    /// owner right now.
+    fn html_owns_pose(&self, _sid: &str, _path: &str) -> bool {
+        false
     }
     /// Returns the host's inline PDF viewer element for `(sid, path)`, if supported.
     fn pdf_file_viewer(
@@ -483,7 +483,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = sid;
     }
 
-    /// Whether workspace-relative `path` should open as a live page in the embedded browser pane.
+    /// Whether workspace-relative `path` can open as a live page in the embedded browser pane
+    /// through the viewer's explicit Open in browser action.
     fn opens_as_page(&self, path: &str) -> bool {
         let _ = path;
         false

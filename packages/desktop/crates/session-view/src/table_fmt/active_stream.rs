@@ -126,6 +126,7 @@ pub(super) struct ActiveStream {
     out: OutBuf,
     lineage: OutputLineage,
     mutated_prior: bool,
+    pub(super) lock_headers: bool,
 }
 
 impl ActiveStream {
@@ -146,6 +147,7 @@ impl ActiveStream {
             out: OutBuf::Unedited,
             lineage: OutputLineage::PrefixMonotonic { edit_epoch: 0 },
             mutated_prior: false,
+            lock_headers: super::lock_short_headers(),
         })
     }
 
@@ -176,6 +178,7 @@ impl ActiveStream {
             out: OutBuf::Unedited,
             lineage: OutputLineage::PrefixMonotonic { edit_epoch: 0 },
             mutated_prior: true,
+            lock_headers: super::lock_short_headers(),
         });
         st.advance(src, streaming, verified, false, true);
         if !verified {
@@ -600,6 +603,7 @@ impl ActiveStream {
                             streaming,
                             verified,
                             capture_open,
+                            lock_headers: self.lock_headers,
                             start_cursor: close_pos,
                             start_settled: if settle_closed { close_pos } else { self.settled_len },
                             start_fence: FenceState::Open,
@@ -625,6 +629,7 @@ impl ActiveStream {
                     streaming,
                     verified,
                     capture_open,
+                    lock_headers: self.lock_headers,
                     start_cursor: self.settled_len,
                     start_settled: self.settled_len,
                     start_fence: self.settled_fence,

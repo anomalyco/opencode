@@ -13,7 +13,7 @@ use super::summary::{
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
 };
 use super::{ColdStr, PayloadTail, SHELL_MESSAGE, TOOL_ERROR, TOOL_OUTPUT, TOOL_RAN, ToolPayloadInner};
-use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64_tool_parts, hash64_u64_i64, lenient_arms, seq_visitor};
+use crate::model::parse::lenient::{Atom, KeyStr, drain_map, drain_seq, hash64_tool_parts, hash64_u64_i64, lenient_arms, map_visitor, seq_visitor};
 
 /// Built-in file-mutation and script tools whose wire `metadata` may carry unread `"filediff"`,
 /// top-level `"diff"`, and `files[*].{"before", "after"}` blobs (top-level or inside Code Mode
@@ -440,31 +440,11 @@ pub(super) fn splice_out_members(src: &str, members: &mut [(usize, usize)]) -> S
 /// in one O(N) forward copy. Custom / MCP tool metadata is preserved losslessly.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_metadata_with_input(
-    tool_name: &str,
-    input_raw: ColdStr,
-    input: InputScanResult,
-    metadata_raw: &str,
-    wire_content_out: Option<&str>,
-    preset_meta_out: Option<Box<str>>,
-    wire_error: Option<Box<str>>,
-    wire_ran: Option<i64>,
-    keep_meta_out: bool,
-    compress: bool,
+    tool_name: &str, input_raw: ColdStr, input: InputScanResult, metadata_raw: &str,
+    wire_content_out: Option<&str>, preset_meta_out: Option<Box<str>>, wire_error: Option<Box<str>>,
+    wire_ran: Option<i64>, keep_meta_out: bool, compress: bool,
 ) -> ToolPayloadInner {
-    scan_metadata_with_filediff(
-        tool_name,
-        input_raw,
-        input,
-        metadata_raw,
-        None,
-        wire_content_out,
-        preset_meta_out,
-        wire_error,
-        wire_ran,
-        keep_meta_out,
-        compress,
-    )
-    .0
+    scan_metadata_with_filediff(tool_name, input_raw, input, metadata_raw, None, wire_content_out, preset_meta_out, wire_error, wire_ran, keep_meta_out, compress).0
 }
 
 /// Same as [`scan_metadata_with_input`], also returning whether `metadata_raw` contained a
@@ -472,17 +452,9 @@ pub(crate) fn scan_metadata_with_input(
 /// valid metadata JSON, falling back only if the combined visitor or trailing-data check fails.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scan_metadata_with_filediff(
-    tool_name: &str,
-    input_raw: ColdStr,
-    input: InputScanResult,
-    metadata_raw: &str,
-    shared_raw: Option<&Arc<str>>,
-    wire_content_out: Option<&str>,
-    preset_meta_out: Option<Box<str>>,
-    wire_error: Option<Box<str>>,
-    wire_ran: Option<i64>,
-    keep_meta_out: bool,
-    compress: bool,
+    tool_name: &str, input_raw: ColdStr, input: InputScanResult, metadata_raw: &str,
+    shared_raw: Option<&Arc<str>>, wire_content_out: Option<&str>, preset_meta_out: Option<Box<str>>,
+    wire_error: Option<Box<str>>, wire_ran: Option<i64>, keep_meta_out: bool, compress: bool,
 ) -> (ToolPayloadInner, bool) {
     scan_metadata_inner(tool_name, input_raw, input, metadata_raw, shared_raw, wire_content_out, None, preset_meta_out, wire_error, wire_ran, keep_meta_out, compress)
 }
@@ -765,23 +737,59 @@ pub(super) fn splice_inner_file_diff_meta(raw_meta: &str, splice_output: bool) -
     (Cow::Owned(cleaned), members)
 }
 
-/// Extracts ONLY `metadata.files[target_index].patch` via `RawValue` + `IgnoredAny`, skipping
-/// sibling patches (and any unspliced `files[*]` / `filediff` fields on non-built-in payloads)
-/// without building a `Value` tree.
+/// Streams `metadata.files[target_index].patch` without building a `Vec<&RawValue>` or `Value` DOM.
 pub(crate) fn extract_file_patch(metadata_raw: &str, target_index: usize) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Meta<'a> {
-        #[serde(borrow, default)]
-        files: Vec<&'a RawValue>,
+    let mut out = [None];
+    extract_file_patches(metadata_raw, &[target_index], &mut out);
+    out[0].take()
+}
+
+/// Streams `metadata.files[i].patch` for strictly ascending `targets` into `out` in one pass.
+/// Skips non-target elements and sibling keys via `IgnoredAny`, drains the full JSON document so
+/// `de.end()` validates trailing syntax, and applies last-wins on duplicate `"files"`/`"patch"` keys.
+pub(super) fn extract_file_patches(metadata_raw: &str, targets: &[usize], out: &mut [Option<String>]) {
+    out.fill(None);
+    if targets.is_empty() { return; }
+    struct FilePatch(Option<String>);
+    map_visitor!('de, FilePatch, FilePatch(None), |map| {
+        let mut patch = None;
+        while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+            if &*k == "patch" { patch = map.next_value::<crate::json::lenient::StrictLenientString>()?.0; } else { map.next_value::<IgnoredAny>()?; }
+        }
+        Ok(FilePatch(patch))
+    });
+    struct Files<'a>(&'a [usize], &'a mut [Option<String>]);
+    impl<'de> DeserializeSeed<'de> for Files<'_> {
+        type Value = ();
+        fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> { self.1.fill(None); d.deserialize_any(self) }
     }
-    #[derive(serde::Deserialize)]
-    struct FilePatch {
-        #[serde(default)]
-        patch: Value,
+    impl<'de> Visitor<'de> for Files<'_> {
+        lenient_arms!((), ());
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> { drain_map(map) }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            let (mut idx, mut pos) = (0usize, 0usize);
+            while let Some(&target) = self.0.get(pos) {
+                if idx == target {
+                    let Some(FilePatch(patch)) = seq.next_element()? else { return Ok(()); };
+                    if let Some(slot) = self.1.get_mut(pos) { *slot = patch; }
+                    pos += 1;
+                } else if seq.next_element::<IgnoredAny>()?.is_none() { return Ok(()); }
+                idx += 1;
+            }
+            drain_seq(seq)
+        }
     }
-    let meta = serde_json::from_str::<Meta<'_>>(metadata_raw).ok()?;
-    match serde_json::from_str::<FilePatch>(meta.files.get(target_index)?.get()).ok()?.patch {
-        Value::String(s) => Some(s),
-        _ => None,
+    struct Meta<'a>(&'a [usize], &'a mut [Option<String>]);
+    impl<'de> Visitor<'de> for Meta<'_> {
+        lenient_arms!((), ());
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> { drain_seq(seq) }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                if &*k == "files" { map.next_value_seed(Files(self.0, self.1))?; } else { map.next_value::<IgnoredAny>()?; }
+            }
+            Ok(())
+        }
     }
+    let mut de = serde_json::Deserializer::from_str(metadata_raw);
+    if de.deserialize_any(Meta(targets, out)).and_then(|()| de.end()).is_err() { out.fill(None); }
 }

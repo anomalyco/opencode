@@ -42,7 +42,6 @@ impl BrowserSurfaceHost for App {
         fn draft_dir(&self) -> &str;
         fn settings_open(&self) -> bool;
         fn find_focused(&self) -> bool;
-        fn browser_rpc_enabled(&self) -> bool;
         fn use_mock_browser(&self) -> bool;
         fn browser_plugin_ready(&self) -> bool;
         fn opens_as_page(&self, path: &str) -> bool;
@@ -135,14 +134,12 @@ impl BrowserSurfaceHost for App {
         crate::plugin_host::services::store =>
             fn store_generation(&self) -> u64 = generation;
             fn store_version(&self, plugin: &str, key: &str) -> u64 = store_version;
+            fn notify_store_changed(&self, plugin: &str, key: &str) = store_changed;
     }
 
     crate::kernel::forward_self_to! {
-        super::super::rpc =>
-            fn rpc_tab_or_session_busy(&self, tab_id: u64) -> bool = is_tab_or_session_busy;
-            fn rpc_on_tab_hibernated(&mut self, tab_id: u64) = on_tab_hibernated;
-            fn rpc_on_tab_closed(&mut self, tab_id: u64) = on_tab_closed;
-            fn rpc_grant_remote_navigation_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) = grant_remote_navigation_for;
+        super::super::tunnel =>
+            fn grant_remote_navigation_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) = grant_remote_navigation_for;
     }
 
     crate::kernel::forward_self_to! {
@@ -218,6 +215,7 @@ impl BrowserSurfaceHost for App {
     fn all_embeds_empty(&self) -> bool {
         self.kernel.slots.untracked(&EMBEDS).entries.is_empty()
             && crate::surfaces::files::pdf::is_empty(self)
+            && crate::surfaces::files::html_preview::is_empty(self)
             && crate::surfaces::mcp_apps::is_empty(self)
     }
     fn active_mounted_embed_tab_ids(&self) -> Vec<u64> { crate::plugin_host::native::embeds::active_mounted_tab_ids(self).into_iter().collect() }
@@ -231,6 +229,7 @@ impl BrowserSurfaceHost for App {
     }
     fn panes_shown(&self) -> (bool, bool) { crate::panels::panes_shown(self) }
     fn side_closing_active(&self) -> bool { self.kernel.slots.untracked(&SIDE).closing.session().is_some() }
+    fn side_reveals_from_end(&self) -> bool { self.kernel.slots.untracked(&SIDE).reveals_from_end() }
     fn note_panel_moved(&self) { crate::panels::state::flight::note_moved(self); }
     fn side_version(&self) -> u64 { self.kernel.slots.version(&SIDE) }
     fn side_structural_version(&self) -> u64 { crate::panels::structural_version(self).1 }
@@ -283,7 +282,12 @@ impl BrowserSurfaceHost for App {
     fn has_extension_notifications(&self) -> bool { crate::notifications::has_extension_notifications() }
     fn build_version(&self) -> &'static str { crate::updater::build_version() }
     fn official_dirs(&self) -> Vec<PathBuf> { crate::dirs::official() }
-    fn rpc_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String> { App::browser_rpc_session_directory(self, key, sid) }
+    fn transcripts_cell(&self) -> CellStamp { helpers::cell(&self.transcripts) }
+    fn edited_transcript_sessions(&self, cell: u64, from: u64, to: u64) -> Option<Vec<&str>> {
+        self.transcript_edits.edited_sessions(cell, from, to)
+    }
+    fn parked_session_busy(&self, server: &ServerKey, sid: &str) -> bool { helpers::parked_session_busy(self, server, sid) }
+    fn tab_session_busy(&self, tab_id: u64) -> bool { helpers::tab_session_busy(self, tab_id) }
     fn open_new_browser_tab_for_session(&mut self, sid: Option<&str>, url: &str, target_pane: Option<BrowserPaneTarget>, steal_focus: bool) -> u64 {
         App::open_new_browser_tab_for_session(self, sid, url, target_pane.map(to_session_pane), steal_focus)
     }

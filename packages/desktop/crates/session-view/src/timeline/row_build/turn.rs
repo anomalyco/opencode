@@ -65,13 +65,13 @@ mod ops {
         }
         fn slice_hash(&self, c: &TurnCall<'_>, detailed: bool, has_group: bool, range: Range<usize>) -> u64 {
             if detailed {
-                group_hash::detail_of(self, c.t, range, &c.ctx.detail, c.ctx.script_diffs, c.ctx.flatten_cm)
+                group_hash::detail_of(self, c.t, range, &c.ctx.detail, c.ctx.flatten_cm)
             } else {
-                group_hash::of(self, c.t, range, has_group, &c.ctx.detail, c.ctx.script_diffs, c.ctx.flatten_cm)
+                group_hash::of(self, c.t, range, has_group, &c.ctx.detail, c.ctx.flatten_cm)
             }
         }
         fn tile_ver(&self, c: &TurnCall<'_>, row_key: &str, open: bool, group: &[Loc], range_end: usize) -> Option<u64> {
-            group_hash::events_tile_stamp(self, &c.t.session, row_key, open, group, &c.t.messages[c.span.start..range_end], c.ctx.script_diffs)
+            group_hash::events_tile_stamp(self, &c.t.session, row_key, open, group, &c.t.messages[c.span.start..range_end])
         }
         fn group_settling(&self, key: &str, closed_hash: Option<u64>) -> bool {
             turns::group_settling(self, key, closed_hash)
@@ -126,9 +126,6 @@ mod ops {
         }
         fn build_question(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
             c.spec.wrap_question(self, id, status, payload, crate::question_row::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
-        }
-        fn build_secret(&self, c: &TurnCall<'_>, p: &Pal, id: &str, status: &ToolStatus, payload: &ToolPayload) -> El {
-            c.spec.wrap(self, crate::tools::secret::view(self, p, &c.t.session, id, status, payload).pt(c.span.pt))
         }
         fn reasoning_scan(&self, c: &TurnCall<'_>, a: &ReasoningScanArgs<'_>) -> (TextScan, ThoughtStreamMeta) {
             stream_key::reasoning_scan_and_meta(self, c.t, a.mi, a.pi, a.msg, &c.spec.key, a.body, a.part_streaming, c.ctx.fade, a.pace)
@@ -219,7 +216,6 @@ pub(in crate::timeline) fn fold_span<'a, S: TimelineHost>(
         [
             live,
             s.is_session_stopped(&t.session),
-            s.full_codemode(&t.session),
             s.flatten_code_mode(),
         ],
     )

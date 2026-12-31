@@ -557,7 +557,27 @@ pub fn any(s: &App) -> bool {
 
 /// How many snoozed tabs a window's saved row (`rune.snoozedTabs`, JSON text) holds.
 pub fn count_row(text: &str) -> usize {
-    serde_json::from_str::<Vec<Value>>(text).map_or(0, |list| list.len())
+    struct ArrayLen(usize);
+    impl<'de> serde::de::Deserialize<'de> for ArrayLen {
+        fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = ArrayLen;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON array")
+                }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut n = 0usize;
+                    while seq.next_element::<opencode_kit::json::lenient::StrictIgnored>()?.is_some() {
+                        n += 1;
+                    }
+                    Ok(ArrayLen(n))
+                }
+            }
+            d.deserialize_seq(V)
+        }
+    }
+    serde_json::from_str::<ArrayLen>(text).map_or(0, |a| a.0)
 }
 
 /// Sessions `ids` on `server` were deleted: their snoozed tabs go, never to come back broken.
@@ -684,7 +704,7 @@ pub fn menu_lines(s: &App, uid: &str) -> Vec<Line> {
     if !on(s) || s.tab(uid).is_none_or(Tab::is_draft) {
         return Vec::new();
     }
-    vec![Line::Sub { id: "snooze".into(), title: opencode_i18n::t!("rune.tabs.snooze").into(), menu: submenu(s) }]
+    vec![Line::Sub { id: "snooze".into(), title: opencode_i18n::t!("rune.tabs.snooze").into(), enabled: true, menu: submenu(s) }]
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

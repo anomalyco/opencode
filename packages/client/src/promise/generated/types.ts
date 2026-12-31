@@ -49,7 +49,12 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiFile = { path: string; content: string }
+export type PluginGuiBundle = {
+  directory: string
+  manifest: string
+  revision: string
+  options: { [x: string]: JsonValue }
+}
 
 export type SessionID = string
 
@@ -250,6 +255,8 @@ export type ModelMaxTokensField = "max_completion_tokens" | "max_tokens"
 
 export type ModelCacheFormat = "anthropic" | "alibaba"
 
+export type ModelToolUpdate = "add" | "remove" | "replace"
+
 export type ModelMediaInput = "assets" | "state" | "root"
 
 export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
@@ -408,10 +415,6 @@ export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number 
 
 export type FormValue1 = string | number | boolean | Array<string>
 
-export type EnvSecretName = string
-
-export type EnvSecretScope = "global" | "project"
-
 export type SessionStatus =
   | { type: "idle" }
   | {
@@ -434,6 +437,13 @@ export type SpaceRevision = number
 export type PersistentPtyHandoff = { directory: string; instanceID: string; ticket: string; expiresAt: number }
 
 export type BlobListCursor = string
+
+export type BrowserTunnelToken = {
+  ticket: string
+  expiresIn: number
+  protocol: 1
+  path: "/api/experimental/browser/tunnel"
+}
 
 export type AutomationID = string
 
@@ -468,8 +478,6 @@ export type ArtifactVisibility = "local" | "private" | "public"
 export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
-
-export type EnvSecretID = string
 
 export type MachineTransport =
   | { type: "websocket" }
@@ -570,15 +578,6 @@ export type ConfigModelVariantSettings = { compaction?: ProviderCompaction; enco
 export type PermissionRule = { action: string; resource: string; effect: PermissionEffect }
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
-
-export type PluginGuiBundle = {
-  directory: string
-  manifest: string
-  revision: string
-  options: { [x: string]: JsonValue }
-  files?: Array<PluginGuiFile>
-  filesError?: string
-}
 
 export type AutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
@@ -931,6 +930,7 @@ export type ModelCompatibility = {
   supportsThinkingBlockBinding?: boolean
   supportsEffortUpdates?: boolean
   supportsSystemUpdates?: boolean
+  supportsToolUpdates?: Array<ModelToolUpdate>
   mediaInput?: ModelMediaInput
 }
 
@@ -1325,15 +1325,6 @@ export type ArtifactInfo = {
   url: string
   visibility?: ArtifactVisibility
   time: ArtifactTime
-}
-
-export type EnvSecretSummary = {
-  id: EnvSecretID
-  name: EnvSecretName
-  scope: EnvSecretScope
-  projectID?: ProjectID
-  timeCreated: number
-  timeUpdated: number
 }
 
 export type MachineStatus =
@@ -2471,15 +2462,6 @@ export type SessionAssetRemoved = {
   data: { sessionID: SessionID; assetID: string }
 }
 
-export type EnvSecretUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "env_secret.updated"
-  location?: LocationRef
-  data: { name: EnvSecretName; scope: EnvSecretScope; projectID?: ProjectID }
-}
-
 export type SessionStatusUpdated = {
   id: EventID
   created: number
@@ -3181,28 +3163,20 @@ export type ConfigEntry =
           console_watches?: boolean
           model_promotions?: boolean
           model_speeds?: boolean
-          full_codemode?: boolean
-          codemode_wait?: boolean
-          subagent_join?: boolean
           codemode_repl?: boolean
-          codemode_shell_timeout?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean
-          opencode_api?: boolean
-          idle_compaction?: boolean
-          compaction_jobs?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
-          identity_status?: boolean
-          browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
-          no_project?: boolean
           sidebar_multi_select?: boolean
-          env_secrets?: boolean
+          side_threads?: boolean
+          remote_gui_plugins?: boolean
+          full_codemode?: boolean | { [x: string]: boolean }
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -3660,7 +3634,6 @@ export type V2Event =
   | SessionAssetAdded
   | SessionAssetUpdated
   | SessionAssetRemoved
-  | EnvSecretUpdated
   | SessionStatusUpdated
   | SessionIdle
   | TuiPromptAppend
@@ -4065,8 +4038,6 @@ export type PluginListOutput = { location: LocationPublicRef; data: Array<Plugin
 export type PluginGuiInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly id: string
-  readonly include?: "files" | undefined
-  readonly revision?: string | undefined
 }
 
 export type PluginGuiOutput = { location: LocationPublicRef; data: PluginGuiBundle }
@@ -4084,6 +4055,13 @@ export type PluginUpdateInput = {
 }
 
 export type PluginUpdateOutput = void
+
+export type ExperimentalPluginGuiBundleInput = {
+  readonly pluginID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalPluginGuiBundleOutput = globalThis.Uint8Array
 
 export type SessionListInput = {
   readonly limit?: number | undefined
@@ -4650,6 +4628,20 @@ export type ExperimentalSessionImportOutput = { data: SessionInfo }["data"]
 export type ExperimentalSessionExportInput = { readonly sessionID: string; readonly sanitize?: boolean | undefined }
 
 export type ExperimentalSessionExportOutput = { data: SessionTransferData }["data"]
+
+export type ExperimentalSessionSideCreateInput = { readonly sessionID: string; readonly question: string }
+
+export type ExperimentalSessionSideCreateOutput = { data: SessionInfo }["data"]
+
+export type ExperimentalSessionSideListInput = { readonly sessionID: string }
+
+export type ExperimentalSessionSideListOutput = { data: Array<SessionInfo> }["data"]
+
+export type ExperimentalSessionSideMetadataInput = { readonly sessionID: string }
+
+export type ExperimentalSessionSideMetadataOutput = {
+  data: { mainSessionID: SessionID; agent?: AgentID | null; model?: ModelRef | null } | null
+}["data"]
 
 export type ExperimentalSessionSkillInput = {
   readonly sessionID: string
@@ -5329,7 +5321,6 @@ export type EventSubscribeInput = {
         | "session.asset.added"
         | "session.asset.updated"
         | "session.asset.removed"
-        | "env_secret.updated"
         | "session.status"
         | "session.idle"
         | "tui.prompt.append"
@@ -5488,7 +5479,21 @@ export type ExperimentalBlobRemoveInput = { readonly blobID: string }
 
 export type ExperimentalBlobRemoveOutput = void
 
-export type ExperimentalBrowserTunnelOutput = boolean
+export type ExperimentalBrowserTunnelTokenInput = {
+  readonly "x-opencode-ticket"?: string | undefined
+  readonly connectionID: string
+  readonly protocol: 1
+}
+
+export type ExperimentalBrowserTunnelTokenOutput = BrowserTunnelToken
+
+export type ExperimentalBrowserTunnelGrantInput = {
+  readonly connectionID: string
+  readonly target: { readonly host: string; readonly port: number }
+  readonly ports?: ReadonlyArray<number> | undefined
+}
+
+export type ExperimentalBrowserTunnelGrantOutput = void
 
 export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: string | undefined
@@ -5643,30 +5648,6 @@ export type ExperimentalArtifactsViewInput = {
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
 
-export type ExperimentalSecretListInput = {
-  readonly projectID?: string | undefined
-  readonly scope?: ("global" | "project") | undefined
-}
-
-export type ExperimentalSecretListOutput = { data: Array<EnvSecretSummary> }["data"]
-
-export type ExperimentalSecretSetInput = {
-  readonly name: string
-  readonly value: string
-  readonly scope: "global" | "project"
-  readonly projectID?: string | undefined
-}
-
-export type ExperimentalSecretSetOutput = { data: EnvSecretSummary }["data"]
-
-export type ExperimentalSecretRemoveInput = {
-  readonly name: string
-  readonly scope: "global" | "project"
-  readonly projectID?: string | undefined
-}
-
-export type ExperimentalSecretRemoveOutput = void
-
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined
   readonly kind?: ("shell" | "subagent" | "image" | "video" | "codemode") | undefined
@@ -5795,8 +5776,6 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
-
-export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
@@ -5954,7 +5933,9 @@ export type ConfigShellsOutput = Array<ConfigShellOption>
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null } } | undefined
-  readonly experimental?: { readonly mcp_apps?: boolean | null; readonly env_secrets?: boolean | null } | undefined
+  readonly experimental?:
+    | { readonly mcp_apps?: boolean | null; readonly remote_gui_plugins?: boolean | null }
+    | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void

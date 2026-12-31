@@ -52,6 +52,17 @@ impl EngineManager {
             HostMsg::HibernateTab { tab_id } => self.handle_hibernate_tab(tab_id),
             HostMsg::DropHiddenFrame { tab_id } => self.handle_drop_hidden_frame(tab_id),
             HostMsg::Navigate { tab_id, url } => self.handle_navigate(tab_id, url),
+            HostMsg::NavigatePreview { tab_id, request_id, spec } => {
+                self.ensure_tab_unfrozen(tab_id);
+                self.set_user_reclaimed(tab_id, false);
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    t.prompts.agent_command(false);
+                    let not_ready = self.tab_not_ready(tab_id);
+                    crate::cdp_ledger::handle_navigate_preview(
+                        tab_id, request_id, not_ready, t, &self.next_cdp_id, &self.out_tx, &spec,
+                    );
+                }
+            }
             HostMsg::Back { tab_id } => self.handle_history_nav(tab_id, -1),
             HostMsg::Forward { tab_id } => self.handle_history_nav(tab_id, 1),
             HostMsg::Reload { tab_id, ignore_cache } => self.handle_reload(tab_id, ignore_cache),
@@ -238,9 +249,25 @@ impl EngineManager {
                 }
             }
             #[cfg(target_os = "macos")]
-            HostMsg::FrameRead { tab_id, accepted, .. } => {
-                if accepted && self.tabs.contains_key(&tab_id) {
-                    crate::handlers::note_macos_tab_accepted_frame(tab_id);
+            HostMsg::FrameRead { tab_id, pool, frame_id, accepted } => {
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    if accepted {
+                        crate::handlers::note_macos_tab_accepted_frame(tab_id);
+                    }
+                    if pool != 0 {
+                        let awake_scale = t.render_mode.is_awake().then(|| {
+                            t.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale
+                        });
+                        crate::mac_popup::on_frame_read(
+                            tab_id,
+                            &t.browser,
+                            &t.frames,
+                            &self.mach_port,
+                            pool,
+                            frame_id,
+                            awake_scale,
+                        );
+                    }
                 }
             }
             #[cfg(target_os = "linux")]

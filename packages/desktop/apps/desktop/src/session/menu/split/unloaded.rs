@@ -117,7 +117,7 @@ pub(super) fn copy_submenu(s: &App, server: &ServerKey, id: &str) -> Option<Line
     if !project_id.is_empty() {
         sub = sub.item(popup::Item::new(copy::COPY_PROJECT_ID, opencode_i18n::t!("session.copy.projectID")));
     }
-    Some(Line::Sub { id: "copy-menu".into(), title: opencode_i18n::t!("session.copy").into(), menu: sub })
+    Some(Line::Sub { id: "copy-menu".into(), title: opencode_i18n::t!("session.copy").into(), enabled: true, menu: sub })
 }
 
 fn copy_run(s: &mut App, server: &ServerKey, id: &str, picked: &str, tx: &mut Tx) -> bool {
@@ -220,7 +220,7 @@ pub(super) fn open_lines(s: &mut App, t: &Target) -> Vec<Line> {
                 .chain(audio_line(s, &t.server, &t.id))
                 .chain([Line::Sep])
                 .chain(copy_submenu(s, &t.server, &t.id))
-                .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting)])
+                .chain([super::facades::export::submenu(known && !exporting)])
                 .chain(plugins)
                 .chain([Line::Sep])
                 .chain(close)
@@ -231,7 +231,7 @@ pub(super) fn open_lines(s: &mut App, t: &Target) -> Vec<Line> {
         Spot::Header => [item("rename", opencode_i18n::t!("common.rename"), !regenerating)]
             .into_iter()
             .chain(super::super::pin_menu_extra(s, &t.server, &t.id))
-            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting)])
+            .chain([super::facades::export::submenu(!exporting)])
             .chain(plugins)
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect(),
@@ -242,7 +242,7 @@ pub(super) fn open_lines(s: &mut App, t: &Target) -> Vec<Line> {
             .chain(audio_line(s, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_submenu(s, &t.server, &t.id))
-            .chain([item("export", asks(opencode_i18n::t!("common.export")), !exporting)])
+            .chain([super::facades::export::submenu(!exporting)])
             .chain(plugins)
             .chain([Line::Sep, item("delete", asks(opencode_i18n::t!("common.delete")), true)])
             .collect(),

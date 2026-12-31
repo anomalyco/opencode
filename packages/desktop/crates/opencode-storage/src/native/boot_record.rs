@@ -143,10 +143,6 @@ pub(crate) fn build_bytes(tx: &Connection, bump_generation: bool) -> rusqlite::R
     for (id, on) in &plugins {
         w.push(Kind::Plugin, id, "", &[u8::from(*on)]);
     }
-    let trust: Vec<(String, String)> = tx.prepare_cached("SELECT id, sha256 FROM plugin_trust")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-    for (id, sha) in &trust {
-        w.push(Kind::Trust, id, "", sha.as_bytes());
-    }
     if let Some(loc) = super::journal::location(tx)? {
         w.push(Kind::Journal, "", "", &loc.encode());
         // This run keeps that journal: its records are this run's to trust next launch.

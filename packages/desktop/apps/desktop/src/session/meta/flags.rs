@@ -74,10 +74,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
     };
     let server = crate::servers::runtime::active(s).clone();
-    // New session needs the server default's no_project flag in every tab layout.
+    // Sidebar multi-select reads the default location's flags.
     apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     if settings_open {
-        // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
+        // Settings reads the server's default-location flags (the MCP Apps toggle).
         apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
         finish(s, stamp, false);
         return false;
@@ -118,7 +118,19 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
 /// Records reply `req` to a `Request::Flags` for the active server, arming the retry wake on failure.
 pub(crate) fn answered(s: &mut App, req: u64, directory: Option<String>, outcome: FlagsOutcome, tx: &mut rune::Tx) {
     let server = crate::servers::runtime::active(s).clone();
-    apply(s, Event::Answered { server, req, raw_dir: directory, outcome }, Some(tx));
+    let read_gui = |s: &App, dir: Option<&str>| {
+        (
+            location_flag_untracked(s, &server, None, "remote_gui_plugins"),
+            location_flag_untracked(s, &server, dir, "remote_gui_plugins"),
+        )
+    };
+    let dir_key = directory.clone();
+    let prev_remote_gui = read_gui(s, dir_key.as_deref());
+    apply(s, Event::Answered { server: server.clone(), req, raw_dir: directory, outcome }, Some(tx));
+    if read_gui(s, dir_key.as_deref()) != prev_remote_gui {
+        crate::plugin_host::runtime::poll_state::mark_dirty(s);
+        tx.instant();
+    }
 }
 
 /// Handles `config.updated` and `location.shutdown` SSE events (`packages/client/src/solid/data.ts:147-173`).
@@ -148,13 +160,6 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
     apply(s, Event::ConnectionReplaced(server.clone()), None);
 }
 
-/// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
-    let server = crate::servers::runtime::active(s).clone();
-    s.kernel.slots.get_mut(&FLAGS).set_fixture(&server, directory.as_deref(), name, enabled);
-}
-
 /// Reads boolean flag `name` for `session`'s directory on the active server (`false` if unset).
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.
@@ -181,20 +186,25 @@ pub(crate) fn mcp_apps_disabled(s: &App, session: &str) -> bool {
     session_flag_map(s, session, false).is_some_and(|m| m.get("mcp_apps").copied() != Some(true))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn set_cached_server_flag(s: &mut App, server: &ServerKey, name: &str, enabled: bool) {
     s.kernel.slots.get_mut(&FLAGS).set_cached_default(server, name, enabled);
 }
 
-/// The server's `full_codemode` flag (`packages/app/src/session/timeline/message-timeline.tsx:126`).
-pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
-    flag(s, session, "full_codemode")
-}
-
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,
-/// `Some(enabled)` once loaded (matches `createEnvSecretsEnabled` / `flags.list() !== undefined`).
+/// `Some(enabled)` once loaded (`flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
     Some(s.kernel.slots.get(&FLAGS).flags_for(server, None)?.get(name).copied().unwrap_or(false))
+}
+
+/// State of boolean flag `name` at `server`'s default location, or `None` while loading or when
+/// an older server omits the flag from `GET /api/experimental/flag`.
+pub(crate) fn server_flag_present(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
+    s.kernel.slots.get(&FLAGS).flags_for(server, None)?.get(name).copied()
+}
+
+/// Untracked lookup of boolean flag `name` at `server`'s `dir` (`None` = default location; returns `None` while loading or absent).
+pub(crate) fn location_flag_untracked(s: &App, server: &ServerKey, dir: Option<&str>, name: &str) -> Option<bool> {
+    Some(s.kernel.slots.try_untracked(&FLAGS)?.flags_for(server, dir)?.get(name).copied().unwrap_or(false))
 }
 
 /// Whether any listed server (or the active server) reports boolean flag `name` at its default
@@ -212,14 +222,4 @@ pub(crate) fn prune_maintenance(s: &mut App, keep_servers: &[ServerKey], live_di
     if s.kernel.slots.try_untracked(&FLAGS).is_some_and(|st| st.has_prunable(keep_servers, live_dirs)) {
         let _ = s.kernel.slots.get_mut(&FLAGS).prune_dead(keep_servers, live_dirs);
     }
-}
-
-/// The server's opt-in `env_secrets` flag at the active composer's workspace directory
-/// (`packages/app/src/secrets/enabled.ts`).
-pub(crate) fn env_secrets_for_composer(s: &App) -> bool {
-    let store = s.kernel.slots.get(&FLAGS);
-    if store.is_empty() { return false; }
-    let dir = s.composer_directory();
-    let raw = (!dir.is_empty()).then_some(dir.as_str());
-    store.flags_for(crate::servers::runtime::active(s), raw).and_then(|m| m.get("env_secrets").copied()).unwrap_or(false)
 }

@@ -1,7 +1,7 @@
 //! Matching typed `AiErrorReason` variants — mirrors `packages/ai/examples/errors/reasons.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{AiError, AiErrorReason, Client, Request, Result};
+use opencode_ai::{AiError, AiErrorReason, Client, Result, TextRequest};
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, (String, bool, bool))> {
     // #region reasons
@@ -23,14 +23,17 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, (Stri
     };
 
     let unknown_model = match client
-        .text(Request::prompt(provider.model("gpt-does-not-exist"), "Hi"))
+        .text(TextRequest::prompt(
+            provider.model("gpt-does-not-exist"),
+            "Hi",
+        ))
         .await
     {
         Ok(text) => text,
         Err(err) => describe(&err),
     };
     let bad_key = match client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             openai::OpenAi::from_env()
                 .api_key("sk-invalid")
                 .model("gpt-4.1-mini"),

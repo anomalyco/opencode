@@ -1,5 +1,5 @@
 //! Thin inherent `App` forwarding wrappers preserving existing `apps/desktop` call sites while
-//! the browser surface logic lives in free functions over `BrowserSurfaceHost` / `BrowserRpcHost`.
+//! the browser surface logic lives in free functions over `BrowserSurfaceHost`.
 
 use browser_pane::{ContextKind, PickedElement, PreviewSpec, TabDriver};
 use browser_policy::AppSchemeSource;
@@ -297,8 +297,8 @@ impl App {
     pub fn poll_browser(&mut self) -> bool {
         poll::poll_browser(self)
     }
-    pub(crate) fn poll_browser_at(&mut self, now: Instant) -> (bool, bool, bool) {
-        poll::poll_browser_at(self, now)
+    pub(crate) fn poll_browser_at(&mut self, now: Instant, now_clock: f64) -> (bool, bool, bool) {
+        poll::poll_browser_at(self, now, now_clock)
     }
 
     // --- preview ---

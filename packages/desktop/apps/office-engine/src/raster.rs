@@ -31,8 +31,8 @@ use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene,
 use crate::d3d_lane::{self, ExportOutcome, GpuLane, SlotCredits};
 
 const MAX_PIXELS: f64 = 4096.0 * 4096.0;
-/// Idle interval after which unreferenced shared slots and scratch buffers are trimmed.
-const IDLE_TRIM_AFTER: Duration = Duration::from_secs(30);
+/// Idle interval after which unreferenced shared slots, scratch buffers, and cached scenes are trimmed.
+pub(crate) const IDLE_TRIM_AFTER: Duration = Duration::from_secs(30);
 
 pub enum RasterJob {
     /// Lazily initializes `wgpu` + Vello shaders ahead of the first frame while a document parses.
@@ -41,7 +41,7 @@ pub enum RasterJob {
     ConfigureGpuLane(GpuLaneOffer),
     /// Host instruction to tear down the shared GPU frame lane for `epoch` and return to bytes.
     DisableGpuLane { epoch: u64, reason: String },
-    /// Reclaims idle shared pool slots and staging buffer (plus render target when `drop_scratch`).
+    /// Reclaims idle shared pool slots and staging buffer (plus render target and scaled scene when `drop_scratch`).
     TrimIdlePool { drop_scratch: bool },
     Page {
         doc_id: u64,
@@ -245,6 +245,7 @@ fn trim_gpu_idle(gpu: &mut Option<Gpu>, out: &Sender<(Response, Vec<u8>)>, drop_
     g.staging = None;
     if drop_scratch {
         g.target = None;
+        g.scaled = Scene::new();
     }
     g.device.poll(wgpu::PollType::Poll).ok();
     if let Some(lane) = g.lane.as_mut()
@@ -443,6 +444,7 @@ struct Gpu {
     target: Option<Target>,
     staging: Option<Staging>,
     lane: Option<GpuLane>,
+    scaled: Scene,
 }
 
 struct Target {
@@ -525,7 +527,7 @@ impl Gpu {
         if faulted.load(Ordering::Acquire) {
             return Err(format!("GPU device reported uncaptured error during init ({label})"));
         }
-        Ok(Self { device, queue, renderer, faulted, target: None, staging: None, lane: None })
+        Ok(Self { device, queue, renderer, faulted, target: None, staging: None, lane: None, scaled: Scene::new() })
     }
 
     fn init_default() -> Result<Self, String> {
@@ -619,9 +621,9 @@ impl Gpu {
 
         let css_w = if css_width.is_finite() && css_width > 0.0 { css_width } else { 1.0 };
         let css_h = if css_height.is_finite() && css_height > 0.0 { css_height } else { 1.0 };
-        let mut scaled = Scene::new();
+        self.scaled.reset();
         let transform = Affine::scale_non_uniform(f64::from(width) / css_w, f64::from(height) / css_h);
-        scaled.append(page_scene, Some(transform));
+        self.scaled.append(page_scene, Some(transform));
 
         let params = RenderParams {
             base_color: Color::TRANSPARENT,
@@ -629,9 +631,12 @@ impl Gpu {
             height,
             antialiasing_method: AaConfig::Area,
         };
-        self.renderer
-            .render_to_texture(&self.device, &self.queue, &scaled, &target.view, &params)
-            .map_err(|e| format!("vello render failed: {e}"))?;
+        let render_result = self
+            .renderer
+            .render_to_texture(&self.device, &self.queue, &self.scaled, &target.view, &params);
+        // Drop cloned image/font handles right after submit while keeping scratch Vec capacities warm.
+        self.scaled.reset();
+        render_result.map_err(|e| format!("vello render failed: {e}"))?;
 
         if let Some(lane) = self.lane.as_mut() {
             match lane.export(&self.device, &self.queue, &target.view, width, height, out) {

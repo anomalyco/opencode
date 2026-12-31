@@ -1,7 +1,7 @@
 //! Static service, method, signal, and field descriptors for every contract service.
 //! Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 
-use crate::{Capability, FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};
+use crate::{FieldSpec, Half, MethodSpec, ParamSpec, ServiceName, ServiceSpec, SignalSpec};
 
 /// Static contract descriptor for the `Sessions` service.
 pub static SESSIONS_SERVICE: ServiceSpec = ServiceSpec {
@@ -578,6 +578,7 @@ pub static VIDEO_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "Play", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }], ret: "()" },
         MethodSpec { name: "Pause", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }], ret: "()" },
         MethodSpec { name: "Seek", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }, ParamSpec { name: "seconds", ty: "number", optional: false }], ret: "()" },
+        MethodSpec { name: "SetRate", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }, ParamSpec { name: "rate", ty: "number", optional: false }], ret: "()" },
         MethodSpec { name: "SetMuted", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }, ParamSpec { name: "muted", ty: "boolean", optional: false }], ret: "()" },
         MethodSpec { name: "SetVolume", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }, ParamSpec { name: "volume", ty: "number", optional: false }], ret: "()" },
         MethodSpec { name: "SetLoop", yields: false, halves: &[], params: &[ParamSpec { name: "video", ty: "VideoId", optional: false }, ParamSpec { name: "looping", ty: "boolean", optional: false }], ret: "()" },
@@ -602,6 +603,9 @@ pub static AUDIO_SERVICE: ServiceSpec = ServiceSpec {
         MethodSpec { name: "Resume", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "Stop", yields: false, halves: &[], params: &[], ret: "()" },
         MethodSpec { name: "SetVolume", yields: false, halves: &[], params: &[ParamSpec { name: "volume", ty: "number", optional: false }], ret: "()" },
+        MethodSpec { name: "Position", yields: false, halves: &[], params: &[], ret: "AudioPosition?" },
+        MethodSpec { name: "Seek", yields: false, halves: &[], params: &[ParamSpec { name: "seconds", ty: "number", optional: false }], ret: "()" },
+        MethodSpec { name: "SetRate", yields: false, halves: &[], params: &[ParamSpec { name: "rate", ty: "number", optional: false }], ret: "()" },
         MethodSpec { name: "ListInputDevicesAsync", yields: true, halves: &[], params: &[], ret: "{ AudioInputDevice }" },
         MethodSpec { name: "StartCaptureAsync", yields: true, halves: &[], params: &[ParamSpec { name: "opts", ty: "AudioCaptureOptions", optional: true }], ret: "AudioCaptureHandle?" },
     ],
@@ -895,28 +899,6 @@ impl ServiceName {
             Self::Shaders => &[],
             Self::Secrets => &[],
         }
-    }
-
-    /// Capability declared in `contract.json` for acquiring this service, if any.
-    pub fn required_capability(self) -> Option<Capability> {
-        match self {
-            Self::Http => Some(Capability::Network),
-            Self::Process => Some(Capability::Process),
-            Self::Terminal => Some(Capability::Terminal),
-            Self::Browser => Some(Capability::Embeds),
-            Self::Power => Some(Capability::Power),
-            Self::Askpass => Some(Capability::Process),
-            Self::WebSocket => Some(Capability::Network),
-            Self::Embeds => Some(Capability::Embeds),
-            Self::Windows => Some(Capability::Windows),
-            Self::Secrets => Some(Capability::Secrets),
-            _ => None,
-        }
-    }
-
-    /// Whether acquiring this service requires a built-in/privileged plugin tier.
-    pub fn requires_builtin_tier(self) -> bool {
-        matches!(self, Self::Updater)
     }
 
     /// Static read-only field property names on this service.

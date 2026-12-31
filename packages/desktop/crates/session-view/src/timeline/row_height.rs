@@ -79,13 +79,13 @@ pub(crate) fn hold_layout_rects(keys: &[&str]) -> bool {
 
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline]
-pub(super) fn files_col_bucket<S: TimelineHost>(s: &S) -> Option<u32> {
-    inner::files_col_bucket(s)
+pub(super) fn files_col_bucket<S: TimelineHost>(s: &S, session: &str) -> Option<u32> {
+    inner::files_col_bucket(s, session)
 }
 
 #[inline]
-pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> LayoutInfo {
-    inner::layout(s, p, scroll_key)
+pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str, primary: bool) -> LayoutInfo {
+    inner::layout(s, p, scroll_key, primary)
 }
 
 thread_local! {
@@ -212,10 +212,10 @@ fn finalize_estimate(h: f32) -> Option<f32> {
 }
 
 
-fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool) -> Option<f32> {
+fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool, oversized: bool) -> Option<f32> {
     let slice = cap_utf8(text, ESTIMATE_MAX_BYTES).trim_end();
     // Narrow comment-card bubbles use a fixed 342 pt width (`parts.rs`, > `col_w * 0.82` when `col_w < 417.1`).
-    if slice.is_empty() || slice.contains("ses_") || !opencode_kit::mention::user_mentions(id).is_empty()
+    if slice.is_empty() || (!oversized && slice.contains("ses_")) || !opencode_kit::mention::user_mentions(id).is_empty()
         || (col_w * 0.82 < 342.0 && !opencode_kit::model::user_comments(id).is_empty()) { return None; }
     let bubble_w = (col_w * 0.82).min(crate::style::bubble_max()) - 24.0;
     if !bubble_w.is_finite() || bubble_w <= 0.0 { return None; }

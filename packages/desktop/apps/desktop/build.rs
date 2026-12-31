@@ -3,7 +3,7 @@ include!("delay_loaded.rs");
 // Build-time embedding and `.psbc` precompilation of built-in plugins (`plugins/`).
 #[cfg(feature = "embed-plugins")]
 include!("embed_plugins.rs");
-// Build-time `.psbc` precompilation of wasm32-reachable static host JS chunks.
+// Build-time `.psbc` precompilation of static host JS chunks.
 #[cfg(feature = "embed-plugins")]
 include!("host_chunks.rs");
 // Build-time `.psbcpack` externalization of built-in plugin modules (wasm32 and packaged macOS).

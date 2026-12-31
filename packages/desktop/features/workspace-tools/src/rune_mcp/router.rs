@@ -1,6 +1,7 @@
 //! Shared `desktop-rune-mcp-router` service, session-chain routing, off-router ancestor probes,
 //! and off-UI connection/parent-map disposal.
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
@@ -9,16 +10,15 @@ use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{ClientMcp, McpCall, McpResult};
 use rune::Waker;
 use rune::task::Queue;
-use rustc_hash::FxHashMap;
 
 use super::{
     EndpointKey, FolderKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, clean_dir,
-    folder_key, is_browser_tool, is_host_control_tool, lock, parents,
+    folder_key, is_host_control_tool, lock, parents,
 };
 
 /// Cached `(endpoint_key, session_id) -> parent_id` entries discovered via `/api/session/<id>`,
 /// keyed by [`Server::endpoint_key`] so distinct credentials on the same URL never share state.
-pub(super) type ParentCache = FxHashMap<(EndpointKey, String), Option<String>>;
+pub(super) type ParentCache = HashMap<(EndpointKey, String), Option<String>>;
 
 /// Explicit lifecycle state machine for the process-wide shared `desktop-rune-mcp-router` queue.
 /// Borrows a shared task-pool worker only while routing a `tools/call` (zero idle OS threads at
@@ -41,7 +41,7 @@ impl RouterState {
             return tx.clone();
         }
         let weak = Arc::downgrade(hub);
-        let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(FxHashMap::default()));
+        let parent_cache: Arc<Mutex<ParentCache>> = Arc::new(Mutex::new(HashMap::new()));
         let tx = rune::task::queue("desktop-rune-mcp-router", move |(router_srv, call)| {
             route(&weak, &router_srv, &parent_cache, call)
         });
@@ -66,15 +66,6 @@ fn route(
     let fk: FolderKey = (server.endpoint_key(), folder_key(&clean_dir(&call.directory)));
     if !hub.is_connection_active(&fk) {
         call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
-        return ControlFlow::Continue(());
-    }
-    // Hard enforcement at execution time (not merely hiding from `tools/list`): refuse `browser_*`
-    // and raw `browser_cdp` unconditionally on remote servers, and per session on local servers
-    // when that session is attached via `experimental.browser` v4.
-    if is_browser_tool(&call.name)
-        && let Some(reason) = hub.browser_tools_refusal(server, call.session_id.as_deref())
-    {
-        call.respond(McpResult::error(reason));
         return ControlFlow::Continue(());
     }
     if is_host_control_tool(&call.name)
@@ -148,16 +139,20 @@ fn match_window(
     if !inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none()) {
         return None;
     }
-    let mut merged_parents: FxHashMap<&str, Option<&str>> = FxHashMap::default();
+    let mut merged_parents: HashMap<&str, Option<&str>> = HashMap::new();
     for (k, v) in &cached_for_ep {
         merged_parents.insert(k.as_str(), v.as_deref());
     }
-    for win in inner.windows.values() {
-        if win.server.as_ref().is_some_and(|s| s.same_target(server)) {
-            win.known_parents.for_each(|k, v| {
-                merged_parents.insert(k, v);
-            });
-        }
+    let mut matching_wins: Vec<_> = inner
+        .windows
+        .iter()
+        .filter(|(_, win)| win.server.as_ref().is_some_and(|s| s.same_target(server)))
+        .collect();
+    matching_wins.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+    for (_, win) in matching_wins {
+        win.known_parents.for_each(|k, v| {
+            merged_parents.insert(k, v);
+        });
     }
 
     let root = parents::resolve_root(sid, &merged_parents);

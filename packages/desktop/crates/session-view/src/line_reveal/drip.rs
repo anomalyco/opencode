@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU64;
 
-use super::snap::{initial_stream_seed, next_reveal_offset, snap_stream_slice_with};
+use super::snap::{DiagramCursor, initial_stream_seed, next_reveal_offset, snap_stream_slice_with_cursor};
 use super::wake::EARLY_WAKE_GUARD;
 
 /// How long a reply's remaining buffer drains once its turn ends: 90 ms, linearly.
@@ -154,6 +154,7 @@ pub(super) struct Drip {
     last_tick: f64,
     origin: Origin,
     generation: Option<NonZeroU64>,
+    diagram: DiagramCursor,
     pub(super) shown: usize,
     pub(super) reasoning: bool,
 }
@@ -209,6 +210,7 @@ impl Drip {
             last_tick: now,
             origin,
             generation,
+            diagram: DiagramCursor::default(),
             shown: start,
             reasoning: false,
         }
@@ -336,16 +338,20 @@ impl Drip {
         };
         let quiet_release = target >= len && now - self.last_arrival >= TABLE_HOLD_MAX_SECS;
         let draining = matches!(self.phase, DripPhase::Draining { .. });
+        if matches!(self.origin, Origin::Snapshot) && self.generation.is_none() {
+            self.diagram = DiagramCursor::default();
+        }
         let snapped = if target >= len && (draining || matches!(self.phase, DripPhase::Done)) {
             self.phase = if live { DripPhase::Streaming } else { DripPhase::Done };
             len
         } else {
-            snap_stream_slice_with(text, target, quiet_release || draining).max(self.shown.min(len))
+            snap_stream_slice_with_cursor(text, target, quiet_release || draining, &mut self.diagram)
+                .max(self.shown.min(len))
         };
         if matches!(self.phase, DripPhase::Streaming)
             && target >= len
             && !quiet_release
-            && snapped < snap_stream_slice_with(text, len, true)
+            && snapped < snap_stream_slice_with_cursor(text, len, true, &mut self.diagram)
         {
             self.phase = DripPhase::HoldingTable { release_at: self.last_arrival + TABLE_HOLD_MAX_SECS };
         }
@@ -356,13 +362,13 @@ impl Drip {
         }
         let next_wake = match self.phase {
             DripPhase::Streaming if self.cursor < len as f64 => {
-                let next_k = next_reveal_offset(text, target, self.shown, quiet_release);
+                let next_k = next_reveal_offset(text, target, self.shown, quiet_release, self.diagram);
                 Some(self.wake_dt_to_boundary(len, now, next_k, step_dt))
             }
             DripPhase::HoldingTable { release_at } => Some((release_at - now + WAKE_MARGIN).max(0.001)),
             DripPhase::Draining { started_at, from } if self.shown < len => {
                 let rem = (started_at + DRAIN - now).max(0.0);
-                let next_k = next_reveal_offset(text, target, self.shown, true);
+                let next_k = next_reveal_offset(text, target, self.shown, true, self.diagram);
                 let dt_to_next = if next_k >= len || len <= from {
                     rem + WAKE_MARGIN
                 } else {
@@ -460,6 +466,9 @@ impl Drip {
     }
 
     fn snap_to_end(&mut self, len: usize, now: f64) {
+        if len < self.last_len {
+            self.diagram = DiagramCursor::default();
+        }
         self.cursor = len as f64;
         self.shown = len;
         self.last_len = len;

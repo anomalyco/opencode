@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { Api } from "../api.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
+import { OpenAIDecisions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
@@ -10,7 +11,9 @@ import { Provider } from "../provider.js"
 import { Auth } from "../route/auth.js"
 import { Endpoint } from "../route/endpoint.js"
 import { mergeRequestOptions } from "../schema/index.js"
+import catalog from "./catalog/azure.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
+import type { OpenAIDecisionOptions } from "./openai.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
 
 const RESPONSES_WEBSOCKET_ROTATE_AFTER_MS = 55 * 60 * 1000
@@ -47,7 +50,7 @@ const responses = Api.http({
 const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
 
 /**
- * Azure OpenAI on `resourceName` (or a `baseURL`): Responses, Chat, images and embeddings on the resource's
+ * Azure OpenAI on `resourceName` (or a `baseURL`): Responses, Chat, decisions, images and embeddings on the resource's
  * `openai.azure.com` host, and Claude on Foundry's Anthropic Messages under its `services.ai.azure.com` host, which
  * takes the resource key as `x-api-key` and rejects `api-key`.
  */
@@ -94,6 +97,7 @@ export const azure = ({
   }
   return Provider.make({
     id: "azure",
+    catalog,
     apis: {
       language: [
         responses.with<OpenAINativeOptionsInput>({
@@ -117,6 +121,7 @@ export const azure = ({
         }),
       ],
       image: OpenAIImages.api.with(openai),
+      decision: OpenAIDecisions.api.with<OpenAIDecisionOptions>(openai),
       embedding: OpenAIEmbeddings.api.with(openai),
     },
   })(settings)

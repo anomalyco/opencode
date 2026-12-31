@@ -34,8 +34,6 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
     let open = s.is_open(&k, default_open);
     // A fold springing shut keeps its body mounted under the row's clip until it lands.
     let shutting = !open && s.is_shutting(&k);
-    let raw = c.summary().error().unwrap_or("");
-    let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let id = format!("tool-{}", c.id);
     let title = name(c);
     let shell = matches!(c.name, "shell" | "bash");
@@ -46,19 +44,19 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
     let clipped = sub.as_deref().is_some_and(|t| {
         t.contains('\n') || {
             let action = if code.is_some() { 26.0 } else { 0.0 };
-            let needed = inset + trigger_width(&title, Some(t), sub_font) + super::codemode::repeat_width(c.summary().repeat_count()) + action;
+            let needed = inset + trigger_width(title, Some(t), sub_font) + super::codemode::repeat_width(c.summary().repeat_count()) + action;
             s.column_below(session, needed)
         }
     });
     // A failed call reads like the other rows (`timeline-next/tools/error-card.tsx`,
     // `basic-tool.css:229`): the tool muted, its subject bright, then a Failed tag, 6 apart.
-    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(text(title.clone()).key("title").font(UI).color(p.muted));
+    let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(text(title).key("title").font(UI).color(p.muted));
     if let Some(t) = sub.as_deref().filter(|_| !(open && clipped)) {
-        let first = t.lines().next().unwrap_or("").to_owned();
-        let sub_el = readable(p, text(first).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0);
+        let sub_el = readable(p, text(t.lines().next().unwrap_or("")).key("subtitle").font(sub_font).color(p.text).truncate_fade()).shrink().min_w(0.0);
         words = words.child(if shell { crate::style::align_baseline(sub_el, UI, sub_font) } else { sub_el });
     }
-    if let Some(badge) = super::codemode::repeat_badge(p, c.summary().repeat_count()) {
+    let repeat = c.summary().repeat_count();
+    if let Some(badge) = super::codemode::repeat_badge(p, repeat) {
         words = words.child(badge);
     }
     let inner = c.summary().from_execute() && !c.is_script_error();
@@ -68,19 +66,33 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
         crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true)
     };
     words = words.child(mark.key("failed"));
+    let mut a11y_label = opencode_i18n::t!("rune.tool.failed", tool = title);
+    if let Some(first) = sub.as_deref().and_then(|t| t.lines().next()).map(str::trim).filter(|s| !s.is_empty()) {
+        a11y_label.push(' ');
+        a11y_label.push_str(first);
+    }
+    if let Some(rep) = super::codemode::repeat_label(repeat) {
+        a11y_label.push(' ');
+        a11y_label.push_str(&rep);
+    }
     let button = row()
-        .key(id.clone())
+        .key(id.as_str())
         .h(24.0)
         .center_y()
         .shrink()
         .min_w(0.0)
         .role("button")
-        .label(opencode_i18n::t!("rune.tool.failed", tool = title))
+        .label(a11y_label)
         .expanded(open)
         .radius(4.0)
         .focus_default(p);
+    let (toggle_k, toggle_id, body_keys) = if open || shutting {
+        (k.clone(), id.clone(), Some((k, id)))
+    } else {
+        (k, id, None)
+    };
     let button = s
-        .attach_toggle(button, k.clone(), default_open, id.clone())
+        .attach_toggle(button, toggle_k, default_open, toggle_id)
         .child(words)
         .child(el().key("arrow").size(14.0, 14.0).ml(6.0).center().child(arrow(p, open).color(p.faint)));
     let actions: Vec<El> = code
@@ -92,17 +104,27 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
     let card = col().key("error-card").w_full().hover_group_focus().hover_motion(crate::style::HOVER_FADE, crate::style::HOVER_FADE).child(line);
     // A fold springing shut still builds its body: it stays painted under the row's clip until
     // the fold lands, and the wrapper below takes its height away on the press frame.
-    if !open && !shutting {
+    let Some((k, id)) = body_keys else {
         return card;
-    }
+    };
+    let raw = c.summary().error().unwrap_or("");
+    let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim();
     let copy_key = format!("copy-tool-{}-error", c.id);
-    let copy = crate::style::hover_reveal(s.copy_button(p, copy_key, cleaned.clone()));
+    let copy = crate::style::hover_reveal(s.copy_button(p, copy_key, cleaned.to_owned()));
     // `tool-error-card.css:151-172`: a selection in the content is state-bg-danger under text-base,
     // the window active or not.
     let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
     // `error-details-text` (`packages/ui/src/components/error-details.tsx:7`, `error-details.css:26`,
     // `opencode#65785`): click-focusable for keyboard scrolling (`tab_index(-1)`), no focus ring.
-    let mut content = col().key("error").w_full().pr(40.0).focusable(true).tab_index(-1).no_focus_ring();
+    let mut content = col()
+        .key("error")
+        .w_full()
+        .pr(40.0)
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
+        .role("group")
+        .label_static(opencode_i18n::t!("ui.tool.execute.error"));
     if let Some(t) = sub.filter(|_| clipped) {
         // `tool-error-card-subtitle`: a plain `overflow-y: auto` box's bar (`tool-error-card.css:117-122`).
         let full = col().w_full().max_h(super::console::MAX_H).mb(4.0);
@@ -110,7 +132,7 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
         content = content.child(s.scroll_subtitle(p, full, words));
     }
     let report = if c.summary().from_execute() {
-        s.execute_error_report(p, &cleaned)
+        s.execute_error_report(p, cleaned)
     } else {
         readable(p, text(cleaned).font(UI.lh(20.0)).color(p.danger).wrap_anywhere()).selection_style(picked).w_full()
     };
@@ -177,7 +199,7 @@ mod ops {
 fn shut_width_ops(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> f32 {
     let sub = subtitle(s, session, c);
     let font = if matches!(c.name, "shell" | "bash") { TOOL_CODE } else { UI.features("\"tnum\"") };
-    trigger_width(&name(c), sub.as_deref().map(|t| t.lines().next().unwrap_or("")), font)
+    trigger_width(name(c), sub.as_deref().map(|t| t.lines().next().unwrap_or("")), font)
 }
 
 /// A failed command's card shares its width with the command above it.
@@ -187,16 +209,16 @@ pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
 }
 
 /// The tool's name, as its trigger says it.
-fn name(c: &Call) -> String {
+fn name<'a>(c: &Call<'a>) -> &'a str {
     if c.is_script_error() {
-        return opencode_i18n::t!("ui.timeline.script.title").to_owned();
+        return opencode_i18n::t!("ui.timeline.script.title");
     }
     match c.name {
         // Named by what they did rather than the provider (`error-card.tsx`'s `titles`).
-        "websearch" => opencode_i18n::t!("ui.tool.searchWeb").to_owned(),
-        "webfetch" => opencode_i18n::t!("ui.tool.fetch").to_owned(),
-        "multiedit" => crate::turns::tool_title("edit").to_owned(),
-        other => crate::turns::tool_title(other).to_owned(),
+        "websearch" => opencode_i18n::t!("ui.tool.searchWeb"),
+        "webfetch" => opencode_i18n::t!("ui.tool.fetch"),
+        "multiedit" => crate::turns::tool_title("edit"),
+        other => crate::turns::tool_title(other),
     }
 }
 
@@ -239,7 +261,7 @@ fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String
 /// (`tool-error-card.tsx:107`, `tool-error-card.css:37`); "Failed" when there's nothing.
 pub fn summary(tool: &str, cleaned: &str) -> String {
     let tool = if tool == "bash" { "shell" } else { tool };
-    let tail = cleaned.strip_prefix(&format!("{tool} ")).unwrap_or(cleaned);
+    let tail = cleaned.strip_prefix(tool).and_then(|s| s.strip_prefix(' ')).unwrap_or(cleaned);
     let head = super::plain::one_line(tail.split(": ").next().unwrap_or(""));
     let mut chars = head.chars();
     match chars.next() {

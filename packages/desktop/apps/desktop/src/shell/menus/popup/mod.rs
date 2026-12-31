@@ -35,6 +35,11 @@ impl FallbackSeq {
 
 pub(crate) static FALLBACK_SEQ: opencode_kernel::Slot<FallbackSeq> = opencode_kernel::Slot::new();
 
+/// Whether a drawn Rune text-field context menu (`App::on_field_menu`) is currently open.
+pub(crate) fn field_menu_open(s: &App) -> bool {
+    s.kernel.slots.try_untracked(&FALLBACK_SEQ).is_some_and(|seq| seq.field != 0)
+}
+
 /// Dismisses the drawn popup menu only when it is serving an active Rune fallback
 /// (`App::on_popup_menu` or `App::on_field_menu`), leaving ordinary app, toolbar, and sidebar
 /// menus unaffected on window blur.
@@ -114,6 +119,7 @@ pub(crate) fn on_rune_field_menu(s: &mut App, req: rune::FieldMenuRequest, tx: &
 
 fn on_rune_field_menu_impl(s: &mut App, req: rune::FieldMenuRequest, tx: &mut rune::Tx) {
     let menu = menu_from_rune_popup(req.menu(), 0.0);
+    let menu = if opencode_ui::style::touch_controls() && !tx.by_keys() { menu.keep_focus() } else { menu };
     let anchor = PopupAnchor::Point(req.point().x, req.point().y);
     let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).field.wrapping_add(1).max(1);
     s.kernel.slots.get_mut(&FALLBACK_SEQ).field = seq;
@@ -168,7 +174,7 @@ fn with_default_edit_shortcuts(popup: &PopupMenu) -> PopupMenu {
 #[allow(unused_imports)]
 pub use opencode_ui::popup::{
     Align, Item, Menu, MenuButton, NATIVE, PRESS_ON_DOWN, PopupAnchor, PopupItem, PopupMenu, Side,
-    dismiss, key, menu_button, open, open_drawn, open_searchable, open_with_field, poll, view,
+    dismiss, dismiss_by_keys, key, menu_button, open, open_drawn, open_searchable, open_with_field, poll, view,
 };
 
 /// `menu` as a drawn surface, row `active` lit (specialized to [`App`] for storybook previews).

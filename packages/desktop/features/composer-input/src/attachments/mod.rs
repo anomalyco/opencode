@@ -23,13 +23,17 @@ use rune::{Tracked, Tx, Waker};
 pub use opencode_runtime::ContextFile;
 pub use reply_image::add_reply_image;
 pub use session_view::composer::attachments::{
-    MAX_BYTES, from_path, head, inputs, mime_for, name_of, native_mime, native_mime_for,
-    path_lines, push_unique, reconcile, remove_button,
+    MAX_BYTES, inputs, mime_for, name_of, native_mime, native_mime_for, path_lines, push_unique,
+    reconcile, remove_button,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use session_view::composer::attachments::{from_path, head};
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
 pub use handles::{PendingHandleEntry, PendingHandlePhase, PendingHandles, attach_handles};
+#[cfg(target_arch = "wasm32")]
+pub use handles::attach_web_files;
 pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so
@@ -257,6 +261,11 @@ impl<C> Attach<C> {
     /// Forwards [`MediaStore::transcript_ready`] to [`Self::store`].
     pub fn transcript_ready(&self, t: &Transcript) -> bool {
         self.store.transcript_ready(t)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_transcript_layout(&self, t: &Transcript) -> bool {
+        self.store.poll_transcript_layout(t)
     }
 
     /// Forwards [`MediaStore::adopt`] to [`Self::store`].

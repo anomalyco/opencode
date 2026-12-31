@@ -109,6 +109,7 @@ pub(super) fn refit(host: &mut dyn ServerRuntimeHost) -> bool {
             let (meta, mut half) = new_half(host, &l.key, true);
             half.park_media();
             host.checkout_mut().slot.parked.push((l.key.clone(), meta, half));
+            host.restore_saved_list(&l.key);
             if let Some(set) = &mut parked_keys {
                 set.insert(l.key.clone());
             }

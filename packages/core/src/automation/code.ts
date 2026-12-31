@@ -2,10 +2,9 @@ export * as AutomationCode from "./code.js"
 
 import { CodeMode } from "@opencode/codemode"
 import { Automation } from "@opencode/schema/automation"
-import { Array, Effect, Option, Result, Schema } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
-import { Flag } from "../flag.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
 import type { SessionMessage } from "../session/message.js"
@@ -109,29 +108,32 @@ export const authorize = Effect.fnUntraced(function* (
   const actions = (yield* resolveCapabilities(scanned).pipe(
     Effect.mapError(({ path }) => `Unknown Code Mode tool: ${path}`),
   )).actions
-  const policy = Permission.Policy.fromRules(agent.info?.permissions ?? [], session.permissions ?? [])
-  // A rule scoped to some resources (`vault:*: ask`) must prompt too, not only the catch-all `*`.
+  // Creation-time approval only grants the catch-all `*`; `run` restates scoped rules after it, so scoped `ask` rules
+  // (such as default `read: *.env`) stay denied unattended at runtime. Prompting for them upfront would ask for an
+  // approval that is discarded and fail stateless HTTP/Desktop creation with 403.
   const request = (item: string) => ({
     action: item,
-    resources: Array.dedupe([
-      "*",
-      ...Permission.Policy.scopedRules(policy, item).flatMap((rule) => (rule.effect === "ask" ? [rule.resource] : [])),
-    ]),
+    resources: ["*"],
     ...(invocation ?? { sessionID: session.id, agent: agent.id }),
   })
   const all = ["execute", ...actions]
+  // `resources` holds wildcard rule patterns (not concrete file paths), so keep them verbatim without path aliases.
+  const patternOptions = { aliases: {} }
   // Fail fast on any explicit deny before asking the user to approve earlier tools.
-  yield* Effect.forEach(all, (item) => permission.assertNotDenied(request(item)), { discard: true })
+  yield* Effect.forEach(all, (item) => permission.assertNotDenied(request(item), patternOptions), { discard: true })
   // A capability's approval also covers running the program; otherwise ask to run `execute` itself.
-  const allowed = yield* Effect.forEach(actions, (item) => permission.allows(request(item)))
+  const allowed = yield* Effect.forEach(actions, (item) => permission.allows(request(item), patternOptions))
   yield* Effect.forEach(
     allowed.every(Boolean) ? all : actions,
     (item) =>
-      permission.assert({
-        ...request(item),
-        // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
-        metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
-      }),
+      permission.assert(
+        {
+          ...request(item),
+          // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
+          metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
+        },
+        patternOptions,
+      ),
     { discard: true },
   )
 })
@@ -169,7 +171,7 @@ const resolveCapabilities = Effect.fnUntraced(function* (scanned: ProgramScan) {
 function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeMode.scanProgram>>) {
   const actions = new Set<string>()
   if (scanned.globals.has("fetch")) actions.add("webfetch")
-  // Approve referenced file access even if the flag is off, so enabling it later doesn't grant it unattended.
+  // Code automations always enable the full Code Mode runtime, so approve referenced file access up front.
   const bun = scanned.globals.get("Bun") ?? []
   if (scanned.modules.has("bun") || bun.some((use) => use.member === undefined)) {
     actions.add("read")
@@ -214,7 +216,7 @@ export const run = Effect.fnUntraced(function* (
   const actions = ["execute", ...resolved.success.actions]
   const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
   // Unattended rules come after the configured ones and the last match wins, so restate every scoped rule after the
-  // grant: the approval stands in for the catch-all `*` only, and a scoped `ask` still needs a person.
+  // grant: the approval stands in for the catch-all `*` only, and a scoped `ask` is denied unattended.
   const unattended: Permission.Ruleset = actions.flatMap((item) => [
     { action: item, resource: "*", effect: "allow" as const },
     ...Permission.Policy.scopedRules(policy, item),
@@ -223,7 +225,11 @@ export const run = Effect.fnUntraced(function* (
   // A deny added to config after creation still wins.
   const notDenied = yield* Effect.forEach(
     actions,
-    (item) => permission.assertNotDenied({ action: item, resources: ["*"], sessionID: session.id, agent: agent.id }),
+    (item) =>
+      permission.assertNotDenied(
+        { action: item, resources: ["*"], sessionID: session.id, agent: agent.id },
+        { aliases: {} },
+      ),
     { discard: true },
   ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
   if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }
@@ -240,7 +246,7 @@ export const run = Effect.fnUntraced(function* (
   const executed = yield* resolved.success.tools
     .check({
       code: action.code,
-      mode: { full: yield* Flag.enabled("full_codemode"), agents: false },
+      mode: { full: true, agents: false },
       tools: scanned.success.tools,
       bindings: { ...bindings, input: bindings },
       policy,

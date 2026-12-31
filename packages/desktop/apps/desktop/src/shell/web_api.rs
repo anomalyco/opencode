@@ -30,7 +30,7 @@ pub fn launch_families() -> (&'static str, &'static str) {
     crate::appearance::launch_families()
 }
 pub fn launch_cpu_only() -> bool {
-    crate::appearance::effective_launch_renderer().cpu_first() == rune::CpuFirst::Only
+    crate::appearance::effective_launch_cpu_first() == rune::CpuFirst::Only
 }
 pub fn spec(init: fn() -> App) -> AppSpec<App> {
     crate::spec(init)
@@ -175,7 +175,6 @@ fn any_settings_focused(sp: &crate::settings::pages::State) -> bool {
         || sp.projects.filter.focused
         || sp.project.name.focused
         || sp.project.startup.focused
-        || sp.secrets.editor.as_ref().is_some_and(|ed| ed.name.focused || ed.value.focused)
 }
 
 fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
@@ -187,7 +186,6 @@ fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
     sp.projects.filter.focused = false;
     sp.project.name.focused = false;
     sp.project.startup.focused = false;
-    sp.secrets.blur();
 }
 
 /// Clears focus across non-rename text inputs (composer, search, suggestions, pickers, dialogs,

@@ -100,6 +100,7 @@ impl<S: PopupHost + 'static> ops::PopupOps for S {
         popup.query = TextEdit::new("");
         popup.query.focused = field_takes_keys;
         popup.remembered = remembered;
+        popup.restore_remembered_on_key_close = false;
     }
 
     fn native_state(&self) -> &native::State {
@@ -361,6 +362,11 @@ pub fn dismiss<S: PopupHost + 'static>(s: &mut S, tx: &mut Tx) {
     close(s, None, focus::Reason::Outside, tx);
 }
 
+/// Closes the drawn menu as `Escape` or `Tab` would. Nothing when none is open.
+pub fn dismiss_by_keys<S: PopupHost + 'static>(s: &mut S, tx: &mut Tx) {
+    close(s, None, focus::Reason::Keys, tx);
+}
+
 /// A searchable menu's rows for what's typed now; when they changed, the first one it lists
 /// lights (`list-machine.ts`: each result set opens on its first row).
 #[inline(never)]
@@ -368,8 +374,8 @@ pub(super) fn refresh<S: PopupHost + 'static>(s: &mut S) {
     let Some(search) = s.popup().shown.as_ref().and_then(|m| m.search.clone()) else {
         return;
     };
-    let query = s.popup().query.text.clone();
-    let menu = (search.rows)(s, &query);
+    let s_ref: &S = s;
+    let menu = (search.rows)(s_ref, &s_ref.popup().query.text);
     if s.popup().shown.is_none() {
         return;
     }
@@ -401,7 +407,17 @@ pub(super) fn close<S: PopupHost + 'static>(
     let Some(shown) = s.popup_mut().shown.take() else {
         return;
     };
-    let effect = ops::begin_close(s, shown.holds_focus(), shown.opened, reason, tx);
+    let holds_focus = shown.holds_focus();
+    let restore_remembered = std::mem::take(&mut s.popup_mut().restore_remembered_on_key_close);
+    let mut opened = shown.opened;
+    if restore_remembered
+        && reason == focus::Reason::Keys
+        && matches!(opened.origin, focus::Origin::Trigger(_))
+        && let Some(remembered) = s.popup().remembered.clone()
+    {
+        opened.origin = focus::Origin::Trigger(remembered);
+    }
+    let effect = ops::begin_close(s, holds_focus, opened, reason, tx);
     (shown.pick)(s, picked, tx);
     // A pick that opened another menu has focus where that put it, as Kobalte's restore finds
     // focus outside the menu and leaves it (menu.tsx:349-352); a field it focused through its

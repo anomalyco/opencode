@@ -1,7 +1,8 @@
 //! Typed (`schemars::JsonSchema`) and raw JSON Schema tools — mirrors `packages/ai/examples/tools/schemas.ts`.
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, FinishDetails, JsonSchema, Model, Request, Result, Tool};
+use opencode_ai::{Client, FinishDetails, Model, Result, TextRequest, Tool};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -55,7 +56,7 @@ pub async fn run(client: &Client, model: Model) -> Result<FinishDetails> {
 
     let answer = client
         .agent_loop(
-            Request::prompt(model, "Convert 100 USD to EUR.").tools([convert, rate, holidays]),
+            TextRequest::prompt(model, "Convert 100 USD to EUR.").tools([convert, rate, holidays]),
         )
         .collect()
         .await?;

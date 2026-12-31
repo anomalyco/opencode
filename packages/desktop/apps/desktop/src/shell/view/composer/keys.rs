@@ -83,7 +83,6 @@ impl App {
         }
         if self.suggest_key(ev, tx)
             || (fresh_return && !self.composer.is_composing() && crate::key_sequence::field_key(self, ev, tx))
-            || crate::escape::secret(self, ev, tx)
             // Match the window handler: cancel recording before shell exit, edit cancel or Stop.
             || (ev.key == Key::Escape && crate::dictation::is_active(self) && crate::dictation::key(self, ev, tx))
             || self.add_key(ev, tx)

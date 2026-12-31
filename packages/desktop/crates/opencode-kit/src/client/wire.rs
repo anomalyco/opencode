@@ -13,7 +13,7 @@ pub use stream_events::{
     StreamPartLifecycle, StreamStep, StreamUsageUpdated, ToolEventKind,
 };
 use super::Prompt;
-use crate::model::{self, Delivery, EnvSecretScope, Message, ModelRef, Pending, SessionInfo};
+use crate::model::{self, Delivery, Message, ModelRef, Pending, SessionInfo};
 use crate::wire_error::WireError;
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
@@ -43,8 +43,6 @@ pub enum Incoming {
     InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
     WorktreeCreated { project: String },
     RequestReplied(String),
-    /// Outcome of saving an environment secret and replying to its `env-secret` form.
-    SecretFormSettled { form: String, name: String, error: Option<WireError> },
     PromptAccepted { session: String, id: String },
     /// Every direct subagent session of `parent` (the reply to `Request::Children`).
     Children { parent: String, sessions: Vec<SessionInfo> },
@@ -111,8 +109,8 @@ pub enum Incoming {
     Active { ids: Vec<String>, epoch: u64 },
     /// `Request::Active` failed; the app keeps its unsettled-turn fallback and retries with backoff.
     ActiveFailed(WireError),
-    /// The server's project list (`/api/project`).
-    Projects(Vec<model::Project>),
+    /// The server's project list (`/api/project`), carrying the request's dispatch generation.
+    Projects { projects: Vec<model::Project>, epoch: u64 },
     /// The folder the server was started in, its default location (the reply to
     /// `Request::DefaultDirectory`, carrying its request sequence number).
     DefaultDirectory(u64, String),
@@ -129,11 +127,6 @@ pub enum Incoming {
     /// A `Write::Tracked` write's outcome, under the ticket it was sent with: `Ok(Some(session))`
     /// for a fork (the session it made), `Ok(None)` for any other write, or the raw error.
     Settled { ticket: Ticket, result: Result<Option<SessionInfo>, WireError> },
-    /// Fail-open new-session start gate: emitted on the owning `Server`'s write thread right after
-    /// `POST /api/session` succeeds and before `POST /prompt`. Dropping or sending on `release`
-    /// immediately wakes the worker (which also times out fail-open after `PROMPT_GATE_TIMEOUT_MS`).
-    #[cfg(not(target_arch = "wasm32"))]
-    PromptGate { session: String, directory: String, release: std::sync::mpsc::Sender<()> },
 }
 
 impl Incoming {
@@ -230,8 +223,8 @@ pub enum TicketKind {
 pub enum Request {
     Session(String),
     Sessions { epoch: u64 },
-    /// The server's project list (`/api/project`).
-    Projects,
+    /// The server's project list (`/api/project`), stamped with a monotonic generation.
+    Projects { epoch: u64 },
     /// The server's default location (`GET /api/location` with no directory), replied as
     /// `Incoming::DefaultDirectory` with the same sequence number (empty string on failure).
     DefaultDirectory(u64),
@@ -268,18 +261,6 @@ pub enum Write {
     Permission { session: String, request: String, decision: String },
     Form { session: String, form: String, answer: Value, directory: Option<String> },
     CancelForm { session: String, form: String, directory: Option<String> },
-    /// Stores a write-only environment secret via `PUT /api/experimental/secret` and replies
-    /// `{ status: "saved", scope }` to the waiting `env-secret` form without ever putting the
-    /// secret value in the form reply or any event.
-    SaveSecretForm {
-        name: String,
-        value: String,
-        scope: EnvSecretScope,
-        project_id: Option<String>,
-        session: String,
-        form: String,
-        directory: Option<String>,
-    },
     /// Stop: interrupts the session's run, which goes on with the steers waiting
     /// (`Server::stop`). `Incoming::InterruptAcknowledged` follows.
     Interrupt(String),
@@ -297,6 +278,9 @@ pub enum Write {
     StartAs { session: String, directory: String, prompt: Prompt },
     /// Withdraws an undelivered prompt (`DELETE /api/session/:id/inbox/:item`).
     Cancel { session: String, item: String },
+    /// `Cancel` for a queued prompt the person removed: fails when the server had already
+    /// delivered it, since the cancel answers 204 either way (#56735).
+    Unqueue { session: String, item: String },
     /// Moves an undelivered prompt between the queue and steering (`PATCH …/inbox/:item`).
     Deliver { session: String, item: String, delivery: Delivery },
     /// Runs one shell command in the session's directory (`POST …/shell`).
@@ -375,8 +359,7 @@ impl Write {
             | Self::Background { session, .. }
             | Self::Permission { session, .. }
             | Self::Form { session, .. }
-            | Self::CancelForm { session, .. }
-            | Self::SaveSecretForm { session, .. } => WriteLane::Control(session.clone()),
+            | Self::CancelForm { session, .. } => WriteLane::Control(session.clone()),
             Self::Tracked { write, .. } => write.lane(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Gated { write, .. } => write.lane(),
@@ -388,9 +371,9 @@ impl Write {
         match self {
             Self::Prompt { session, .. } | Self::Permission { session, .. }
             | Self::Form { session, .. } | Self::CancelForm { session, .. }
-            | Self::SaveSecretForm { session, .. }
             | Self::Send { session, .. }
             | Self::StartAs { session, .. } | Self::Cancel { session, .. }
+            | Self::Unqueue { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }

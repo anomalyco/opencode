@@ -591,7 +591,11 @@ fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&So
                 if user_md && session_view::user_markdown::has_markdown(&text_cow) {
                     push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, tag, None);
                 } else {
-                    let shown = s.bubble_text(id, &text_cow);
+                    let shown = if session_view::user_markdown::skips_bubble_badges(text_cow.len(), false) {
+                        std::borrow::Cow::Borrowed(text_cow.as_ref())
+                    } else {
+                        s.bubble_text(id, &text_cow)
+                    };
                     let btag = tag.filter(|_| matches!(shown, std::borrow::Cow::Borrowed(_)));
                     push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, btag, None);
                 }

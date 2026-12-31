@@ -145,6 +145,7 @@ impl SettingsHost for App {
         fn set_settings_open(&mut self, open: bool);
         fn set_zoom_level(&mut self, level: f32);
         fn sync_tab_layout(&mut self, tx: &mut Tx);
+        fn sync_draft_worktree(&mut self);
         fn set_auto_accept(&mut self, on: bool);
         fn set_project_auto_accept(&mut self, project_id: &str, value: Option<bool>);
         fn set_pinch_zoom(&mut self, on: bool, tx: &mut Tx);
@@ -158,6 +159,7 @@ impl SettingsHost for App {
         fn set_renderer(&mut self, renderer: Renderer);
         fn active_renderer(&self) -> rune::RendererKind;
         fn render_tier(&self) -> Option<rune::RenderTier>;
+        fn hardware_gpu(&self) -> HardwareGpu;
         fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]>;
         fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx);
         fn sync_mcp(&mut self, dir: &str);
@@ -191,10 +193,6 @@ impl SettingsHost for App {
         crate::start_location::server_directory(self)
     }
 
-    fn env_secrets_flag(&self, server: &ServerKey) -> Option<bool> {
-        crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
-    }
-
     fn mcp_apps_flag(&self, server: &ServerKey) -> Option<bool> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -221,6 +219,23 @@ impl SettingsHost for App {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = (server, enabled, tx);
+    }
+
+    fn server_uses_remote_gui_plugins(&self, server: &ServerKey) -> bool {
+        cfg!(target_arch = "wasm32") || !crate::servers::runtime::is_local_sidecar(server)
+    }
+
+    fn remote_gui_plugins_flag(&self, server: &ServerKey) -> Option<bool> {
+        crate::session::meta::flags::server_flag_present(self, server, "remote_gui_plugins")
+    }
+
+    fn on_remote_gui_plugins_changed(&mut self, server: &ServerKey, enabled: Option<bool>, tx: &mut Tx) {
+        if let Some(on) = enabled {
+            crate::session::meta::flags::set_cached_server_flag(self, server, "remote_gui_plugins", on);
+        }
+        crate::session::meta::flags::connection_replaced(self, server);
+        crate::plugin_host::runtime::poll_state::mark_dirty(self);
+        tx.instant();
     }
 
     fn narrow_sm(&self) -> bool {
@@ -360,6 +375,10 @@ impl SettingsHost for App {
         split::plugin_sections_for_page(self, p, page_id)
     }
 
+    fn gui_plugin_rows(&self, p: &Pal) -> Vec<GuiPluginRow> {
+        split::gui_plugin_rows(self, p)
+    }
+
     fn plugin_extensions_section(&self, p: &Pal) -> Option<El> {
         split::plugin_extensions_section(self, p)
     }
@@ -396,6 +415,7 @@ impl SettingsHost for App {
                 keybind: c.keybind,
                 has_keys: c.keys.is_some(),
                 follows: c.follows,
+                slash_only: c.slash_only,
             })
             .collect()
     }
@@ -659,13 +679,30 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
         && focus != "prompt"
     {
         tx.return_focus(focus, tx.focus_visible());
-    } else if s.has_composer() && crate::auto_focus_composer(tx) {
-        s.composer.focused = true;
     } else {
+        focus_session_heading_or_composer(s, true, tx);
+    }
+}
+
+/// Focuses the open session's heading instead of the composer under a screen reader so closing
+/// a dialog or Settings does not yank browse mode into focus mode.
+pub(crate) fn focus_session_heading_or_composer(s: &mut App, blur_fallback: bool, tx: &mut Tx) {
+    if let crate::Route::Session { id, .. } = &*rune::Tracked::untracked(&s.route)
+        && crate::speech::system_screen_reader_active(s, tx)
+    {
+        let heading = if s.session_untracked(id).is_some_and(|info| info.parent.is_some()) { "title" } else { "title-heading" };
+        s.composer.focused = false;
+        tx.focus_when_shown(heading, false);
+    } else if s.has_composer() && !s.settings_open() && crate::auto_focus_composer(tx) {
+        s.composer.focused = true;
+    } else if blur_fallback {
         tx.blur();
     }
 }
 
-pub(super) fn on_toggle_settings_opened_app(_s: &mut App, tx: &mut Tx) {
-    tx.focus_when_shown("settings", tx.focus_visible());
+pub(super) fn on_toggle_settings_opened_app(s: &mut App, tx: &mut Tx) {
+    // Under assistive tech, focusing the full `settings` scroller triggers NVDA to read the entire
+    // Preferences page in one blocking utterance; land on `settings-back` instead.
+    let target = if !s.window.is_settings() && tx.assistive_technology() { "settings-back" } else { "settings" };
+    tx.focus_when_shown(target, tx.focus_visible());
 }

@@ -2,6 +2,9 @@
 //! checks the worktree before Delete, and `DialogDeleteWorkspaces` for Delete all and Delete
 //! without sessions. Both are Desktop's `<Dialog fit>` over its scrim.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
+
 use opencode_i18n::t;
 use opencode_kit::path;
 use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window, sized};
@@ -10,7 +13,10 @@ use rune_kit::{Button, ButtonVariant};
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 
 use super::delete::{Event, Phase, Scope};
-use super::{dispatch, messages};
+use super::messages;
+use super::runtime::dispatch;
+#[cfg(target_arch = "wasm32")]
+use super::split_bridge;
 use crate::host::SettingsHost;
 
 /// `dialog-title`: 15 on 20 at 530, -0.13 tracking.
@@ -56,6 +62,7 @@ struct DialogHooks<'a> {
 }
 
 /// The confirmation open now, if any.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let wire_button = |btn: Button, action: DialogAction, attempt: u64| {
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_dialog_action(s, action, attempt, tx))
@@ -67,6 +74,32 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
     };
     let wire_modal = |card: El, attempt: u64| {
         card.modal_tx(true, move |s: &mut H, tx: &mut Tx| cancel_confirm(s, attempt, tx))
+    };
+    let window = || dialog_window(cx, s.zoom());
+    dialog_inner(
+        s,
+        p,
+        &DialogHooks { wire_button: &wire_button, close_button: &close_button, wire_modal: &wire_modal, window: &window },
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(s) = split_bridge::as_settings_host(host) else { return Vec::new() };
+    let wire_button = |btn: Button, action: DialogAction, attempt: u64| {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            split_bridge::with_settings_host_mut(s, |h| run_dialog_action(h, action, attempt, tx));
+        })
+    };
+    let close_button = |attempt: u64| {
+        split_bridge::dialog_close_button(p, "worktree-delete-close", Box::new(move |s: &mut dyn SettingsHost, tx: &mut Tx| {
+            cancel_confirm(s, attempt, tx);
+        }))
+    };
+    let wire_modal = |card: El, attempt: u64| {
+        card.modal_tx(true, move |s: &mut H, tx: &mut Tx| {
+            split_bridge::with_settings_host_mut(s, |h| cancel_confirm(h, attempt, tx));
+        })
     };
     let window = || dialog_window(cx, s.zoom());
     dialog_inner(

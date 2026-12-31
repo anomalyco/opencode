@@ -249,38 +249,29 @@ impl SendFailedHost for App {
         self.composer_ext.attach.files.clear();
         self.composer_ext.attach.paths.clear();
         let _ = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
-        crate::session::composer::secrets::clear_attached(self);
     }
 
     fn add_composer_file(&mut self, file: Attachment) { self.composer_ext.attach.add(file); }
     fn add_composer_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
     fn push_composer_quote(&mut self, quote: PromptComment) { self.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
-    fn composer_secrets(&self) -> Vec<opencode_kit::model::AttachedSecret> { crate::session::composer::secrets::capture(self) }
-
-    fn restore_composer_secrets(&mut self, session: Option<&str>, secrets: Vec<opencode_kit::model::AttachedSecret>) {
-        let key = match session {
-            Some(sid) => crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), sid),
-            None => crate::session::composer::secrets::scope_key(self),
-        };
-        crate::session::composer::secrets::restore_for(self, key, secrets);
-    }
-
     fn retain_echoes_without(&mut self, id: &str) { self.composer_ext.attach.echoes.retain(|e| e.1 != id); }
     fn remove_prompt_history(&mut self, entry: &Entry) { self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(entry, false); }
 
-    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) -> bool {
-        let key = crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), session);
-        if !self.capture_draft(session).is_empty() || crate::session::composer::secrets::has_attached_for(self, &key) {
-            return false;
+    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
+        if self.capture_draft(session).is_empty() {
+            let caret = entry.text.len();
+            self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
         }
-        let caret = entry.text.len();
-        self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
-        true
     }
 
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { crate::pickers::PickerHost::picked_choice(self) }
 
     fn on_send_result(&mut self, id: &str, result: SendResult) {
+        if matches!(result, SendResult::Failed | SendResult::Accepted)
+            && let Some(sid) = rune::Tracked::untracked(&self.unsent).get(id).map(|s| s.session.clone())
+        {
+            if result == SendResult::Failed { crate::stop::send_failed(self, &sid, id); } else { crate::stop::note_idle_send_accepted(self, &sid, id); }
+        }
         let active_server = self.checkout.active_untracked().clone();
         let in_flight = self.kernel.slots.try_untracked(&crate::quote::QUOTE).and_then(|q| {
             let (_, prompt) = q.comment.send()?;
@@ -384,7 +375,10 @@ impl App {
 
     pub fn check_sends(&mut self) { crate::queue::split::check_sends(self); }
     pub(crate) fn poll_sends(&mut self) -> bool { let c = crate::queue::split::poll_sends(self); if c { crate::windows::peer::touch(self); } c }
-    pub fn judge_sends_by_page(&mut self, session: &str, messages: &[Message]) -> bool { crate::queue::split::judge_sends_by_page(self, session, messages) }
+    pub fn judge_sends_by_page(&mut self, session: &str, messages: &[Message]) -> bool {
+        let changed = crate::queue::split::judge_sends_by_page(self, session, messages);
+        crate::stop::reconcile_page(self, session, messages) || changed
+    }
     pub fn judge_sends_by_inbox(&mut self, session: &str, ids: &[String]) -> bool { crate::queue::split::judge_sends_by_inbox(self, session, ids) }
     pub(crate) fn admitted_send(&mut self, id: &str) -> bool { let c = self.confirm_pending_exec(id); let a = crate::queue::split::admitted_send(self, id); a || c }
     pub(crate) fn open_outbox(&mut self) { crate::queue::split::open_outbox(self); }
@@ -393,7 +387,11 @@ impl App {
     pub(crate) fn enqueue_prepared(&mut self, sent: Sent, write: Write) -> bool { crate::queue::split::enqueue_prepared(self, sent, write) }
     pub(crate) fn release_prepared(&mut self, id: &str, directory: Option<String>) { crate::queue::split::release_prepared(self, id, directory); }
     pub(crate) fn enqueue_prompt(&mut self, sent: Sent, write: Write) -> bool { crate::queue::split::enqueue_prompt(self, sent, write) }
-    pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool { let c = crate::queue::split::tick_outbox(self, tx); if c { crate::windows::peer::touch(self); } c }
+    pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool {
+        let c = crate::queue::split::tick_outbox(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] fallback::flush_wakes(self, tx);
+        if c { crate::windows::peer::touch(self); } c
+    }
     pub(crate) fn pump_outbox(&mut self) -> bool { crate::queue::split::pump_outbox(self) }
     pub(crate) fn restore_draft(&mut self, sent: Sent) { crate::queue::split::restore_draft(self, sent); }
     pub(crate) fn retry_restored(&mut self) -> bool {
@@ -423,7 +421,7 @@ pub(crate) mod fallback {
     use opencode_ui::prompt_history::Entry;
     use opencode_ui::style::{UI_MED, UI_SMALL, dock_w};
     use opencode_ui::virtual_key::with_prefixed_key;
-    use rune::{El, Tracked, Transition, Tx, col, row, text};
+    use rune::{El, Tracked, Transition, Tx, WakeKey, col, row, text};
     use rustc_hash::FxHasher;
     use serde_json::Value;
 
@@ -573,9 +571,6 @@ pub(crate) mod fallback {
             q.quotes()
         });
         hash_draft_parts(&mut h, &entry.text, &entry.pills, &attach.files, &attach.paths, &attach.context, &live_quotes);
-        let secrets = crate::session::composer::secrets::capture(s);
-        secrets.len().hash(&mut h);
-        for sec in &secrets { (sec.name.as_str(), sec.scope, sec.project_id.as_deref()).hash(&mut h); }
         if let Some(menu) = s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU) { menu.shell().hash(&mut h); }
         if let Route::Session { id, .. } = Tracked::untracked(&s.route)
             && let Some(ops) = s.kernel.slots.try_untracked(&QUEUE_OPS)
@@ -610,7 +605,6 @@ pub(crate) mod fallback {
             && s.composer_ext.attach.context.is_empty()
             && !s.has_any_draft_blobs()
             && !s.kernel.slots.get(&crate::quote::QUOTE).any()
-            && crate::session::composer::secrets::capture(s).is_empty()
     }
 
     pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) { restore_draft_with_context(s, sent, Vec::new()); }
@@ -626,10 +620,6 @@ pub(crate) mod fallback {
         s.composer_ext.attach.context.extend(context);
         if let Some(prompt) = sent.prompt {
             for quote in prompt.comments { s.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
-            if !prompt.secrets.is_empty() {
-                let key = crate::session::composer::secrets::scope_key(s);
-                crate::session::composer::secrets::restore_for(s, key, prompt.secrets);
-            }
         }
     }
 
@@ -752,48 +742,57 @@ pub(crate) mod fallback {
         })
     }
 
-    /// Deduplicates `setTimeout` retry wakes for the `inbox` split slot.
+    /// Even ASCII `WakeKey`s (LSB `0`) for `inbox` retry cooldown (`snd_fld0`) and gate fallback (`snd_gtw0`).
+    const SEND_FAILED_LOAD_WAKE_KEY: WakeKey = WakeKey::new(0x736e_645f_666c_6430);
+    const SEND_FAILED_GATE_WAKE_KEY: WakeKey = WakeKey::new(0x736e_645f_6774_7730);
+    /// Deduplicates `setTimeout` retry wakes and keyed fallback `Tx` wakes for the `inbox` split slot.
     #[derive(Default)]
-    pub(crate) struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64 }
-
+    pub(crate) struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64, tx_armed: AtomicBool, load_armed: AtomicBool, load_bits: AtomicU64, load_servers: std::sync::Mutex<Vec<opencode_kit::servers::ServerKey>> }
     impl WakeGate {
         fn arm(&self, bits: u64) -> Option<u64> {
             if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits { return None; }
             let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
-            self.bits.store(bits, Ordering::Release);
-            self.armed_gen.store(id, Ordering::Release);
-            Some(id)
+            self.bits.store(bits, Ordering::Release); self.armed_gen.store(id, Ordering::Release); Some(id)
         }
         pub(crate) fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); }
         fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
+        fn cancel_tx(&self, tx: &mut Tx) { if self.tx_armed.swap(false, Ordering::AcqRel) { tx.cancel_wake(SEND_FAILED_GATE_WAKE_KEY); } }
+        fn cancel_load(&self, tx: &mut Tx) { if self.load_armed.swap(false, Ordering::AcqRel) { self.load_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear(); tx.cancel_wake(SEND_FAILED_LOAD_WAKE_KEY); } }
     }
-
+    pub(crate) fn flush_wakes(s: &App, tx: &mut Tx) {
+        let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
+        if st.lazy.wake_gate.armed_gen.load(Ordering::Acquire) == 0 { st.lazy.wake_gate.cancel_tx(tx); }
+        if st.phase == LoadPhase::Initialized { st.lazy.wake_gate.cancel_load(tx); }
+    }
+    pub(crate) fn sync_load_wake(s: &App, due: Option<f64>, tx: &mut Tx) {
+        let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
+        let (gate, active) = (&st.lazy.wake_gate, s.checkout.active_untracked());
+        if let Some(until) = due.filter(|d| d.is_finite() && matches!(st.phase, LoadPhase::Failed { stale: false }) && !st.slot.is_waiting_retry()) {
+            { let mut v = gate.load_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner); if !v.iter().any(|k| same_peer_key(k, active)) { v.push(active.clone()); } }
+            let (bits, clock) = (until.to_bits(), tx.clock());
+            if gate.load_armed.load(Ordering::Acquire) && gate.load_bits.load(Ordering::Acquire) == bits && clock.is_finite() && clock < until { return; }
+            gate.load_bits.store(bits, Ordering::Release); gate.load_armed.store(true, Ordering::Release); tx.wake_at_key(SEND_FAILED_LOAD_WAKE_KEY, until); return;
+        }
+        if !gate.load_armed.load(Ordering::Acquire) { return; }
+        let now = *s.clock;
+        let done = !matches!(st.phase, LoadPhase::Failed { stale: false }) || st.slot.is_waiting_retry() || !matches!(st.lazy.retry, crate::queue::split::lazy::RetryState::Cooldown { until } if until.is_finite() && now.is_finite() && until > now);
+        if done || { let mut v = gate.load_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner); v.retain(|k| !same_peer_key(k, active) && s.checkout.keys_untracked_ref().any(|p| same_peer_key(p, k))); v.is_empty() } { gate.cancel_load(tx); }
+    }
     pub(crate) fn sync_wake_timer(s: &App, tx: &mut Tx) {
         let now = tx.clock();
         let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
-        let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
-        if now >= due { st.lazy.wake_gate.disarm(); return; }
-        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-        let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
-        let gate = Arc::clone(&st.lazy.wake_gate);
-        let delay_ms = ((due - now) * 1000.0).ceil().clamp(1.0, 300_000.0);
-        let mut scheduled = false;
+        let gate = &st.lazy.wake_gate;
+        let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite() && now.is_finite() && now < *d) else { gate.disarm(); gate.cancel_tx(tx); return };
+        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { gate.disarm(); gate.cancel_tx(tx); return };
+        let Some(id) = gate.arm(due.to_bits()) else { return };
+        let (gate_cb, delay_ms, mut scheduled) = (Arc::clone(gate), ((due - now) * 1000.0).ceil().clamp(1.0, 300_000.0), false);
         let promise = js_sys::Promise::new(&mut |resolve, _| {
-            if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-                && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn)
-                && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-            {
-                scheduled = true;
-                return;
-            }
+            if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout")) && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn) && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok() { scheduled = true; return; }
             drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
         });
-        if !scheduled { tx.wake_at(due); return; }
-        wasm_bindgen_futures::spawn_local(async move {
-            drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-            if gate.take_fired(id) { schedule(); }
-        });
+        if !scheduled { gate.tx_armed.store(true, Ordering::Release); tx.wake_at_key(SEND_FAILED_GATE_WAKE_KEY, due); return; }
+        gate.cancel_tx(tx);
+        wasm_bindgen_futures::spawn_local(async move { drop(wasm_bindgen_futures::JsFuture::from(promise).await); if gate_cb.take_fired(id) { schedule(); } });
     }
-
 }

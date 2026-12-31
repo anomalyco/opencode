@@ -89,30 +89,13 @@ impl TableKnobs {
         reduced_motion: bool,
         render_tier: Option<rune::RenderTier>,
     ) -> Self {
-        let idx = |knob| k.get(knob).round() as usize;
+        let (look, width, hug, fade, columns) = crate::knobs::decode_tables(k);
         Self {
-            look: match idx(&crate::knobs::TABLE_SURFACE) {
-                0 => TableLook::Flat,
-                2 => TableLook::TonalTray,
-                3 => TableLook::Hairline,
-                _ => TableLook::ConsoleV2,
-            },
-            width: match idx(&crate::knobs::TABLE_WIDTH) {
-                1 => TableWidth::BleedRight,
-                2 => TableWidth::BleedSymmetric,
-                _ => TableWidth::Column,
-            },
-            hug: k.get(&crate::knobs::TABLE_HUG) > 0.5,
-            fade: match idx(&crate::knobs::TABLE_FADE) {
-                0 => TableFade::Pt16,
-                1 => TableFade::Pt36,
-                _ => TableFade::Pt56,
-            },
-            columns: if idx(&crate::knobs::TABLE_COLUMNS) == 1 {
-                TableColumns::WidestFirst
-            } else {
-                TableColumns::Proportional
-            },
+            look,
+            width,
+            hug,
+            fade,
+            columns,
             user_markdown: k.get(&crate::knobs::USER_MARKDOWN) > 0.5,
             reduced_motion,
             render_tier,
@@ -140,11 +123,10 @@ pub(super) struct TimelineRowCtx {
     pub(super) look: LookStamp,
     pub(super) geom: [u32; 2],
     pub(super) detail: crate::detail::Detail,
-    pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
     pub(super) fold: [u32; 4],
     pub(super) fold_bounce_bits: u32,
-    pub(super) turn_flags: [bool; 7],
+    pub(super) turn_flags: [bool; 6],
     pub(super) tile_knobs: u16,
     pub(super) working_shimmer_knobs: u64,
     pub(super) experiments_ver: (bool, u32, u32),
@@ -154,6 +136,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) reduced_motion: bool,
     pub(super) software_decorative_reduced: bool,
     pub(super) assistive: bool,
+    pub(super) screen_reader: bool,
     pub(super) wrap_code: bool,
     pub(super) springing: bool,
     pub(super) sources_enabled: bool,
@@ -200,11 +183,11 @@ impl TimelineRowCtx {
                 tiles: s.timeline_tiles(),
                 source_id: s.transcript_source_id(),
                 detail: s.timeline_detail(),
-                script_diffs: s.full_codemode(session),
                 flatten_cm: s.flatten_code_mode(),
                 wrap_code: s.wrap_code_blocks(),
                 fold_user: s.fold_user_messages(),
                 assistive: s.assistive(),
+                screen_reader: s.screen_reader(),
                 springing: crate::disclosure::springing(s),
                 transcript_media: s.transcript_media(),
                 sources_enabled: s.sources_enabled(),
@@ -228,8 +211,15 @@ impl TimelineRowCtx {
         session: &'a str,
         find_ver: u64,
         streaming: bool,
+        reply_head: bool,
     ) -> BaseStamp<'a> {
-        (session, self.look, find_ver, self.geom, streaming)
+        (
+            session,
+            self.look,
+            find_ver,
+            self.geom,
+            [streaming, self.assistive && reply_head],
+        )
     }
 
     #[inline]
@@ -246,7 +236,7 @@ impl TimelineRowCtx {
 
     #[inline]
     pub(super) fn tiles(&self) -> bool {
-        self.turn_flags[5]
+        self.turn_flags[4]
     }
 }
 

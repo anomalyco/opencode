@@ -17,9 +17,9 @@ pub fn width(label: &str) -> f32 {
 
 /// Another running label in the Working label's light (Desktop's `TextShimmer`, as a running
 /// tool's title has it). Its sweep starts as it mounts, as a CSS animation does: the first pass
-/// comes in from the left at once rather than waiting out of sight for a shared rhythm. Still
-/// in its weak ink when motion is reduced (Rune holds an endless slide at its midpoint, which
-/// would park the light mid-word).
+/// comes in from the left at once rather than waiting out of sight for a shared rhythm. Keeps
+/// sweeping under Reduce Motion (`essential(true)`) and falls back to a static medium label on
+/// settled software renderers.
 #[inline]
 pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -31,11 +31,11 @@ pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) ->
 #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn shimmer_impl<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     let (weak, strong) = colors(p);
-    if s.reduced_motion() || s.software_decorative_reduced() {
+    if s.software_decorative_reduced() {
         let active_font = if font == UI { UI_MED } else { font };
-        return rune::row().child(text(words.to_owned()).key("label").font(active_font).color(strong));
+        return rune::row().child(text(words).key("label").font(active_font).color(strong));
     }
-    let base = text(words.to_owned()).key("label").font(font).color(weak);
+    let base = text(words).key("label").font(font).color(weak);
     let lit = weak.mix(strong, s.knobs().get(&WORKING_INTENSITY));
     let w = rune::text::measure(words, &[], font, None).0;
     sweep(Run { since: 0.0, now: 0.0 }, words, font, base, lit, band(s, w))
@@ -145,10 +145,11 @@ pub(super) fn reveal_impl<S: TimelineHost>(s: &S, fades: Option<&super::Fades>, 
     let band = band_of(s, words);
     let velocity = (band.x1 - band.x0) / band.period as f32;
     let secs = ((width(words) + edge) / velocity.abs()).min(0.48);
+    // Match `Drum`'s `clip_fade_linear` and `sheen_slide` so reveal + roll stays un-isolated on X.
     let mask = if reverse {
-        slot.origin(1.0, 0.5).clip_fade_x_edges(edge, 0.0)
+        slot.origin(1.0, 0.5).clip_fade_x_linear(edge, 0.0)
     } else {
-        slot.origin(0.0, 0.5).clip_fade_x_edges(0.0, edge)
+        slot.origin(0.0, 0.5).clip_fade_x_linear(0.0, edge)
     };
     mask.live_w_frac(fades.pending_gate.smooth_with(rune::Curve::tween(secs, Easing::LINEAR)).rest_with(rune::Anim::INSTANT))
 }
@@ -179,13 +180,14 @@ pub(super) fn sheen(run: Run, words: &str, font: TextStyle, lit: Color, b: Band)
 pub(super) fn sheen_slide(key: &str, words: &str, font: TextStyle, lit: Color, b: Band, delay: f64, times: Option<u32>) -> El {
     let w = b.width;
     let (a, c) = (b.x0 / w, b.x1 / w);
-    let spec = |from: f32, to: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
+    let spec = |from: f32, to: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS).essential(true) };
     // Keep the counter-sliding child and its text leaf unkeyed under `.key(key)` so Rune's
     // `SlideKind::Counter` (`counter_has_rewind_target`) stays false and never rejects `loop_step`
     // under Rewind while positional identity preserves `LoopTrack::retime` across label updates.
     let mut copy = el().absolute(0.0, 0.0).w(w).h_full().transition(rune::Transition::none()).instant_changes().looping(spec(-a, -c))
-        .child(text(words.to_owned()).font(font).color(lit).absolute(0.0, 0.0));
-    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x(b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c));
+        .child(text(words).font(font).color(lit).absolute(0.0, 0.0));
+    // Match `Drum`'s `clip_fade_linear` on X so rolling never opens a mixed-fade isolation layer.
+    let mut mask = el().key(key).absolute(0.0, 0.0).w(w).h_full().clip_fade_x_linear(b.soft, b.soft).transition(rune::Transition::none()).instant_changes().looping(spec(a, c)).a11y_hidden();
     if let Some(n) = times { copy = copy.loop_times(n); mask = mask.loop_times(n); }
     mask.child(copy)
 }

@@ -421,12 +421,6 @@ fn jsdoc_gated(o: &mut Out, indent: usize, text: &str, since: Option<&str>, depr
     for l in lines {
         o.line(&format!("{pad} * {l}"));
     }
-    if let Some(cap) = gate.capability {
-        o.line(&format!("{pad} * @capability {cap}"));
-    }
-    if let Some(tier) = gate.tier {
-        o.line(&format!("{pad} * @tier {tier}"));
-    }
     if !gate.channels.is_empty() {
         o.line(&format!("{pad} * @channel {}", gate.channels.join(", ")));
     }

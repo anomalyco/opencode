@@ -106,16 +106,6 @@ pub(super) fn probe_browser(
     }
 }
 
-#[inline]
-pub(super) fn is_browser_rpc_quiet_settled(s: &App, browser_dormant: bool) -> bool {
-    s.is_browser_rpc_quiet_settled(browser_dormant)
-}
-
-#[inline]
-pub(super) fn has_same_tick_browser_events(s: &App) -> bool {
-    crate::surfaces::browser::rpc::has_same_tick_browser_events(s)
-}
-
 /// Certifies a connected-but-idle or background-tab browser for pre-`SpanBatch` fast exit when
 /// zero browser tabs are visible and zero `ui.browserSurface` mounts exist, returning
 /// `(console_ver, parked_rpc, next_due_clock)`. Visible browser tabs stay excluded so live video,
@@ -138,9 +128,6 @@ pub(super) fn idle_background_fast_exit(s: &App, now_clock: f64) -> Option<(u64,
             .is_some()
         && sl
             .try_untracked(&crate::surfaces::browser::prompts::BROWSER_PROMPTS)
-            .is_some()
-        && sl
-            .try_untracked(&crate::surfaces::browser::rpc::BROWSER_RPC)
             .is_some()
         && sl.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some()
         && sl
@@ -199,6 +186,7 @@ fn is_active_slow(
         .try_untracked(&crate::plugin_host::native::embeds::EMBEDS)
         .is_some_and(|e| !e.entries.is_empty() || !e.pending_cdp.is_empty())
         || !crate::surfaces::files::pdf::is_empty(s)
+        || !crate::surfaces::files::html_preview::is_empty(s)
         || !crate::surfaces::mcp_apps::is_empty(s)
     {
         return true;

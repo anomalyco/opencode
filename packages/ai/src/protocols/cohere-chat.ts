@@ -3,7 +3,7 @@ import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { AIError, StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { AIError, StreamEvent, Usage, type FinishDetails, type TextRequest } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
 import { ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
@@ -117,7 +117,7 @@ const lowerImage = Effect.fnUntraced(function* (media: Media.Asset) {
   return { type: "image_url" as const, image_url: { url } }
 })
 
-const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: TextRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const definitions = ProviderShared.flattenTools(request.tools)
   const messages: Message[] = request.system.length
@@ -311,13 +311,11 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
           }),
         })
       }
-      const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
-      events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
         ...finish,
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
-      return [{ tools: pending.tools, lifecycle, finished: true }, events] as const
+      return [{ tools: ToolStream.empty(), lifecycle, finished: true }, events] as const
     }
     default:
       return [state, events] as const

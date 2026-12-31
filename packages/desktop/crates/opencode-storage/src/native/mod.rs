@@ -401,17 +401,40 @@ impl Backend {
         self.flush_with(reason, deadline, writer::HandoffWrite::Immediate)
     }
 
-    fn flush_with(&self, reason: FlushReason, deadline: Duration, handoff: writer::HandoffWrite) -> FlushReport {
-        let started = Instant::now();
+    pub(crate) fn flush_deferred_async(&self, reason: FlushReason) {
+        if !self.has_flush_work(reason) {
+            return;
+        }
+        let Some(tx) = self.sender() else { return };
+        let (reply, answer) = mpsc::sync_channel(1);
+        drop(answer);
+        if tx
+            .send(writer::Msg::Flush {
+                reason,
+                started: Instant::now(),
+                handoff: writer::HandoffWrite::DeferToClose,
+                reply,
+            })
+            .is_ok()
+        {
+            self.urgent.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    fn has_flush_work(&self, reason: FlushReason) -> bool {
         // Nothing was ever written (and the WAL holds nothing to checkpoint): nothing to land,
         // check or sync, and no thread is started for it.
         let quit = matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart);
-        let parked_work = match &*self.lock() {
+        match &*self.lock() {
             Writer::Running { .. } => true,
             Writer::Parked(w) => quit && w.wal_dirty(),
             Writer::Off => false,
-        };
-        if !parked_work {
+        }
+    }
+
+    fn flush_with(&self, reason: FlushReason, deadline: Duration, handoff: writer::HandoffWrite) -> FlushReport {
+        let started = Instant::now();
+        if !self.has_flush_work(reason) {
             return FlushReport { clean: true, ..FlushReport::default() };
         }
         // `parked_work` was true (a running writer or dirty WAL), so failing to spawn or reach the

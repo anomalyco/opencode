@@ -229,7 +229,9 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
             Page::Roles => "subagents agents general explore title model",
-            Page::Secrets => "env environment api key secret token",
+            Page::General => "preferences language spellcheck updates background tray",
+            Page::Chat => "sessions timeline messages composer defaults transcript detail code wrap",
+            Page::Terminal => "shell console font leader marks integration",
             _ => "",
         };
         let id = format!("{}::{label}", page.id());
@@ -237,10 +239,9 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
     }
     let mut add = |page: Page, target: &str, title: opencode_i18n::Key, section: Option<opencode_i18n::Key>, description: Option<opencode_i18n::Key>, keywords: &str| {
         let text = |key: opencode_i18n::Key| opencode_i18n::I18N.text(key);
-        let where_ = match (&page, section) {
-            (Page::General, s) => format!("{} / {}", Page::General.label(), s.map_or(t!("settings.general.section.general"), text)),
-            (_, Some(s)) => text(s).to_owned(),
-            _ => page.label().to_owned(),
+        let where_ = match section {
+            Some(s) => format!("{} / {}", page.label(), text(s)),
+            None => page.label().to_owned(),
         };
         let id = format!("{}:{target}", page.id());
         out.push(entry(id, &page, text(title), &where_, Some(target), keywords, description.map_or("", text), false));
@@ -257,7 +258,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         add(row.page.to_page(), row.key.target, row.title, row.section, row.search_description_key(), meta.keywords);
     }
     for (page, target, title, section, description, keywords) in CUSTOM_ROWS {
-        if matches!(page, Page::Servers) && !selected.availability.can_index() {
+        if *target == "settings-shell" && !selected.availability.can_index() {
             continue;
         }
         add(page.clone(), target, *title, *section, *description, keywords);
@@ -295,11 +296,11 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             "title name thread regenerate ai model automatic small",
         );
     }
-    add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal");
+    add(Page::Appearance, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("rune.settings.appearance.section.window")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal window");
     if cfg!(windows) {
-        add(Page::General, "terminal-marks-pwsh", key!("rune.settings.general.row.terminalMarks.search"), None, None, "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
+        add(Page::Terminal, "terminal-marks", key!("rune.settings.terminal.shellIntegration.title"), None, Some(key!("rune.settings.terminal.shellIntegration.description")), "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
     }
-    add(Page::General, "terminal-placement", key!("rune.settings.general.row.terminalPlacement.title"), None, Some(key!("rune.settings.general.row.terminalPlacement.description")), "terminal dock side bottom");
+    add(Page::Terminal, "terminal-placement", key!("rune.settings.general.row.terminalPlacement.title"), None, Some(key!("rune.settings.general.row.terminalPlacement.description")), "terminal dock side bottom");
     if pages::experimental::mcp_apps_visible(s) {
         add(
             Page::Experimental,
@@ -311,6 +312,21 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
         );
     }
     add(Page::Experimental, "record-glitches", key!("rune.settings.developer.rewind.title"), Some(key!("rune.settings.developer.title")), None, "glitch record frames developer");
+    if selected.availability.can_index() && pages::extensions::remote_gui_plugins_visible(s) {
+        add(
+            Page::Extensions,
+            pages::extensions::REMOTE_GUI_TARGET,
+            key!("rune.settings.extensions.remoteGuiPlugins.title"),
+            Some(key!("settings.extensions.tab.plugins")),
+            Some(key!("rune.settings.extensions.remoteGuiPlugins.description")),
+            "allow load remote gui plugins web bundle server ui",
+        );
+        if let Some(e) = out.last_mut() { e.subtab = Some(ExtensionsTab::Plugins); }
+    }
+    if s.settings().model_roles() {
+        out.push(entry("models:roles".into(), &Page::Roles, t!("settings.roles.title"), Page::Models.label(), None, "subagents agents general explore title model", "", false));
+    }
+    out.push(entry("projects:worktrees".into(), &Page::Worktrees, t!("settings.tab.workspaces"), Page::Projects.label(), None, "workspaces disk usage cleanup delete", "", false));
     for (tab, id, title, keywords) in [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),
         (ExtensionsTab::Plugins, "plugins", t!("settings.extensions.tab.plugins"), "extension gui built-in"),
@@ -397,14 +413,15 @@ fn append_shortcut_entries(s: &dyn SettingsHost, out: &mut Vec<Entry>) {
     let leader_label = s.settings().terminal_leader_key().map(keymap::label).unwrap_or_default();
     let mut leader_keywords = String::from("leader terminal prefix shortcuts keybind chord tmux ");
     leader_keywords.push_str(if leader_label.is_empty() { unassigned } else { &leader_label });
+    let terminal_label = Page::Terminal.label();
     let leader_where = if leader_label.is_empty() {
-        Cow::Borrowed(shortcuts_label)
+        Cow::Borrowed(terminal_label)
     } else {
-        Cow::Owned(format!("{shortcuts_label} · {leader_label}"))
+        Cow::Owned(format!("{terminal_label} · {leader_label}"))
     };
     out.push(entry(
-        format!("{}:terminal-leader-key", Page::Shortcuts.id()),
-        &Page::Shortcuts,
+        format!("{}:terminal-leader-key", Page::Terminal.id()),
+        &Page::Terminal,
         t!("rune.settings.shortcuts.leader.title"),
         &leader_where,
         Some("terminal-leader-key"),
@@ -479,21 +496,19 @@ fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], resolved: &[
 /// (radio cards, scale sliders, font inputs, theme picker, server-scoped controls).
 type Row = (Page, &'static str, opencode_i18n::Key, Option<opencode_i18n::Key>, Option<opencode_i18n::Key>, &'static str);
 
-const TIMELINE: Option<opencode_i18n::Key> = Some(key!("settings.timeline.title"));
-
 const CUSTOM_ROWS: &[Row] = &[
-    (Page::General, "settings-timeline-detail", key!("settings.timeline.detail"), TIMELINE, None, "thinking reasoning tools timeline summary detailed"),
+    (Page::Chat, "settings-timeline-detail", key!("settings.timeline.detail"), Some(key!("settings.timeline.title")), None, "thinking reasoning tools timeline detail summary detailed"),
     (Page::Appearance, "settings-theme", key!("settings.general.row.theme.title"), None, None, ""),
     (Page::Appearance, "settings-ui-font", key!("settings.general.row.uiFont.title"), None, None, "interface typeface"),
     (Page::Appearance, "settings-code-font", key!("settings.general.row.font.title"), None, None, "code typeface"),
-    (Page::Appearance, "settings-terminal-font", key!("settings.general.row.terminalFont.title"), None, None, "terminal typeface"),
+    (Page::Terminal, "settings-terminal-font", key!("settings.general.row.terminalFont.title"), None, None, "terminal typeface"),
     (Page::Appearance, "settings-zoom", key!("settings.appearance.row.zoom.title"), None, None, "scale size text font larger bigger accessibility"),
     (Page::Appearance, "settings-text-renderer", key!("rune.textRendering.title"), None, Some(key!("rune.textRendering.description")), "font antialiasing smoothing windfoil directwrite cleartype retina"),
     #[cfg(not(target_arch = "wasm32"))]
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description")), "graphics gpu cpu software hardware acceleration memory remote desktop rdp vm restart"),
     #[cfg(target_arch = "wasm32")]
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description.web")), "graphics gpu cpu software hardware acceleration memory webgpu canvas reload"),
-    (Page::Servers, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
+    (Page::Terminal, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
 ];
 
 /// `rankSettings`: entries any of whose words the query names, the pages first, then the
@@ -566,9 +581,7 @@ fn normalize_into(out: &mut String, value: &str) {
             out.push_str(word);
             out[start..].make_ascii_lowercase();
         } else {
-            for ch in word.chars() {
-                out.extend(ch.to_lowercase());
-            }
+            out.push_str(&opencode_search::SearchFold::default().fold(word));
         }
     }
 }

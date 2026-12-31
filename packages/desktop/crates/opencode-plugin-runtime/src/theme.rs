@@ -1,9 +1,13 @@
+#![forbid(unsafe_code)]
 //! Contract semantic color tokens and elevation shadows mapped onto `opencode-ui`'s palette.
 
 mod color;
 mod resolve;
 mod tokens;
 mod v1;
+
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
 
 use opencode_ui::palette::{pal, token};
 use rune::Color;
@@ -88,10 +92,57 @@ pub fn palette(name: &str, dark: bool) -> Option<Color> {
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+type ResolveVariantFn =
+    fn(&opencode_plugin_spec::ThemeVariant, bool) -> serde_json::Map<String, serde_json::Value>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static RESOLVE_HOOK: Cell<Option<ResolveVariantFn>> = const { Cell::new(None) };
+}
+
+/// Installs the deferred `theme::{resolve, v1, color, tokens}` hook on `wasm32` (idempotent).
+///
+/// Gated strictly on `target_arch = "wasm32"` because this crate has no `build.rs` check-cfg for
+/// split web builds. `opencode-desktop` calls this inside the lazy `theme_catalog` split chunk on
+/// split web builds, and synchronously before first variant resolution on unsplit web builds.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(never)]
+pub fn install_resolve_hook() {
+    if RESOLVE_HOOK.get().is_none() {
+        RESOLVE_HOOK.set(Some(resolve_theme_variant_impl));
+    }
+}
+
+/// Returns `true` once [`install_resolve_hook`] has installed the `wasm32` variant resolver.
+#[cfg(target_arch = "wasm32")]
+pub fn is_resolve_ready() -> bool {
+    RESOLVE_HOOK.get().is_some()
+}
+
 /// Resolves a custom or plugin `ThemeVariant` (`seeds`, `palette`, `overrides`, `v2Overrides`)
 /// into OpenCode theme tokens suitable for `opencode_ui::themes::register`, matching
 /// `packages/ui/src/theme/{resolve,v2/resolve}.ts` and `apps/desktop/tools/themes.ts`.
+///
+/// On `wasm32`, returns an empty map until `install_resolve_hook` has run; split web callers
+/// should check `is_resolve_ready` first and defer resolution until `theme_catalog` loads.
 pub fn resolve_theme_variant(
+    variant: &opencode_plugin_spec::ThemeVariant,
+    dark: bool,
+) -> serde_json::Map<String, serde_json::Value> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        RESOLVE_HOOK.get().map_or_else(serde_json::Map::new, |hook| hook(variant, dark))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        resolve_theme_variant_impl(variant, dark)
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn resolve_theme_variant_impl(
     variant: &opencode_plugin_spec::ThemeVariant,
     dark: bool,
 ) -> serde_json::Map<String, serde_json::Value> {

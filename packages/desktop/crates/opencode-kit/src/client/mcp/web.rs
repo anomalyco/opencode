@@ -27,7 +27,8 @@ use super::{
     CallSink, ClientMcpOptions, Conn, FrameAction, Outbox, SendOutcome, Shared, handle_frame, lock,
     outbound_message, transition,
 };
-use crate::async_task::spawn_async;
+use crate::async_task::{BoxFuture, spawn_async};
+use crate::client::web::{is_window_online, note_window_online};
 use crate::client::{Server, encode_component};
 
 /// Hard bound on `POST /api/experimental/client-mcp/token` (headers + body) so a stalled token
@@ -76,7 +77,6 @@ impl McpControl {
     }
 }
 
-fn is_window_online(window: &web_sys::Window, loopback: bool) -> bool { loopback || window.navigator().on_line() }
 fn lifecycle_state(control: &Rc<RefCell<McpControl>>) -> State { control.borrow().state }
 fn socket_state(events: &Rc<RefCell<Events>>) -> SocketState { events.borrow().state }
 fn is_closed(shared: &Shared) -> bool { lock(&shared.state).conn.closed() }
@@ -156,9 +156,17 @@ impl PageListeners {
         let window = web_sys::window()?;
         let loopback = control.borrow().loopback;
         let (c1, c2, c3) = (Rc::clone(control), Rc::clone(control), Rc::clone(control));
+        let win_off = window.clone();
         let win_listeners = [
-            bind_listener(&window, "online", move || apply_event(&c1, Event::CameOnline)),
-            bind_listener(&window, "offline", move || if !loopback { apply_event(&c2, Event::WentOffline); }),
+            bind_listener(&window, "online", move || {
+                note_window_online();
+                apply_event(&c1, Event::CameOnline);
+            }),
+            bind_listener(&window, "offline", move || {
+                if !is_window_online(&win_off, loopback) {
+                    apply_event(&c2, Event::WentOffline);
+                }
+            }),
             bind_listener(&window, "pagehide", move || apply_event(&c3, Event::PageHide)),
         ];
         let (c, win) = (Rc::clone(control), window.clone());
@@ -543,35 +551,39 @@ fn check_serving(shared: &Shared, control: &Rc<RefCell<McpControl>>) -> Option<S
     }
 }
 
-async fn wait_slot(ms: Option<i32>, store: impl FnOnce(js_sys::Function), clear_wake: impl FnOnce()) {
-    let mut handle = None;
-    let mut store = Some(store);
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let (Some(window), Some(ms)) = (web_sys::window(), ms) {
-            handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok();
-        }
-        if ms.is_some() && handle.is_none() {
-            resolve.call0(&JsValue::NULL).ok();
-        } else if let Some(store) = store.take() {
-            store(resolve);
-        }
-    });
-    let clear = ClearTimeout(handle);
-    JsFuture::from(promise).await.ok();
-    clear_wake();
-    drop(clear);
+#[derive(Clone, Copy)]
+enum WakeSlot<'a> { Events(&'a RefCell<Events>), Control(&'a RefCell<McpControl>) }
+impl WakeSlot<'_> {
+    fn set(self, wake: Option<js_sys::Function>) {
+        match self { Self::Events(e) => e.borrow_mut().wake = wake, Self::Control(c) => c.borrow_mut().wake = wake }
+    }
+}
+
+#[inline(never)]
+fn wait_slot(slot: WakeSlot<'_>, ms: Option<i32>) -> BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let mut handle = None;
+        let promise = js_sys::Promise::new(&mut |resolve, _| {
+            if let (Some(window), Some(ms)) = (web_sys::window(), ms) {
+                handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok();
+            }
+            if ms.is_some() && handle.is_none() { resolve.call0(&JsValue::NULL).ok(); } else { slot.set(Some(resolve)); }
+        });
+        let clear = ClearTimeout(handle);
+        JsFuture::from(promise).await.ok();
+        slot.set(None);
+        drop(clear);
+    })
 }
 
 /// Until the socket, outbox, or lifecycle interrupt wakes the task, or `ms` passes.
 async fn wait(events: &Rc<RefCell<Events>>, ms: Option<i32>) {
-    if !events.borrow().frames.is_empty() {
-        return;
-    }
-    wait_slot(ms, |r| events.borrow_mut().wake = Some(r), || events.borrow_mut().wake = None).await;
+    if !events.borrow().frames.is_empty() { return; }
+    wait_slot(WakeSlot::Events(events), ms).await;
 }
 
 async fn wait_control(control: &Rc<RefCell<McpControl>>, ms: Option<i32>) {
-    wait_slot(ms, |r| control.borrow_mut().wake = Some(r), || control.borrow_mut().wake = None).await;
+    wait_slot(WakeSlot::Control(control), ms).await;
 }
 
 /// Parks with zero timers while `Offline` or `Suspended`, waking immediately on lifecycle resume
@@ -654,45 +666,35 @@ fn remaining_fetch_ms(
 
 /// Awaits one fetch or body-read promise within `TOKEN_FETCH_TIMEOUT_MS`, aborting on
 /// timeout, lifecycle interrupt, or shutdown via `Shared::close_bell`.
-async fn await_abortable(promise: js_sys::Promise, started: ClockSample, guard: &FetchAbortGuard, control: &Rc<RefCell<McpControl>>, shared: &Shared) -> Result<JsValue, Ticket> {
-    silence_rejection(&promise);
-    let remaining_ms = remaining_fetch_ms(started, guard, control, shared)?;
-
-    let timeout_sentinel: JsValue = js_sys::Object::new().into();
-    let mut timeout_handle = None;
-    let cancel_promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            timeout_handle = window
-                .set_timeout_with_callback_and_timeout_and_arguments_1(
-                    &resolve,
-                    remaining_ms.min(i32::MAX as u64) as i32,
-                    &timeout_sentinel,
-                )
-                .ok();
+#[inline(never)]
+fn await_abortable<'a>(promise: js_sys::Promise, started: ClockSample, guard: &'a FetchAbortGuard, control: &'a Rc<RefCell<McpControl>>, shared: &'a Shared) -> BoxFuture<'a, Result<JsValue, Ticket>> {
+    Box::pin(async move {
+        silence_rejection(&promise);
+        let remaining_ms = remaining_fetch_ms(started, guard, control, shared)?;
+        let timeout_sentinel: JsValue = js_sys::Object::new().into();
+        let mut timeout_handle = None;
+        let cancel_promise = js_sys::Promise::new(&mut |resolve, _| {
+            if let Some(window) = web_sys::window() {
+                timeout_handle = window.set_timeout_with_callback_and_timeout_and_arguments_1(
+                    &resolve, remaining_ms.min(i32::MAX as u64) as i32, &timeout_sentinel,
+                ).ok();
+            }
+            if timeout_handle.is_none() {
+                resolve.call1(&JsValue::NULL, &timeout_sentinel).ok();
+            } else {
+                control.borrow_mut().wake = Some(resolve);
+            }
+        });
+        let timeout_guard = ClearTimeout(timeout_handle);
+        let answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &cancel_promise))).await;
+        control.borrow_mut().wake = None;
+        drop(timeout_guard);
+        check_fetch_active(guard, control, shared)?;
+        match answer {
+            Ok(val) if !js_sys::Object::is(&val, &timeout_sentinel) => Ok(val),
+            _ => { guard.abort.abort(); Err(Ticket::Failed) }
         }
-        if timeout_handle.is_none() {
-            resolve.call1(&JsValue::NULL, &timeout_sentinel).ok();
-        } else {
-            control.borrow_mut().wake = Some(resolve);
-        }
-    });
-    let timeout_guard = ClearTimeout(timeout_handle);
-    let answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &cancel_promise))).await;
-    control.borrow_mut().wake = None;
-    drop(timeout_guard);
-
-    check_fetch_active(guard, control, shared)?;
-    match answer {
-        Ok(val) if js_sys::Object::is(&val, &timeout_sentinel) => {
-            guard.abort.abort();
-            Err(Ticket::Failed)
-        }
-        Ok(val) => Ok(val),
-        Err(_) => {
-            guard.abort.abort();
-            Err(Ticket::Failed)
-        }
-    }
+    })
 }
 
 /// A one-use ticket for the socket, from `POST /api/experimental/client-mcp/token`, bounded by

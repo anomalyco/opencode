@@ -39,7 +39,6 @@ pub(super) trait ComposerOps: 'static {
     fn composer_face_transition(&self) -> Transition;
     fn composer_toolbar_trailing(&self, p: &Pal, scope: &str) -> Vec<El>;
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, busy: bool) -> Vec<El>;
-    fn composer_secret_editor(&self, p: &Pal) -> Option<El>;
     fn attachment_chips(&self, p: &Pal) -> Option<El>;
     fn composer_before_editor(&self, p: &Pal) -> Option<El>;
     fn attach_box_press(&self, el: El) -> El;
@@ -86,7 +85,6 @@ impl<S: ComposerHost> ComposerOps for S {
     fn composer_toolbar_items(&self, p: &Pal, scope: &str, busy: bool) -> Vec<El> {
         <S as ComposerHost>::composer_toolbar_items(self, p, scope, busy && ready(self))
     }
-    fn composer_secret_editor(&self, p: &Pal) -> Option<El> { <S as ComposerHost>::composer_secret_editor(self, p) }
     fn attachment_chips(&self, p: &Pal) -> Option<El> { attachments::chips(self, p) }
     fn composer_before_editor(&self, p: &Pal) -> Option<El> { <S as ComposerHost>::composer_before_editor(self, p) }
     fn attach_box_press(&self, el: El) -> El { el.on_press(on_box_press::<S>) }
@@ -197,7 +195,7 @@ pub(super) fn prompt_pad_version(
         (&f.mime, &f.name, &f.path).hash(&mut h);
     }
     (
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         (opencode_ui::style::touch_controls(), opencode_ui::keymap::overrides::version(), opencode_i18n::locale().id()),
         (prep.shell, prep.fade, prep.empty, prep.assistive, prep.spellcheck, prep.smart_period, prep.text_replacement),
         (prep.ghost, &prep.placeholder.0, prep.active_popup, prep.active_option.as_deref()),
@@ -273,11 +271,9 @@ pub(super) fn composer_build_inner(
             } else {
                 None
             };
-            let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| s.attachment_chips(p)).flatten();
             s.attach_box_press(finish_composer_box(
                 box_el,
-                secret,
                 chips,
                 s.composer_before_editor(p),
                 editor,

@@ -7,7 +7,7 @@ use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
 use crate::state::{ActiveDraftKey, Digest, digest_str};
-use crate::{Restore, RestoreHost, doc, draft_doc, parked, undo};
+use crate::{Restore, RestoreHost, doc, draft_doc, parked, undo_ops};
 
 const INDEX_THRESHOLD: usize = 16;
 
@@ -193,7 +193,7 @@ fn tab_key_for_server(server: opencode_kit::servers::ServerKey, key: &str) -> Ta
 
 fn clear_persisted_draft(host: &mut dyn RestoreHost, tab: &TabKey) {
     doc::save_window_draft(host, tab, None);
-    undo::forget_undo(host, tab);
+    undo_ops::forget_undo(host, tab);
 }
 
 pub(super) fn sync_all_drafts(host: &mut dyn RestoreHost) {

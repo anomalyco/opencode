@@ -41,6 +41,11 @@ mod wasm;
 pub use core::VtCore;
 #[cfg(target_arch = "wasm32")]
 pub use wasm::WasmVtCore as VtCore;
+/// Total bytes held in live `terminal.wasm` guest scratch slabs (off the host Rust allocator).
+#[cfg(target_arch = "wasm32")]
+pub fn guest_scratch_bytes() -> usize {
+    wasm::total_guest_scratch_bytes()
+}
 pub use ffi::GhosttyKey;
 pub use grapheme::Grapheme;
 pub use types::CommandMark;

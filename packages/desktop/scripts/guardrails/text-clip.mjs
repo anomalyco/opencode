@@ -12,12 +12,12 @@
 //
 // Add `// text-clip: ok` on the flagged line (or immediately above it) to opt out intentionally.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/text-clip.mjs
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { extractBalanced, gitLsFiles, splitTopLevel, stripRust } from "./rust-scan.mjs";
+import { extractBalanced, gitLsFiles, isMain, splitTopLevel, stripRust } from "./rust-scan.mjs";
 
-const root = join(fileURLToPath(new URL("../..", import.meta.url)));
+const defaultRoot = join(fileURLToPath(new URL("../..", import.meta.url)));
 
 const SKIP = [
   "apps/desktop/src/shell/perf/",
@@ -25,8 +25,9 @@ const SKIP = [
   "apps/browser-engine/",
   "apps/office-engine/",
 ];
+const accepts = (f) => !SKIP.some((p) => f === p || f.startsWith(p));
 
-const QUICK_RE = /\bTOOL_CODE\b|\.mono\s*\(|\.single_line\s*\(|\.clip_fade_linear\s*\(|\.clip_soft\s*\(/;
+const QUICK_RE = /\bTOOL_CODE\b|\.(?:mono|single_line|clip_fade_linear|clip_soft)(?:\s|\/\/[^\n]*\n)*\(/;
 const ZERO_RE = /^0+(?:\.0*)?(?:_?f32)?$/;
 const NUM_RE = /^([0-9]+(?:\.[0-9]+)?)(?:_?f32)?$/;
 
@@ -269,231 +270,259 @@ function identUsedWithFadeOrLive(src, name, afterIdx = 0) {
   return -1;
 }
 
-const files = gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs");
-let found = 0;
+export function createTextClipCheck({ log = console.log, error = console.error } = {}) {
+  let found = 0;
 
-function report(file, rawLines, line, msg) {
-  if (escapeOk(rawLines, line)) return;
-  const compact = (rawLines[line - 1] ?? "").trim().replace(/\s+/g, " ");
-  console.error(`  ERROR  ${file}:${line}  ${msg}: ${compact}`);
-  found++;
-}
-
-for (const f of files) {
-  if (SKIP.some((p) => f === p || f.startsWith(p))) continue;
-  const full = join(root, f);
-  if (!existsSync(full)) continue;
-  const raw = readFileSync(full, "utf8");
-  if (!QUICK_RE.test(raw)) continue;
-
-  const rawLines = raw.split(/\r?\n/);
-  const src = stripRust(raw, { blankStrings: true });
-  const lineOf = buildLineIndex(src);
-  const styleConsts = collectStyleConsts(src);
-  const numConsts = collectNumericConsts(src);
-
-  // Rule 1a: Named `const` tight mono styles used with `.truncate_fade` / `.live_text`.
-  for (const [name, st] of styleConsts) {
-    if (!st.mono) continue;
-    const tight = st.isToolCode ? st.lh < 17.0 : st.lh / st.size < 1.28;
-    if (!tight) continue;
-    const useIdx = identUsedWithFadeOrLive(src, name, 0);
-    if (useIdx !== -1) {
-      report(
-        f,
-        rawLines,
-        lineOf(st.idx),
-        `tight mono TextStyle \`${name}\` (${st.size}/${st.lh}, ratio ${(st.lh / st.size).toFixed(2)}) clips descenders under truncate_fade/live_text (use lh >= 20 or ratio >= 1.28)`,
-      );
-    }
+  function report(file, rawLines, line, msg) {
+    if (escapeOk(rawLines, line)) return;
+    const compact = (rawLines[line - 1] ?? "").trim().replace(/\s+/g, " ");
+    error(`  ERROR  ${file}:${line}  ${msg}: ${compact}`);
+    found++;
   }
 
-  // Rule 1b: Inline or `let`-bound `TOOL_CODE.lh(<17)` combined with `.truncate_fade` / `.live_text`.
-  for (const m of src.matchAll(/\bTOOL_CODE\s*\.\s*lh\s*\(\s*([^)]+)\s*\)/g)) {
-    const lh = parseNum(m[1]);
-    if (lh === null || lh >= 17.0) continue;
-    const lineStart = src.lastIndexOf("\n", m.index) + 1;
-    const prefix = src.slice(lineStart, m.index);
-    if (/\bconst\s+[A-Z_][A-Z0-9_]*\b/.test(prefix)) continue; // handled in 1a
+  function visit(f, raw, shared) {
+    if (!accepts(f)) return;
+    if (
+      !raw.includes("TOOL_CODE") &&
+      !raw.includes(".mono") &&
+      !raw.includes(".single_line") &&
+      !raw.includes(".clip_fade_linear") &&
+      !raw.includes(".clip_soft")
+    ) return;
+    if (!raw.includes("/*") && !QUICK_RE.test(raw)) return;
 
-    const expr = extractExpr(src, m.index).text;
-    if (hasFadeOrLive(expr)) {
-      report(
-        f,
-        rawLines,
-        lineOf(m.index),
-        `\`TOOL_CODE.lh(${lh})\` clips OpenMono descenders under truncate_fade/live_text (use \`TOOL_CODE\` 13/20)`,
-      );
-      continue;
+    const rawLines = shared ? shared.getLines() : raw.split(/\r?\n/);
+    const src = shared ? shared.getCleanBlank() : stripRust(raw, { blankStrings: true });
+    const lineOf = buildLineIndex(src);
+    const styleConsts = collectStyleConsts(src);
+    const numConsts = collectNumericConsts(src);
+
+    // Rule 1a: Named `const` tight mono styles used with `.truncate_fade` / `.live_text`.
+    for (const [name, st] of styleConsts) {
+      if (!st.mono) continue;
+      const tight = st.isToolCode ? st.lh < 17.0 : st.lh / st.size < 1.28;
+      if (!tight) continue;
+      const useIdx = identUsedWithFadeOrLive(src, name, 0);
+      if (useIdx !== -1) {
+        report(
+          f,
+          rawLines,
+          lineOf(st.idx),
+          `tight mono TextStyle \`${name}\` (${st.size}/${st.lh}, ratio ${(st.lh / st.size).toFixed(2)}) clips descenders under truncate_fade/live_text (use lh >= 20 or ratio >= 1.28)`,
+        );
+      }
     }
-    const letM = prefix.match(/\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\b[^=]*=/);
-    if (letM) {
-      const useIdx = identUsedWithFadeOrLive(src, letM[1], m.index);
-      if (useIdx !== -1 && useIdx - m.index < 1200) {
+
+    // Rule 1b: Inline or `let`-bound `TOOL_CODE.lh(<17)` combined with `.truncate_fade` / `.live_text`.
+    for (const m of src.matchAll(/\bTOOL_CODE\s*\.\s*lh\s*\(\s*([^)]+)\s*\)/g)) {
+      const lh = parseNum(m[1]);
+      if (lh === null || lh >= 17.0) continue;
+      const lineStart = src.lastIndexOf("\n", m.index) + 1;
+      const prefix = src.slice(lineStart, m.index);
+      if (/\bconst\s+[A-Z_][A-Z0-9_]*\b/.test(prefix)) continue; // handled in 1a
+
+      const expr = extractExpr(src, m.index).text;
+      if (hasFadeOrLive(expr)) {
         report(
           f,
           rawLines,
           lineOf(m.index),
-          `\`TOOL_CODE.lh(${lh})\` (\`${letM[1]}\`) clips OpenMono descenders under truncate_fade/live_text (use \`TOOL_CODE\` 13/20)`,
+          `\`TOOL_CODE.lh(${lh})\` clips OpenMono descenders under truncate_fade/live_text (use \`TOOL_CODE\` 13/20)`,
         );
+        continue;
+      }
+      const letM = prefix.match(/\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\b[^=]*=/);
+      if (letM) {
+        const useIdx = identUsedWithFadeOrLive(src, letM[1], m.index);
+        if (useIdx !== -1 && useIdx - m.index < 1200) {
+          report(
+            f,
+            rawLines,
+            lineOf(m.index),
+            `\`TOOL_CODE.lh(${lh})\` (\`${letM[1]}\`) clips OpenMono descenders under truncate_fade/live_text (use \`TOOL_CODE\` 13/20)`,
+          );
+        }
       }
     }
-  }
 
-  // Rule 1c: Inline `TextStyle::new(size, ...).mono().lh(lh)` (either order) with ratio < 1.28 under truncate_fade/live_text.
-  for (const m of src.matchAll(/\bTextStyle::new\s*\(\s*([^,]+),/g)) {
-    const lineStart = src.lastIndexOf("\n", m.index) + 1;
-    const prefix = src.slice(lineStart, m.index);
-    if (/\bconst\s+[A-Z_][A-Z0-9_]*\b/.test(prefix)) continue; // handled in 1a
-    const snippet = src.slice(m.index, m.index + 160).split(/[;\n]/)[0];
-    if (!/\.mono\s*\(\s*\)/.test(snippet)) continue;
-    const lhM = snippet.match(/\.lh\s*\(\s*([^)]+)\s*\)/);
-    if (!lhM) continue;
-    const size = parseNum(m[1]);
-    const lh = parseNum(lhM[1]);
-    if (size === null || lh === null || lh / size >= 1.28) continue;
+    // Rule 1c: Inline `TextStyle::new(size, ...).mono().lh(lh)` (either order) with ratio < 1.28 under truncate_fade/live_text.
+    for (const m of src.matchAll(/\bTextStyle::new\s*\(\s*([^,]+),/g)) {
+      const lineStart = src.lastIndexOf("\n", m.index) + 1;
+      const prefix = src.slice(lineStart, m.index);
+      if (/\bconst\s+[A-Z_][A-Z0-9_]*\b/.test(prefix)) continue; // handled in 1a
+      const snippet = src.slice(m.index, m.index + 160).split(/[;\n]/)[0];
+      if (!/\.mono\s*\(\s*\)/.test(snippet)) continue;
+      const lhM = snippet.match(/\.lh\s*\(\s*([^)]+)\s*\)/);
+      if (!lhM) continue;
+      const size = parseNum(m[1]);
+      const lh = parseNum(lhM[1]);
+      if (size === null || lh === null || lh / size >= 1.28) continue;
 
-    const expr = extractExpr(src, m.index).text;
-    if (hasFadeOrLive(expr)) {
-      report(
-        f,
-        rawLines,
-        lineOf(m.index),
-        `tight mono TextStyle (${size}/${lh}, ratio ${(lh / size).toFixed(2)}) clips descenders under truncate_fade/live_text (use ratio >= 1.28)`,
-      );
-      continue;
-    }
-    const letM = prefix.match(/\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\b[^=]*=/);
-    if (letM) {
-      const useIdx = identUsedWithFadeOrLive(src, letM[1], m.index);
-      if (useIdx !== -1 && useIdx - m.index < 1200) {
+      const expr = extractExpr(src, m.index).text;
+      if (hasFadeOrLive(expr)) {
         report(
           f,
           rawLines,
           lineOf(m.index),
-          `tight mono TextStyle \`${letM[1]}\` (${size}/${lh}, ratio ${(lh / size).toFixed(2)}) clips descenders under truncate_fade/live_text (use ratio >= 1.28)`,
+          `tight mono TextStyle (${size}/${lh}, ratio ${(lh / size).toFixed(2)}) clips descenders under truncate_fade/live_text (use ratio >= 1.28)`,
         );
+        continue;
+      }
+      const letM = prefix.match(/\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\b[^=]*=/);
+      if (letM) {
+        const useIdx = identUsedWithFadeOrLive(src, letM[1], m.index);
+        if (useIdx !== -1 && useIdx - m.index < 1200) {
+          report(
+            f,
+            rawLines,
+            lineOf(m.index),
+            `tight mono TextStyle \`${letM[1]}\` (${size}/${lh}, ratio ${(lh / size).toFixed(2)}) clips descenders under truncate_fade/live_text (use ratio >= 1.28)`,
+          );
+        }
       }
     }
-  }
 
-  // Rule 2: `.single_line()` + `.truncate_fade` on `text_input(` / `field(` without `lh >= 20`.
-  for (const m of src.matchAll(/\.single_line\s*\(\s*\)/g)) {
-    const exprInfo = extractExpr(src, m.index);
-    const expr = exprInfo.text;
-    if (!/\.truncate_fade(?:_width)?\s*\(/.test(expr)) continue;
-    const callM = expr.match(/\b(?:text_input|field)\s*\(/);
-    if (!callM) continue;
+    // Rule 2: `.single_line()` + `.truncate_fade` on `text_input(` / `field(` without `lh >= 20`.
+    for (const m of src.matchAll(/\.single_line\s*\(\s*\)/g)) {
+      const exprInfo = extractExpr(src, m.index);
+      const expr = exprInfo.text;
+      if (!/\.truncate_fade(?:_width)?\s*\(/.test(expr)) continue;
+      const callM = expr.match(/\b(?:text_input|field)\s*\(/);
+      if (!callM) continue;
 
-    const open = callM.index + callM[0].length - 1;
-    const bal = extractBalanced(expr, open, "(", ")");
-    if (!bal) continue;
-    const args = splitTopLevel(bal.content);
-    if (args.length < 2) continue;
-    const styleArg = args[1].trim();
+      const open = callM.index + callM[0].length - 1;
+      const bal = extractBalanced(expr, open, "(", ")");
+      if (!bal) continue;
+      const args = splitTopLevel(bal.content);
+      if (args.length < 2) continue;
+      const styleArg = args[1].trim();
 
-    let safe = false;
-    // Inline `.lh(N)` where N >= 20
-    const inlineLh = styleArg.match(/\.lh\s*\(\s*([^)]+)\s*\)/);
-    if (inlineLh) {
-      const n = parseNum(inlineLh[1]);
-      if (n !== null && n >= 20.0) safe = true;
-      if (/\.max\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)/.test(inlineLh[1])) {
-        const mn = Number(inlineLh[1].match(/\.max\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)/)[1]);
-        if (mn >= 20.0) safe = true;
+      let safe = false;
+      // Inline `.lh(N)` where N >= 20
+      const inlineLh = styleArg.match(/\.lh\s*\(\s*([^)]+)\s*\)/);
+      if (inlineLh) {
+        const n = parseNum(inlineLh[1]);
+        if (n !== null && n >= 20.0) safe = true;
+        if (/\.max\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)/.test(inlineLh[1])) {
+          const mn = Number(inlineLh[1].match(/\.max\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)/)[1]);
+          if (mn >= 20.0) safe = true;
+        }
       }
-    }
-    // Explicit `.h(>= 20)` on the field chain itself
-    if (!safe && hasVerticalClearance(expr, numConsts)) {
-      safe = true;
-    }
-    // Local `const` font with `lh >= 20` or sub-13 pt font with >= 2 pt headroom above Inter 1.21x natural height
-    if (!safe && /^[A-Z_][A-Z0-9_]*$/.test(styleArg)) {
-      const st = styleConsts.get(styleArg);
-      if (st && (st.lh >= 20.0 || (st.size < 13.0 && st.lh - st.size * 1.21 >= 2.0))) {
+      // Explicit `.h(>= 20)` on the field chain itself
+      if (!safe && hasVerticalClearance(expr, numConsts)) {
         safe = true;
       }
-    }
-    // Local `let style = style.lh(...max(>= 20))` or `.lh(>= 20)` before the call
-    if (!safe && /^[a-z_][a-z0-9_]*$/.test(styleArg)) {
-      const init = findLetInit(src, exprInfo.start, styleArg);
-      const initLh = init.match(/\.lh\s*\(\s*([^;]+)\s*\)/);
-      if (initLh) {
-        const n = parseNum(initLh[1]);
-        if (n !== null && n >= 20.0) safe = true;
-        const maxM = initLh[1].match(/\.max\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)/);
-        if (maxM && Number(maxM[1]) >= 20.0) safe = true;
+      // Local `const` font with `lh >= 20` or sub-13 pt font with >= 2 pt headroom above Inter 1.21x natural height
+      if (!safe && /^[A-Z_][A-Z0-9_]*$/.test(styleArg)) {
+        const st = styleConsts.get(styleArg);
+        if (st && (st.lh >= 20.0 || (st.size < 13.0 && st.lh - st.size * 1.21 >= 2.0))) {
+          safe = true;
+        }
+      }
+      // Local `let style = style.lh(...max(>= 20))` or `.lh(>= 20)` before the call
+      if (!safe && /^[a-z_][a-z0-9_]*$/.test(styleArg)) {
+        const init = findLetInit(src, exprInfo.start, styleArg);
+        const initLh = init.match(/\.lh\s*\(\s*([^;]+)\s*\)/);
+        if (initLh) {
+          const n = parseNum(initLh[1]);
+          if (n !== null && n >= 20.0) safe = true;
+          const maxM = initLh[1].match(/\.max\s*\(\s*([0-9]+(?:\.[0-9]+)?)\s*\)/);
+          if (maxM && Number(maxM[1]) >= 20.0) safe = true;
+        }
+      }
+
+      if (!safe) {
+        report(
+          f,
+          rawLines,
+          lineOf(exprInfo.start + callM.index),
+          `single-line input with \`.truncate_fade()\` needs \`lh >= 20.0\` (or \`.h(>= 20.0)\`) to keep descenders unclipped`,
+        );
       }
     }
 
-    if (!safe) {
-      report(
-        f,
-        rawLines,
-        lineOf(exprInfo.start + callM.index),
-        `single-line input with \`.truncate_fade()\` needs \`lh >= 20.0\` (or \`.h(>= 20.0)\`) to keep descenders unclipped`,
-      );
-    }
-  }
+    // Rule 3a: Horizontal-only `clip_fade_linear(l, 0.0, r, 0.0)` without vertical clearance.
+    for (const m of src.matchAll(/\.clip_fade_linear\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const bal = extractBalanced(src, open, "(", ")");
+      if (!bal) continue;
+      const args = splitTopLevel(bal.content);
+      if (args.length !== 4) continue;
+      const [left, top, right, bottom] = args;
+      if (!isZeroExpr(top) || !isZeroExpr(bottom)) continue;
+      if (isZeroExpr(left) && isZeroExpr(right)) continue;
 
-  // Rule 3a: Horizontal-only `clip_fade_linear(l, 0.0, r, 0.0)` without vertical clearance.
-  for (const m of src.matchAll(/\.clip_fade_linear\s*\(/g)) {
-    const open = m.index + m[0].length - 1;
-    const bal = extractBalanced(src, open, "(", ")");
-    if (!bal) continue;
-    const args = splitTopLevel(bal.content);
-    if (args.length !== 4) continue;
-    const [left, top, right, bottom] = args;
-    if (!isZeroExpr(top) || !isZeroExpr(bottom)) continue;
-    if (isZeroExpr(left) && isZeroExpr(right)) continue;
-
-    const exprInfo = extractExpr(src, m.index);
-    let combined = exprInfo.text;
-    const recvM = combined.trim().match(/^([a-z_][a-z0-9_]*)\s*\./);
-    if (recvM) {
-      const init = findLetInit(src, exprInfo.start, recvM[1]);
-      if (init) combined = `${init} ${combined}`;
-    }
-
-    if (!lastClipIsHorizontalOnly(combined) && !hasVerticalClearance(combined, numConsts)) {
-      report(
-        f,
-        rawLines,
-        lineOf(m.index),
-        `horizontal-only \`clip_fade_linear\` clips both axes; prefer single-axis \`.clip_fade_x_linear(left, right)\` or add vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
-      );
-    }
-  }
-
-  // Rule 3b: Tight `row()...clip_soft(0.0)` directly hugging `text(...)` without vertical clearance.
-  for (const m of src.matchAll(/\.clip_soft\s*\(\s*([^)]+)\s*\)/g)) {
-    if (!isZeroExpr(m[1])) continue;
-    const exprInfo = extractExpr(src, m.index);
-    const expr = exprInfo.text;
-    if (!/^\s*row\s*\(\s*\)/.test(expr)) continue;
-    if (lastClipIsHorizontalOnly(expr)) continue;
-    const textFonts = [...expr.matchAll(/\.child\s*\(\s*(?:text|rich)\s*\([\s\S]*?\.font\s*\(\s*([^)]+)\s*\)/g)].map((x) => x[1].trim());
-    if (textFonts.length === 0) continue;
-    const allTallFonts = textFonts.every((arg) => {
-      const lhM = arg.match(/\.lh\s*\(\s*([^)]+)\s*\)/);
-      if (lhM) {
-        const n = parseNum(lhM[1]);
-        if (n !== null && n >= 20.0) return true;
+      const exprInfo = extractExpr(src, m.index);
+      let combined = exprInfo.text;
+      const recvM = combined.trim().match(/^([a-z_][a-z0-9_]*)\s*\./);
+      if (recvM) {
+        const init = findLetInit(src, exprInfo.start, recvM[1]);
+        if (init) combined = `${init} ${combined}`;
       }
-      const st = styleConsts.get(arg);
-      return Boolean(st && st.lh >= 20.0);
-    });
-    if (allTallFonts) continue;
-    if (!hasVerticalClearance(expr, numConsts)) {
-      report(
-        f,
-        rawLines,
-        lineOf(m.index),
-        `tight \`row().clip_soft(0.0)\` hugging \`text(...)\` clips both axes; prefer single-axis \`.clip_x()\` or add vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
-      );
+
+      if (!lastClipIsHorizontalOnly(combined) && !hasVerticalClearance(combined, numConsts)) {
+        report(
+          f,
+          rawLines,
+          lineOf(m.index),
+          `horizontal-only \`clip_fade_linear\` clips both axes; prefer single-axis \`.clip_fade_x_linear(left, right)\` or add vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
+        );
+      }
+    }
+
+    // Rule 3b: Tight `row()...clip_soft(0.0)` directly hugging `text(...)` without vertical clearance.
+    for (const m of src.matchAll(/\.clip_soft\s*\(\s*([^)]+)\s*\)/g)) {
+      if (!isZeroExpr(m[1])) continue;
+      const exprInfo = extractExpr(src, m.index);
+      const expr = exprInfo.text;
+      if (!/^\s*row\s*\(\s*\)/.test(expr)) continue;
+      if (lastClipIsHorizontalOnly(expr)) continue;
+      const textFonts = [...expr.matchAll(/\.child\s*\(\s*(?:text|rich)\s*\([\s\S]*?\.font\s*\(\s*([^)]+)\s*\)/g)].map((x) => x[1].trim());
+      if (textFonts.length === 0) continue;
+      const allTallFonts = textFonts.every((arg) => {
+        const lhM = arg.match(/\.lh\s*\(\s*([^)]+)\s*\)/);
+        if (lhM) {
+          const n = parseNum(lhM[1]);
+          if (n !== null && n >= 20.0) return true;
+        }
+        const st = styleConsts.get(arg);
+        return Boolean(st && st.lh >= 20.0);
+      });
+      if (allTallFonts) continue;
+      if (!hasVerticalClearance(expr, numConsts)) {
+        report(
+          f,
+          rawLines,
+          lineOf(m.index),
+          `tight \`row().clip_soft(0.0)\` hugging \`text(...)\` clips both axes; prefer single-axis \`.clip_x()\` or add vertical clearance (\`.h(>= 20)\`, \`.h_full()\`, \`.min_h(>= 20)\`, \`.py(...)\`, or vertical \`.pin(...)\`)`,
+        );
+      }
     }
   }
+
+  return {
+    accepts,
+    visit,
+    finish() {
+      log(`text clip: errors: ${found}`);
+      return found > 0 ? 1 : 0;
+    },
+  };
 }
 
-console.log(`text clip: errors: ${found}`);
-if (found > 0) process.exit(1);
+export function runTextClip(options = {}) {
+  const root = options.root ?? defaultRoot;
+  const check = createTextClipCheck(options);
+  for (const f of gitLsFiles(root, "apps/*.rs", "crates/*.rs", "features/*.rs")) {
+    if (!accepts(f)) continue;
+    let raw;
+    try { raw = readFileSync(join(root, f), "utf8"); } catch (err) { if (err?.code === "ENOENT") continue; throw err; }
+    check.visit(f, raw);
+  }
+  return check.finish();
+}
+
+if (isMain(import.meta.url)) {
+  const status = runTextClip();
+  if (status) process.exit(status);
+}

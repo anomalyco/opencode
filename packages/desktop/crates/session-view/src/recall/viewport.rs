@@ -28,7 +28,7 @@ fn subagent_row_matches(
             if let Some(t) = transcript {
                 let hi = start.saturating_add(loc.entry as usize).saturating_add(1).min(*end).min(t.messages.len());
                 if let Some(slice) = t.messages.get(*start..hi)
-                    && let Some(step) = loc.step(slice, false)
+                    && let Some(step) = loc.step(slice)
                 {
                     let Some(tool) = step.tool_ref() else {
                         // Notice report rows never render a live elapsed timer.

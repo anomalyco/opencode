@@ -4,7 +4,7 @@ use std::future::IntoFuture;
 use std::time::Duration;
 
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 
 async fn with_retries<T, F, Fut>(attempts: usize, mut send: F) -> Result<T>
 where
@@ -28,7 +28,10 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<String> {
     // #region retry
     // Retry what the provider says may succeed when sent again, after the delay it asked for.
     let answer = with_retries(3, || {
-        client.text(Request::prompt(provider.model("gpt-4.1-mini"), "Say ok."))
+        client.text(TextRequest::prompt(
+            provider.model("gpt-4.1-mini"),
+            "Say ok.",
+        ))
     })
     .await?;
     // #endregion

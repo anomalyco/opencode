@@ -2,6 +2,7 @@
 
 use std::cell::Ref;
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use opencode_api::js::number_to_string;
 use opencode_local::cli_config::{CliConfig, Info, Permissions, Resolved, merge};
@@ -471,10 +472,16 @@ pub const SETTINGS: &[Setting] = &[
         "Terminal",
         &["terminal", "copy"],
         "Whether selecting text copies it",
-        if cfg!(windows) { S("manual") } else { S("select") },
-        &[S("manual"), S("select")],
+        if cfg!(windows) {
+            S("manual")
+        } else if cfg!(target_os = "linux") {
+            S("both")
+        } else {
+            S("select")
+        },
+        &[S("manual"), S("select"), S("primary"), S("both")],
         &[],
-        &["selection", "clipboard"],
+        &["selection", "clipboard", "primary selection", "middle click"],
     ),
     choice(
         "Spinner",
@@ -507,6 +514,10 @@ pub struct Live {
     config: Option<CliConfig>,
     /// Runs writes and reloads one at a time, in order, off the UI thread.
     serial: Option<Serial>,
+    /// Monotonic id of the newest queued save; guards enqueuing so reloads and writes agree on worker order.
+    latest: Arc<Mutex<u64>>,
+    /// The newest successful result skipped while a newer save was queued; applied if that save fails.
+    skipped: RefCell<Option<Info>>,
     done: RefCell<VecDeque<Done>>,
     watch: RefCell<Option<Watch>>,
     listeners: Rc<RefCell<Vec<(u64, Listener)>>>,
@@ -517,8 +528,8 @@ pub struct Live {
 /// A write or reload that finished on the serial worker.
 #[derive(Clone)]
 enum Loaded {
-    Written(Result<Info, String>),
-    Reloaded(Info),
+    Written(u64, Result<Info, String>),
+    Reloaded(u64, Info),
 }
 
 impl Live {
@@ -532,6 +543,8 @@ impl Live {
             auto,
             serial: config.as_ref().map(|_| Serial::new("cli-config")),
             config,
+            latest: Arc::default(),
+            skipped: RefCell::default(),
             done: RefCell::default(),
             watch: RefCell::default(),
             listeners: Rc::default(),
@@ -604,9 +617,9 @@ pub(super) fn write(tui: &Tui, change: impl FnOnce(&mut Value) + Send + 'static,
     };
     live.done.borrow_mut().push_back(Box::new(done));
     let proxy = tui.app.proxy();
-    serial.run(move || {
+    enqueue(&live.latest, serial, true, move |id| {
         let result = config.update_value(change).map_err(|error| error.to_string());
-        deliver(&proxy, Loaded::Written(result));
+        deliver(&proxy, Loaded::Written(id, result));
     });
 }
 
@@ -875,32 +888,69 @@ pub fn install(tui: &Rc<Tui>) {
 /// `ConfigProvider`'s watch does. A reload runs on the same worker as the writes, so it never lands out of order.
 fn install_reload(tui: &Rc<Tui>) {
     tui.app.on_message(bind!(tui, |tui, _, loaded: &Loaded| {
+        let latest = *tui.settings.latest.lock().unwrap_or_else(PoisonError::into_inner);
         match loaded {
-            Loaded::Written(result) => {
-                match result {
-                    Ok(info) => apply(&tui, info.clone()),
-                    Err(error) => tui.toasts.error(error.clone()),
+            Loaded::Written(id, result) => {
+                let next = settle(latest, &mut tui.settings.skipped.borrow_mut(), *id, result.clone().ok());
+                if let Some(info) = next {
+                    apply(&tui, info);
                 }
-                let done = tui.settings.done.borrow_mut().pop_front();
-                if let Some(done) = done {
+                if let Err(error) = result {
+                    tui.toasts.error(error.clone());
+                }
+                if let Some(done) = tui.settings.done.borrow_mut().pop_front() {
                     done(&tui);
                 }
             }
-            Loaded::Reloaded(info) => apply(&tui, info.clone()),
+            Loaded::Reloaded(id, info) => {
+                if let Some(info) = settle(latest, &mut tui.settings.skipped.borrow_mut(), *id, Some(info.clone())) {
+                    apply(&tui, info);
+                }
+            }
         }
     }));
     let live = &tui.settings;
     let (Some(config), Some(serial)) = (live.config.clone(), live.serial.clone()) else { return };
-    let proxy = tui.app.proxy();
+    let (proxy, latest) = (tui.app.proxy(), live.latest.clone());
     let watch = config.clone().watch(move || {
         let (config, proxy) = (config.clone(), proxy.clone());
-        serial.run(move || {
+        // A save queued after this reload applies a newer state that already includes the file's contents.
+        enqueue(&latest, &serial, false, move |id| {
             if let Ok(info) = config.reload() {
-                deliver(&proxy, Loaded::Reloaded(info));
+                deliver(&proxy, Loaded::Reloaded(id, info));
             }
         });
     });
     *live.watch.borrow_mut() = watch;
+}
+
+/// Queues `job` onto `serial` tagged with the newest save id while holding `latest` across the non-blocking send so
+/// watcher reloads and UI writes agree on the worker's FIFO order.
+fn enqueue(latest: &Mutex<u64>, serial: &Serial, advance: bool, job: impl FnOnce(u64) + Send + 'static) {
+    let mut guard = latest.lock().unwrap_or_else(PoisonError::into_inner);
+    if advance {
+        *guard += 1;
+    }
+    let id = *guard;
+    serial.run(move || job(id));
+}
+
+/// Saves run in order, but only the newest queued save applies its result; superseded successes stay in `skipped` so
+/// a failing newest save still reflects what the file holds.
+fn settle(latest: u64, skipped: &mut Option<Info>, id: u64, result: Option<Info>) -> Option<Info> {
+    if id != latest {
+        if let Some(info) = result {
+            *skipped = Some(info);
+        }
+        return None;
+    }
+    match result {
+        Some(info) => {
+            *skipped = None;
+            Some(info)
+        }
+        None => skipped.take(),
+    }
 }
 
 /// A JSON number as JS writes it: whole numbers without a fraction.
@@ -918,5 +968,35 @@ fn js_string(value: &Value) -> String {
         Value::Null => "undefined".to_owned(),
         Value::Number(number) => number.as_f64().map_or_else(|| number.to_string(), number_to_string),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn themed(name: &str) -> Info {
+        opencode_local::cli_config::decode_text(&format!(r#"{{ "theme": {{ "name": "{name}" }} }}"#)).unwrap()
+    }
+
+    fn theme_name(info: Option<Info>) -> Option<String> {
+        info.and_then(|info| info.theme).and_then(|theme| theme.name)
+    }
+
+    #[test]
+    fn settle_applies_only_newest_save_and_falls_back_on_failure() {
+        let mut skipped = None;
+        assert_eq!(theme_name(settle(3, &mut skipped, 1, Some(themed("aura")))), None);
+        assert_eq!(theme_name(settle(3, &mut skipped, 2, Some(themed("ayu")))), None);
+        assert_eq!(theme_name(settle(3, &mut skipped, 3, Some(themed("nord")))), Some("nord".into()));
+        assert!(skipped.is_none());
+
+        assert_eq!(theme_name(settle(3, &mut skipped, 1, Some(themed("aura")))), None);
+        assert_eq!(theme_name(settle(3, &mut skipped, 2, None)), None);
+        assert_eq!(theme_name(settle(3, &mut skipped, 3, None)), Some("aura".into()));
+        assert!(skipped.is_none());
+
+        assert_eq!(theme_name(settle(4, &mut skipped, 3, Some(themed("disk")))), None);
+        assert_eq!(theme_name(settle(4, &mut skipped, 4, None)), Some("disk".into()));
     }
 }

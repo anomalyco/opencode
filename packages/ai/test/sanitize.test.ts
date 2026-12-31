@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
-import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
+import { ai, type TextRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
@@ -23,7 +23,7 @@ const tool = new ToolDefinition({
 })
 
 // Mirrors request preparation: sanitize everything but the model, then normalize the copies back into classes.
-const sanitizeRequest = (request: LLMRequest) =>
+const sanitizeRequest = (request: TextRequest) =>
   ai.request({ ...request, ...sanitizeSurrogates({ ...request, model: undefined }), model: request.model })
 
 describe("sanitizeSurrogates", () => {
@@ -83,5 +83,36 @@ describe("sanitizeSurrogates", () => {
     const clean = ai.request({ model, system: "system", tools: [tool], messages })
     expect(sanitizeRequest(clean)).toEqual(clean)
     expect(sanitizeSurrogates(clean).messages).toBe(clean.messages)
+  })
+
+  test("preserves prototype, __proto__, and own-enumerable semantics", () => {
+    const withProto = Object.defineProperty({ ok: "a\uD800" }, "__proto__", {
+      value: { nested: "b\uDC00" },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+    const sanitizedProto = sanitizeSurrogates(withProto)
+    expect(Object.getPrototypeOf(sanitizedProto)).toBe(Object.prototype)
+    expect(Object.getOwnPropertyDescriptor(sanitizedProto, "__proto__")?.value).toEqual({ nested: "b\uFFFD" })
+    expect(sanitizedProto.ok).toBe("a\uFFFD")
+
+    const nullProto = Object.assign(Object.create(null), { a: "ok" })
+    const sanitizedNullProto = sanitizeSurrogates(nullProto)
+    expect(Object.getPrototypeOf(sanitizedNullProto)).toBe(Object.prototype)
+    expect(sanitizedNullProto).toEqual({ a: "ok" })
+
+    class SubArray extends Array<string> {}
+    const sub = new SubArray("a", "b")
+    const sanitizedSub = sanitizeSurrogates(sub)
+    expect(sanitizedSub).not.toBe(sub)
+    expect(sanitizedSub).toBeInstanceOf(SubArray)
+
+    const sym = Symbol("hidden")
+    const withExtra: Record<PropertyKey, unknown> = { a: "ok", b: "bad\uD800", [sym]: "skip" }
+    Object.defineProperty(withExtra, "nonEnum", { value: "skip", enumerable: false })
+    const sanitizedExtra = sanitizeSurrogates(withExtra)
+    expect(Object.getOwnPropertyNames(sanitizedExtra)).toEqual(["a", "b"])
+    expect(Object.getOwnPropertySymbols(sanitizedExtra)).toEqual([])
   })
 })

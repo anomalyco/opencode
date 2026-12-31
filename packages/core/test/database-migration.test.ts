@@ -4,7 +4,7 @@ import { fileURLToPath } from "url"
 import path from "path"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
 import { EffectDrizzleSqlite } from "@opencode/core/database/drizzle"
-import { Deferred, Effect, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { Reactivity } from "effect/reactivity"
 import { SqlClient, Statement } from "effect/sql"
 import { sql } from "drizzle-orm"
@@ -12,6 +12,7 @@ import { DatabaseMigration } from "@opencode/core/database/migration"
 import { migrations } from "@opencode/core/database/migration.gen"
 import workspaceNameMigration from "@opencode/core/database/migration/20260410174513_workspace-name"
 import { Database } from "@opencode/core/database/database"
+import { SessionSearchIndex } from "@opencode/core/session/search-index"
 import { tmpdir } from "./fixture/tmpdir"
 import legacyCredentialsMigration from "@opencode/core/database/migration/20260805200742_import_legacy_credentials"
 import worktreeMigration from "@opencode/core/database/migration/20260812213948_worktree"
@@ -33,6 +34,7 @@ import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261
 import sessionDoorbellMigration from "@opencode/core/database/migration/20261218030000_session_doorbell"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
+import clearEnvSecretMigration from "@opencode/core/database/migration/20261220221803_clear_env_secret"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -83,6 +85,55 @@ describe("DatabaseMigration", () => {
       for (const source of sources) {
         expect(rawPragma.test(source), migration.id + " contains raw PRAGMA foreign_keys").toBe(false)
       }
+    }
+  })
+
+  test("keeps or cleanly drops all session_search views and triggers across migrations", async () => {
+    // SessionSearchIndex landed in b8fe9ac67f (2026-11-20); earlier migrations never ran with it attached.
+    const before = migrations.filter((migration) => migration.id < "20261120")
+    const after = migrations.filter((migration) => migration.id >= "20261120")
+    expect(before.length).toBeGreaterThan(0)
+    expect(after.length).toBeGreaterThan(0)
+
+    const hint =
+      "Drop all session_search* triggers and views (including session_search_source) at the start of the migration; SessionSearchIndex.ensure will recreate and rebuild them on next startup."
+
+    for (const legacy of ["OFF", "ON"] as const) {
+      await using tmp = await tmpdir()
+      await run(
+        Effect.gen(function* () {
+          const db = yield* makeDb
+          const snapshot = () =>
+            db.all<{ type: string; name: string; sql: string }>(
+              sql`SELECT type, name, sql FROM sqlite_master WHERE name GLOB 'session_search*' AND type IN ('view', 'trigger') ORDER BY type, name`,
+            )
+
+          yield* DatabaseMigration.applyOnly(db, before)
+          expect((yield* SessionSearchIndex.ensure(db)).status).toBe("ready")
+          yield* db.run(sql.raw(`PRAGMA legacy_alter_table = ${legacy}`))
+
+          for (const migration of after) {
+            const prev = yield* snapshot()
+            expect(prev.length).toBeGreaterThan(0)
+            const exit = yield* Effect.exit(DatabaseMigration.applyOnly(db, [migration]))
+            if (Exit.isFailure(exit)) {
+              throw new Error(
+                `Migration ${migration.id} failed with session_search* attached (legacy_alter_table = ${legacy}). ${hint}\n${Cause.pretty(exit.cause)}`,
+              )
+            }
+            const next = yield* snapshot()
+            if (next.length === 0) {
+              expect((yield* SessionSearchIndex.ensure(db)).status).toBe("ready")
+              continue
+            }
+            expect(
+              next,
+              `Migration ${migration.id} partially dropped or altered session_search* views/triggers (legacy_alter_table = ${legacy}). ${hint}`,
+            ).toEqual(prev)
+          }
+        }),
+        Global.make({ data: tmp.path }),
+      )
     }
   })
 
@@ -849,6 +900,28 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("empties the retained env_secret table without dropping it", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* DatabaseMigration.apply(db)
+        const now = Date.now()
+        yield* db.run(sql`
+          INSERT INTO env_secret (id, name, scope, scope_key, value, time_created, time_updated)
+          VALUES ('one', 'API_KEY', 'global', 'global', 'plain', ${now}, ${now})
+        `)
+        const rerun = Effect.gen(function* () {
+          yield* db.run(sql`DELETE FROM migration WHERE id = ${clearEnvSecretMigration.id}`)
+          yield* DatabaseMigration.applyOnly(db, [clearEnvSecretMigration])
+          return yield* db.get(sql`SELECT count(*) AS count FROM env_secret`)
+        })
+
+        expect(yield* rerun).toEqual({ count: 0 })
+        // The table is already empty on a database that never stored a secret.
+        expect(yield* rerun).toEqual({ count: 0 })
+      }),
+    )
+  })
   test.each([
     ["20261210185440_session_asset", "present"],
     ["20261211110435_session_asset", "dropped"],

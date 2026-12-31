@@ -116,7 +116,7 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn composer_quotes(&self) -> Vec<PromptComment> { Vec::new() }
     /// Whether any quote comments are currently staged in the composer.
     fn composer_has_quotes(&self) -> bool { false }
-    /// Clears staged composer files, paths, quotes, and secrets when retrying a restored failed draft.
+    /// Clears staged composer files, paths, and quotes when retrying a restored failed draft.
     fn clear_composer_attachments_and_quotes(&mut self);
     /// Appends a file attachment to the composer.
     fn add_composer_file(&mut self, file: Attachment);
@@ -124,16 +124,12 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn add_composer_path(&mut self, path: PathAttachment);
     /// Appends a quote comment to the composer.
     fn push_composer_quote(&mut self, _: PromptComment) {}
-    /// Attached environment secrets currently staged in the composer.
-    fn composer_secrets(&self) -> Vec<opencode_kit::model::AttachedSecret> { Vec::new() }
-    /// Restores attached environment secrets into `session` (or the active composer when `None`).
-    fn restore_composer_secrets(&mut self, _session: Option<&str>, _: Vec<opencode_kit::model::AttachedSecret>) {}
     /// Drops any pending local mention echo entries associated with message `id`.
     fn retain_echoes_without(&mut self, _: &str) {}
     /// Removes a rejected/restored prompt from recall history (`removeHistoryEntry`, `model.ts:306`).
     fn remove_prompt_history(&mut self, _: &Entry) {}
-    /// Restores a rejected prompt into a non-active `session`'s parked draft when empty; true if written.
-    fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) -> bool { false }
+    /// Restores a rejected prompt into a non-active `session`'s parked draft when empty.
+    fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) {}
     /// Currently selected composer `(agent, model)` pair (used by `retry_restored`).
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { (None, None) }
     /// Notified when prompt `id`'s [`SendResult`] changes (e.g. quote comment editor send waiter).

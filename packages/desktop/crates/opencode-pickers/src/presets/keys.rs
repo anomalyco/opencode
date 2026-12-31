@@ -4,8 +4,8 @@
 use rune::{Key, KeyEvent, KeyPlatform, Tx};
 
 use super::actions::ops;
-use super::state::{Entry, SpeedEvent, SpeedMenu};
-use super::{effort_scale, ordered_speeds, step_effort};
+use super::ordered_speeds;
+use super::state::{SpeedEvent, SpeedMenu};
 use crate::{PickerHost, Pickers, menu};
 
 /// Whether the platform's primary shortcut modifier is held without the other primary/meta key:
@@ -59,7 +59,6 @@ enum KeyAction {
     MoveHighlight(i32),
     PickActive,
     NextProvider,
-    StepEffort(i32),
 }
 
 #[inline(never)]
@@ -131,19 +130,6 @@ fn classify_key(pk: &Pickers, ev: &KeyEvent, tx: &Tx) -> KeyAction {
         };
     }
 
-    // Left/Right step effort when the search caret is at the edge it points toward (RTL-aware).
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let up = if rtl { Key::Left } else { Key::Right };
-    let down = if rtl { Key::Right } else { Key::Left };
-    if ev.key == up || ev.key == down {
-        let len = pk.search.text.len();
-        let at_end = pk.search.anchor == len && pk.search.focus == len;
-        let at_start = pk.search.anchor == 0 && pk.search.focus == 0;
-        if (ev.key == up && at_end) || (ev.key == down && at_start) {
-            return KeyAction::StepEffort(if ev.key == up { 1 } else { -1 });
-        }
-    }
-
     // Holding Backspace to clear search must stop at the empty field.
     if ev.key == Key::Backspace && pk.search.text.is_empty() {
         return KeyAction::Consume;
@@ -158,6 +144,7 @@ pub(super) fn clear_search(pk: &mut Pickers, tx: &mut Tx) {
     pk.search.set_selection(0, 0);
     pk.preset_menu.active.clear();
     pk.preset_menu.speed_menu.step(SpeedEvent::Close);
+    super::details::dismiss(pk);
     tx.scroll_to_y("model-presets-scroll", 0.0);
 }
 
@@ -233,14 +220,7 @@ fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         KeyAction::Pass => false,
         KeyAction::Consume => true,
         KeyAction::PickNumber(num) => {
-            let picked = ops::entries(s).into_iter().find_map(|entry| match entry {
-                Entry::Row {
-                    row,
-                    number: Some(n),
-                    ..
-                } if n == num => Some(row.preset),
-                _ => None,
-            });
+            let picked = ops::rows(s).into_iter().nth(num - 1).map(|row| row.preset);
             if let Some(preset) = picked {
                 ops::apply_preset(s, &preset);
                 s.close_picker_with(menu::CloseReason::Picked, tx);
@@ -276,6 +256,7 @@ fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         KeyAction::MoveHighlight(delta) => {
             ops::move_highlight(s, delta, tx);
+            super::details::keyed(s, tx);
             true
         }
         KeyAction::PickActive => {
@@ -292,17 +273,6 @@ fn handle_ops(s: &mut dyn ops::PresetOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         KeyAction::NextProvider => {
             ops::next_provider(s);
-            true
-        }
-        KeyAction::StepEffort(delta) => {
-            let stepped = ops::active_row(s).and_then(|row| {
-                let scale = effort_scale(row.model.effort_levels());
-                let current = row.preset.variant.as_deref();
-                step_effort(&scale, current, delta).filter(|v| Some(v.as_str()) != current)
-            });
-            if let Some(next) = stepped {
-                ops::set_effort(s, next, false);
-            }
             true
         }
     }

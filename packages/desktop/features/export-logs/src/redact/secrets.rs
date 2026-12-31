@@ -4,9 +4,11 @@
 
 use std::borrow::Cow;
 
+use super::keys::KeyWords;
 use super::paths::is_loopback_host;
 use super::{
-    is_ident_byte, is_session_id_words, is_word_boundary_before, next_char_len, split_key_words,
+    finish_cow, is_ident_byte, is_session_id_words, is_word_boundary_before, next_char_len,
+    push_replacement,
 };
 
 const MAX_KV_VALUE_SCAN: usize = 16 * 1024;
@@ -26,25 +28,26 @@ fn is_kv_ident_byte(b: u8) -> bool {
 /// When `-----END ` is absent within the bounded 16 KiB window, redacts only through the header
 /// line plus any immediately contiguous base64 body lines and continues scanning the rest of the
 /// log so trailing diagnostics are never dropped. Strictly linear `O(n)`.
-pub(super) fn scrub_pem_blocks(input: &str) -> String {
+pub(super) fn scrub_pem_blocks(input: &str) -> Cow<'_, str> {
     const BEGIN: &str = "-----BEGIN ";
     const PRIV: &str = "PRIVATE KEY-----";
     const END_PREFIX: &str = "-----END ";
     if !input.contains(BEGIN) {
-        return input.to_owned();
+        return Cow::Borrowed(input);
     }
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find(BEGIN) {
-        out.push_str(&rest[..start]);
-        let after = &rest[start..];
+    let mut out = None;
+    let mut copy_from = 0;
+    let mut cursor = 0;
+    while let Some(rel) = input[cursor..].find(BEGIN) {
+        let start = cursor + rel;
+        let after = &input[start..];
         let header_cap = after.floor_char_boundary(after.len().min(128));
         let header_end = after[..header_cap].find('\n').unwrap_or(header_cap);
         if after[..header_end].contains(PRIV) {
-            out.push_str("<REDACTED_PRIVATE_KEY>");
+            push_replacement(&mut out, input, copy_from, start, "<REDACTED_PRIVATE_KEY>");
             let search_end =
                 after.floor_char_boundary(after.len().min(16 * 1024)).max(header_end);
-            if let Some(end_pos) = after[header_end..search_end].find(END_PREFIX) {
+            let resume = if let Some(end_pos) = after[header_end..search_end].find(END_PREFIX) {
                 let tail_start = header_end + end_pos;
                 let line_cap = after.floor_char_boundary((tail_start + 128).min(after.len()));
                 let tail_slice = &after[tail_start..line_cap];
@@ -56,19 +59,17 @@ pub(super) fn scrub_pem_blocks(input: &str) -> String {
                             .map(|q| tail_start + p + 10 + q)
                     })
                     .unwrap_or(search_end);
-                let resume = after.floor_char_boundary(line_end.min(after.len()));
-                rest = &after[resume..];
+                after.floor_char_boundary(line_end.min(after.len()))
             } else {
-                let resume = pem_unterminated_end(after, search_end);
-                rest = &after[resume..];
-            }
+                pem_unterminated_end(after, search_end)
+            };
+            cursor = start + resume;
+            copy_from = cursor;
         } else {
-            out.push_str(BEGIN);
-            rest = &after[BEGIN.len()..];
+            cursor = start + BEGIN.len();
         }
     }
-    out.push_str(rest);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 /// Computes the byte offset where an unterminated `-----BEGIN ... PRIVATE KEY-----` snippet ends
@@ -104,9 +105,9 @@ fn pem_unterminated_end(after: &str, limit: usize) -> usize {
 pub(super) fn scrub_headers_and_kv(
     input: &str,
     mut pseudonymize_session: impl FnMut(&str) -> String,
-) -> String {
+) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
@@ -142,8 +143,7 @@ pub(super) fn scrub_headers_and_kv(
                 val_end += 1;
             }
             if val_end - val_start >= 8 && &input[val_start..val_end] != "<REDACTED>" {
-                out.push_str(&input[copy_from..val_start]);
-                out.push_str("<REDACTED>");
+                push_replacement(&mut out, input, copy_from, val_start, "<REDACTED>");
                 i = val_end;
                 copy_from = i;
                 continue;
@@ -152,8 +152,8 @@ pub(super) fn scrub_headers_and_kv(
             continue;
         }
 
-        if key.len() <= 128 && !is_source_filename(key) {
-            let words = split_key_words(key);
+        if key.len() <= 128 && has_kv_separator(bytes, key_end) && !is_source_filename(key) {
+            let words = KeyWords::parse(key);
 
             // 2. Line-oriented auth/cookie headers matched by last word (`Authorization:`,
             //    `Proxy-Authorization:`, `X-Authorization:`, `Set-Cookie:`, `req.headers.cookie=`).
@@ -162,8 +162,7 @@ pub(super) fn scrub_headers_and_kv(
             {
                 let cur = &input[kv.val_start..kv.val_end];
                 if !cur.is_empty() && cur != "<REDACTED>" {
-                    out.push_str(&input[copy_from..kv.val_start]);
-                    out.push_str("<REDACTED>");
+                    push_replacement(&mut out, input, copy_from, kv.val_start, "<REDACTED>");
                     i = kv.resume_at;
                     copy_from = kv.val_end;
                     continue;
@@ -192,8 +191,7 @@ pub(super) fn scrub_headers_and_kv(
                         KvAction::SessionPseudonym => Cow::Owned(pseudonymize_session(cur)),
                     };
                     if cur != replacement.as_ref() {
-                        out.push_str(&input[copy_from..kv.val_start]);
-                        out.push_str(&replacement);
+                        push_replacement(&mut out, input, copy_from, kv.val_start, &replacement);
                         i = kv.resume_at;
                         copy_from = kv.val_end;
                         continue;
@@ -204,12 +202,28 @@ pub(super) fn scrub_headers_and_kv(
 
         i = key_end;
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
-fn is_line_header_words(words: &[String]) -> bool {
-    matches!(words.last().map(String::as_str), Some("authorization" | "cookie"))
+/// Fast 1-byte gate mirroring `scan_kv_value`'s prefix check so prose tokens not followed by an
+/// optional quote (`"`, `'`, `\"`), optional horizontal whitespace, and `:`/`=` skip key splitting.
+#[inline]
+fn has_kv_separator(bytes: &[u8], after_key: usize) -> bool {
+    let mut p = match bytes.get(after_key) {
+        Some(b':' | b'=') => return true,
+        Some(b'"' | b'\'') => after_key + 1,
+        Some(&b'\\') if bytes.get(after_key + 1) == Some(&b'"') => after_key + 2,
+        Some(b' ' | b'\t') => after_key + 1,
+        _ => return false,
+    };
+    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+        p += 1;
+    }
+    matches!(bytes.get(p), Some(b':' | b'='))
+}
+
+fn is_line_header_words(words: &KeyWords<'_>) -> bool {
+    words.last_eq_any(&["authorization", "cookie"])
 }
 
 #[derive(Clone, Copy)]
@@ -226,19 +240,24 @@ struct KvRule {
     redact_colon_digits: bool,
 }
 
-fn classify_kv_words(words: &[String]) -> Option<KvRule> {
+fn classify_kv_words(words: &KeyWords<'_>) -> Option<KvRule> {
+    const SECRET_WORDS: &[&str] = &[
+        "secret", "secrets", "apikey", "authorization", "cookie", "cookies", "credential",
+        "credentials", "jwt", "bearer", "token", "tokens",
+    ];
+    const KEY_MODIFIERS: &[&str] = &[
+        "api", "private", "access", "secret", "signing", "auth", "encryption", "master", "session",
+        "client", "license", "ssh", "gpg", "pgp",
+    ];
+    const SESSION_MODIFIERS: &[&str] = &["id", "token", "key", "secret", "cookie"];
+    const AUTH_MODIFIERS: &[&str] = &["token", "key", "header", "secret", "pass", "code"];
+
     if words.is_empty() {
         return None;
     }
-    let last = words.last().map_or("", String::as_str);
-    let compact: String = words.concat();
-    let has_word = |target: &str| words.iter().any(|w| w == target);
 
-    if has_word("password")
-        || has_word("passwd")
-        || has_word("passphrase")
-        || compact.contains("password")
-        || compact.contains("passwd")
+    if words.has_any(&["password", "passwd", "passphrase"])
+        || words.compact_contains_any(&["password", "passwd"])
     {
         return Some(KvRule {
             action: KvAction::Placeholder("<REDACTED>"),
@@ -259,51 +278,14 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    let is_compound_secret = has_word("secret")
-        || has_word("secrets")
-        || has_word("apikey")
-        || has_word("authorization")
-        || has_word("cookie")
-        || has_word("cookies")
-        || has_word("credential")
-        || has_word("credentials")
-        || has_word("jwt")
-        || has_word("bearer")
-        || has_word("token")
-        || has_word("tokens")
-        || (has_word("key")
-            && words.iter().any(|w| {
-                matches!(
-                    w.as_str(),
-                    "api"
-                        | "private"
-                        | "access"
-                        | "secret"
-                        | "signing"
-                        | "auth"
-                        | "encryption"
-                        | "master"
-                        | "session"
-                        | "client"
-                        | "license"
-                        | "ssh"
-                        | "gpg"
-                        | "pgp"
-                )
-            }))
-        || (has_word("session")
-            && words
-                .iter()
-                .any(|w| matches!(w.as_str(), "id" | "token" | "key" | "secret" | "cookie")))
-        || (has_word("auth")
-            && (words.len() == 1
-                || words.iter().any(|w| {
-                    matches!(w.as_str(), "token" | "key" | "header" | "secret" | "pass" | "code")
-                })));
+    let is_compound_secret = words.has_any(SECRET_WORDS)
+        || (words.has_word("key") && words.has_any(KEY_MODIFIERS))
+        || (words.has_word("session") && words.has_any(SESSION_MODIFIERS))
+        || (words.has_word("auth") && (words.len() == 1 || words.has_any(AUTH_MODIFIERS)));
 
     if is_compound_secret {
         let single_generic =
-            words.len() == 1 && matches!(last, "secret" | "token" | "tokens" | "auth");
+            words.len() == 1 && words.last_eq_any(&["secret", "token", "tokens", "auth"]);
         return Some(KvRule {
             action: KvAction::Placeholder("<REDACTED>"),
             allow_scalar: single_generic,
@@ -313,7 +295,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if matches!(compact.as_str(), "pid" | "mainpid") || last == "pid" {
+    if words.compact_eq_any(&["pid", "mainpid"]) || words.last_eq("pid") {
         return Some(KvRule {
             action: KvAction::Placeholder("<REDACTED>"),
             allow_scalar: false,
@@ -323,7 +305,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if matches!(compact.as_str(), "hostname" | "host") || matches!(last, "hostname" | "host") {
+    if words.compact_eq_any(&["hostname", "host"]) || words.last_eq_any(&["hostname", "host"]) {
         return Some(KvRule {
             action: KvAction::Placeholder("<redacted-host>"),
             allow_scalar: true,
@@ -333,7 +315,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if matches!(compact.as_str(), "username" | "user") || last == "username" {
+    if words.compact_eq_any(&["username", "user"]) || words.last_eq("username") {
         return Some(KvRule {
             action: KvAction::Placeholder("<USER>"),
             allow_scalar: true,
@@ -343,7 +325,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if compact == "email" || compact == "emailaddress" || last == "email" {
+    if words.compact_eq_any(&["email", "emailaddress"]) || words.last_eq("email") {
         return Some(KvRule {
             action: KvAction::Placeholder("<email>"),
             allow_scalar: true,
@@ -526,9 +508,9 @@ fn is_numeric_like(s: &str) -> bool {
 /// Scrubs bare `[pid <id>]` and `pid <id>` tokens (case-insensitive, 1+ ASCII spaces, decimal
 /// `1..=10` digits or `0x` hex `1..=8` digits, word boundary before `pid`, and trailing token
 /// boundary excluding `[A-Za-z0-9_.]`). Strictly linear `O(n)`.
-pub(super) fn scrub_bare_pids(input: &str) -> String {
+pub(super) fn scrub_bare_pids(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i + 4 < bytes.len() {
@@ -559,8 +541,7 @@ pub(super) fn scrub_bare_pids(input: &str) -> String {
             };
             let trailing_ok = !bytes.get(p).is_some_and(|b| is_ident_byte(*b) || *b == b'.');
             if valid_len && trailing_ok {
-                out.push_str(&input[copy_from..val_start]);
-                out.push_str("<REDACTED>");
+                push_replacement(&mut out, input, copy_from, val_start, "<REDACTED>");
                 copy_from = p;
             }
             i = p;
@@ -568,12 +549,11 @@ pub(super) fn scrub_bare_pids(input: &str) -> String {
         }
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 /// Scrubs known API key / credential prefixes and JWTs anywhere in text. Strictly linear `O(n)`.
-pub(super) fn scrub_known_tokens(input: &str) -> String {
+pub(super) fn scrub_known_tokens(input: &str) -> Cow<'_, str> {
     // `(prefix, min_tail_len, allow_dot_in_tail)` ordered longest-first.
     const PREFIX_RULES: &[(&str, usize, bool)] = &[
         ("github_pat_", 12, false),
@@ -608,7 +588,7 @@ pub(super) fn scrub_known_tokens(input: &str) -> String {
     ];
 
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
@@ -617,8 +597,7 @@ pub(super) fn scrub_known_tokens(input: &str) -> String {
                 || !(bytes[i - 1].is_ascii_alphanumeric()
                     || matches!(bytes[i - 1], b'-' | b'_' | b'.'));
             if jwt_boundary && let Some(jwt_end) = match_jwt(bytes, i) {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<REDACTED_JWT>");
+                push_replacement(&mut out, input, copy_from, i, "<REDACTED_JWT>");
                 i = jwt_end;
                 copy_from = i;
                 continue;
@@ -630,8 +609,7 @@ pub(super) fn scrub_known_tokens(input: &str) -> String {
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
                 && !bytes.get(i + 20).is_some_and(u8::is_ascii_alphanumeric)
             {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<REDACTED_TOKEN>");
+                push_replacement(&mut out, input, copy_from, i, "<REDACTED_TOKEN>");
                 i += 20;
                 copy_from = i;
                 continue;
@@ -658,8 +636,7 @@ pub(super) fn scrub_known_tokens(input: &str) -> String {
                 }
             }
             if let Some(end) = matched {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<REDACTED_TOKEN>");
+                push_replacement(&mut out, input, copy_from, i, "<REDACTED_TOKEN>");
                 i = end;
                 copy_from = i;
                 continue;
@@ -667,8 +644,7 @@ pub(super) fn scrub_known_tokens(input: &str) -> String {
         }
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 fn match_jwt(bytes: &[u8], start: usize) -> Option<usize> {

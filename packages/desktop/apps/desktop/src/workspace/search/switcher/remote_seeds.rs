@@ -5,6 +5,7 @@
 //! building a full recency map on the input frame.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use opencode_feature_switcher::{SharedRemoteSeed, insert_top_k, is_automation};
@@ -29,7 +30,7 @@ enum ProjectScope {
 
 struct SeedSlices {
     known: Arc<[SessionInfo]>,
-    indexed: Arc<FxHashMap<SharedStr, (i64, i64)>>,
+    indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     projects: Arc<[Project]>,
 }
 
@@ -142,15 +143,14 @@ fn projects_for_sessions(projects: &[Project], sessions: &[SessionInfo]) -> Arc<
     if projects.is_empty() || sessions.is_empty() {
         return empty_projects_arc();
     }
-    let mut by_dir: FxHashMap<&str, usize> =
-        FxHashMap::with_capacity_and_hasher(projects.len(), Default::default());
+    let mut by_dir: HashMap<&str, usize> = HashMap::with_capacity(projects.len());
     for (idx, p) in projects.iter().enumerate() {
         // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
         by_dir
             .entry(opencode_kit::path::trim(p.directory.trim()))
             .or_insert(idx);
     }
-    let mut by_id: Option<FxHashMap<&str, usize>> = None;
+    let mut by_id: Option<HashMap<&str, usize>> = None;
     let mut keep: Vec<usize> = Vec::with_capacity(sessions.len());
     for s in sessions {
         let dir = opencode_kit::path::trim(s.directory.trim());
@@ -159,8 +159,7 @@ fn projects_for_sessions(projects: &[Project], sessions: &[SessionInfo]) -> Arc<
                 return None;
             }
             let map = by_id.get_or_insert_with(|| {
-                let mut map =
-                    FxHashMap::with_capacity_and_hasher(projects.len(), Default::default());
+                let mut map = HashMap::with_capacity(projects.len());
                 for (idx, p) in projects.iter().enumerate() {
                     map.entry(p.id.as_str()).or_insert(idx);
                 }
@@ -202,8 +201,7 @@ fn build_body(
                     insert_top_k(&mut top, limit, (recent_page.active_ms(s), s), cmp);
                 }
             }
-            let mut indexed: FxHashMap<SharedStr, (i64, i64)> =
-                FxHashMap::with_capacity_and_hasher(top.len(), Default::default());
+            let mut indexed: HashMap<SharedStr, (i64, i64)> = HashMap::with_capacity(top.len());
             let mut known_vec: Vec<SessionInfo> = Vec::with_capacity(top.len());
             for (active_ms, s) in top {
                 indexed.insert(s.id.clone(), (active_ms, s.idle.unwrap_or(0)));
@@ -235,8 +233,8 @@ fn build_body(
                 .filter(|i| i.parent.is_none())
                 .cloned()
                 .collect();
-            let mut indexed: FxHashMap<SharedStr, (i64, i64)> =
-                FxHashMap::with_capacity_and_hasher(known_vec.len(), Default::default());
+            let mut indexed: HashMap<SharedStr, (i64, i64)> =
+                HashMap::with_capacity(known_vec.len());
             for i in &known_vec {
                 indexed.insert(
                     i.id.clone(),

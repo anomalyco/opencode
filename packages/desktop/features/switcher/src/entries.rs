@@ -1,11 +1,13 @@
 //! Palette entry construction, ranking, filtering, and keyboard list navigation.
 
+use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
-use opencode_search::case_fold::{LowerQuery, lower_query};
+use opencode_search::SearchFold;
+use opencode_search::case_fold::lower_query;
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
@@ -40,8 +42,10 @@ pub enum Action {
     Session(String),
     /// A session on another server (`⇧⌘F` searches them all).
     RemoteSession { server: ServerKey, id: String },
-    /// A project on a server: picking it shows its sessions (`scope::drill`).
+    /// A project on a server: picking it updates the project filter (`scope::choose`).
     Project { server: ServerKey, id: String, directory: String },
+    /// Clears the active project filter inside the inline project picker.
+    AllProjects,
     /// A new session in a project's folder: the first row of the Sessions tab narrowed to it.
     NewSession { server: ServerKey, directory: String },
     /// A command's id in the host command catalog.
@@ -90,6 +94,8 @@ struct MatchesStamp {
     loaded_len: usize,
     files_settled_rev: u64,
     remotes_hash: u64,
+    filter_hash: u64,
+    picking: bool,
 }
 
 /// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
@@ -141,6 +147,12 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
         loaded_len: sw.loaded.len(),
         files_settled_rev: sw.files_settled_rev,
         remotes_hash: rh.finish(),
+        filter_hash: {
+            let mut fh = DefaultHasher::new();
+            sw.filter.hash(&mut fh);
+            fh.finish()
+        },
+        picking: crate::scope::picking(host),
     })
 }
 
@@ -192,57 +204,91 @@ fn subsequence(hay: &str, needle: &str) -> bool {
     needle.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// Only `İ` (`U+0130` -> `"i\u{0307}"`) and `K` (`U+212A` -> `"k"`) lowercase from non-ASCII into
-/// ASCII under `str::to_lowercase` (matching `opencode_search::case_fold`).
-#[inline]
-fn ascii_fold_safe(lower_ascii: &str) -> bool {
-    !lower_ascii.bytes().any(|b| matches!(b, b'i' | b'k'))
+/// Pre-folded query matching case- and accent-insensitively via [`SearchFold`] (keeping accents
+/// that appear in the query), with a zero-allocation fast path for ASCII haystacks.
+pub(crate) struct FoldQuery<'a> {
+    fold: SearchFold,
+    folded: Cow<'a, str>,
+    ascii: bool,
 }
 
-/// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
+impl<'a> FoldQuery<'a> {
+    /// Folds `q` without trimming whitespace, borrowing it when already lowercase ASCII.
+    #[inline]
+    pub(crate) fn new(q: &'a str) -> Self {
+        if q.is_ascii() {
+            return Self {
+                fold: SearchFold::default(),
+                folded: lower_query(q),
+                ascii: true,
+            };
+        }
+        let fold = SearchFold::for_query(q);
+        let folded = fold.fold(q);
+        let ascii = folded.is_ascii();
+        Self { fold, folded: Cow::Owned(folded), ascii }
+    }
+
+    /// Returns whether `hay` contains `q` under [`SearchFold`].
+    #[inline]
+    pub(crate) fn matches(&self, hay: &str) -> bool {
+        if self.folded.is_empty() {
+            return true;
+        }
+        if hay.is_ascii() {
+            return self.ascii && opencode_search::case_fold::contains_fold(hay, &self.folded);
+        }
+        self.fold.fold(hay).contains(&*self.folded)
+    }
+}
+
+fn folded_pair(hay: &str, needle_lower: &str) -> (String, String) {
+    // Lowercasing `İ` leaves `i` + combining dot above, which would otherwise count as an accent.
+    let needle: Cow<'_, str> = if needle_lower.contains("i\u{307}") {
+        Cow::Owned(needle_lower.replace("i\u{307}", "i"))
+    } else {
+        Cow::Borrowed(needle_lower)
+    };
+    let fold = SearchFold::for_query(&needle);
+    (fold.fold(hay), fold.fold(&needle))
+}
+
+/// Case- and accent-insensitive subsequence match against an already-lowercased `needle_lower`.
 fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if needle_lower.is_ascii() {
-        if ascii_fold_safe(needle_lower) || hay.is_ascii() {
-            let mut bytes = hay.bytes();
-            return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
-        }
-    } else if hay.is_ascii() {
-        return false;
-    } else if hay.contains('Σ') {
-        // Contextual final sigma (`Σ` -> `ς` vs `σ`) is the only case where `str::to_lowercase`
-        // differs from streaming `char::to_lowercase`.
-        return subsequence(&hay.to_lowercase(), needle_lower);
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let mut bytes = hay.bytes();
+        return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
     }
-    let mut letters = hay.chars().flat_map(char::to_lowercase);
-    needle_lower.chars().all(|c| letters.any(|h| h == c))
+    let (hay, needle) = folded_pair(hay, needle_lower);
+    subsequence(&hay, &needle)
 }
 
-/// Case-insensitive substring check against an already-lowercased `needle_lower`, delegating to
-/// [`opencode_search::case_fold::contains_fold`].
+/// Case- and accent-insensitive substring check against an already-lowercased `needle_lower`.
 #[inline]
 pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    opencode_search::case_fold::contains_fold(hay, needle_lower)
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        return opencode_search::case_fold::contains_fold(hay, needle_lower);
+    }
+    let (hay, needle) = folded_pair(hay, needle_lower);
+    hay.contains(needle.as_str())
 }
 
-/// Case-insensitive prefix check against an already-lowercased `needle_lower`.
+/// Case- and accent-insensitive prefix check against an already-lowercased `needle_lower`.
 fn starts_with_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if needle_lower.is_ascii() {
-        if ascii_fold_safe(needle_lower) || hay.is_ascii() {
-            return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
-        }
-    } else if hay.is_ascii() {
-        return false;
-    } else if hay.contains('Σ') {
-        return hay.to_lowercase().starts_with(needle_lower);
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
     }
-    let mut chars = hay.chars().flat_map(char::to_lowercase);
-    needle_lower.chars().all(|c| chars.next() == Some(c))
+    let (hay, needle) = folded_pair(hay, needle_lower);
+    hay.starts_with(needle.as_str())
 }
 
 fn matches_lower(e: &Entry, q: &str) -> bool {
@@ -253,7 +299,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
         Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Project { .. } | Action::NewSession { .. } => ("", ""),
+        Action::Project { .. } | Action::AllProjects | Action::NewSession { .. } => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
         && id == exact
@@ -277,7 +323,7 @@ pub fn matches(e: &Entry, q: &str) -> bool {
 pub fn rank(entries: Vec<Entry>, q: &str) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
-        Action::Project { .. } | Action::NewSession { .. } => 1,
+        Action::Project { .. } | Action::AllProjects | Action::NewSession { .. } => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
@@ -377,7 +423,7 @@ pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]
 /// The session whose folder the palette searches for files: Desktop lists files only where
 /// the palette opens over a session (`DialogCommandPalette`), not on Home.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    if host.switcher().mode == SwitcherMode::All { host.active_session_id() } else { None }
+    if host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
 }
 
 fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
@@ -466,12 +512,15 @@ pub(crate) fn empty(host: &dyn SwitcherHost) -> shown::Empty {
 /// A search for the typed query is still out: the server's sessions (live, after its pause)
 /// or the folder's files.
 pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
+    if crate::scope::picking(host) {
+        return false;
+    }
     let sw = host.switcher();
     let q = sw.query();
     // A source that hasn't heard the typed query yet is about to search it.
     let sessions = asks_sessions(host, q) && (sw.sessions.query() != Some(q) || sw.sessions.loading());
     // A large list's index is still building for a typed query.
-    let index = sw.mode != SwitcherMode::Commands && !(sw.mode == SwitcherMode::QuickOpen && host.unified_search()) && !q.trim().is_empty() && search_index::is_building(host);
+    let index = sw.mode != SwitcherMode::Commands && !(sw.mode == SwitcherMode::QuickOpen && host.unified_search()) && !q.trim().is_empty() && search_index::is_building_for_switcher(host);
     let files = files_session(host).is_some() && {
         let clean = parse_path_and_line(q).0;
         !clean.is_empty() && (sw.files.query() != Some(clean.as_str()) || sw.files.loading())
@@ -486,12 +535,16 @@ pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
     let mode = host.switcher().mode;
     mode != SwitcherMode::Commands
         && !(mode == SwitcherMode::QuickOpen && host.unified_search())
+        && !crate::scope::picking(host)
         && host.live_server().is_some()
-        && (!q.is_empty() || mode == SwitcherMode::Archived || crate::scope::active(host).is_some())
+        && (!q.is_empty() || mode == SwitcherMode::Archived || (mode == SwitcherMode::Sessions && host.unified_search()) || crate::scope::active(host).is_some())
 }
 
 /// Everything matching `q`: commands, sessions, settings and files.
 pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
+    if let Some(pq) = crate::scope::pick_query(host) {
+        return crate::scope::picker_entries(host, pq);
+    }
     let sw = host.switcher();
     let all = host.palette_commands_arc();
     let commands_group = opencode_i18n::t!("palette.group.commands");
@@ -502,7 +555,7 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     };
     if sw.mode == SwitcherMode::Commands {
         let trimmed = q.trim();
-        let query = LowerQuery::new(trimmed);
+        let query = FoldQuery::new(trimmed);
         // `Action::Command` has `id = ""` in `matches_lower`, so `parse_session_id` cannot match it.
         let match_all = trimmed.is_empty() || query.matches(commands_group);
         return all
@@ -514,6 +567,13 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     // The unified dialog's Projects tab: projects alone, their sessions have a tab of their own.
     if sw.mode == SwitcherMode::QuickOpen && host.unified_search() {
         return quick_open::projects(host, q);
+    }
+    if sw.mode == SwitcherMode::Sessions && host.unified_search() {
+        let active_group = if q.is_empty() { opencode_i18n::t!("palette.group.recentSessions") } else { opencode_i18n::t!("home.sessions.search.sessions") };
+        let archived_group = opencode_i18n::t!("sidebar.inbox.section.archived");
+        let active = searched_sessions(host, q, active_group, Listed::Active, session_index::session_matches(host, q, active_group, Listed::Active));
+        let archived = searched_sessions(host, q, archived_group, Listed::Archived, session_index::session_matches(host, q, archived_group, Listed::Archived));
+        return crate::scope::new_session(host, q, active_group).into_iter().chain(active).chain(archived).collect();
     }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {
@@ -556,13 +616,13 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     }
     let trimmed = q.trim();
     let q_lower = lower_query(trimmed);
-    let query = LowerQuery::new(&q_lower);
+    let query = FoldQuery::new(trimmed);
     let match_all_commands = trimmed.is_empty() || query.matches(commands_group);
     let found: Vec<Entry> = all
         .iter()
         .filter(|c| match_all_commands || query.matches(&c.title) || query.matches(&c.description))
         .map(command)
-        .chain(quick_open::projects(host, q).into_iter().take(if host.unified_search() { RECENT } else { 0 }))
+        .chain(quick_open::projects(host, q).into_iter().take(if host.unified_search() && crate::scope::active(host).is_none() { RECENT } else { 0 }))
         .chain(all_sessions)
         .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))

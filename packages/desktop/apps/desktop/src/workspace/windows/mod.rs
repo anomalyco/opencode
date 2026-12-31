@@ -147,6 +147,34 @@ use registry::set_focused;
 #[cfg(not(target_arch = "wasm32"))]
 use placement::PlacementSave;
 
+/// Whether the window that holds OS focus (any window of the app, including a popped-out
+/// Settings window) is showing `session`'s family with Settings closed. Every window gets the
+/// same answer, so an event's sound is decided consistently across windows.
+pub(crate) fn focused_window_shows_session(s: &crate::App, session: &str) -> bool {
+    if !app_focused(s) {
+        return false;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if s.settings_open() || s.window.is_settings() {
+            return false;
+        }
+        let crate::Route::Session { server, id } = &*s.route else { return false };
+        crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
+            && s.root_of(id) == s.root_of(session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(focused) = registry::focused_window() else { return false };
+        if focused.settings_open {
+            return false;
+        }
+        let Some((server, id)) = focused.active_session else { return false };
+        crate::servers::runtime::same_peer_key(&server, crate::servers::runtime::active(s))
+            && s.root_of(&id) == s.root_of(session)
+    }
+}
+
 /// One window's identity and what it tracks of itself.
 #[derive(Default)]
 pub struct Window {

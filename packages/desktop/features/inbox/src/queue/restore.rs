@@ -4,8 +4,8 @@
 use std::sync::{Arc, OnceLock};
 
 use opencode_kit::client::rewrite::Progress;
-use opencode_kit::client::{Prompt, Server, message_id};
-use opencode_kit::model::{self, Attachment, Delivery, InboxItem, InboxRead};
+use opencode_kit::client::{PathAttachment, Prompt, Server, message_id};
+use opencode_kit::model::{self, Attachment, Delivery, InboxItem, InboxRead, PromptComment};
 use opencode_kit::wire_error::WireError;
 use serde_json::Value;
 
@@ -15,10 +15,12 @@ use super::run::{Listing, QueueJob, QueueReply};
 use crate::send_failed::{self, SendFailedHost};
 
 /// A prompt taken out of the queue, kept for as long as its toast offers it back.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Removed {
     pub text: String,
     pub files: Vec<Attachment>,
+    pub paths: Vec<PathAttachment>,
+    pub comments: Vec<PromptComment>,
     pub delivery: Delivery,
     /// Its payload as the server held it; None for one it never listed (a fixture's).
     pub payload: Option<Value>,
@@ -74,13 +76,30 @@ pub struct RestoreTask {
 
 /// Undo on a removed prompt's toast.
 pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
+    #[cfg(target_arch = "wasm32")]
+    super::rewrite_bridge::unwithdraw(host, session, removed);
+    #[cfg(not(target_arch = "wasm32"))]
+    unwithdraw_impl(host, session, removed);
+}
+
+#[inline(never)]
+pub(super) fn unwithdraw_impl(host: &mut dyn QueueHost, session: &str, removed: Removed) {
     if !host.queue_can_wait(session) {
         return to_composer(host, session, removed, opencode_i18n::t!("rune.queue.restoredToComposer"), "");
     }
     let id = message_id();
     let item = InboxItem { id: id.clone(), text: removed.text.clone(), delivery: removed.delivery, files: removed.files.clone() };
     model::set_user_files(&id, removed.files.clone());
-    put_back(host, session, item, removed.at);
+    if !removed.comments.is_empty() {
+        model::set_user_comments(&id, removed.comments.clone());
+    }
+    if !removed.paths.is_empty() {
+        opencode_kit::mention::set_user_path_attachments(&id, removed.paths.clone());
+    }
+    if let Some(payload) = removed.payload.as_ref() {
+        model::set_inbox_payload(&id, payload.clone());
+    }
+    super::core_ops::put_back(host, session, item, removed.at);
     host.on_peer_touch();
     if host.is_fixture() {
         return;
@@ -89,7 +108,10 @@ pub fn unwithdraw(host: &mut dyn QueueHost, session: &str, removed: Removed) {
         apply_restored(host, session, &id, Err(None), removed);
         return;
     }
-    let read = host.inboxes_mut().entry(session.to_owned()).or_default().begin_background_read();
+    let Some(read) = super::core_ops::begin_background_read(host, session) else {
+        apply_restored(host, session, &id, Err(None), removed);
+        return;
+    };
     let fence = Arc::new(RestoreFence { session: session.to_owned(), finished: OnceLock::new() });
     if let Some(sf) = host.send_failed_mut() {
         sf.unsent_mut().restores.push(Arc::clone(&fence));
@@ -109,7 +131,16 @@ pub async fn execute_restore(srv: &Server, task: RestoreTask) -> QueueReply {
     let body = match &removed.payload {
         Some(payload) => opencode_kit::client::rewrite::readmission(&session, payload, removed.delivery.as_str()),
         None => {
-            let prompt = Prompt { text: removed.text.clone(), files: opencode_kit::prompt::attachment_inputs(&removed.files), ..Default::default() };
+            let body_text = opencode_kit::prompt::path_lines(&removed.text, &removed.paths);
+            let text = opencode_kit::quote::model_text(&body_text, &removed.comments);
+            let prompt = Prompt {
+                text,
+                files: opencode_kit::prompt::attachment_inputs(&removed.files),
+                display_text: Some(removed.text.clone()),
+                attachments: removed.paths.clone(),
+                comments: removed.comments.clone(),
+                ..Default::default()
+            };
             let mut body = prompt.body();
             body["delivery"] = removed.delivery.as_str().into();
             if removed.delivery == Delivery::Queue {
@@ -124,7 +155,7 @@ pub async fn execute_restore(srv: &Server, task: RestoreTask) -> QueueReply {
         }
     }).await;
     let listed = Listing::fetch(srv, &session, read).await;
-    QueueReply::Restored { session, id, result: result.map_err(Some), guard, listed, removed }
+    QueueReply::Restored { session, id, result: result.map_err(Some), guard, listed, removed: Box::new(removed) }
 }
 
 /// The restore's answer: the queue as the server lists it now, or, refused, the words back in
@@ -141,6 +172,9 @@ pub(super) fn apply_restored(
         inbox.remove(id);
     }
     model::set_user_files(id, Vec::new());
+    model::set_user_comments(id, Vec::new());
+    opencode_kit::mention::set_user_path_attachments(id, Vec::new());
+    model::forget_inbox_payload(id);
     host.on_peer_touch();
     let title = opencode_i18n::t!("rune.queue.restoreFailed");
     match why {
@@ -153,7 +187,7 @@ pub(super) fn apply_restored(
 }
 
 /// `item` back at index `at` among `session`'s queued prompts (after its steers otherwise).
-fn put_back(host: &mut dyn QueueHost, session: &str, item: InboxItem, at: usize) {
+pub(super) fn put_back(host: &mut dyn QueueHost, session: &str, item: InboxItem, at: usize) {
     let inbox = host.inboxes_mut().entry(session.to_owned()).or_default();
     let queued: Vec<usize> = inbox.items.iter().enumerate().filter(|(_, i)| i.delivery == Delivery::Queue).map(|(k, _)| k).collect();
     let index = match (item.delivery, queued.get(at)) {
@@ -165,7 +199,11 @@ fn put_back(host: &mut dyn QueueHost, session: &str, item: InboxItem, at: usize)
 
 /// The words and files go back into `session`'s composer.
 fn to_composer(host: &mut dyn QueueHost, session: &str, removed: Removed, title: &str, description: &str) {
-    let _ = super::edit::apply_draft_effect(host, session, Effect::Merge { text: removed.text, files: removed.files, paths: Vec::new() });
+    let _rest = super::core_ops::apply_draft_effect(
+        host,
+        session,
+        Effect::Merge { text: removed.text, pills: Vec::new(), files: removed.files, paths: removed.paths, quotes: removed.comments },
+    );
     if !title.is_empty() {
         host.toast_say(title.into(), description.into());
     }

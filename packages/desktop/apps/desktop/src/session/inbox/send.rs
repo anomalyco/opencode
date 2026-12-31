@@ -280,9 +280,9 @@ impl App {
         self.suggest(crate::suggestions::machine::Event::Close, tx);
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
-        let is_local_slash = matches!(trimmed.split_whitespace().next(), Some("/cd" | "/secret"));
+        let is_cd = matches!(trimmed.split_whitespace().next(), Some("/cd"));
         if self.run_slash_with_mode(&wire.text, mode, tx) {
-            if has_slash_args && !is_local_slash && self.composer.text.is_empty() {
+            if has_slash_args && !is_cd && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
                 {
@@ -336,7 +336,8 @@ impl App {
         if clear_draft {
             self.flush_pending_draft();
         }
-        // Commands take no path attachments or quotes; they wait in the composer for the next prompt.
+        // Commands take no quotes or selection context; they wait in the composer for the next prompt.
+        // Path attachments stay in `attach.paths` until `send_command` moves them into `PendingExec`.
         let mut refs = if command.is_none() { std::mem::take(&mut self.composer_ext.attach.paths) } else { Vec::new() };
         for r in &mut refs {
             r.mentions = wire
@@ -346,8 +347,6 @@ impl App {
                 .unwrap_or_default();
         }
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
-        let secret_scope = crate::session::composer::secrets::scope_key(self);
-        let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture_for(self, &secret_scope) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Comments touching removed diff lines omit the file attachment on all targets (the
         // prompt text carries the path and side, and the working-tree file lacks removed lines
@@ -381,6 +380,15 @@ impl App {
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
+        let command_paths = if command.is_some() {
+            opencode_kit::prompt::path_attachment_inputs(
+                &directory,
+                &self.composer_ext.attach.paths,
+                &wire.attachment_mentions,
+            )
+        } else {
+            Vec::new()
+        };
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
             id: Some(opencode_kit::client::message_id()),
@@ -389,6 +397,7 @@ impl App {
                 .files
                 .into_iter()
                 .chain(context)
+                .chain(command_paths)
                 .chain(opencode_kit::prompt::attachment_inputs_with_mentions(
                     &self.composer_ext.attach.files,
                     &wire.attachment_mentions,
@@ -397,22 +406,16 @@ impl App {
             agents: wire.agents,
             skills: wire.skills,
             display_text: Some(wire.display.clone()),
+            catalog_mentions: wire.catalog_mentions,
             delivery: None,
             attachments: refs,
             command: command.map(|(name, _)| name),
             comments: quotes,
             agent,
             model,
-            secrets: attached_secrets.clone(),
         };
-        // The person's prompt goes out from this window, so its session's browser is this
-        // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Route::Session { id, .. } = (*self.route).clone() {
-            crate::surfaces::browser::rpc::person_came(self, &id);
-        }
         if prompt.command.is_some() {
-            // `send_command` moves `composer_ext.attach.files` into `PendingExec` on send so
+            // `send_command` moves `attach.files` and `attach.paths` into `PendingExec` on send so
             // they never leak into the next prompt and restore cleanly if the command fails.
             return self.send_command(prompt, alternate, tx);
         }
@@ -422,17 +425,17 @@ impl App {
             && (self.busy(&id) || self.steers_waiting(&id))
         {
             let local = prompt.id.clone().unwrap_or_default();
+            let was_busy = self.busy(&id);
             // Alt+Enter always queues first while busy (`#63109`); Enter does what Settings ›
             // Follow-up behavior says and ⌘⏎ the other; with no run to queue behind, both send
             // as a steer does.
-            let queue_first = mode == SubmitMode::QueueFirst && self.busy(&id);
-            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && self.busy(&id));
+            let queue_first = mode == SubmitMode::QueueFirst && was_busy;
+            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && was_busy);
             if !queue {
                 self.note_pick(&local, &prompt);
             }
             self.echo_mentions(&local);
             opencode_kit::mention::set_user_path_attachments(&local, prompt.attachments.clone());
-            opencode_kit::model::set_user_secrets(&local, attached_secrets);
             let queue_card = if queue && wire.display.trim().is_empty() && prompt.comments.is_empty() {
                 self.composer_ext.attach.files.iter().find(|f| !f.is_image())
                     .map(|f| (opencode_kit::prompt::inline_attachment_key(f), f.name.clone(), false))
@@ -447,11 +450,13 @@ impl App {
             // Check the actual request before admission moves it into the inbox.
             let typed = matches!(origin, PromptOrigin::Editor) && from == "prompt" && self.session_executing(&id)
                 && prompt.files.is_empty() && prompt.attachments.is_empty()
-                && prompt.comments.is_empty() && prompt.secrets.is_empty()
+                && prompt.comments.is_empty()
                 && prompt.agents.is_empty() && prompt.skills.is_empty() && wire.display == text;
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted {
-                crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
+                if !queue && !was_busy {
+                    self.note_idle_send(&id, &local, false);
+                }
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
@@ -583,7 +588,7 @@ impl App {
                 let sent = format!("msg_zzzzsent{send_no:04}");
                 // A server admits every prompt to its inbox as a steer, then delivers it once
                 // the run takes it up, as a live one does.
-                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display } } });
+                let item = serde_json::json!({ "type": "user", "delivery": "steer", "payload": { "text": text, "metadata": { "displayText": wire.display, "catalogMentions": prompt.catalog_mentions } } });
                 self.schedule(at + 0.05, "session.inbox.enqueued", serde_json::json!({ "sessionID": id, "inboxID": sent, "item": item }));
                 self.schedule(at + 0.7, "session.inbox.delivered", serde_json::json!({ "sessionID": id, "inboxID": sent }));
                 self.wake_at_playback();
@@ -591,12 +596,11 @@ impl App {
             }
         };
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
-        // A prompt sent while a stop settles runs next, so its Working shows.
-        self.stops.forget(&id);
+        // A prompt sent while a stop settles runs next, so its Working shows; keep a stop held for
+        // an earlier prompt the server hasn't accepted yet, so it isn't discarded before it lands.
+        self.note_idle_send(&id, &local, starting);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
-        opencode_kit::model::set_user_secrets(&local, attached_secrets);
-        crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
         self.echo_wire_mentions(&local, wire.marks);
         opencode_kit::model::set_user_comments(&local, quotes);
         self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
@@ -661,8 +665,6 @@ impl App {
         let files = std::mem::take(&mut self.composer_ext.attach.files);
         let paths = std::mem::take(&mut self.composer_ext.attach.paths);
         let context = std::mem::take(&mut self.composer_ext.attach.context);
-        let comment_secret_scope = crate::session::composer::secrets::scope_key(self);
-        let saved_secrets = crate::session::composer::secrets::take_attached_for(self, &comment_secret_scope);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, PromptOrigin::Comment(launch_from), tx);
         if let Some((server, sid, list)) = saved_lc
@@ -685,8 +687,6 @@ impl App {
         self.composer_ext.attach.files = files;
         self.composer_ext.attach.paths = paths;
         self.composer_ext.attach.context = context;
-        // Follow the post-send scope so draft promotion keeps secrets with the composer.
-        crate::session::composer::secrets::restore(self, saved_secrets);
         went.then(|| self.newest_send(before.as_deref()))
     }
 
@@ -699,10 +699,40 @@ impl App {
         }
     }
 
+    /// Tracks a live prompt submitted while idle (until promoted) and clears any stop, except one
+    /// held for a prompt the server hasn't accepted yet. The server delivers an accepted one
+    /// together with this prompt, so its held interrupt would stop this prompt too.
+    fn note_idle_send(&mut self, id: &str, local: &str, starting: bool) {
+        let (holding, resumes) = {
+            let stops = rune::Tracked::untracked(&self.stops);
+            let accepted = stops.held_prompt(id).is_some_and(|held| {
+                rune::Tracked::untracked(&self.unsent).state(held) == Some(crate::send_failed::State::Accepted)
+            });
+            (stops.is_holding(id) && !accepted, accepted && stops.held_server_running(id))
+        };
+        if matches!(*self.source, Source::Live { .. })
+            && self.fixture_run.stage.is_none()
+            && !starting
+            && !local.is_empty()
+            && !holding
+            && !rune::Tracked::untracked(&self.queue.starts).has(id)
+            && !rune::Tracked::untracked(&self.running).contains(id)
+        {
+            let min_epoch = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().wrapping_add(1);
+            self.stops.record_idle_send(id, local, min_epoch);
+        }
+        if !holding && rune::Tracked::untracked(&self.stops).has(id) {
+            self.stops.forget(id);
+        }
+        if resumes {
+            self.running.insert(id.to_owned());
+        }
+    }
+
     /// Steers still wait after their run stopped: the server delivers them before any later
     /// prompt, so one sent now waits behind them rather than landing above them. A staged
     /// revert drops them, so a send from it goes straight in.
-    fn steers_waiting(&self, id: &str) -> bool {
+    pub(crate) fn steers_waiting(&self, id: &str) -> bool {
         !self.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert) && self.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
     }
 

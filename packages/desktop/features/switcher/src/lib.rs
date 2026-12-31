@@ -39,11 +39,12 @@ use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::keymap::Bind;
 use opencode_kit::async_task::AsyncLatest;
 use opencode_ui::palette::Pal;
+use opencode_ui::style::Dot;
 use rune::machine::Seq;
 use rune::{Chord, Cx, Direction, El, KeyEvent, RetainedRegion, TextEdit, Tx, WakeKey, Waker};
 
 pub use actions::{close, close_with_tx, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
-pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
+pub(crate) use actions::{clear_query, nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
 pub use entries::{
     ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
     rank, target,
@@ -52,7 +53,7 @@ pub use poll::{fetch_live_find, poll};
 pub use project::{ProjectSwitcher, ProjectSwitcherHost};
 pub use quick_open::{RECENT_PROJECTS, open_quick_open};
 pub use search_index::{
-    Scope, SessionSearch, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
+    Scope, SessionSearch, SessionSearchHost, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
 };
 pub use servers::{RemoteSeed, SharedRemoteSeed};
 pub use session_index::parse_session_id;
@@ -288,7 +289,7 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
         ids.iter().map(|id| self.session_marks(id)).collect()
     }
-    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El;
+    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, dot: Option<Dot>) -> El;
     /// Memo invalidation token for session avatars (icon finish, icon cache version, projects version).
     fn avatar_memo_version(&self) -> u64 { 0 }
 }
@@ -364,8 +365,10 @@ pub struct Switcher {
     pub phase: SwitcherPhase,
     pub mode: SwitcherMode,
     pub search: TextEdit,
-    /// The project the session tabs are narrowed to (`scope.rs`), kept from tab to tab.
+    /// The project the search is narrowed to (`scope.rs`), kept from tab to tab.
     pub(crate) filter: Option<scope::ProjectFilter>,
+    /// Explicit inline project-filter picker state (`scope.rs`), saving the prior tab and query.
+    pub(crate) pick: Option<scope::Pick>,
     /// The lit row: the first until the keys or the pointer choose one, and the first again
     /// for each new query (`SearchList`).
     pub(crate) active: Highlight,
@@ -421,6 +424,11 @@ pub struct Switcher {
 impl Switcher {
     pub fn is_open(&self) -> bool {
         matches!(self.phase, SwitcherPhase::Open { .. })
+    }
+
+    /// Whether the unified dialog is currently showing the inline project-filter picker.
+    pub fn is_picking_project(&self, unified: bool) -> bool {
+        unified && (self.pick.is_some() || scope::inline_token_in(self).is_some())
     }
 
     /// True when the switcher is open, has a pending fixture find or active archive-restore timer,

@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.22: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -314,9 +314,6 @@ type ResolvedPanelPane = "side" | "split" | "bottom";
 
 /** Which native GPU vector chart `ui.perfChart` renders from the window's live performance snapshot. */
 type PerfChartKind = "histogram" | "alloc" | "tapeH" | "tapeV" | "stageRing" | "memorySpark" | "memorySparkMini";
-
-/** A privileged host capability a plugin requests in `plugin.toml` (`capabilities = [...]`). Third-party and package plugins are default-deny and must declare every privileged capability they use. */
-type Capability = "process" | "network" | "workspace-write" | "terminal" | "server-write" | "servers" | "secrets" | "embeds" | "windows" | "microphone" | "clipboard-read" | "power" | "server-rpc" | "shaders";
 
 /** Shell region a plugin window shader or color filter attaches to. */
 type ShaderTarget = "window" | "content" | "sidebar" | "timeline";
@@ -2695,7 +2692,7 @@ interface UiShaderProps {
     /** The default text and icon color for descendants. */
     color?: Color;
     /**
-     * Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Requires `shaders` capability; ignored on `wasm32`.
+     * Shader id owned by this plugin (from `Shaders.Create` or `Shaders.Load`). Ignored on `wasm32`.
      * @since 1.22
      */
     shader?: string;
@@ -8260,21 +8257,19 @@ interface BrowserSessionRef {
 interface BrowserContractExperimental {
     /**
      * Synchronously allocates a revocable consumer-owned handle and schedules opening `url` in the session's browser pane.
-     * @capability embeds
      * @platform desktop
      * @since 1.22
      */
     open(session: string | BrowserSessionRef, url: string): ExperimentalBrowserTab;
     /**
      * Synchronously checks ownership and schedules closing a previously opened consumer-owned browser tab; returns `false` if released or taken over.
-     * @capability embeds
      * @platform desktop
      * @since 1.22
      */
     close(tab: ExperimentalBrowserTab): boolean;
 }
 
-/** Host-provided narrow contract returned by `Contracts.Use("browser")`. Requires capability `"embeds"` on desktop. */
+/** Host-provided narrow contract returned by `Contracts.Use("browser")` on desktop. */
 interface BrowserContract {
     /**
      * Whether `session` is currently the window's routed, browser-eligible session (does not guarantee an open tab exists).
@@ -8290,14 +8285,12 @@ interface BrowserContract {
     canOpen(session: string | BrowserSessionRef, path?: string): boolean;
     /**
      * Opens `url` in the session's browser pane.
-     * @capability embeds
      * @platform desktop
      * @since 1.22
      */
     open(session: string | BrowserSessionRef, url: string): void;
     /**
      * Opens a workspace file in the session's browser pane.
-     * @capability embeds
      * @platform desktop
      * @since 1.22
      */
@@ -9364,6 +9357,11 @@ interface VideoState {
     loop: boolean;
     /** Current audio gain in `[0, 1]`. */
     volume: number;
+    /**
+     * Playback speed multiplier, including while paused.
+     * @since 1.23
+     */
+    rate: number;
     /** Current playback position in seconds. */
     time: number;
     /** Total duration in seconds, or 0 until known. */
@@ -9374,6 +9372,16 @@ interface VideoState {
     height: number;
     /** Failure message when `status` is `failed`. */
     error?: string;
+}
+
+/** A snapshot of the current clip from `Audio.Position`. */
+interface AudioPosition {
+    /** Playback position in seconds. */
+    time: number;
+    /** Clip length in seconds, or 0 until known. */
+    duration: number;
+    /** Playback speed multiplier, including while paused. */
+    rate: number;
 }
 
 /** Options for `Audio.SpeakAsync`. */
@@ -11805,7 +11813,7 @@ type PerfAction = "capture" | "clear";
 type PerfCapture = "live" | "armed" | "frozen";
 
 /** Synchronous validation and queue admission. A no-op is still a valid command. */
-type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied";
+type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow";
 
 /** Half-open measured-work bin in milliseconds. No enclosing bin object means no samples. */
 interface PerfBin {
@@ -12321,13 +12329,11 @@ interface ServerService {
     CanWrite(): boolean;
     /**
      * Requests a short-lived device pairing code from the server (`POST /api/pair`). Returns `null | undefined` on failure. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability server-write
      * @since 1.15
      */
     PairAsync(options?: ServerRequestOptions): Promise<PairingCode | null>;
     /**
-     * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Also satisfied by `server-write`. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability server-rpc
+     * Calls a server plugin RPC method (`POST /api/rpc/<rpcId>/<method>`). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15
      */
     RpcAsync<T = any, TInput = any>(rpcId: string, method: string, input?: TInput, options?: ServerRequestOptions): Promise<ServerResponse<T>>;
@@ -12343,10 +12349,7 @@ interface ServersService {
     Current(): string | null;
     /** A server's latest health check. */
     Health(key: string): ServerHealth | null;
-    /**
-     * Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes.
-     * @capability servers
-     */
+    /** Shows a listed server on Home. Every listed server stays connected, so nothing switches and no tab closes. */
     Connect(key: string): void;
     /**
      * Returns a server's base URL and `sameMachine` flag (defaults to the window's active server, or `local` in the app half). Never exposes credentials.
@@ -12357,10 +12360,7 @@ interface ServersService {
     readonly Changed: Signal<[]>;
 }
 
-/**
- * HTTP requests off the UI thread. Both halves: `ctx.GetService("Http")`.
- * @capability network
- */
+/** HTTP requests off the UI thread. Both halves: `ctx.GetService("Http")`. */
 interface HttpService {
     /** Sends a request. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     FetchAsync<T = any>(request: HttpRequest): Promise<HttpResponse<T>>;
@@ -12368,7 +12368,6 @@ interface HttpService {
 
 /**
  * Child processes the host supervises. Both halves: `ctx.GetService("Process")`.
- * @capability process
  * @platform desktop
  */
 interface ProcessService {
@@ -12622,7 +12621,7 @@ interface LinksService {
 
 /** Published commands, as the palette runs them. The window half only: `ctx.GetService("Commands")`. */
 interface CommandsService {
-    /** Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. Unprivileged (`User`/`Package`) plugins may pass `input` only to their own commands; host calls disallow `input` and allow non-destructive UI/navigation commands without extra capabilities, while `session.undo`, `session.redo`, `session.compact`, and `prompt.stop` require `server-write`. */
+    /** Runs a command by id: `<plugin>.<id>` or one of the app's. False when it is unknown or disabled. */
     Run(commandId: string, input?: string): boolean;
     /** A command's effective keybind. */
     Keybind(commandId: string): string | null;
@@ -12782,13 +12781,11 @@ interface SystemService {
     CopyText(text: string): void;
     /**
      * Reads an image from the system clipboard into this plugin's `Images` store, returning its handle and pixel dimensions, or `null | undefined` when the clipboard has no image. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability clipboard-read
      * @since 1.14
      */
     ClipboardImageAsync(): Promise<ClipboardImageResult | null>;
     /**
      * Reads plain text from the system clipboard (capped at 4 MiB), or `null | undefined` when empty. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability clipboard-read
      * @since 1.22
      */
     ClipboardTextAsync(): Promise<string | null>;
@@ -12821,10 +12818,7 @@ interface NotificationsService {
 interface WorkspaceService {
     /** Reads a UTF-8 text file strictly confined within the active local workspace (bounded to 32 MiB). Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     ReadFileAsync(path: string): Promise<ReadResult>;
-    /**
-     * Saves content as a file in the downloads folder. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability workspace-write
-     */
+    /** Saves content as a file in the downloads folder. Async: returns a Promise (call with `await` from an async handler, task or signal callback). */
     SaveDownloadAsync(name: string, content: string): Promise<SaveResult>;
     /** Opens a file for `ui.codeView`. */
     OpenDocument(path: string): CodeDocument;
@@ -12832,10 +12826,7 @@ interface WorkspaceService {
     OpenTree(directory: string): FileTreeModel;
     /** The installed apps that can open a path. */
     OpenInApps(): OpenInApp[];
-    /**
-     * Opens a path in one of those apps.
-     * @capability workspace-write
-     */
+    /** Opens a path in one of those apps. */
     OpenIn(appId: string, path: string): void;
     /** A path inside a workspace folder, relative to it with `/` between parts; `null | undefined` for a path outside it. A relative path stays as it is. */
     Relative(path: string, directory: string): string | null;
@@ -12843,7 +12834,6 @@ interface WorkspaceService {
     OpenFile(sessionId: string, path: string, options?: OpenFileOptions): void;
     /**
      * Atomically writes text or binary content to a path confined within the active workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability workspace-write
      * @since 1.14
      */
     WriteFileAsync(path: string, content: string | Uint8Array, opts?: WriteFileOptions): Promise<WriteFileResult>;
@@ -12879,19 +12869,16 @@ interface WorkspaceService {
     WatchPath(path: string): WatchHandle;
     /**
      * Creates a directory strictly confined within the active local workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability workspace-write
      * @since 1.15
      */
     CreateDirAsync(path: string, opts?: CreateDirOptions): Promise<WriteFileResult>;
     /**
      * Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability workspace-write
      * @since 1.15
      */
     DeleteFileAsync(path: string, opts?: DeleteFileOptions): Promise<WriteFileResult>;
     /**
      * Renames or moves a file or directory with both paths strictly confined within the active local workspace. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability workspace-write
      * @since 1.15
      */
     RenameFileAsync(from: string, to: string, opts?: RenameFileOptions): Promise<WriteFileResult>;
@@ -12902,7 +12889,6 @@ interface WorkspaceService {
     ReadBytesAsync(path: string): Promise<Uint8Array | null>;
     /**
      * Opens the native Save-As dialog to save text or binary content. Returns false if cancelled or failed. Window half only. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability workspace-write
      * @since 1.15
      */
     SaveFileAsAsync(name: string, content: string | Uint8Array): Promise<boolean>;
@@ -12950,10 +12936,7 @@ interface DiffService {
     readonly Changed: Signal<[]>;
 }
 
-/**
- * Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx.GetService("Terminal")`.
- * @capability terminal
- */
+/** Terminal sessions on the server, for `ui.terminalSurface`. Both halves: `ctx.GetService("Terminal")`. */
 interface TerminalService {
     /** Starts a terminal session. */
     Create(spec: TerminalSpec): PtySession;
@@ -12975,7 +12958,6 @@ interface TerminalService {
 
 /**
  * Pages in this window's embedded browser, each a tab of a session's side region. The window half only: `ctx.GetService("Browser")`.
- * @capability embeds
  * @platform desktop
  */
 interface BrowserService {
@@ -13133,7 +13115,6 @@ interface ComposerService {
     DetachAttachment(id: string): boolean;
     /**
      * Sends a single composer attachment immediately using the active delivery mode without clearing the draft.
-     * @capability server-write
      * @since 1.15
      */
     SendAttachment(id: string): boolean;
@@ -13193,7 +13174,6 @@ interface OfficeService {
 
 /**
  * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install. Both halves: `ctx.GetService("Updater")`.
- * @tier bundled
  * @platform desktop
  */
 interface UpdaterService {
@@ -13233,8 +13213,7 @@ interface DiagnosticsService {
      */
     Perf(): PerfSnapshot | null;
     /**
-     * For this window only; restricted to built-in plugins (non-built-in plugins receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window.
-     * @tier privileged
+     * For this window only (app halves and missing windows receive noWindow). capture requires live, armed or frozen; clear takes no argument and preserves capture mode; extra trailing arguments return invalidArgument. Returns queued for an accepted request (not a completed mutation); invalidAction, invalidArgument or noWindow enqueue nothing. Does not open a panel, start a hidden sampler, reset process history, or change another window.
      * @since 1.16
      */
     PerfControl(action: PerfAction, arg?: PerfCapture): PerfControlResult;
@@ -13244,8 +13223,7 @@ interface DiagnosticsService {
      */
     PerfSummary(): PerfSummary | null;
     /**
-     * Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Restricted to the bundled `perf` window half; rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @tier privileged
+     * Exports this window's rolling performance capture (`rune.perf.v1` JSON) to the downloads folder (or triggers a browser download on web). Rejects headless runs and concurrent exports in the same window. `path` is the saved filename; `error` explains why nothing was written. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.18
      */
     PerfExportAsync(): Promise<SaveResult>;
@@ -13253,7 +13231,6 @@ interface DiagnosticsService {
 
 /**
  * Display sleep. Both halves: `ctx.GetService("Power")`.
- * @capability power
  * @platform desktop
  */
 interface PowerService {
@@ -13269,7 +13246,6 @@ interface QrService {
 
 /**
  * Credential prompts from child processes such as `ssh`. The app half only: `ctx.GetService("Askpass")`.
- * @capability process
  * @platform desktop
  */
 interface AskpassService {
@@ -13342,6 +13318,11 @@ interface VideoService {
      * @since 1.14
      */
     Seek(video: VideoId, seconds: number): void;
+    /**
+     * Sets playback speed for this video (1 is normal), including while loading.
+     * @since 1.23
+     */
+    SetRate(video: VideoId, rate: number): void;
     /**
      * Mutes or unmutes audio.
      * @since 1.14
@@ -13422,13 +13403,27 @@ interface AudioService {
      */
     SetVolume(volume: number): void;
     /**
+     * Reads this plugin's active or paused clip on macOS and Windows. Returns nothing while preparing the player or when unavailable. Does not subscribe to updates.
+     * @since 1.23
+     */
+    Position(): AudioPosition | null;
+    /**
+     * Moves to a position in seconds without changing play or pause. No effect when `Audio.Position` is unavailable.
+     * @since 1.23
+     */
+    Seek(seconds: number): void;
+    /**
+     * Sets playback speed for the current clip (1 is normal). No effect when `Audio.Position` is unavailable.
+     * @since 1.23
+     */
+    SetRate(rate: number): void;
+    /**
      * Lists available microphone input devices (empty on web builds). Async: returns a Promise (call with `await` from an async handler, task or signal callback).
      * @since 1.15
      */
     ListInputDevicesAsync(): Promise<AudioInputDevice[]>;
     /**
      * Starts supervised microphone capture and returns a capture handle, or `null | undefined` when unavailable. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @capability microphone
      * @since 1.15
      */
     StartCaptureAsync(opts?: AudioCaptureOptions): Promise<AudioCaptureHandle | null>;
@@ -13460,10 +13455,7 @@ interface I18nService {
     readonly Changed: Signal<[LocaleInfo]>;
 }
 
-/**
- * Client WebSocket connections off the UI thread. Both halves: `ctx.GetService("WebSocket")`.
- * @capability network
- */
+/** Client WebSocket connections off the UI thread. Both halves: `ctx.GetService("WebSocket")`. */
 interface WebSocketService {
     /**
      * Opens a WebSocket connection to a `ws://` or `wss://` URL.
@@ -13481,13 +13473,11 @@ interface PluginsService {
     ListAsync(dir?: string): Promise<ServerPluginInfo[]>;
     /**
      * Checks one or all package plugins for available updates. Returns an empty list if unsupported, offline, or failed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @tier bundled
      * @since 1.14
      */
     CheckUpdatesAsync(target?: string): Promise<ServerPluginInfo[]>;
     /**
      * Installs updates for the given package targets and reloads affected locations. Returns false when `targets` is empty, unsupported, offline, or failed. Async: returns a Promise (call with `await` from an async handler, task or signal callback).
-     * @tier bundled
      * @since 1.14
      */
     UpdateAsync(targets: string[]): Promise<boolean>;
@@ -13495,7 +13485,6 @@ interface PluginsService {
 
 /**
  * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload. The window half only: `ctx.GetService("Embeds")`.
- * @capability embeds
  * @platform desktop
  */
 interface EmbedsService {
@@ -13548,7 +13537,6 @@ interface EmbedsService {
 
 /**
  * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`. The window half only: `ctx.GetService("Windows")`.
- * @capability windows
  * @platform desktop
  */
 interface WindowsService {
@@ -13612,32 +13600,28 @@ interface CommentsService {
     readonly Changed: Signal<[]>;
 }
 
-/** Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close. The window half only: `ctx.GetService("Shaders")`. */
+/** Custom WGSL fragment shaders (desktop) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close. The window half only: `ctx.GetService("Shaders")`. */
 interface ShadersService {
     /**
      * Registers a WGSL fragment shader (max 64 KiB; `entryPoint` ASCII identifier <= 128 chars, default `"fs_main"`; max 16 per plugin). Returns `null` if rejected or on `wasm32`.
-     * @capability shaders
      * @platform desktop
      * @since 1.22
      */
     Create(source: string, entryPoint?: string): string | null;
     /**
      * Loads a bundled `.wgsl` file from this plugin's own folder/archive and registers it with the same limits as `Create`.
-     * @capability shaders
      * @platform desktop
      * @since 1.22
      */
     Load(relPath: string, entryPoint?: string): string | null;
     /**
      * Releases a shader owned by this plugin and withdraws any active `SetWindowShader` referencing it.
-     * @capability shaders
      * @platform desktop
      * @since 1.22
      */
     Release(id: string): boolean;
     /**
      * Returns the shader's asynchronous GPU compilation status (`"pending"`, `"ready"`, `"failed"`, or `"missing"`), recording a reactive dependency during renders.
-     * @capability shaders
      * @platform desktop
      * @since 1.22
      */
@@ -13662,22 +13646,18 @@ interface ShadersService {
     ReleaseUniforms(id: string): boolean;
     /**
      * Attaches a custom WGSL shader to a shell region (`window`, `content`, `sidebar`, or `timeline`). Highest `order` wins per target; no-op on `wasm32`.
-     * @capability shaders
      * @platform desktop
      * @since 1.22
      */
     SetWindowShader(target: ShaderTarget, spec: WindowShaderSpec): Contribution;
     /**
-     * Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Targeting `"content"`, `"sidebar"`, or `"timeline"` requires no capability; targeting `"window"` requires `shaders` so an untrusted plugin cannot obscure the full window and Settings chrome. Multiple filters compose in ascending `order`.
+     * Attaches a zero-layer `ColorMatrix` filter to a shell region on desktop and `wasm32`. Multiple filters compose in ascending `order`.
      * @since 1.22
      */
     SetWindowFilter(target: ShaderTarget, filter: ColorFilterSpec, order?: number): Contribution;
 }
 
-/**
- * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`.
- * @capability secrets
- */
+/** OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes. Both halves: `ctx.GetService("Secrets")`. */
 interface SecretsService {
     /**
      * True when an OS keyring backend is available on this platform.
@@ -13713,14 +13693,10 @@ interface WindowServices {
     readonly Server: ServerService;
     /** The servers the app lists. */
     readonly Servers: ServersService;
-    /**
-     * HTTP requests off the UI thread.
-     * @capability network
-     */
+    /** HTTP requests off the UI thread. */
     readonly Http: HttpService;
     /**
      * Child processes the host supervises.
-     * @capability process
      * @platform desktop
      */
     readonly Process: ProcessService;
@@ -13761,14 +13737,10 @@ interface WindowServices {
     readonly Workspace: WorkspaceService;
     /** Session changes for `ui.diffView` and read-only workspace change summaries. */
     readonly Diff: DiffService;
-    /**
-     * Terminal sessions on the server, for `ui.terminalSurface`.
-     * @capability terminal
-     */
+    /** Terminal sessions on the server, for `ui.terminalSurface`. */
     readonly Terminal: TerminalService;
     /**
      * Pages in this window's embedded browser, each a tab of a session's side region.
-     * @capability embeds
      * @platform desktop
      */
     readonly Browser: BrowserService;
@@ -13781,7 +13753,6 @@ interface WindowServices {
     readonly Office: OfficeService;
     /**
      * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
-     * @tier bundled
      * @platform desktop
      */
     readonly Updater: UpdaterService;
@@ -13789,7 +13760,6 @@ interface WindowServices {
     readonly Diagnostics: DiagnosticsService;
     /**
      * Display sleep.
-     * @capability power
      * @platform desktop
      */
     readonly Power: PowerService;
@@ -13811,7 +13781,6 @@ interface WindowServices {
     readonly I18n: I18nService;
     /**
      * Client WebSocket connections off the UI thread.
-     * @capability network
      * @since 1.14
      */
     readonly WebSocket: WebSocketService;
@@ -13822,14 +13791,12 @@ interface WindowServices {
     readonly Plugins: PluginsService;
     /**
      * Isolated live web surfaces owned by this plugin (parity with Desktop's `ctx.embeds.View`). Each embed runs in a private context with no access to user cookies, history, extensions or workspace files, and is closed automatically on plugin dispose or reload.
-     * @capability embeds
      * @platform desktop
      * @since 1.14
      */
     readonly Embeds: EmbedsService;
     /**
      * Floating and auxiliary Rune windows contributed by this plugin through `ctx.AddWindow`.
-     * @capability windows
      * @platform desktop
      * @since 1.14
      */
@@ -13845,13 +13812,12 @@ interface WindowServices {
      */
     readonly Comments: CommentsService;
     /**
-     * Custom WGSL fragment shaders (desktop, requires the high-impact `shaders` capability) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close.
+     * Custom WGSL fragment shaders (desktop) and zero-layer `ColorMatrix` filters (desktop and `wasm32`). Active window shaders and filters survive dormant VM sleep and are automatically reaped on reload, disable, or window close.
      * @since 1.22
      */
     readonly Shaders: ShadersService;
     /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
-     * @capability secrets
      * @since 1.15
      */
     readonly Secrets: SecretsService;
@@ -14023,10 +13989,7 @@ interface WindowContext<TOptions = Record<string, unknown>> {
     AddTheme(spec: ThemeSpec): Contribution;
     /** Shows files with some extensions. */
     AddFileViewer(spec: FileViewerSpec): Contribution;
-    /**
-     * Adds a source of servers. Add it in the app half so every window shares one list.
-     * @capability servers
-     */
+    /** Adds a source of servers. Add it in the app half so every window shares one list. */
     AddServerSource(spec: ServerSourceSpec): ServerSource;
     /** Adds a modal dialog, opened with `Dialog.Open`. */
     AddDialog<TData = Record<string, any>>(spec: DialogSpec<TData>): Contribution;
@@ -14036,7 +13999,6 @@ interface WindowContext<TOptions = Record<string, unknown>> {
     AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;
     /**
      * Adds a floating or auxiliary Rune window, opened and managed through the `Windows` service.
-     * @capability windows
      * @since 1.14
      */
     AddWindow(spec: WindowSpec): Contribution;
@@ -14061,14 +14023,10 @@ interface AppServices {
     readonly Server: ServerService;
     /** The servers the app lists. */
     readonly Servers: ServersService;
-    /**
-     * HTTP requests off the UI thread.
-     * @capability network
-     */
+    /** HTTP requests off the UI thread. */
     readonly Http: HttpService;
     /**
      * Child processes the host supervises.
-     * @capability process
      * @platform desktop
      */
     readonly Process: ProcessService;
@@ -14090,14 +14048,10 @@ interface AppServices {
     readonly Notifications: NotificationsService;
     /** Files in the workspace and the apps that open them. */
     readonly Workspace: WorkspaceService;
-    /**
-     * Terminal sessions on the server, for `ui.terminalSurface`.
-     * @capability terminal
-     */
+    /** Terminal sessions on the server, for `ui.terminalSurface`. */
     readonly Terminal: TerminalService;
     /**
      * The app's own updates (Desktop's `Updater` IPC). The host checks, downloads and verifies on its own schedule; a plugin draws where it stands and asks for a check or the install.
-     * @tier bundled
      * @platform desktop
      */
     readonly Updater: UpdaterService;
@@ -14105,7 +14059,6 @@ interface AppServices {
     readonly Diagnostics: DiagnosticsService;
     /**
      * Display sleep.
-     * @capability power
      * @platform desktop
      */
     readonly Power: PowerService;
@@ -14113,7 +14066,6 @@ interface AppServices {
     readonly Qr: QrService;
     /**
      * Credential prompts from child processes such as `ssh`.
-     * @capability process
      * @platform desktop
      */
     readonly Askpass: AskpassService;
@@ -14121,7 +14073,6 @@ interface AppServices {
     readonly I18n: I18nService;
     /**
      * Client WebSocket connections off the UI thread.
-     * @capability network
      * @since 1.14
      */
     readonly WebSocket: WebSocketService;
@@ -14132,7 +14083,6 @@ interface AppServices {
     readonly Plugins: PluginsService;
     /**
      * OS-backed encrypted secret storage (macOS Keychain, Windows Credential Manager, Linux Secret Service), namespaced per plugin (`opencode.plugin.<id>`) at the API boundary. Fail-closed: never falls back to plaintext files. Keys must match `[A-Za-z0-9._-]` (1..128 bytes, no leading `-`), and values are capped uniformly at 2560 bytes.
-     * @capability secrets
      * @since 1.15
      */
     readonly Secrets: SecretsService;
@@ -14218,10 +14168,7 @@ interface AppContext<TOptions = Record<string, unknown>> {
     GetService(name: "Secrets"): SecretsService;
     /** Adds an item to the app menu bar. */
     AddMenubarItem(spec: MenubarItemSpec): Contribution;
-    /**
-     * Adds a source of servers. Add it in the app half so every window shares one list.
-     * @capability servers
-     */
+    /** Adds a source of servers. Add it in the app half so every window shares one list. */
     AddServerSource(spec: ServerSourceSpec): ServerSource;
     /** Adds a tool to the app's client MCP server. */
     AddMcpTool<TArgs = Record<string, any>, TResult = any>(spec: McpToolSpec<TArgs, TResult>): Contribution;

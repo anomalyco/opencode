@@ -24,6 +24,7 @@ if (!process.env.OPENCODE_TEST_HOME) {
   for (const name of Object.keys(process.env).filter(leaksCredentials)) delete process.env[name]
   delete process.env.OPENCODE_CONFIG
   delete process.env.OPENCODE_CONFIG_CONTENT
+  delete process.env.OPENCODE_FLAGS
   process.env.TMPDIR = temporary
   // Bun reads HOME once at startup, so os.homedir() would still return the real home.
   os.homedir = () => home

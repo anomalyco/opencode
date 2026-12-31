@@ -263,6 +263,20 @@ describe("ToolOutput", () => {
     ),
   )
 
+  it.effect("keepEnds without maxLines ignores the line limit and cuts on byte boundaries", () =>
+    Effect.sync(() => {
+      const full = Buffer.from(
+        Array.from({ length: 5_000 }, (_, i) => `l${String(i + 1).padStart(4, "0")}`).join("\n") + "\n",
+      )
+      const maxBytes = 13_200 // 1,100 * 6 bytes per side (2,200 > ToolOutput.MAX_LINES)
+      const tailFrom = full.length - maxBytes / 2 - 3
+      const ends = ToolOutput.keepEnds(full.subarray(0, maxBytes / 2 + 3), full.subarray(tailFrom), tailFrom, full.length, maxBytes)
+      expect(ToolOutput.newlinesIn(ends.start)).toBe(1_100)
+      expect(ToolOutput.newlinesIn(ends.end)).toBe(1_100)
+      expect(ends.endCutsLine).toBe(false)
+    }),
+  )
+
   it.effect("only keeps the hourly cleanup timer armed while retained files exist", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

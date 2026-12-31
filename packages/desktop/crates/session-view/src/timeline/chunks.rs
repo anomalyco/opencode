@@ -76,9 +76,7 @@ fn relocate_rows(
                     TurnRowKind::Events { group } | TurnRowKind::Thought { group, .. } => {
                         shift_group(group)
                     }
-                    TurnRowKind::Subagent { loc }
-                    | TurnRowKind::Question { loc }
-                    | TurnRowKind::Secret { loc } => {
+                    TurnRowKind::Subagent { loc } | TurnRowKind::Question { loc } => {
                         loc.entry += by;
                     }
                     TurnRowKind::Calls {
@@ -91,19 +89,31 @@ fn relocate_rows(
                     }
                     TurnRowKind::Fallback { .. } => {}
                 }
-                if i == 0 && from > start {
-                    *pt = part_gap(Some(false), true);
+                if from > start {
+                    detail.reply_head = false;
+                    if i == 0 {
+                        *pt = part_gap(Some(false), true);
+                    }
                 }
             }
-            RowContent::TurnText { live, pt, .. } => {
+            RowContent::TurnText {
+                live,
+                reply_head,
+                pt,
+                ..
+            } => {
                 if frozen_prefix {
                     *live = false;
                     row.streaming = false;
                 }
-                if i == 0 && from > start {
-                    *pt = part_gap(Some(false), false);
+                if from > start {
+                    *reply_head = false;
+                    if i == 0 {
+                        *pt = part_gap(Some(false), false);
+                    }
                 }
             }
+            RowContent::Error { reply_head, .. } if from > start => *reply_head = false,
             RowContent::ToolImages { start: at, .. } => *at = start as u32,
             _ => {}
         }
@@ -120,9 +130,9 @@ pub(super) fn project_chunk(
     end: usize,
     blocks: usize,
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     tiles: bool,
+    lead: bool,
 ) -> Chunk {
     let mut rows = Vec::new();
     phase_rows(
@@ -133,9 +143,9 @@ pub(super) fn project_chunk(
         end,
         turns::Phase::Live,
         detail,
-        script_diffs,
         flatten,
         tiles,
+        lead,
     );
     let count = relocate_rows(&mut rows, start, from, blocks, true);
     rhythm::space(t, tiles, &mut rows);
@@ -182,9 +192,9 @@ pub(super) fn project_tail(
     blocks: usize,
     phase: turns::Phase,
     detail: &Detail,
-    script_diffs: bool,
     flatten: bool,
     tiles: bool,
+    lead: bool,
 ) {
     let base = out.len();
     phase_rows(
@@ -195,11 +205,27 @@ pub(super) fn project_tail(
         end,
         phase,
         detail,
-        script_diffs,
         flatten,
         tiles,
+        lead,
     );
     relocate_rows(&mut out[base..], start, from, blocks, false);
+}
+
+/// Whether a folded block carries at least one non-notice step (so a leading notice-only
+/// group or background completion report does not claim the assistant-reply heading).
+#[inline]
+fn block_has_assistant(b: &Block<'_>) -> bool {
+    match b {
+        Block::Group { steps, .. } | Block::Events { steps, .. } => {
+            steps.iter().any(|s| !matches!(s, Step::Notice(_)))
+        }
+        Block::Subagent { step, .. } => !matches!(step, Step::Notice(_)),
+        Block::Text { .. }
+        | Block::Question { .. }
+        | Block::Thought { .. }
+        | Block::Calls { .. } => true,
+    }
 }
 
 #[inline]
@@ -276,7 +302,7 @@ fn block_is_settled_prefix(
         Block::Subagent { step, at, .. } => {
             entry_is_completed(steps, at.entry as usize) && !step_is_active(step)
         }
-        Block::Question { status, at, .. } | Block::Secret { status, at, .. } => {
+        Block::Question { status, at, .. } => {
             entry_is_completed(steps, at.entry as usize)
                 && !matches!(
                     status,
@@ -298,7 +324,6 @@ pub fn turn_rows(
     end: usize,
     live: bool,
     detail: &Detail,
-    script_diffs: bool,
     flatten_cm: bool,
     tiles: bool,
 ) {
@@ -310,9 +335,9 @@ pub fn turn_rows(
         end,
         turns::Phase::of(steps, live, false),
         detail,
-        script_diffs,
         flatten_cm,
         tiles,
+        true,
     );
 }
 
@@ -325,9 +350,9 @@ pub(super) fn phase_rows(
     end: usize,
     phase: turns::Phase,
     detail: &Detail,
-    script_diffs: bool,
     flatten_cm: bool,
     tiles: bool,
+    lead: bool,
 ) {
     let live = phase == turns::Phase::Live;
     let blocks = turns::fold_turn(
@@ -335,7 +360,6 @@ pub(super) fn phase_rows(
         steps,
         phase,
         detail,
-        script_diffs,
         flatten_cm,
     );
     let script_links = turns::script_placement_locs(&blocks);
@@ -343,6 +367,7 @@ pub(super) fn phase_rows(
     let block_count = blocks.len();
     // Whether the row above was a tool; `None` above the turn's first row.
     let mut prev: Option<bool> = None;
+    let mut head = lead;
     let take_locs = |at: &mut Vec<turns::Loc>| Rc::<[turns::Loc]>::from(std::mem::take(at));
     let group_fold = |key: &str, steps: &[Step]| {
         let f = turns::group_disclosure_key(key, steps);
@@ -365,6 +390,7 @@ pub(super) fn phase_rows(
                     message: start + msg,
                     part,
                     live,
+                    reply_head: std::mem::take(&mut head),
                     pt,
                 },
                 key,
@@ -409,7 +435,6 @@ pub(super) fn phase_rows(
                 },
                 Block::Subagent { at, .. } => TurnRowKind::Subagent { loc: *at },
                 Block::Question { at, .. } => TurnRowKind::Question { loc: *at },
-                Block::Secret { at, .. } => TurnRowKind::Secret { loc: *at },
                 Block::Thought {
                     at, live: thinking, ..
                 } => TurnRowKind::Thought {
@@ -431,6 +456,10 @@ pub(super) fn phase_rows(
             };
             TurnRowKind::Fallback { fold }
         };
+        let reply_head = head && block_has_assistant(&b);
+        if reply_head {
+            head = false;
+        }
         let content = RowContent::Turn {
             start,
             end,
@@ -445,6 +474,7 @@ pub(super) fn phase_rows(
                         steps.iter().any(|st| st.tool_ref().is_some_and(|t| t.summary().has_mcp_app())),
                     _ => false,
                 },
+                reply_head,
                 shimmers,
             }),
         };
@@ -496,11 +526,6 @@ pub(super) fn phase_rows(
                 content,
                 streaming: false,
             }),
-            Block::Secret { id, .. } => out.push(RowSpec {
-                key: format!("sec-{id}"),
-                content,
-                streaming: false,
-            }),
         }
         prev = Some(tool);
     }
@@ -521,7 +546,11 @@ pub(super) fn phase_rows(
         // 24 below what's above it (`pt-6`), until `rhythm` respaces it.
         out.push(RowSpec {
             key: format!("e-{}", a.id),
-            content: RowContent::Error { message, pt: 24.0 },
+            content: RowContent::Error {
+                message,
+                pt: 24.0,
+                reply_head: std::mem::take(&mut head),
+            },
             streaming: false,
         });
     }

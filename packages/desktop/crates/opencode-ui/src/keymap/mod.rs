@@ -53,8 +53,11 @@ pub enum Bind {
     Home,
     Sidebar,
     SideToggle,
+    PanelChatOnly,
+    PanelSplit,
+    PanelFull,
     OpenProject,
-    NoProject,
+    HomeFolder,
     SelectProject,
     ZoomIn,
     ZoomOut,
@@ -270,11 +273,14 @@ fn table() -> Vec<Binding> {
         row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
-        row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
+        row(SideToggle, "review.toggle", key!("rune.panel.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
+        row(PanelChatOnly, "panel.chatOnly", key!("rune.panel.chatOnly"), Session, on("mod+alt+1")),
+        row(PanelSplit, "panel.split", key!("rune.panel.split"), Session, on("mod+alt+2")),
+        row(PanelFull, "panel.full", key!("rune.panel.full"), Session, on("mod+alt+3")),
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where
         // Desktop registers `project.open` while its location dialog is mounted.
         scoped(OpenProject, "project.open", key!("command.project.open"), General, view(base::Bind::OpenProject)),
-        hidden(NoProject, "project.none", key!("navigation.section.noProject"), General, on("mod+alt+n")),
+        hidden(HomeFolder, "project.home", key!("rune.location.home"), General, on("mod+alt+n")),
         row(SelectProject, "project.select", key!("session.new.project.search"), General, on("mod+shift+o")),
         // The app menu's View items: Desktop's Settings has no row for them.
         unlisted(ZoomIn, "view.zoomIn", key!("desktop.menu.zoomIn"), General, view(base::Bind::ZoomIn)),
@@ -333,11 +339,11 @@ fn table() -> Vec<Binding> {
         hidden(Tab9, "tab.9", key!("rune.command.tab.goTo"), Navigation, on("mod+9")),
         row(GoBack, "common.goBack", key!("common.goBack"), General, on("mod+[")),
         row(GoForward, "common.goForward", key!("common.goForward"), General, on("mod+]")),
-        // The timeline's search (`timeline/search-controller.ts:189-196`); its next and previous
-        // match are the bar's buttons in Desktop, not commands.
+        // The timeline's search (`timeline/search-controller.ts:189-196`); list next and previous
+        // match so Settings › Shortcuts lets users see, unbind, or replace them.
         row(Find, "session.search", key!("session.search.placeholder"), Session, on("mod+f")),
-        unlisted(FindNext, "session.find.next", key!("ui.fileSearch.nextMatch"), Session, on("mod+g")),
-        unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
+        row(FindNext, "session.find.next", key!("ui.fileSearch.nextMatch"), Session, on("mod+g")),
+        row(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
         // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.
@@ -461,8 +467,23 @@ pub fn all() -> &'static [Binding] {
 /// window-wide command's chord. Scoped ones stay with the pane: Rename, which Desktop leaves to
 /// plugin panes, Move to background, which acts only while something blocks, and the dock's,
 /// Settings' and the browser pane's own.
+static PANEL_LAYOUT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Syncs whether `Experimental › Full panel` layout shortcuts (`mod+alt+1/2/3`) are claimed from
+/// focused browser and terminal panes.
+pub fn set_panel_layout_enabled(on: bool) {
+    PANEL_LAYOUT_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn panel_layout_enabled() -> bool {
+    PANEL_LAYOUT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn takes_from_pane(ev: &KeyEvent, tx: &Tx) -> bool {
-    hits(ev, tx).any(|b| !b.binding().scoped)
+    hits(ev, tx).any(|b| {
+        !b.binding().scoped
+            && (!matches!(b, Bind::PanelChatOnly | Bind::PanelSplit | Bind::PanelFull) || panel_layout_enabled())
+    })
 }
 
 /// Whether `m` holds the logo key: ⌘ on macOS, where it is the primary key; Win or Super elsewhere.
@@ -542,6 +563,9 @@ impl Bind {
         use KeyScope as S;
         match self {
             Self::SideToggle
+            | Self::PanelChatOnly
+            | Self::PanelSplit
+            | Self::PanelFull
             | Self::AutoAccept
             | Self::JumpToMessage
             | Self::MessagePrev
@@ -583,7 +607,7 @@ impl Bind {
             | Self::SettingsWindow
             | Self::Home
             | Self::Sidebar
-            | Self::NoProject
+            | Self::HomeFolder
             | Self::SelectProject
             | Self::ZoomIn
             | Self::ZoomOut

@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 က နောက်အကန့်သို့ ရွှေ့သည်။ Ctrl+F6 က F6 ကို terminal သို့ ပို့သည်။",
   "rune.a11y.terminal.output": "လိုင်း {{count}} လိုင်း။ နောက်ဆုံး- {{last}}",
   "rune.a11y.turn": "အချက်ပေးချက် {{turns}} ခုအနက် {{turn}}- {{text}}",
-  "rune.a11y.turnFromEnd": "အဆုံးမှ {{back}} ခုမြောက် အချက်ပေးချက်- {{text}}",
+  "rune.a11y.turnFromEnd": "တင်ပြီး အချက်ပေးချက် {{turns}} ခုအနက် {{turn}}- {{text}}",
   "rune.a11y.working": "အလုပ်လုပ်တယ်။",
   "rune.attach.failed": "ဖိုင်ကို ပူးတွဲ၍ မရပါ",
   "rune.attach.folder": "{{name}} သည် ဖိုင်တွဲဖြစ်သည်။ ဖိုင်များကိုသာ ပူးတွဲနိုင်သည်။",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview တွင် ဖွင့်ရန်",
   "rune.image.save": "ပုံကို အဖြစ် သိမ်းရန်…",
   "rune.jobs.readOnly": "ဤဝင်းဒိုးသည် ဖတ်ရန်သာ ဖြစ်သည်။ လုပ်ဆောင်ရန် --read-only မပါဘဲ ပြန်ဖွင့်ပါ။",
+  "rune.location.home": "ပင်မဖိုင်တွဲ",
   "rune.menu.edit.find": "ရှာပါ…",
   "rune.menu.edit.findNext": "နောက်တစ်ခု ရှာရန်",
   "rune.menu.edit.findPrevious": "ယခင်တစ်ခု ရှာရန်",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "ပြန်လည်ချိတ်ဆက်နေသည်…",
   "rune.session.slowCopy": "ဤဆာဗာသည် ဖြေရန် နှေးနေသည် · သိမ်းထားသည်ကို ပြနေသည်",
   "rune.session.untitled": "ခေါင်းစဉ်မဲ့ အပိုင်း",
+  "rune.settings.experimental.row.homeFolder.description": "ပရောဂျက်ရွေးချယ်ရေးကိရိယာတွင် သင့်ပင်မဖိုင်တွဲကို ပင်ထိုးထားနိုင်ပြီး ပရောဂျက်တစ်ခုမျှ ရွေးမထားသည့်အခါ ဆက်ရှင်အသစ်များကို ထိုနေရာတွင် စတင်နိုင်သည်။",
+  "rune.settings.experimental.row.homeFolder.title": "ပင်မဖိုင်တွဲ",
   "rune.settings.experimental.row.smoothTimeline.description": "စောင့်ဆိုင်းဆဲနှင့် တန်းစီထားသော မက်ဆေ့ချ်များ ရောက်ရှိလာချိန်တွင် နေရာသို့ ချောမွေ့စွာ ပို့ဆောင်ပါ။",
   "rune.settings.experimental.row.smoothTimeline.title": "ချောမွေ့သော အချိန်မျဉ်း",
   "rune.settings.general.row.terminalMarks.description": "command တစ်ခုချင်း၊ ၎င်းပြီးဆုံးပုံနှင့် ဖိုင်တွဲကို အမှတ်အသားပြုသော script ဖြင့် {{shell}} ကို စတင်ပြီး ၎င်းတို့ကြား ခုန်ကူးနိုင်စေသည်။ သင့် profile ကို မပြောင်းပါ။",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "ပြရန်",
   "rune.rename.auto": "အလိုအလျောက်",
   "rune.sections.addTo": "ကဏ္ဍသို့ ထည့်ရန်",
-  "rune.sidebar.unsentDraft": "မပို့ရသေးသော မူကြမ်း"
+  "rune.sidebar.unsentDraft": "မပို့ရသေးသော မူကြမ်း",
+  "rune.settings.appearance.row.screenReader.title": "မျက်နှာပြင်ဖတ်စက်",
+  "rune.settings.appearance.row.screenReader.description": "ချတ်အခြေအနေကို ကြေညာပြီး မျက်နှာပြင်ဖတ်စက် ပံ့ပိုးမှုကို ဖွင့်ပါ သို့မဟုတ် အလိုအလျောက် ရှာဖွေပါ"
 }

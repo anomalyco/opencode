@@ -233,7 +233,7 @@ pub fn build() -> Kernel<App> {
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::browser::BrowserFeature);
     #[cfg(not(target_arch = "wasm32"))]
-    b.with_feature(&crate::surfaces::browser::BrowserRpcFeature);
+    b.with_feature(&crate::surfaces::browser::BrowseBridgeFeature);
     b.with_feature(&crate::line_comments::AnnotationsFeature);
     b.with_feature(&crate::attachments::ComposerInputFeature);
     b.with_feature(&crate::connect::ConnectFeature);
@@ -292,7 +292,7 @@ pub fn build() -> Kernel<App> {
     crate::model_picker::register_overlay(&mut b);
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
-            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open()).above("overlay.attachments.viewer")
+            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open())
             .with_key(crate::diagram::key)
             .after_key("overlay.tool_details"),
     );
@@ -303,17 +303,17 @@ pub fn build() -> Kernel<App> {
     );
     // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
-    b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
+    b.register_overlay(OverlayRegistration::<App>::new("overlay.chip_preview").with_render(layer::CHROME_POPUP, |s, cx| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect() }).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
     b.register_overlay(
-        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::layer(s, &p))
+        OverlayRegistration::<App>::new("overlay.popup").with_render(layer::CHROME_POPUP, |s, cx| if crate::shell::focus_mode::is_active(s) && !crate::popup::modal_open_below_popup(s) { crate::popup::layer(s, &crate::shell::focus_mode::enter_menu_palette(s, cx)) } else { crate::popup::layer(s, &crate::palette::pal(s.dark(cx))) })
             .above("overlay.tab_preview")
             .above("overlay.chip_preview")
             .with_key(crate::popup::key),
     );
-    b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()).with_is_open(|s| !s.toast.stack.entries().is_empty()));
+    b.register_overlay(OverlayRegistration::<App>::new("overlay.status_toast").with_render(layer::TOAST, |s, cx| crate::status_toast::view(s, &crate::shell::focus_mode::enter_overlay_palette(s, cx)).into_iter().collect()).with_is_open(|s| !s.toast.stack.entries().is_empty()));
     // `KeySequenceHint` (`key-sequence.tsx`): the chord in progress, at the window's foot.
     b.register_overlay(
-        pal_overlay!("overlay.key_sequence", layer::TOAST, |s, p| crate::key_sequence::view(s, &p).into_iter().collect())
+        OverlayRegistration::<App>::new("overlay.key_sequence").with_render(layer::TOAST, |s, cx| crate::key_sequence::view(s, &crate::shell::focus_mode::enter_overlay_palette(s, cx)).into_iter().collect())
             .above("overlay.status_toast"),
     );
     // Visually above `connect`/`mcp` in ELEVATED_DIALOG, kept after `mcp` in MODAL keys
@@ -359,7 +359,7 @@ pub fn build() -> Kernel<App> {
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
         crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER, crate::app::CHIP_PREVIEW, crate::view::sidebar::pins::HEARD,
         crate::session_catalog::CATALOG,
-        crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
+        crate::session::meta::flags::FLAGS,
         crate::shell::view::sidebar::SIDEBAR_LIVE,
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
@@ -450,7 +450,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     appearance_poll.after("egg.poll");
     #[cfg(target_arch = "wasm32")]
     let _ = appearance_poll;
-    b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| { crate::text_rendering::poll(s, tx); false });
+    b.schedule(stage::INGEST_LOCAL, "text_rendering.poll", |s, _, tx| crate::text_rendering::poll(s, tx));
     // Precaution: `updater.poll` reads `I18N` via `t!("common.requestFailed")` before locale changes.
     let language_poll = b.schedule(stage::INGEST_LOCAL, "language.poll", |s, _, tx| crate::language::poll(s, tx));
     #[cfg(not(target_arch = "wasm32"))]
@@ -692,7 +692,6 @@ struct DockMorphStamp {
     pending: (u64, u64),
     requests: (u64, u64),
     permission_sent: (u64, u64),
-    composer_secrets: (u64, u64),
     settings: u64,
     dock: (u64, u64),
     source: (u64, u64),
@@ -711,7 +710,6 @@ fn dock_morph_stamp(s: &App) -> DockMorphStamp {
         pending: cell_tv(&s.pending),
         requests: cell_tv(&s.requests),
         permission_sent: (sl.cell_id(&crate::permission::PERMISSION_SENT), sl.version(&crate::permission::PERMISSION_SENT)),
-        composer_secrets: (sl.cell_id(&crate::session::composer::secrets::COMPOSER_SECRETS), sl.version(&crate::session::composer::secrets::COMPOSER_SECRETS)),
         settings: Tracked::version(&s.settings),
         dock: (sl.cell_id(&crate::question::QUESTION), sl.version(&crate::question::QUESTION)),
         source: cell_tv(&s.source),

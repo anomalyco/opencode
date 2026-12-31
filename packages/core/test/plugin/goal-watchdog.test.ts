@@ -19,7 +19,7 @@ import { testEffect } from "../lib/effect"
 import { host } from "./host"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Session.node, Database.node, SessionContext.node]), [
+  AppNodeBuilder.build(LayerNode.group([Session.node, Database.node, SessionContext.node, GoalPlugin.locksNode]), [
     Location.node.replace(tempLocationLayer),
     offlineModels,
   ]),

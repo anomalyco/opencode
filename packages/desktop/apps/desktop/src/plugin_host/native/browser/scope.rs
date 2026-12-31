@@ -23,7 +23,7 @@ use crate::App;
 #[derive(Clone, Debug)]
 pub(super) struct TabScope {
     pub is_builtin_browser: bool,
-    pub plugin_id: String,
+    pub plugin_id: Option<Box<str>>,
     pub tool_sid: Option<Option<String>>,
     pub in_flight: Vec<ToolScope>,
     pub tool_caller: Option<Option<String>>,
@@ -32,7 +32,10 @@ pub(super) struct TabScope {
 impl TabScope {
     pub(super) fn capture(ctx: &HostCtx<'_>) -> Self {
         let (is_builtin_browser, plugin_id) = vmx_of(ctx)
-            .map(|vmx| (vmx.half.is_builtin("browser"), vmx.half.id.to_string()))
+            .map(|vmx| {
+                let is_builtin = vmx.half.is_builtin("browser");
+                (is_builtin, (!is_builtin).then(|| Box::<str>::from(&*vmx.half.id)))
+            })
             .unwrap_or_default();
         let snap = current_tool_scope_snapshot(ctx);
         Self {
@@ -51,14 +54,15 @@ impl TabScope {
             return Some(browser_pane::TabDriver::Agent);
         }
         if !self.is_builtin_browser {
+            let plugin_id = self.plugin_id.as_deref().unwrap_or("");
             let name = app
                 .plugins
                 .list
                 .iter()
-                .find(|p| &*p.half.id == self.plugin_id.as_str())
+                .find(|p| &*p.half.id == plugin_id)
                 .map(|p| p.manifest.name.as_str())
                 .filter(|n| !n.trim().is_empty())
-                .unwrap_or(self.plugin_id.as_str());
+                .unwrap_or(plugin_id);
             return Some(browser_pane::TabDriver::plugin(name));
         }
         None
@@ -96,7 +100,7 @@ impl TabScope {
     /// - Every third-party plugin (`!self.is_builtin_browser`) — regardless of whether invoked
     ///   inside an MCP tool, via `task.delay`/`task.defer`/event handler, via another plugin's
     ///   `Contracts`, or outside MCP — AND every built-in MCP tool call is unconditionally gated
-    ///   on remote-server refusal and `experimental.browser` suppression.
+    ///   on remote-server refusal.
     pub(super) fn check_local_mcp_allowed(&self, app: &App) -> Result<(), String> {
         if self.is_builtin_browser && !self.is_builtin_mcp() {
             return Ok(());
@@ -108,44 +112,10 @@ impl TabScope {
                 crate::Source::Fixture => true,
             };
         if !same_machine {
-            return Err(crate::rune_mcp::REMOTE_BROWSER_MCP_ERROR.to_owned());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let suppressed = match &self.tool_caller {
-                Some(caller_opt) => crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                    app,
-                    server_key,
-                    caller_opt.as_deref(),
-                ),
-                // Built-in browser MCP handlers drop `state.active` on first `await` while
-                // retaining `state.in_flight`; check in-flight callers (failing closed on `None`)
-                // instead of the active parent session. Suppressed parent MCP calls are already
-                // rejected at `rune_mcp.rs:328` before `mcp_call`.
-                None if self.is_builtin_browser => self.in_flight.iter().any(|e| {
-                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                        app,
-                        server_key,
-                        e.caller.as_deref(),
-                    )
-                }),
-                None => {
-                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                        app,
-                        server_key,
-                        app.active_session_id(),
-                    ) || self.in_flight.iter().filter_map(|e| e.caller.as_deref()).any(|sid| {
-                        crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                            app,
-                            server_key,
-                            Some(sid),
-                        )
-                    })
-                }
-            };
-            if suppressed {
-                return Err(crate::rune_mcp::RPC_ATTACHED_BROWSER_MCP_ERROR.to_owned());
-            }
+            return Err(
+                "Local browser access is refused on remote servers to prevent access to the local machine network."
+                    .to_owned(),
+            );
         }
         Ok(())
     }
@@ -155,6 +125,9 @@ impl TabScope {
     pub(super) fn check_tab(&self, app: &App, id: u64, mutate: bool) -> Result<(), String> {
         if super::super::embeds::is_embed_tab(app, id) {
             return Err(tab_refusal(id, "is not accessible via the Browser service."));
+        }
+        if !mutate && self.is_builtin_browser && self.tool_sid.is_none() && self.in_flight.is_empty() {
+            return Ok(());
         }
         self.check_local_mcp_allowed(app)?;
         // Third-party plugins may NEVER script, navigate, or attach DevTools to preview/artifact tabs

@@ -478,6 +478,8 @@ mod native {
                 theme: app.settings.theme.clone(),
                 scheme: app.settings.scheme,
                 reduced_motion: *app.appearance_state.reduced_motion,
+                text_renderer: app.settings.text_renderer,
+                families: crate::appearance::intern_families(&app.settings),
                 generation,
             });
             if let Some(entry) = entry_mut(app, &key) {
@@ -532,12 +534,23 @@ mod native {
         let surface_key = format!("window:{id}");
         let plugins = rune::Tracked::untracked(&app.plugins);
         let reads = plugins.list[i].half.reads.borrow().get(&surface_key).cloned().unwrap_or_default();
+        let text_renderer = app.settings.text_renderer;
+        let font_smoothing = crate::text_rendering::effective_mode(text_renderer, app.hardware_gpu());
         let mut h = std::hash::DefaultHasher::new();
         (
             plugins.list[i].half.surface_version(plugins.list[i].script()),
             p.theme, p.generation, p.dark, app.settings.scheme, *app.appearance_state.reduced_motion,
             surfaces::stamp_surface_deps(app, plugins, &reads),
             &title, focused, width.to_bits(), height.to_bits(),
+        )
+            .hash(&mut h);
+        (
+            text_renderer,
+            font_smoothing,
+            app.settings.ui_font,
+            &app.settings.ui_font_name,
+            app.settings.code_font,
+            &app.settings.code_font_name,
         )
             .hash(&mut h);
         let stamp = h.finish();
@@ -575,12 +588,19 @@ mod native {
             let theme = app.settings.theme.clone();
             let scheme = app.settings.scheme;
             let reduced_motion = *app.appearance_state.reduced_motion;
+            let font_families = crate::settings::families(&app.settings);
             app_h.update(move |aux: &mut App, tx: &mut Tx| {
                 aux.settings.theme = theme;
                 aux.settings.scheme = scheme;
+                aux.settings.text_renderer = text_renderer;
                 *aux.appearance_state.reduced_motion = reduced_motion;
                 tx.set_color_scheme(scheme.color_scheme());
+                let _ = crate::text_rendering::poll(aux, tx);
                 if let Some(cfg) = aux.kernel.slots.try_get_mut(&AUX_HOST).and_then(|s| s.config.as_mut()) {
+                    if cfg.families != font_families {
+                        cfg.families.clone_from(&font_families);
+                        tx.set_font_families(font_families.0, font_families.1);
+                    }
                     cfg.generation = generation;
                 }
                 tx.instant();

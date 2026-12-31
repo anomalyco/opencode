@@ -6,11 +6,11 @@
 
 use std::borrow::Cow;
 
-use icu_normalizer::DecomposingNormalizerBorrowed;
-use icu_properties::CodePointMapData;
+use icu_properties::CodePointMapDataBorrowed;
 use icu_properties::props::Script;
 
 const NEG: f64 = f64::NEG_INFINITY;
+static SCRIPT: CodePointMapDataBorrowed<'static, Script> = CodePointMapDataBorrowed::new();
 
 /// A target made ready (`prepare`): its lowercased units, which letters it holds, and where each
 /// next word starts (`_nextBeginningIndexes`).
@@ -506,8 +506,8 @@ fn remove_accents(s: &str) -> Cow<'_, str> {
     if s.is_ascii() {
         return Cow::Borrowed(s);
     }
-    let script = CodePointMapData::<Script>::new();
-    let nfd = DecomposingNormalizerBorrowed::new_nfd();
+    let script = SCRIPT;
+    let nfd = crate::nfd();
     let (mut out, mut run) = (String::with_capacity(s.len()), String::new());
     for c in s.chars() {
         if script.get(c) == Script::Latin {

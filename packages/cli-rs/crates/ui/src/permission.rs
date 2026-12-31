@@ -24,6 +24,7 @@ pub fn presentation(
     tool_metadata: &Value,
     format_path: &dyn Fn(&str) -> String,
 ) -> Presentation {
+    let raw_input = input;
     let input = ToolInput::json(input);
     let mut metadata = dict(tool_metadata);
     if let Some(extra) = request_metadata {
@@ -146,6 +147,35 @@ pub fn presentation(
                 icon: "←",
                 title: format!("Access external directory {}", format_path(&wildcard_directory(&raw))),
                 lines: resources.iter().map(|item| format!("- {item}")).collect(),
+                ..Presentation::default()
+            }
+        }
+        _ if action == "opencode_api" => {
+            let req = dict(metadata.get("input").unwrap_or(&Value::Null));
+            let (method, url) = (text(&req, "method"), text(&req, "url"));
+            let target = if !method.is_empty() && !url.is_empty() { format!("{method} {url}") } else { first };
+            let lines = [
+                some(target.clone()).map(|value| format!("Request: {value}")),
+                some(text(&req, "directory")).map(|value| format!("Directory: {}", format_path(&value))),
+                some(text(&req, "body")).map(|value| format!("Body: {value}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            Presentation {
+                icon: "%",
+                title: if target.is_empty() { "OpenCode API".to_owned() } else { format!("OpenCode API {target}") },
+                lines,
+                ..Presentation::default()
+            }
+        }
+        _ if action == "handoff" => {
+            let fallback = raw_input.get("message").and_then(Value::as_str).unwrap_or_default();
+            let message = or(&text(&metadata, "message"), fallback);
+            Presentation {
+                icon: "→",
+                title: "Send to main agent".to_owned(),
+                lines: if message.is_empty() { Vec::new() } else { message.split('\n').map(str::to_owned).collect() },
                 ..Presentation::default()
             }
         }

@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use opencode_feature_files::ReplyFileClick;
+use opencode_feature_files::{ReplyFileClick, ops::OpenOrigin};
 use opencode_feature_review::{Anchor, ChangeMode};
 use rune::{Mods, PointerButton, Tx};
 use rune_kit::diff::DiffMode;
@@ -22,8 +22,8 @@ pub(super) enum PendingWorkspaceAction {
     EnsureFileLoaded { origin: ActionOrigin, sid: String, path: String },
     ReloadFile { origin: ActionOrigin, sid: String, path: String },
     ReadFile { origin: ActionOrigin, sid: String, path: String, force: bool },
-    OpenFile { origin: ActionOrigin, path: String, preview: bool, lines: Option<(u32, u32)> },
-    OpenFileForSession { origin: ActionOrigin, sid: String, path: String, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool },
+    OpenFile { origin: ActionOrigin, path: String, preview: bool, lines: Option<(u32, u32)>, from: OpenOrigin },
+    OpenFileForSession { origin: ActionOrigin, sid: String, path: String, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, from: OpenOrigin },
     OpenFileViewer { origin: ActionOrigin, sid: String, path: String, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool },
     OpenFileSource { origin: ActionOrigin, sid: String, path: String, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool },
     OpenFileOrPage { origin: ActionOrigin, path: String, preview: bool },
@@ -31,7 +31,7 @@ pub(super) enum PendingWorkspaceAction {
     SubmitFilesFilter { origin: ActionOrigin },
     RequestSidebarFileSearch { origin: ActionOrigin },
     RequestFileSearch { origin: ActionOrigin, sid: String, query: String },
-    OpenReplyLink { origin: ActionOrigin, href: String, button: PointerButton, mods: Mods },
+    OpenReplyLink { origin: ActionOrigin, href: String, from: OpenOrigin, button: PointerButton, mods: Mods },
     ClickReplyLink { origin: ActionOrigin, url: String, click: ReplyFileClick, button: PointerButton, mods: Mods },
     OpenLink { origin: ActionOrigin, sid: String, from: Option<String>, href: String, button: PointerButton, mods: Mods },
     OnOpenPicker { origin: ActionOrigin, sid: String, query: String, focused: bool },
@@ -190,6 +190,7 @@ fn is_web_href(href: &str) -> bool {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspaceAction, tx: &mut Tx) {
+    crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
     use PendingWorkspaceAction as A;
     match action {
         A::EnsureWorkspaceFiles { origin, sid } if origin.matches_target_session(s, &sid) => (m.ensure_workspace_files)(s, &sid),
@@ -198,8 +199,8 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
         A::EnsureFileLoaded { origin, sid, path } if origin.matches_target_session(s, &sid) => (m.ensure_file_loaded)(s, &sid, &path),
         A::ReloadFile { origin, sid, path } if origin.matches_target_session(s, &sid) => (m.reload_file)(s, &sid, &path),
         A::ReadFile { origin, sid, path, force } if origin.matches_target_session(s, &sid) => (m.read_file)(s, &sid, &path, force),
-        A::OpenFile { origin, path, preview, lines } if origin.matches_foreground(s) => (m.open_file_at)(s, &path, preview, lines, tx),
-        A::OpenFileForSession { origin, sid, path, preview, lines, steal_focus } if origin.matches_target_session(s, &sid) => (m.open_file_for_session)(s, &sid, &path, preview, lines, steal_focus, tx),
+        A::OpenFile { origin, path, preview, lines, from } if origin.matches_foreground(s) => (m.open_file_at)(s, &path, preview, lines, from, tx),
+        A::OpenFileForSession { origin, sid, path, preview, lines, steal_focus, from } if origin.matches_target_session(s, &sid) => (m.open_file_for_session)(s, &sid, &path, preview, lines, steal_focus, from, tx),
         A::OpenFileViewer { origin, sid, path, preview, lines, steal_focus } if origin.matches_target_session(s, &sid) => (m.open_file_viewer)(s, &sid, &path, preview, lines, steal_focus, tx),
         A::OpenFileSource { origin, sid, path, preview, lines, steal_focus } if origin.matches_target_session(s, &sid) => (m.open_file_source)(s, &sid, &path, preview, lines, steal_focus, tx),
         A::OpenFileOrPage { origin, path, preview } if origin.matches_foreground(s) => (m.open_file_or_page)(s, &path, preview, tx),
@@ -207,10 +208,10 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
         A::SubmitFilesFilter { origin } if origin.matches_foreground(s) => (m.submit_files_filter)(s, tx),
         A::RequestSidebarFileSearch { origin } if origin.matches_foreground(s) => (m.request_sidebar_file_search)(s),
         A::RequestFileSearch { origin, sid, query } if origin.matches_target_session(s, &sid) => (m.request_file_search)(s, &sid, &query),
-        A::OpenReplyLink { origin, href, button, mods } if origin.matches_foreground(s) => {
+        A::OpenReplyLink { origin, href, from, button, mods } if origin.matches_foreground(s) => {
             if button == PointerButton::Middle && !is_web_href(&href) { return; }
             let _ = mods;
-            (m.open_reply_link)(s, &href, tx);
+            (m.open_reply_link)(s, &href, from, tx);
         }
         A::ClickReplyLink { origin, url, click, button, mods } if origin.matches_foreground(s) => {
             if button == PointerButton::Middle && !is_web_href(&url) { return; }
@@ -257,28 +258,48 @@ pub(super) fn replay(s: &mut App, m: WorkspaceCodeModule, action: PendingWorkspa
 macro_rules! defer_action {
     ($retry:expr, $fn_name:ident ($($arg:ident : $ty:ty),*) => |$m:ident, $s:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $($arg: $ty),*) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture($s);
             enqueue($s, Some($variant(origin)), $retry, None);
         }
     };
     (sid $retry:expr, $fn_name:ident ($sid:ident : &str $(, $arg:ident : $ty:ty)*) => |$m:ident, $s:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $sid: &str $(, $arg: $ty)*) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture_for_session($s, Some($sid));
             enqueue($s, Some($variant(origin)), $retry, None);
         }
     };
     (tx $retry:expr, $fn_name:ident ($($arg:ident : $ty:ty),*) => |$m:ident, $s:ident, $tx:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $($arg: $ty,)* $tx: &mut Tx) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture($s);
             enqueue($s, Some($variant(origin)), $retry, Some($tx));
         }
     };
     (tx sid $retry:expr, $fn_name:ident ($sid:ident : &str $(, $arg:ident : $ty:ty)*) => |$m:ident, $s:ident, $tx:ident| $call:expr; $variant:expr) => {
         pub(crate) fn $fn_name($s: &mut App, $sid: &str $(, $arg: $ty)*, $tx: &mut Tx) {
-            if let Some($m) = ready_module($s) { $call; return; }
+            if let Some($m) = ready_module($s) {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                crate::surfaces::code_view::install_workspace_code_unicode_when_loaded();
+                $call;
+                return;
+            }
             let origin = ActionOrigin::capture_for_session($s, Some($sid));
             enqueue($s, Some($variant(origin)), $retry, Some($tx));
         }
@@ -292,8 +313,8 @@ defer_action!(false, toggle_workspace_dir(dir_path: &str) => |m, s| (m.toggle_wo
 defer_action!(sid false, ensure_file_loaded(sid: &str, path: &str) => |m, s| (m.ensure_file_loaded)(s, sid, path); |origin| PA::EnsureFileLoaded { origin, sid: sid.to_owned(), path: path.to_owned() });
 defer_action!(sid true, reload_file(sid: &str, path: &str) => |m, s| (m.reload_file)(s, sid, path); |origin| PA::ReloadFile { origin, sid: sid.to_owned(), path: path.to_owned() });
 defer_action!(sid false, read_file(sid: &str, path: &str, force: bool) => |m, s| (m.read_file)(s, sid, path, force); |origin| PA::ReadFile { origin, sid: sid.to_owned(), path: path.to_owned(), force });
-defer_action!(tx true, open_file_at(path: &str, preview: bool, lines: Option<(u32, u32)>) => |m, s, tx| (m.open_file_at)(s, path, preview, lines, tx); |origin| PA::OpenFile { origin, path: path.to_owned(), preview, lines });
-defer_action!(tx sid true, open_file_for_session(sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool) => |m, s, tx| (m.open_file_for_session)(s, sid, path, preview, lines, steal_focus, tx); |origin| PA::OpenFileForSession { origin, sid: sid.to_owned(), path: path.to_owned(), preview, lines, steal_focus });
+defer_action!(tx true, open_file_at(path: &str, preview: bool, lines: Option<(u32, u32)>, from: OpenOrigin) => |m, s, tx| (m.open_file_at)(s, path, preview, lines, from, tx); |origin| PA::OpenFile { origin, path: path.to_owned(), preview, lines, from });
+defer_action!(tx sid true, open_file_for_session(sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool, from: OpenOrigin) => |m, s, tx| (m.open_file_for_session)(s, sid, path, preview, lines, steal_focus, from, tx); |origin| PA::OpenFileForSession { origin, sid: sid.to_owned(), path: path.to_owned(), preview, lines, steal_focus, from });
 defer_action!(tx sid true, open_file_viewer(sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool) => |m, s, tx| (m.open_file_viewer)(s, sid, path, preview, lines, steal_focus, tx); |origin| PA::OpenFileViewer { origin, sid: sid.to_owned(), path: path.to_owned(), preview, lines, steal_focus });
 defer_action!(tx sid true, open_file_source(sid: &str, path: &str, preview: bool, lines: Option<(u32, u32)>, steal_focus: bool) => |m, s, tx| (m.open_file_source)(s, sid, path, preview, lines, steal_focus, tx); |origin| PA::OpenFileSource { origin, sid: sid.to_owned(), path: path.to_owned(), preview, lines, steal_focus });
 defer_action!(tx true, open_file_or_page(path: &str, preview: bool) => |m, s, tx| (m.open_file_or_page)(s, path, preview, tx); |origin| PA::OpenFileOrPage { origin, path: path.to_owned(), preview });
@@ -320,12 +341,12 @@ defer_action!(sid false, load_script_file(session: &str, dir: Option<&str>, path
 defer_action!(tx true, enter_reply_fullscreen(name: &str, clip: Rc<dyn AsRef<rune::Player>>) => |m, s, tx| (m.enter_reply_fullscreen)(s, name, clip, tx); |origin| PA::EnterReplyFullscreen { origin, name: name.to_owned(), clip });
 defer_action!(tx true, filter_open_review(sid: &str, path: &str) => |m, s, tx| (m.filter_open_review)(s, sid, path, tx); |origin| PA::OpenFilterMatchReview { origin, sid: sid.to_owned(), path: path.to_owned() });
 
-pub(crate) fn open_reply_link(s: &mut App, href: &str, tx: &mut Tx) {
-    if let Some(m) = ready_module(s) { (m.open_reply_link)(s, href, tx); return; }
+pub(crate) fn open_reply_link(s: &mut App, href: &str, from: OpenOrigin, tx: &mut Tx) {
+    if let Some(m) = ready_module(s) { (m.open_reply_link)(s, href, from, tx); return; }
     let sid = opencode_kernel::AppEnv::active_session_id(s).map(str::to_owned);
     if try_handle_immediate_link(s, sid.as_deref(), href, false, tx) { return; }
     let origin = ActionOrigin::capture(s);
-    enqueue(s, Some(PA::OpenReplyLink { origin, href: href.to_owned(), button: tx.button(), mods: tx.mods() }), true, Some(tx));
+    enqueue(s, Some(PA::OpenReplyLink { origin, href: href.to_owned(), from, button: tx.button(), mods: tx.mods() }), true, Some(tx));
 }
 
 pub(crate) fn click_reply_link(s: &mut App, url: &str, click: ReplyFileClick, tx: &mut Tx) {

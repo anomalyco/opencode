@@ -91,7 +91,7 @@ impl Catalog {
     }
 
     pub fn labels(&self, choice: Option<&Choice>) -> (String, String) {
-        let Some(choice) = choice else { return ("No provider selected".into(), "Connect a provider".into()) };
+        let Some(choice) = choice else { return (NO_PROVIDER.into(), "Connect a provider".into()) };
         let provider = self
             .providers
             .iter()
@@ -101,6 +101,12 @@ impl Catalog {
             .info(&choice.provider_id, &choice.model_id)
             .map_or_else(|| format!("{} (unavailable)", choice.model_id), |info| info.name.clone());
         (model, provider)
+    }
+
+    pub fn is_free_label(&self, choice: Option<&Choice>, label: &str) -> bool {
+        let Some(choice) = choice.filter(|choice| choice.provider_id == "opencode") else { return false };
+        let Some(info) = self.info(&choice.provider_id, &choice.model_id) else { return false };
+        info.name == label && crate::dialogs::model::is_free(info) && !ends_with_free_word(label)
     }
 
     pub fn color(&self, theme: &Theme, id: &str) -> Option<Color> {
@@ -142,30 +148,77 @@ pub(crate) fn configured(entries: &[ConfigEntry]) -> Option<Choice> {
     })
 }
 
+const NO_PROVIDER: &str = "No provider selected";
+
+/// Matches `/\bfree$/i` on `label.trim()`.
+fn ends_with_free_word(label: &str) -> bool {
+    let trimmed = label.trim();
+    let Some(prefix) = trimmed.len().checked_sub(4).and_then(|at| trimmed.get(..at)) else { return false };
+    trimmed[prefix.len()..].eq_ignore_ascii_case("free")
+        && !prefix.chars().next_back().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Display {
     pub agent: Option<String>,
     pub auto: bool,
     pub model: String,
     pub provider: String,
+    pub free: bool,
     pub variant: Option<String>,
     /// Remaining workspace allowance and its warning severity for the selected model.
     pub limit: Option<(String, bool)>,
 }
 
 pub struct Row {
-    text: Text,
+    root: View,
+    prefix: Text,
+    model: Text,
+    suffix: Text,
+    unselected: Cell<bool>,
     /// The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
     measured: Cell<Option<u16>>,
 }
 
 impl Row {
     pub fn new(app: &App) -> Self {
-        Self { text: Text::new(app, "").truncate(true).wrap(WrapMode::None).min_height(1), measured: Cell::new(None) }
+        let prefix = Text::new(app, "").wrap(WrapMode::None).shrink(0.0).visible(false);
+        let model = Text::new(app, "")
+            .truncate(true)
+            .wrap(WrapMode::None)
+            .shrink(1.0)
+            .min_width(0)
+            .mouse_pointer(MousePointer::POINTER)
+            .visible(false);
+        let suffix = Text::new(app, "").wrap(WrapMode::None).shrink(0.0).visible(false);
+        let root = View::new(app)
+            .row()
+            .gap(1)
+            .min_height(1)
+            .min_width(0)
+            .shrink(1.0)
+            .child(&prefix)
+            .child(&model)
+            .child(&suffix);
+        Self { root, prefix, model, suffix, unselected: Cell::new(false), measured: Cell::new(None) }
     }
 
-    pub fn root(&self) -> &Text {
-        &self.text
+    pub fn root(&self) -> &View {
+        &self.root
+    }
+
+    pub fn restyle(&self, theme: &Theme) {
+        self.prefix.fg(theme.text.base);
+        self.model.fg(theme.text.base);
+        self.suffix.fg(theme.text.base);
+    }
+
+    pub fn on_model_click(&self, handler: impl FnMut(&mut Cx<'_>, &MouseEvent) + 'static) {
+        self.model.on_mouse(handler);
+    }
+
+    pub fn is_unselected(&self) -> bool {
+        self.unselected.get()
     }
 
     /// Records the width the row was laid out at; true when it changed.
@@ -174,45 +227,64 @@ impl Row {
     }
 
     pub fn set(&self, theme: &Theme, mode: Mode, display: &Display, highlight: Color, terminal_width: u16) {
-        let spans: Vec<Span> = match mode {
-            Mode::Shell => vec![display.agent.clone().unwrap_or_else(|| "Shell".into()).fg(highlight)],
-            Mode::Normal if display.agent.is_none() => Vec::new(),
+        let (prefix, model, suffix): (Vec<Span>, Vec<Span>, Vec<Span>) = match mode {
+            Mode::Shell => {
+                (vec![display.agent.clone().unwrap_or_else(|| "Shell".into()).fg(highlight)], Vec::new(), Vec::new())
+            }
+            Mode::Normal if display.agent.is_none() => (Vec::new(), Vec::new(), Vec::new()),
             Mode::Normal => {
                 let width = self.measured.get().map_or_else(
                     || usize::from(terminal_width).saturating_sub(if terminal_width < 44 { 9 } else { 13 }),
                     usize::from,
                 );
                 let layout = layout(width, terminal_width, display);
-                let mut spans = Vec::new();
+                let (mut prefix, mut model, mut suffix) = (Vec::new(), Vec::new(), Vec::new());
                 if let Some(agent) = &layout.agent {
-                    spans.push(agent.clone().fg(highlight));
+                    prefix.push(agent.clone().fg(highlight));
                 }
                 // Leave gaps transparent so the color underneath remains visible.
                 let gap = || " ".fg(Color::TRANSPARENT);
                 if layout.auto {
-                    spans.extend([gap(), "auto".fg(theme.text.muted)]);
+                    if !prefix.is_empty() {
+                        prefix.push(gap());
+                    }
+                    prefix.push("auto".fg(theme.text.muted));
                 }
                 if !layout.model.is_empty() {
                     if layout.agent.is_some() {
-                        spans.extend([gap(), "·".fg(theme.text.muted), gap()]);
+                        prefix.extend([gap(), "·".fg(theme.text.muted)]);
                     }
-                    spans.push(layout.model.clone().fg(theme.text.base));
+                    model.push(layout.model.clone().fg(theme.text.base));
                     if !layout.provider.is_empty() {
-                        spans.extend([gap(), layout.provider.clone().fg(theme.text.muted)]);
+                        model.extend([gap(), layout.provider.clone().fg(theme.text.muted)]);
+                    }
+                    if layout.free {
+                        model.extend([gap(), "·".fg(theme.text.muted), gap(), "Free".fg(theme.text.muted)]);
                     }
                     if let Some(variant) = layout.variant {
-                        spans.extend([gap(), "·".fg(theme.text.muted), gap()]);
-                        spans.push(variant.fg(theme.text.feedback.warning.base).bold());
+                        suffix.extend([
+                            "·".fg(theme.text.muted),
+                            gap(),
+                            variant.fg(theme.text.feedback.warning.base).bold(),
+                        ]);
                     }
                     if let Some((limit, danger)) = layout.limit {
                         let color = if danger { theme.text.feedback.error.base } else { theme.text.muted };
-                        spans.extend([gap(), gap(), limit.fg(color)]);
+                        // `root` already places one gap cell before `suffix`.
+                        if !suffix.is_empty() {
+                            suffix.push(gap());
+                        }
+                        suffix.extend([gap(), limit.fg(color)]);
                     }
                 }
-                spans
+                (prefix, model, suffix)
             }
         };
-        self.text.set_text(spans);
+        self.unselected.set(display.model == NO_PROVIDER);
+        for (part, spans) in [(&self.prefix, prefix), (&self.model, model), (&self.suffix, suffix)] {
+            part.visible(!spans.is_empty());
+            part.set_text(spans);
+        }
     }
 }
 
@@ -220,8 +292,10 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
     let narrow = terminal_width < 44;
     let agent = if narrow { None } else { display.agent.clone() };
     let provider = if narrow { String::new() } else { display.provider.clone() };
-    let full = Display { agent: agent.clone(), provider, ..display.clone() };
+    let free = !narrow && display.free;
+    let full = Display { agent: agent.clone(), provider, free: false, ..display.clone() };
     let candidates = [
+        Display { free, ..full.clone() },
         full.clone(),
         Display { auto: false, ..full.clone() },
         Display { auto: false, provider: String::new(), ..full },
@@ -237,6 +311,7 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
         auto: false,
         model: truncate(&display.model, width.saturating_sub(prefix + suffix).max(9)),
         provider: String::new(),
+        free: false,
         variant: display.variant.clone(),
         limit: display.limit.clone(),
     }
@@ -258,6 +333,10 @@ fn flat(layout: &Display) -> String {
     }
     if !layout.provider.is_empty() {
         parts.push(&layout.provider);
+    }
+    if layout.free {
+        parts.push("·");
+        parts.push("Free");
     }
     if let Some(variant) = &layout.variant {
         parts.push("·");
@@ -295,6 +374,7 @@ mod tests {
             auto: false,
             model: model.into(),
             provider: provider.into(),
+            free: false,
             variant: variant.map(str::to_owned),
             limit: None,
         }
@@ -333,5 +413,16 @@ mod tests {
         let narrow = layout(30, 100, &full);
         assert_eq!(narrow.model, "Claude S…");
         assert_eq!(narrow.limit, full.limit);
+    }
+
+    #[test]
+    fn layout_drops_free_before_auto_and_checks_word_boundary() {
+        let free = Display { auto: true, free: true, ..display("Big Pickle", "OpenCode", None) };
+        assert_eq!(flat(&free), "Build auto · Big Pickle OpenCode · Free");
+        let tight = layout(flat(&free).width() - 1, 100, &free);
+        assert!(!tight.free && tight.auto);
+        assert!(!layout(80, 40, &free).free);
+        assert!(ends_with_free_word("Iceman Free ") && ends_with_free_word("Big-free") && ends_with_free_word("FREE"));
+        assert!(!ends_with_free_word("Carefree") && !ends_with_free_word("foo_free") && !ends_with_free_word("Big"));
     }
 }

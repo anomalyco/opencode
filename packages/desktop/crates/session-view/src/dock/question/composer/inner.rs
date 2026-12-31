@@ -8,7 +8,7 @@ use super::super::shared::{
 };
 use super::super::{Enter, Problem, digit_option, enter, focus_in_options, submit_keys};
 use super::FOOTER_H;
-use crate::dock::{Variant, button, flat};
+use crate::dock::{Variant, button};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
@@ -105,8 +105,9 @@ pub(super) fn build_options_list(
                 gap: 2.0,
             },
         );
+        let row_el = row_el.position_in_set(i + 1, n);
         let row_el = if params.live {
-            // Listbox `q-options-{tab}` is the single Tab stop (`session-question-dock-classic.tsx:81`); single-choice clicks advance (`opencode#68047`).
+            // Listbox `q-options-{tab}` is the single Tab stop (`session-question-dock-classic.tsx:81`); single-choice clicks advance after the 120 ms confirmation beat (`opencode#68047`).
             wire_option(row_el.focusable(false), i)
         } else {
             row_el.disabled(true).focusable(false)
@@ -178,7 +179,6 @@ fn mark_ease(reduced: bool) -> Anim {
 #[inline(never)]
 pub(super) fn custom_mark_face(
     p: &Pal,
-    multi: bool,
     custom_chosen: bool,
     mark_shown: bool,
     reduced: bool,
@@ -200,7 +200,6 @@ pub(super) fn custom_mark_face(
         .preserve_focus_on_press(true)
         .child(super::super::shared::mark(
             p,
-            multi,
             custom_chosen,
             reduced,
             Some(p.layer1),
@@ -209,8 +208,8 @@ pub(super) fn custom_mark_face(
 }
 
 #[inline(never)]
-pub(super) fn input_wrap_el(input: El, n: usize, mark_shown: bool, reduced: bool) -> El {
-    let input_pl = if n == 0 {
+pub(super) fn input_wrap_el(input: El, has_custom_mark: bool, mark_shown: bool, reduced: bool) -> El {
+    let input_pl = if !has_custom_mark {
         8.0
     } else if mark_shown {
         6.0
@@ -273,17 +272,25 @@ pub(super) fn composer_footer_frame(
         .mt(8.0)
         .transition(fade);
     if allow_custom {
-        base_footer
+        let foot = base_footer
             .padding(8.0)
             .gap(4.0)
             .items_end()
             .radius(crate::composer::RADIUS)
-            .fill(if p.dark { p.layer1 } else { p.bg_base })
-            .elevate(p.raised)
             .children(custom_mark)
             .child(input_wrap)
-            .child(actions_el)
+            .child(actions_el);
+        if opencode_ui::glass::is_active() {
+            opencode_ui::glass::apply(foot, opencode_ui::glass::GlassTier::Composer)
+        } else {
+            foot.fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised)
+        }
     } else {
+        let actions_el = if opencode_ui::glass::is_active() {
+            opencode_ui::glass::apply(actions_el.radius(6.0), opencode_ui::glass::GlassTier::Pill)
+        } else {
+            actions_el
+        };
         base_footer.justify_end().child(actions_el)
     }
 }
@@ -327,9 +334,9 @@ fn option_row(
         if picked && next_picked { 0.0 } else { 6.0 },
     );
     let bg = match (picked, active) {
-        (true, true) => flat(p.hover, p.layer2),
+        (true, true) => opencode_ui::glass::row_fill_picked_active(p),
         (true, false) => p.layer2,
-        (false, true) => p.layer1,
+        (false, true) => if opencode_ui::glass::is_active() { p.hover } else { p.layer1 },
         (false, false) => Color::TRANSPARENT,
     };
     let r = row()

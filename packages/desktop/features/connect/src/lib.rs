@@ -7,6 +7,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+pub mod accounts_split;
 pub mod catalog;
 pub mod dialog;
 pub mod form;
@@ -21,6 +23,8 @@ pub mod usage_limit;
 pub mod view;
 pub mod welcome;
 
+use std::cell::Cell;
+
 use rune::machine::Effects;
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use serde_json::Value;
@@ -34,7 +38,7 @@ pub use catalog::{
     provider_infos, seed_catalogs, sync_catalogs,
 };
 pub use picker_reads::{PickerList, PickerRead, PickerReads, SyncActiveStamp};
-pub use run::{ConnectJob, ConnectReply, ConnectRequest, apply_reply, apply_reply_on, execute_request};
+pub use run::{CatalogReply, CatalogRequest, ConnectJob, ConnectReply, ConnectRequest, apply_reply, apply_reply_on, execute_request};
 
 use dialog::{Accounts, Dialog, Event, Provider, Step};
 
@@ -82,6 +86,9 @@ pub struct Open {
     pub search: TextEdit,
     /// The list's lit row, by integration id.
     pub active: Option<String>,
+    /// Last window-space pointer point seen on a model row; held in a `Cell` so stationary or
+    /// already-active pointer moves never bump the tracked `Connect` slot.
+    pub(crate) pointer: Cell<Option<[f32; 2]>>,
     /// The API key or the pasted code; a new step starts it empty.
     pub entry: TextEdit,
     /// A form step's text, or its own answer; a new step starts it on its default.
@@ -332,12 +339,12 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     fn auth_host(&self) -> AuthHost {
         AuthHost::Local
     }
-    /// Stable window identifier passed as Console OAuth `return_window`, or empty if none.
+    /// Stable window identifier passed as Console OAuth `window`, or empty if none.
     fn window_id(&self) -> &str {
         ""
     }
     /// Whether this build handles the production `opencode://` URL scheme so Console OAuth may
-    /// append `client_id=opencode-desktop&return_window=<id>`. False on dev/beta/local/wasm32.
+    /// append `client_id=opencode-desktop&window=<id>`. False on dev/beta/local/wasm32.
     fn console_desktop_return(&self) -> bool {
         false
     }
@@ -518,6 +525,7 @@ fn open_with(host: &mut dyn ConnectHost, provider: Option<&str>, from_settings: 
             scope,
             search: focused(""),
             active: None,
+            pointer: Cell::new(None),
             entry: TextEdit::new(""),
             field: TextEdit::new(""),
             menu: None,
@@ -723,7 +731,12 @@ pub fn provider_name(host: &dyn ConnectHost, id: &str) -> String {
 /// The dialog's keys: Escape closes it (or its open account menu), and the list's arrows and
 /// Enter pick a provider.
 pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
     if welcome::key(host, ev, tx) || usage_limit::key(host, ev, tx) || unpaid::key(host, ev, tx) {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if welcome::key(host, ev, tx) || usage_limit::key(host, ev, tx) {
         return true;
     }
     let (menu_open, in_picker, in_models) = match host.connect().dialog() {
@@ -734,7 +747,12 @@ pub fn key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         ),
         None => return false,
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if menu_open && steps::accounts::menu_key(host, ev, tx) {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if menu_open && accounts_split::menu_key(host, ev, tx) {
         return true;
     }
     if ev.key == Key::Escape {

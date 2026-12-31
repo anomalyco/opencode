@@ -15,7 +15,7 @@ use crate::model::attachment::{WireFileFields, WireFileSeq, record_user_files_fr
 use crate::model::{
     Assistant, AssistantCold, Compaction, CompactionStatus, Message, ModelRef, OptTimestamp,
     PackedTokens, Part, ProseText, Retry, SharedStr, StepError, Tokens, forget_inbox_payload,
-    intern_agent, intern_model, set_user_comments, set_user_created_pair, set_user_secrets,
+    intern_agent, intern_model, set_user_comments, set_user_created_pair,
 };
 
 pub(super) struct ParsedEnvelope {
@@ -154,7 +154,7 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
         };
         let sort_id = id.as_deref().map(SharedStr::new);
         let sort_created = time.created_i();
-        let stub = MessageStub {
+        let mut stub = MessageStub {
             id: sort_id.clone().unwrap_or_default(),
             kind,
             created: sort_created,
@@ -247,6 +247,9 @@ fn visit_env_map<'de, A: MapAccess<'de>>(
                 }
                 if let Some(raw) = metadata_raw {
                     let v = serde_json::from_str::<Value>(raw.get()).map_err(de::Error::custom)?;
+                    if ty_str == "synthetic" && v["notice"] == "side-thread" {
+                        stub.kind = MessageStubKind::SideThread;
+                    }
                     fields.insert("metadata".into(), v);
                 }
                 fields.insert("type".into(), Value::String(ty_str.to_owned()));
@@ -325,9 +328,6 @@ fn hydrate_user_message<'de>(
     if let Some(files) = user_files.as_deref() {
         record_user_files_from_wire(&id, files);
     }
-    if !meta.secrets.is_empty() {
-        set_user_secrets(&id, meta.secrets);
-    }
 
     let meta_att_spans: Vec<Vec<WireSpanRef<'_>>> = meta
         .attachments
@@ -389,8 +389,9 @@ fn hydrate_user_message<'de>(
         || user_skills.is_some()
         || user_files.is_some()
         || meta.attachments.is_some()
+        || !meta.catalog.is_empty()
     {
-        let mentions = crate::mention::parse_from_wire(
+        let mut mentions = crate::mention::parse_from_wire(
             &text,
             user_agents.as_deref().into_iter().flatten().map(WireMentionSpan::as_ref),
             user_skills.as_deref().into_iter().flatten().map(WireMentionSpan::as_ref),
@@ -406,6 +407,7 @@ fn hydrate_user_message<'de>(
             }),
             &meta_att_refs,
         );
+        mentions.extend(meta.catalog.into_iter().filter_map(|m| m.recorded(&text)));
         crate::mention::set_user_mentions(&id, mentions);
     }
     if let Some(items) = path_refs {

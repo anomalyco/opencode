@@ -2,9 +2,12 @@
 //!
 //! Every pass is strictly linear `O(n)` with zero backtracking and UTF-8 boundary safe.
 
+use std::borrow::Cow;
+
+use super::keys::KeyWords;
 use super::{
-    is_ident_byte, is_path_end_boundary, is_word_boundary_before, looks_like_fs_path,
-    next_char_len, split_key_words,
+    finish_cow, is_ident_byte, is_path_end_boundary, is_word_boundary_before, looks_like_fs_path,
+    next_char_len, push_replacement,
 };
 
 #[inline]
@@ -36,7 +39,7 @@ fn is_path_key_ident_byte(b: u8) -> bool {
 /// Scrubs OS usernames after any `/Users/<n>`, `/home/<n>`, Windows/UNC/WSL `\\Users\\<n>` /
 /// `\\home\\<n>`, JSON-escaped (`\/Users\/`, `\u002fUsers\u002f`, `\\\\Users\\\\`), and
 /// percent-encoded variants to `<USER>`.
-pub(super) fn scrub_generic_user_paths(input: &str) -> String {
+pub(super) fn scrub_generic_user_paths(input: &str) -> Cow<'_, str> {
     const SLASH_PREFIXES: &[&[u8]] = &[b"/Users/", b"/home/"];
     const BACKSLASH_PREFIXES: &[&[u8]] = &[
         b"\\\\\\\\Users\\\\\\\\",
@@ -60,7 +63,7 @@ pub(super) fn scrub_generic_user_paths(input: &str) -> String {
     ];
 
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
@@ -83,8 +86,7 @@ pub(super) fn scrub_generic_user_paths(input: &str) -> String {
                 let seg_end = scan_path_segment(bytes, seg_start);
                 let seg = &input[seg_start..seg_end];
                 if !seg.is_empty() && seg != "<USER>" && seg != "<HOME>" {
-                    out.push_str(&input[copy_from..seg_start]);
-                    out.push_str("<USER>");
+                    push_replacement(&mut out, input, copy_from, seg_start, "<USER>");
                     i = seg_end;
                     copy_from = i;
                     continue;
@@ -93,8 +95,7 @@ pub(super) fn scrub_generic_user_paths(input: &str) -> String {
         }
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 fn scan_path_segment(bytes: &[u8], start: usize) -> usize {
@@ -108,9 +109,9 @@ fn scan_path_segment(bytes: &[u8], start: usize) -> usize {
 /// Scrubs URL userinfo, sensitive query parameters, and remote hosts for ANY RFC 3986 URI scheme
 /// (`https://`, `postgres://`, `redis://`, `mongodb+srv://`, `amqp://`, `ftp://`, `ssh://`, ...)
 /// plus `git@host:repo` remotes. Strictly linear `O(n)`.
-pub(super) fn scrub_urls_and_git(input: &str) -> String {
+pub(super) fn scrub_urls_and_git(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
@@ -124,8 +125,7 @@ pub(super) fn scrub_urls_and_git(input: &str) -> String {
             }
             let end = trim_url_trailing_punct(bytes, i, i + 4, raw_end);
             if end > i + 4 && input[i + 4..end].contains(':') {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("git@<redacted-host>:<redacted-path>");
+                push_replacement(&mut out, input, copy_from, i, "git@<redacted-host>:<redacted-path>");
                 i = end;
                 copy_from = i;
             } else {
@@ -150,12 +150,13 @@ pub(super) fn scrub_urls_and_git(input: &str) -> String {
                 }
                 let end = trim_url_trailing_punct(bytes, i, after_scheme, raw_end);
                 if end > after_scheme {
-                    let scheme = &input[i..after_scheme];
-                    let redacted = redact_single_url(scheme, &input[after_scheme..end]);
-                    out.push_str(&input[copy_from..i]);
-                    out.push_str(&redacted);
+                    let redacted =
+                        redact_single_url(&input[i..after_scheme], &input[after_scheme..end]);
+                    if redacted.as_str() != &input[i..end] {
+                        push_replacement(&mut out, input, copy_from, i, &redacted);
+                        copy_from = end;
+                    }
                     i = end;
-                    copy_from = i;
                 } else {
                     i = after_scheme;
                 }
@@ -165,8 +166,7 @@ pub(super) fn scrub_urls_and_git(input: &str) -> String {
 
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 /// Trims trailing sentence punctuation (`.`, `,`, `;`, `:`, `!`, `?`), unmatched closing brackets
@@ -309,9 +309,9 @@ fn scrub_query_params(tail: &str) -> String {
 /// Scrubs non-home filesystem paths (`D:\org\repo\file.rs`, `\\server\share\...`, `/opt/...`,
 /// `/var/...`, `/srv/...`, `/mnt/...`, and explicit `directory=` / `path=` / `cwd=` / `worktree=`
 /// values) so org, repo, worktree, and branch names never leak. Strictly linear `O(n)`.
-pub(super) fn scrub_non_home_paths(input: &str) -> String {
+pub(super) fn scrub_non_home_paths(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
@@ -322,8 +322,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             && let Some((val_start, val_end, keep_file)) = match_path_kv(input, bytes, i)
         {
             let replacement = format_redacted_path(&input[val_start..val_end], keep_file);
-            out.push_str(&input[copy_from..val_start]);
-            out.push_str(&replacement);
+            push_replacement(&mut out, input, copy_from, val_start, &replacement);
             i = val_end;
             copy_from = i;
             continue;
@@ -340,13 +339,11 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             if let Some(after_user) = strip_scrubbed_win_user_prefix(raw) {
                 let subpath = after_user.trim_start_matches(['/', '\\']);
                 if !subpath.is_empty() && !is_allowlisted_home_subpath(subpath) {
-                    out.push_str(&input[copy_from..i]);
-                    out.push_str(&format_home_redacted_path(subpath));
+                    push_replacement(&mut out, input, copy_from, i, &format_home_redacted_path(subpath));
                     copy_from = end;
                 }
             } else if raw.len() > 3 {
-                out.push_str(&input[copy_from..i]);
-                out.push_str(&format_redacted_path(raw, true));
+                push_replacement(&mut out, input, copy_from, i, &format_redacted_path(raw, true));
                 copy_from = end;
             }
             i = end;
@@ -359,8 +356,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             && let Some((end, replacement)) = match_scrubbed_home_path(input, bytes, i)
         {
             if let Some(replacement) = replacement {
-                out.push_str(&input[copy_from..i]);
-                out.push_str(&replacement);
+                push_replacement(&mut out, input, copy_from, i, &replacement);
                 copy_from = end;
             }
             i = end;
@@ -373,8 +369,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             && let Some(end) = match_unc_path(bytes, i)
         {
             let replacement = format_redacted_path(&input[i..end], true);
-            out.push_str(&input[copy_from..i]);
-            out.push_str(&replacement);
+            push_replacement(&mut out, input, copy_from, i, &replacement);
             i = end;
             copy_from = i;
             continue;
@@ -386,8 +381,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             && let Some(end) = match_unix_non_home_path(bytes, i)
         {
             let replacement = format_redacted_path(&input[i..end], true);
-            out.push_str(&input[copy_from..i]);
-            out.push_str(&replacement);
+            push_replacement(&mut out, input, copy_from, i, &replacement);
             i = end;
             copy_from = i;
             continue;
@@ -395,8 +389,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
 
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 fn match_path_kv(input: &str, bytes: &[u8], start: usize) -> Option<(usize, usize, bool)> {
@@ -408,18 +401,8 @@ fn match_path_kv(input: &str, bytes: &[u8], start: usize) -> Option<(usize, usiz
     if key_end == start || key_end >= bytes.len() {
         return None;
     }
-    let key = &input[start..key_end];
-    let words = split_key_words(key);
-    let last = words.last().map_or("", String::as_str);
-    let keep_file = match last {
-        "directory" | "dir" | "cwd" | "workdir" | "worktree" | "workspace" | "dirpath" | "root" => {
-            false
-        }
-        "path" | "file" | "filepath" => true,
-        _ => return None,
-    };
     let mut p = key_end;
-    if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+    if matches!(bytes[p], b'"' | b'\'') {
         p += 1;
     }
     while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
@@ -437,6 +420,16 @@ fn match_path_kv(input: &str, bytes: &[u8], start: usize) -> Option<(usize, usiz
     if val_start >= bytes.len() || !starts_like_fs_path(bytes, val_start) {
         return None;
     }
+    let words = KeyWords::parse(&input[start..key_end]);
+    let keep_file = if words.last_eq_any(&[
+        "directory", "dir", "cwd", "workdir", "worktree", "workspace", "dirpath", "root",
+    ]) {
+        false
+    } else if words.last_eq_any(&["path", "file", "filepath"]) {
+        true
+    } else {
+        return None;
+    };
     let val_end = quote
         .and_then(|q| scan_quoted_fs_path(bytes, val_start, q))
         .unwrap_or_else(|| scan_fs_path(bytes, val_start, true));

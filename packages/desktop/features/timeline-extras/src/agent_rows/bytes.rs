@@ -1,7 +1,5 @@
 //! Export-time heap byte estimator for [`Live`] subagent row tracking.
 
-use std::collections::VecDeque;
-
 use super::{Live, LiveRun, Log, PollFastState, RunOutcome};
 
 #[inline]
@@ -32,7 +30,7 @@ impl Live {
         let mut total = hash_table_bytes::<(String, String), Log>(self.steps.capacity())
             .saturating_add(hash_table_bytes::<(String, String), i64>(self.began.capacity()))
             .saturating_add(hash_table_bytes::<(String, String), LiveRun>(self.runs.capacity()))
-            .saturating_add(hash_table_bytes::<(String, String), VecDeque<(i64, bool)>>(
+            .saturating_add(hash_table_bytes::<(String, String), Vec<(i64, bool)>>(
                 self.ends.capacity(),
             ))
             .saturating_add(hash_table_bytes::<(String, String), i64>(self.called.capacity()));

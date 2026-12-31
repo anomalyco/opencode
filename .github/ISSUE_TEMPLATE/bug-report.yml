@@ -23,8 +23,9 @@ body:
     attributes:
       label: OpenCode version
       description: What version of OpenCode are you using?
+      placeholder: e.g., 2.6.7 (run opencode --version)
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: reproduce
@@ -36,7 +37,7 @@ body:
         2.
         3.
     validations:
-      required: false
+      required: true
 
   - type: textarea
     id: screenshot-or-link
@@ -54,7 +55,7 @@ body:
       description: what OS are you using?
       placeholder: e.g., macOS 26.0.1, Ubuntu 22.04, Windows 11
     validations:
-      required: false
+      required: true
 
   - type: input
     id: terminal

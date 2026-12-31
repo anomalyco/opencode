@@ -37,7 +37,7 @@ pub struct Pending {
     /// When the page changed (updated untracked while waiting on a held page).
     at: Cell<f64>,
     wake_key: WakeKey,
-    wake_armed: Cell<bool>,
+    wake_armed: Cell<Option<f64>>,
 }
 
 impl Default for Pending {
@@ -47,7 +47,7 @@ impl Default for Pending {
             coming: Vec::new(),
             at: Cell::new(0.0),
             wake_key: WakeKey::new(NEXT_STRIP_MOTION_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
-            wake_armed: Cell::new(false),
+            wake_armed: Cell::new(None),
         }
     }
 }
@@ -208,17 +208,21 @@ pub(crate) fn closing_uid(s: &App, uid: &str) -> bool {
 
 fn arm_wake(pending: &Pending, due: f64, tx: &mut Tx) {
     if due.is_finite() {
-        pending.wake_armed.set(true);
+        let clock = tx.clock();
+        if clock.is_finite()
+            && pending.wake_armed.get().is_some_and(|prev| prev.to_bits() == due.to_bits() && prev > clock)
+        {
+            return;
+        }
+        pending.wake_armed.set(Some(due));
         tx.wake_at_key(pending.wake_key, due);
-    } else if pending.wake_armed.get() {
-        pending.wake_armed.set(false);
+    } else if pending.wake_armed.take().is_some() {
         tx.cancel_wake(pending.wake_key);
     }
 }
 
 fn cancel_if_empty(pending: &Pending, tx: &mut Tx) {
-    if pending.close.is_empty() && pending.coming.is_empty() && pending.wake_armed.get() {
-        pending.wake_armed.set(false);
+    if pending.close.is_empty() && pending.coming.is_empty() && pending.wake_armed.take().is_some() {
         tx.cancel_wake(pending.wake_key);
     }
 }
@@ -238,7 +242,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     // A page held while its messages load lands with a settle: the strip waits past it.
-    if s.opening.as_ref().is_some_and(|o| !o.loading()) {
+    if rune::Tracked::untracked(&s.opening).as_ref().is_some_and(|o| !o.loading()) {
         let now = *s.clock;
         pending.at.set(now);
         arm_wake(pending, now + AFTER_PAGE, tx);
@@ -252,8 +256,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let (close, coming) = {
         let pending = s.kernel.slots.get_mut(&STRIP_MOTION);
         pending.at.set(0.0);
-        if pending.wake_armed.get() {
-            pending.wake_armed.set(false);
+        if pending.wake_armed.take().is_some() {
             tx.cancel_wake(pending.wake_key);
         }
         (std::mem::take(&mut pending.close), std::mem::take(&mut pending.coming))
@@ -282,8 +285,17 @@ struct CloseDrain {
 }
 
 fn apply_pending_closes(s: &mut App, close: Vec<PendingClose>, coming: &[String], tx: &mut Tx) -> CloseDrain {
+    let index_uids = !close.is_empty() && !coming.is_empty() && close.len() + coming.len() > 8;
+    let moved = if index_uids {
+        let close_uids: HashSet<&str> = close.iter().map(|c| c.uid.as_str()).collect();
+        coming.iter().any(|uid| !close_uids.contains(uid.as_str()))
+    } else {
+        coming.iter().any(|uid| !close.iter().any(|c| c.uid == *uid))
+    };
+    let coming_uids: Option<HashSet<&str>> =
+        (index_uids && !moved).then(|| coming.iter().map(String::as_str).collect());
     let mut drain = CloseDrain {
-        moved: coming.iter().any(|uid| !close.iter().any(|c| c.uid == *uid)),
+        moved,
         settled: false,
         saw_archive_close: false,
         saw_user_close: false,
@@ -331,7 +343,13 @@ fn apply_pending_closes(s: &mut App, close: Vec<PendingClose>, coming: &[String]
         }
         // Shown again meanwhile, it closes as a tab does: its page changes and lands at once.
         drain.settled |= was_shown;
-        drain.moved |= !was_shown && !coming.contains(&entry.uid);
+        if !drain.moved && !was_shown {
+            let in_coming = coming_uids.as_ref().map_or_else(
+                || coming.contains(&entry.uid),
+                |set| set.contains(entry.uid.as_str()),
+            );
+            drain.moved = !in_coming;
+        }
         if let Some(index) = tab_index.as_mut() {
             index.remove(&entry.uid);
         }

@@ -15,6 +15,7 @@ import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { drain } from "../lib/clock"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -42,6 +43,10 @@ type Token =
   | { readonly _tag: "Issue"; readonly body: Record<string, unknown> }
   | { readonly _tag: "Unavailable" }
   | { readonly _tag: "Reject"; readonly error: "invalid_grant" | "invalid_client" }
+  /** Rejects as awork does, naming the OAuth error in `code` instead of `error`. */
+  | { readonly _tag: "RejectAsCode" }
+  /** Refuses a refresh that names a scope, as Samokat does, and issues one that names none. */
+  | { readonly _tag: "ScopeRefused" }
   | { readonly _tag: "Hang" }
   | { readonly _tag: "Html" }
 
@@ -82,6 +87,15 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
       return new Response("<html>secret echo of the request</html>", { status: 400 })
     case "Reject":
       return Response.json({ error: token.error, error_description: "bad_client_secret" }, { status: 400 })
+    case "RejectAsCode":
+      return Response.json(
+        { code: "invalid_grant", description: "The specified refresh token is no longer valid." },
+        { status: 400 },
+      )
+    case "ScopeRefused":
+      return state.tokens.at(-1)?.has("scope")
+        ? Response.json({ error: "invalid_scope", error_description: "scope must be omitted" }, { status: 400 })
+        : answerToken(issue(), request, state)
     default:
       return absurd<Response>(token)
   }
@@ -273,6 +287,20 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    // Mobile browsers can copy the address without `http://`.
+    name: "completes from a pasted redirect without its scheme, still checking the state",
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+        const bare = (url: URL) => url.href.replace("http://", "")
+        expect((yield* Effect.flip(authorization.submit(bare(redirect("pasted", "another-sign-in"))))).message).toBe(
+          "This URL belongs to a different sign-in",
+        )
+        yield* authorization.submit(bare(redirect("pasted")))
+        expect((yield* authorization.callback).access).toBe("a2")
+      }),
+  },
+  {
     // A denial replayed from an earlier attempt fails this sign-in but isn't shown as the user cancelling.
     name: "shows a cancelled page only for a denial carrying this sign-in's state",
     run: (server) =>
@@ -293,6 +321,26 @@ const signIns: ReadonlyArray<{
         const stale = yield* deny("another-sign-in")
         expect(stale).toContain("Authorization failed")
         expect(stale).not.toContain("Authorization cancelled")
+      }),
+  },
+  {
+    // An empty error_description must not hide the error itself.
+    name: "reports the error when error_description is empty",
+    run: (server) =>
+      Effect.gen(function* () {
+        const denial = (back: URL) => {
+          back.searchParams.delete("code")
+          back.searchParams.set("error", "access_denied")
+          back.searchParams.set("error_description", "")
+          return back
+        }
+        const loopback = yield* signIn(server.url, { client_id: "client" })
+        const response = yield* Effect.promise(() => fetch(denial(loopback.redirect())))
+        expect(yield* Effect.promise(() => response.text())).toContain("Authorization cancelled")
+        expect((yield* Effect.flip(loopback.authorization.callback)).message).toBe("access_denied")
+        const pasted = yield* signIn(server.url, { client_id: "client" })
+        yield* pasted.authorization.submit(denial(pasted.redirect()).href).pipe(Effect.ignore)
+        expect((yield* Effect.flip(pasted.authorization.callback)).message).toBe("access_denied")
       }),
   },
   {
@@ -648,6 +696,10 @@ const failure = (exit: Awaited<ReturnType<typeof connect>>) => Exit.isFailure(ex
 
 type Processes = Awaited<ReturnType<typeof processes>>
 
+// Signed out in place: the row stays selected so no other account takes over, but holds no tokens.
+const invalidated = (value: Credential.OAuth | undefined) =>
+  value !== undefined && Credential.isInvalidated(value) && value.access === "" && value.refresh === ""
+
 const refreshes: ReadonlyArray<{
   readonly name: string
   readonly server?: Options
@@ -700,7 +752,7 @@ const refreshes: ReadonlyArray<{
       expect(server.state.tokens).toHaveLength(1)
       expect((await saved.stored())?.access).toBe("a1")
       expect(await unauthorized(provider, server.url, undefined, true)).toBeInstanceOf(UnauthorizedError)
-      expect(await saved.stored()).toBeUndefined()
+      expect(invalidated(await saved.stored())).toBe(true)
     },
   },
   {
@@ -854,7 +906,78 @@ const refreshes: ReadonlyArray<{
     run: async (server, saved) => {
       server.state.token = { _tag: "Reject", error: "invalid_grant" }
       expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
-      expect(await saved.stored()).toBeUndefined()
+      expect(invalidated(await saved.stored())).toBe(true)
+      // Signed out, it sends nothing until a new sign-in.
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(server.state.tokens).toHaveLength(1)
+    },
+  },
+  {
+    name: "forgets a registered client the token endpoint rejects with invalid_client, so the next login registers anew (#76190)",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_client" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(server.state.tokens.map((body) => body.get("client_id"))).toEqual(["dcr-1"])
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)).toBe(undefined)
+    },
+  },
+  {
+    name: "keeps the registered client when the token endpoint rejects only the refresh token",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)?.client_id).toBe("dcr-1")
+    },
+  },
+  {
+    name: "signs out when the token endpoint names invalid_grant in `code` instead of `error` (#71723)",
+    server: { guarded: true },
+    run: async (server, saved) => {
+      server.state.token = { _tag: "RejectAsCode" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      expect(invalidated(await saved.stored())).toBe(true)
+    },
+  },
+  {
+    name: "keeps another saved account unselected when a refused refresh signs out the active one (#73776)",
+    run: async (server, saved) => {
+      const other = await saved.first.runPromise(
+        Credential.Service.use((credentials) =>
+          credentials.create({
+            integrationID,
+            value: credential({ access: "other", refresh: "other-refresh", url: server.url }).value,
+            activate: false,
+          }),
+        ),
+      )
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      expect(await unauthorized(await saved.provider(), server.url)).toBeInstanceOf(UnauthorizedError)
+      const rows = await saved.second.runPromise(
+        Credential.Service.use((credentials) => credentials.list(integrationID)),
+      )
+      expect(rows.map((row) => row.id).toSorted()).toEqual([id, other.id].toSorted())
+      expect(rows.at(-1)?.id).toBe(id)
+      expect(invalidated(await saved.stored())).toBe(true)
+    },
+  },
+  {
+    name: "refreshes again without the scope when the authorization server refuses one (#69605)",
+    saved: () => ({ metadata: { scope: "mcp.read" } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "ScopeRefused" }
+      await unauthorized(await saved.provider(), server.url)
+      expect(server.state.tokens.map((body) => body.get("scope"))).toEqual(["mcp.read", null])
+      expect((await saved.stored())?.access).toBe("a2")
     },
   },
   {
@@ -863,7 +986,7 @@ const refreshes: ReadonlyArray<{
     run: async (server, saved) => {
       expect(await unauthorized(await saved.provider(), server.url)).toBeInstanceOf(UnauthorizedError)
       expect(server.state.tokens).toEqual([])
-      expect(await saved.stored()).toBeUndefined()
+      expect(invalidated(await saved.stored())).toBe(true)
     },
   },
   {
@@ -907,7 +1030,16 @@ const refreshes: ReadonlyArray<{
           const pending = unauthorized(provider, server.url)
           while (server.state.tokens.length === 0) yield* Effect.promise(() => Bun.sleep(1))
           yield* TestClock.adjust("30 seconds")
-          return yield* Effect.promise(() => pending)
+          const error = yield* Effect.promise(() => pending)
+          // The caller gave up, but the request runs on in case the server already rotated the refresh token.
+          let aborted = false
+          void server.state.aborted.promise.then(() => {
+            aborted = true
+          })
+          yield* drain
+          expect(aborted).toBe(false)
+          yield* TestClock.adjust("5 minutes")
+          return error
         }).pipe(Effect.provide(TestClock.layer())),
       )
       expect(error instanceof OAuthError && error.code).toBe("temporarily_unavailable")
@@ -933,6 +1065,32 @@ const refreshes: ReadonlyArray<{
   },
 ]
 
+// A legacy MCP server that mints a session, which the client ends with a DELETE when it closes.
+const legacyServer = () => {
+  const seen: Array<{ readonly method: string; readonly token: string | null }> = []
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      seen.push({ method: request.method, token: request.headers.get("authorization") })
+      if (request.method === "DELETE") return new Response(null, { status: 200 })
+      if (request.method !== "POST") return new Response(null, { status: 405 })
+      const message: unknown = await request.json()
+      if (!isRecord(message)) return new Response(null, { status: 400 })
+      if (message.id === undefined) return new Response(null, { status: 202 })
+      const result =
+        message.method === "initialize"
+          ? {
+              protocolVersion: isRecord(message.params) ? message.params.protocolVersion : undefined,
+              capabilities: { tools: {} },
+              serverInfo: { name: "legacy", version: "1.0.0" },
+            }
+          : { tools: [] }
+      return Response.json({ jsonrpc: "2.0", id: message.id, result }, { headers: { "mcp-session-id": "session" } })
+    },
+  })
+  return { url: server.url, seen, stop: (force: boolean) => server.stop(force) }
+}
+
 describe("MCP OAuth refresh", () => {
   for (const row of refreshes)
     test(row.name, async () => {
@@ -953,6 +1111,24 @@ describe("MCP OAuth refresh", () => {
     const exit = await connect(provider, server.url).finally(() => server.server.stop(true))
     expect(failure(exit)).toBeInstanceOf(McpClient.NeedsAuthError)
     expect(server.state.paths.every((item) => item === "/mcp")).toBe(true)
+  })
+
+  test("ends a legacy session with the token last used instead of asking for one that could start a refresh (#71902)", async () => {
+    const server = legacyServer()
+    // Every call hands out a new token, as a refresh would, so a token closing asked for shows as one never sent.
+    let calls = 0
+    const provider: AuthProvider = { token: async () => `t${++calls}` }
+    const url = `${server.url.origin}/mcp`
+    const exit = await connect(
+      provider,
+      url,
+      new ConfigMCP.Remote({ type: "remote", url, protocol: "legacy" }),
+    ).finally(() => server.stop(true))
+    expect(Exit.isSuccess(exit)).toBe(true)
+    const ended = server.seen.filter((item) => item.method === "DELETE")
+    expect(ended).toHaveLength(1)
+    expect(ended[0]?.token).toBe(`Bearer t${calls}`)
+    expect(calls).toBe(server.seen.length - ended.length)
   })
 
   test("leaves tokens with time left, without a lifetime, or saved without discovery to the 401", async () => {

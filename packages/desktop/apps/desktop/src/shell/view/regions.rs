@@ -50,6 +50,45 @@ pub(super) fn pin_to_main(
     }
 }
 
+/// Frames a plugin's server cover (`PluginServerCover`) inside the main card's gutter, corner
+/// radius, and raised elevation so it matches normal session and draft pages while spanning any
+/// mounted side or bottom panels underneath.
+pub(super) fn server_cover_frame(
+    p: &Pal,
+    cover: El,
+    sb: safe_area::ShellBleed,
+    area: safe_area::Insets,
+) -> El {
+    let bot_r = if sb.narrow_bleed_x { 0.0 } else { 10.0 };
+    let body = col()
+        .key("plugin-server-cover-clip")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pl(area.inset_l)
+        .pr(area.inset_r)
+        .pb(sb.panel_pb)
+        .clip_corners([10.0, 10.0, bot_r, bot_r])
+        .child(cover.w_full().grow(1.0).min_h(0.0));
+    let card = col()
+        .key("plugin-server-cover-card")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(p.bg_base)
+        .elevate(p.raised);
+    let card = if sb.narrow_bleed_x {
+        card.corners([10.0, 10.0, 0.0, 0.0])
+    } else {
+        card.radius(10.0)
+    };
+    col()
+        .key("plugin-server-cover-wrap")
+        .pl(sb.panel_inset_x)
+        .pr(sb.panel_inset_x)
+        .child(card.child(body))
+}
+
 /// Untracked inputs shared across top-level shell panel cached regions.
 pub(super) fn shell_region_stamp(p: &Pal) -> impl std::hash::Hash {
     (
@@ -94,6 +133,7 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         draft::composer_stamp(s, p),
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore),
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
     if *s.diag.debug {
@@ -129,23 +169,24 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
     crate::settings::note_panel_width(if narrow { settings_sz.0 - 8.0 } else { 0.0 }, s.layout.narrow.sm());
     let pages = s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES);
     let active_page = &pages.page;
-    // Only General (Updates fallback, including Secrets when env_secrets is disabled) and About
+    // Only General (Updates fallback) and About
     // (display version / GitHub contributors) read updater revision or contributor counts; gating
     // here keeps background updater ticks from invalidating heavy native pages like Models or Shortcuts.
-    let secrets_falls_back_to_general = *active_page == crate::settings::pages::Page::Secrets
-        && crate::session::meta::flags::server_flag_state(s, &pages.server.key, "env_secrets") == Some(false);
-    let updater_rev = (matches!(
+    let updater_rev = matches!(
         active_page,
         crate::settings::pages::Page::General | crate::settings::pages::Page::About
-    ) || secrets_falls_back_to_general)
-        // Settings › Updates also says how far a check someone waits on is.
+    )
+        // Settings › System › Updates also says how far a check someone waits on is.
         .then(|| (crate::updater::revision_untracked(s), crate::updater::progress_revision_untracked(s)));
     let about_others = matches!(active_page, crate::settings::pages::Page::About)
         .then(crate::settings::about_others);
-    let shortcuts_ver = matches!(active_page, crate::settings::pages::Page::Shortcuts)
+    let shortcuts_ver = matches!(
+        active_page,
+        crate::settings::pages::Page::Shortcuts | crate::settings::pages::Page::Terminal
+    )
         .then(crate::plugin_host::contrib::epoch);
     let active_renderer = matches!(active_page, crate::settings::pages::Page::Appearance)
-        .then(|| s.active_renderer());
+        .then(|| (s.active_renderer(), s.render_tier(), s.hardware_gpu()));
     let inputs = (
         shell_region_stamp(p),
         [settings_sz.0.to_bits(), settings_sz.1.to_bits()],
@@ -163,4 +204,31 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         .map(|k| opencode_ui::scroller::gutter(k) > 0.0),
     );
     rune::region_with("settings-page", inputs, || crate::settings::render_page_lazy(s, p, settings_sz))
+}
+
+/// Key of the currently active visible main tab for `panel-body`'s `aria-labelledby`.
+pub(super) fn active_main_tab_key(s: &App) -> Option<String> {
+    if s.settings_open() || s.narrow() {
+        return None;
+    }
+    let side = s.shows_sidebar();
+    if side
+        && ((!*s.sidebar_open && !s.peek_state().open())
+            || s.nav_surface() != crate::tabs::actions::NavSurface::Tabs)
+    {
+        return None;
+    }
+    if let Route::Session { server, id } = &*s.route {
+        let root = s.root_of(id);
+        if crate::tabs::pins::is_visible_pin(s, server, root) {
+            let prefix = if side { "pin-" } else { "pin-h-" };
+            return Some(format!("{prefix}{}\0{root}", server.as_str()));
+        }
+    }
+    let uid = s.current_tab_str()?;
+    if side {
+        crate::tabs::sections::is_tab_visible(s, uid).then(|| format!("sec-tab-{uid}"))
+    } else {
+        Some(format!("t-{uid}/pill"))
+    }
 }

@@ -3,13 +3,10 @@
 
 #![deny(unsafe_code)]
 
-use std::hash::{DefaultHasher, Hash};
-
-use opencode_kit::model::AttachedSecret;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
 use rune::machine::Attempt;
-use rune::{Cx, El, Tracked, Tx, el};
+use rune::{Cx, El, Tx, el};
 
 use super::super::gone;
 use super::super::sync::{Kind, Location};
@@ -19,8 +16,7 @@ use super::lazy::{
 };
 use super::pending::{
     GuardOrigin, PendingDeepLinkDrain, PendingGoFailure, PendingLocationAction, PendingRecover,
-    PendingSecret, ReplayBatch, SURFACE_NAME, deep_link_surface_is_clear, secret_surface_is_clear,
-    surface_is_clear,
+    ReplayBatch, SURFACE_NAME, deep_link_surface_is_clear, surface_is_clear,
 };
 use super::ui::{self, FreeLimitUi, free_limit_ui_from_slot, set_free_limit_ui};
 use super::{COMPOSER_GUARDS_SPLIT, ComposerGuardsModule, ready_module};
@@ -126,7 +122,7 @@ pub(crate) fn enqueue_go_failure(s: &mut App, input: GoFailureInput, model_key: 
             touches.go |= had_tray;
             (true, touches, free_limit_ui_from_slot(st))
         } else {
-            (false, TouchMask { go: had_tray || always_shows_tray, secrets: false }, free_limit_ui_from_slot(st))
+            (false, TouchMask { go: had_tray || always_shows_tray }, free_limit_ui_from_slot(st))
         }
     };
     s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT);
@@ -222,96 +218,6 @@ pub(super) fn dismiss_go_limit(s: &mut App) {
     }
 }
 
-fn enqueue_secret(
-    s: &mut App,
-    scope: String,
-    build: impl FnOnce(Box<GuardOrigin>, String) -> PendingSecret,
-    tx: &mut Tx,
-) {
-    if !crate::session::meta::flags::env_secrets_for_composer(s) || !s.has_composer() { return; }
-    let item = build(Box::new(GuardOrigin::capture(s, None, None)), scope);
-    let (stale, free_ui) = {
-        let st = s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT);
-        st.lazy.stale_secret = None;
-        st.lazy.pending_secret = Some(item);
-        if is_slot_stale(st) {
-            let (_changed, _touches) = mark_stale(st);
-            (true, free_limit_ui_from_slot(st))
-        } else {
-            (false, free_limit_ui_from_slot(st))
-        }
-    };
-    if Tracked::untracked(&s.composer).focused { s.composer.focused = false; }
-    s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT);
-    touch_if_present(s, &crate::session::composer::secrets::COMPOSER_SECRETS);
-    set_free_limit_ui(free_ui);
-    if stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, true, Some(tx)); }
-}
-
-pub(crate) fn enqueue_secret_add(s: &mut App, scope: String, initial_name: &str, tx: &mut Tx) {
-    let name = initial_name.to_owned();
-    enqueue_secret(s, scope, |origin, scope| PendingSecret::Add { origin, scope, initial_name: name }, tx);
-}
-
-pub(crate) fn enqueue_secret_rotate(s: &mut App, scope: String, secret: AttachedSecret, tx: &mut Tx) {
-    enqueue_secret(s, scope, |origin, scope| PendingSecret::Rotate { origin, scope, secret }, tx);
-}
-
-pub(crate) fn has_pending_secret(s: &App, scope: &str) -> bool {
-    s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| st.lazy.has_valid_secret_for(s, scope, false))
-}
-
-/// Hashes any pending or stale secret-editor open/rotate request for `scope` (never a secret
-/// value) into `ComposerStamp` synchronously without allocating or loading `composer_guards`.
-pub(crate) fn hash_pending_secret(s: &App, scope: &str, h: &mut DefaultHasher) -> bool {
-    let Some(st) = s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT) else {
-        0u8.hash(h);
-        return false;
-    };
-    if let Some(pending) = st.lazy.pending_secret.as_ref()
-        && pending.scope() == scope
-        && pending.origin_token_alive()
-    {
-        match pending {
-            PendingSecret::Add { initial_name, .. } => {
-                1u8.hash(h);
-                initial_name.hash(h);
-            }
-            PendingSecret::Rotate { secret, .. } => {
-                2u8.hash(h);
-                (&secret.name, secret.scope.as_str(), &secret.project_id).hash(h);
-            }
-        }
-        return true;
-    }
-    if let Some(stale) = st.lazy.stale_secret.as_ref()
-        && stale.scope == scope
-        && stale.origin.token_alive()
-    {
-        3u8.hash(h);
-        return true;
-    }
-    0u8.hash(h);
-    false
-}
-
-pub(crate) fn cancel_secret(s: &mut App, scope: &str) {
-    let changed = s.kernel.slots.try_get_mut_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| {
-        let mut dropped = false;
-        if st.lazy.pending_secret.as_ref().is_some_and(|p| p.scope() == scope) {
-            st.lazy.pending_secret = None;
-            dropped = true;
-        }
-        if st.lazy.stale_secret.as_ref().is_some_and(|g| g.scope == scope) {
-            st.lazy.stale_secret = None;
-            dropped = true;
-        }
-        if dropped { restore_phase_if_idle(st); }
-        dropped
-    });
-    if changed { s.kernel.slots.touch(&COMPOSER_GUARDS_SPLIT); }
-}
-
 pub(crate) fn has_pending_deep_link(s: &App) -> bool {
     s.kernel.slots.try_untracked(&COMPOSER_GUARDS_SPLIT).is_some_and(|st| st.lazy.pending_deep_link.is_some())
 }
@@ -358,16 +264,6 @@ pub(crate) fn cancel_for_server(s: &mut App, server: &ServerKey) {
             changed = true;
             touches.go = true;
         }
-        if st.lazy.pending_secret.as_ref().is_some_and(|i| i.belongs_to_server(server)) {
-            st.lazy.pending_secret = None;
-            changed = true;
-            touches.secrets = true;
-        }
-        if st.lazy.stale_secret.as_ref().is_some_and(|i| i.belongs_to_server(server)) {
-            st.lazy.stale_secret = None;
-            changed = true;
-            touches.secrets = true;
-        }
         if changed { restore_phase_if_idle(st); }
         (changed, touches)
     });
@@ -396,32 +292,6 @@ pub(crate) fn render_go_limit_tray(s: &App, p: &Pal) -> Option<El> {
 
 pub(crate) fn render_free_limit_panel(p: &Pal) -> El {
     ui::free_limit_panel(p)
-}
-
-pub(crate) fn render_secrets_bar(s: &App, p: &Pal, scope: &str, has_draft: bool) -> Option<El> {
-    let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
-    let has_any = split.lazy.pending_secret.as_ref().is_some_and(|i| i.scope() == scope)
-        || split.lazy.stale_secret.as_ref().is_some_and(|i| i.scope == scope);
-    if !has_draft && !has_any { return None; }
-    if !has_draft && !split.lazy.has_valid_secret_for(s, scope, true) {
-        schedule_poll_now(s);
-        return None;
-    }
-    if !has_draft && (s.dock_shown() || s.settings_open()) {
-        return None;
-    }
-    if split.phase != LoadPhase::Initialized {
-        maybe_schedule_background_load(s);
-        if split.slot.value().is_some() { schedule_poll_now(s); }
-    }
-    Some(ui::secrets_bar(split, p))
-}
-
-pub(crate) fn render_secrets_chips(s: &App, p: &Pal, count: usize) -> Vec<El> {
-    let split = s.kernel.slots.get(&COMPOSER_GUARDS_SPLIT);
-    maybe_schedule_background_load(s);
-    if split.slot.value().is_some() { schedule_poll_now(s); }
-    ui::secrets_chips(split, p, count)
 }
 
 pub(crate) fn render_deep_link_dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
@@ -469,18 +339,6 @@ pub(super) fn execute_batch(s: &mut App, module: ComposerGuardsModule, batch: Re
             let shown = (module.go_limit_show_failure)(s, *item.input);
             touch_if_present(s, &crate::go_limit::GO_LIMIT);
             shown
-        }
-        ReplayBatch::Secret(item) => {
-            if !item.is_valid(s, false) { return false; }
-            if !secret_surface_is_clear(s) {
-                s.kernel.slots.get_or_default_mut_untracked(&COMPOSER_GUARDS_SPLIT).lazy.pending_secret = Some(item);
-                return false;
-            }
-            match item {
-                PendingSecret::Add { initial_name, .. } => (module.secrets_open_add)(s, &initial_name, tx),
-                PendingSecret::Rotate { secret, .. } => (module.secrets_open_rotate)(s, secret, tx),
-            }
-            true
         }
     }
 }

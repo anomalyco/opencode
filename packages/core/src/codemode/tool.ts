@@ -22,7 +22,21 @@ import {
   Error as ToolError,
   isIdempotent,
 } from "@opencode/schema/tool"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
+import {
+  Cause,
+  Clock,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Ref,
+  Schema,
+  Scope,
+  Semaphore,
+} from "effect"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -40,10 +54,10 @@ import { CodeModeCatalog } from "./catalog.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution } from "./execution.js"
 import { CodeModeFetch } from "./fetch.js"
+import { CodeModeFile } from "./file.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
-import { CodeModePath } from "./path.js"
 import type { Database } from "../database/database.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -150,8 +164,8 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 )
 
 /**
- * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
- * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global,
+ * `agents` (`codemode_agents`) adds agent() and llm().
  */
 export type Mode = {
   readonly full: boolean
@@ -162,13 +176,16 @@ export type Mode = {
 
 export const plain: Mode = { full: false, agents: false }
 
-/** The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. */
-export function prepare(
-  code: string,
-):
+type Prepared =
   | { readonly ok: true; readonly script: CodeMode.Script; readonly inputs: Record<string, string> | undefined }
-  | { readonly ok: false; readonly error: CodeMode.Diagnostic } {
-  const blocks = CodeModeInputBlocks.parse(code)
+  | { readonly ok: false; readonly error: CodeMode.Diagnostic }
+
+/** The program `code` runs, its input blocks taken out and the rest compiled, or why it can't start. */
+export function prepare(code: string): Prepared {
+  return prepareSource(CodeModeInputBlocks.parse(code))
+}
+
+function prepareSource(blocks: CodeModeInputBlocks.Parsed): Prepared {
   if (!blocks.ok) return blocks
   const compiled = CodeMode.compile(blocks.code)
   if (!compiled.ok) return { ok: false, error: CodeModeInputBlocks.explain(blocks, compiled.error) }
@@ -183,8 +200,8 @@ function bindings(
   return { ...extra, sessionID, ...(inputs && { inputs }) }
 }
 
-/** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
-export type Services = Location.Service | CodeModeBun.Services
+/** The session's Location and file services, which a run with the `file` global acts through. */
+export type Services = Location.Service | CodeModeFile.Services
 
 /** Those services alone, so a run they are given to keeps its own scope and the rest of its context. */
 export const services: Effect.Effect<Context.Context<Services>, never, Services> = Effect.gen(function* () {
@@ -207,10 +224,22 @@ export type Inventory = {
 
 const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
-  ...(mode.full ? [CodeModePath.extension, CodeModeBun.extension] : []),
+  ...(mode.full ? [CodeModeFile.extension, CodeModeBun.extension] : []),
   ...(mode.agents ? [CodeModeAgents.extension] : []),
 ]
 const extensions = runExtensions({ full: true, agents: true })
+
+// CodeMode.warmup memoizes one process-wide promise on a scratch interpreter, so concurrent callers share it;
+// `warmed` skips the Effect/Promise wrapper once that first run finishes.
+let warmed = false
+const warmup = CodeMode.warmup.pipe(
+  Effect.ignoreCause,
+  Effect.andThen(
+    Effect.sync(() => {
+      warmed = true
+    }),
+  ),
+)
 
 const executionServices = (
   context: ToolContext,
@@ -220,43 +249,69 @@ const executionServices = (
   api?: Context.Context<Api>,
   agents?: CodeModeAgents.Interface,
   runID?: string,
+  track?: CodeModeExecution.Track,
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
-      Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
+      Context.merge(
+        // Plain Code Mode still exposes opencode:// fetch, which checks external_directory via FileAccess.
+        mode.full
+          ? (services ?? Context.empty())
+          : services && api
+            ? Context.pick(FileAccess.Service)(services)
+            : Context.empty(),
+        api ?? Context.make(CodeModeApi.Service, CodeModeApi.unavailable),
+      ),
       CodeModeAgents.Service,
       (mode.agents && agents) || CodeModeAgents.unavailable,
     ).pipe(
-      Context.add(CodeModeExecution.Service, { ...context, signal, ...(runID === undefined ? {} : { runID }) }),
+      Context.add(CodeModeExecution.Service, {
+        ...context,
+        signal,
+        ...(runID === undefined ? {} : { runID }),
+        ...(track === undefined ? {} : { track }),
+      }),
       Context.add(Permission.Service, permission),
     ),
   )
 
+export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+export const MAX_TIMEOUT_MS = 10 * 60 * 1_000
+
+/** Formats an `execute` foreground wait in milliseconds for tool copy and background receipts. */
+export const formatTimeout = (ms: number) =>
+  ms % 60_000 === 0 ? `${ms / 60_000} minute${ms === 60_000 ? "" : "s"}` : `${ms / 1000} seconds`
+
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
-// the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean, wait: boolean) =>
+// the runtime also has the `file(path)` global (and deprecated `Bun` kept silently for compatibility). Without
+// `fetch`, the policy denies every `webfetch`, so HTTP isn't offered.
+const description = (full: boolean, repl: boolean, fetch: boolean) =>
   [
     full
-      ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
-      : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
+      ? `Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls${fetch ? " and HTTP requests" : ""}, and compose results.`
+      : `Run JavaScript in a confined Code Mode runtime to script tool calls${fetch ? " and HTTP requests" : ""} and compose their results.`,
     "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
     "The `sessionID` global is the calling session's ID.",
     repl
       ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed).\nReturned values and logs enter conversation context; variables stay in the REPL. Keep intermediate results in variables, process them programmatically, and return only what you need for the next decision. Inspect stored results in subsequent calls instead of repeating work."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
-      : "`fetch` does HTTP. No imports, direct filesystem access or timers (no `setTimeout` or sleep). All other external access is via `tools`.",
+      ? fetch
+        ? "Use `fetch` for HTTP requests, and `file(path)` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        : "HTTP `fetch` is denied by permission policy. Use `file(path)` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+      : fetch
+        ? "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+        : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
-    "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    full
+      ? "Await every call whose completion matters; pending calls are interrupted when the script ends. Minimize turns: batch all independent calls you already need in one `Promise.allSettled` (all tool calls run concurrently), and chain ready edits with their check in the same script. Do not spend a separate call on each command or edit."
+      : "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
     ...(full
       ? [
-          wait
-            ? "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Until it finishes, do other work, or call the top-level `wait` tool when you have nothing else to do to block and get its result. Don't poll, sleep, or run it again."
-            : "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
-          // Only described with full Code Mode, where scripts can call write, edit and shell.
-          "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
+          // Only described with full Code Mode, where scripts pass multi-line text to calls.
+          `Put any multi-line text (a file body, patch, replacement, or command) in an input block at the top of \`code\` and read it as \`inputs.<name>\`. Nothing inside needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.${repl ? " Input blocks only exist for the call that defines them and do not carry over." : ""}`,
           "// @input: readme <<'END'",
           "Run `npm run ${task}` from C:\\work\\app",
           "END",
@@ -266,11 +321,11 @@ const description = (full: boolean, repl: boolean, wait: boolean) =>
       : []),
   ].join("\n")
 
-// Mirrors the shell tool's `timeout` and `background`; only with `full_codemode`, where every script runs as a job.
+// Mirrors the shell tool's `timeout` and `background`; every script in a session drain runs as a job.
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
-    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${2 * 60 * 1_000}). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
+    description: `Optional time in milliseconds to wait for the script before moving it to the background. Defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
@@ -659,7 +714,7 @@ export const create = (options: {
     context: ToolContext & { readonly before?: Before },
   ) => Effect.Effect<Result, Error>
   readonly permission: Permission.Interface
-  /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
+  /** The session's services, which full Code Mode's `file` global acts through. */
   readonly services?: Context.Context<Services>
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
   readonly api?: Context.Context<Api>
@@ -673,8 +728,9 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
-  readonly wait?: boolean
   readonly offers?: (id: string) => boolean
+  /** Whether the description offers HTTP `fetch`; false when the policy denies every `webfetch`. Defaults to true. */
+  readonly fetch?: boolean
 }) => {
   const locationInfo =
     (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
@@ -689,7 +745,13 @@ export const create = (options: {
     cancelWork({ state, context, tools: cancelTools, durable: options.durable })
 
   // Runs a program, or a saved one resumed with its rows, in a fiber of its own that outlives the call that started it.
-  const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
+  const launch = <E>(
+    runID: string,
+    context: ToolContext,
+    run: CodeMode.Program<RunServices, E>,
+    restored?: RunState,
+    hasInputs = true,
+  ) =>
     Effect.gen(function* () {
       const offers = (yield* DirectOffers) ?? options.offers ?? (() => false)
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
@@ -723,15 +785,19 @@ export const create = (options: {
           ...(changed.length > 0 ? { files: changed } : {}),
         })
       })
-      const record = (update: (items: Array<ExecuteCall>) => void) =>
+      const record = <A>(update: (items: Array<ExecuteCall>) => A) =>
         lock.withPermit(
           Effect.gen(function* () {
-            update(calls)
-            if (yield* Ref.get(trailing)) return
+            const result = update(calls)
+            if (yield* Ref.get(trailing)) return result
             const wait = (yield* Ref.get(publishedAt)) + 100 - (yield* Clock.currentTimeMillis)
-            if (wait <= 0) return yield* publish
+            if (wait <= 0) {
+              yield* publish
+              return result
+            }
             yield* Ref.set(trailing, true)
             yield* Effect.sleep(wait).pipe(Effect.andThen(lock.withPermit(publish)), Effect.forkIn(scope))
+            return result
           }),
         )
       // The files the program changes, shown under the call as it runs and when it ends in the foreground. A failed
@@ -740,6 +806,23 @@ export const create = (options: {
         record(() => {}),
         restored?.diffs,
       )
+      // Handle methods returned by extensions (such as file(path).text()) are not wrapped by Host.observe, so they
+      // report their own start and finish rows through this hook.
+      const track: CodeModeExecution.Track = (row, effect) =>
+        Effect.acquireUseRelease(
+          record((items) => items.push({ tool: row.tool, status: "running", input: capInput(row.input, shown) }) - 1),
+          () => effect,
+          (index, exit) =>
+            record((items) => {
+              if (index >= items.length) return
+              const status = Exit.isSuccess(exit)
+                ? "completed"
+                : Cause.hasInterruptsOnly(exit.cause)
+                  ? "interrupted"
+                  : "error"
+              items[index] = { ...items[index], status }
+            }),
+        )
       // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
       // cancel itself, so only the execute call's context is passed on.
       const phases =
@@ -798,7 +881,7 @@ export const create = (options: {
                   }),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
+                const executed = yield* CodeModeDiffs.around(diffs, name, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
                   Effect.onExit(() => {
                     if (callContext.suspending?.() !== true) beforeCalls.delete(key)
@@ -857,7 +940,7 @@ export const create = (options: {
                 if (result.status !== "interrupted") durableCalls.delete(call.key)
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* CodeModeDiffs.around(diffs, settled.name, Effect.succeed(settled.result))
                 yield* collect(settled.index, settled.result)
               }),
             ),
@@ -876,6 +959,7 @@ export const create = (options: {
               options.api,
               options.agents,
               runID,
+              track,
             ),
           ),
           Effect.provideService(CodeModeDiffs.Service, diffs),
@@ -886,7 +970,7 @@ export const create = (options: {
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
-          output: formatResult(executed, toolCalls),
+          output: formatResult(executed, toolCalls, hasInputs),
           // A call's metadata is for the app, which reads it from the execute call's metadata.
           toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
@@ -977,8 +1061,9 @@ export const create = (options: {
           ? yield* read({ store: store.value, runID, context, cancel: cancelSaved })
           : Option.some(known)
       if (Option.isNone(saved)) return yield* lost(runID)
-      // The read above yields, so another wait for this run may have resumed it first. Join that run instead of
-      // launching a second copy of the script.
+      if (!warmed) yield* warmup
+      // The read and warmup above yield, so another wait for this run may have resumed it first. Join that run instead
+      // of launching a second copy of the script.
       const resumed = runs.get(runID)
       if (resumed?.status === "live" && resumed.sessionID === context.sessionID)
         return yield* join(runID, resumed, data)
@@ -1032,9 +1117,10 @@ export const create = (options: {
         // Inside a Code Mode job the run is the job, so a handoff's snapshot is found again by its ID. Another
         // blocking job (a subagent, say) still gets a fresh run ID.
         const runID = (yield* CodeModeJobRun.RunID) ?? `cmr_${Identifier.ascending()}`
+        const blocks = CodeModeInputBlocks.parse(code)
+        if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
         if (options.mode.full && options.mode.repl === true && options.repl !== undefined) {
-          const blocks = CodeModeInputBlocks.parse(code)
-          if (!blocks.ok) return { runID, failed: formatResult({ ok: false, error: blocks.error, toolCalls: [] }, []) }
+          if (!warmed) yield* warmup
           yield* launch(
             runID,
             context,
@@ -1052,11 +1138,14 @@ export const create = (options: {
               bindings: bindings(context.sessionID, blocks.inputs),
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
+            undefined,
+            blocks.inputs !== undefined,
           )
           return { runID }
         }
-        const program = prepare(code)
+        const program = prepareSource(blocks)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
+        if (!warmed) yield* warmup
         yield* launch(
           runID,
           context,
@@ -1064,6 +1153,8 @@ export const create = (options: {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
+          undefined,
+          program.inputs !== undefined,
         )
         return { runID }
       }),
@@ -1073,8 +1164,8 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.wait ?? true),
-    input: options.mode.full ? FullInput : CodeMode.Input,
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.fetch ?? true),
+    input: FullInput,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     // Typed by what wait settles, which the phases' generic result type widens.
@@ -1322,6 +1413,7 @@ export const check = (
       extensions: runExtensions(input.mode),
     })
     .pipe(
+      (program) => (warmed ? program : Effect.andThen(warmup, program)),
       Effect.provideService(Run, {
         executeTool: (name, tool, input) => executeTool(name, tool, input).pipe(Effect.map(resultValue)),
         durable: phases,
@@ -1517,12 +1609,24 @@ function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, cap(value)]))
 }
 
-function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>) {
+const MISSING_INPUTS_HINT = [
+  "No // @input: block was defined in this call; input blocks do not carry over between calls. Define it at the top of `code`:",
+  "// @input: name <<'END'",
+  "...",
+  "END",
+].join("\n")
+
+function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>, hasInputs = true) {
   const output = result.ok
     ? formatValue(result.value)
     : [
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
+        ...(!hasInputs &&
+        result.error.kind === "ExecutionFailure" &&
+        result.error.message.split("\n", 1)[0] === "ReferenceError: Unknown identifier 'inputs'."
+          ? [MISSING_INPUTS_HINT]
+          : []),
         ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
         ...ranCalls(calls),
       ]
@@ -1555,7 +1659,7 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
   if (ran.length === 0) return []
   return [
     "",
-    "Tool calls that already ran; a failed script doesn't undo them:",
+    "The following tool calls already ran before the script failed:",
     ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
     ...ran
       .slice(-RAN_CALLS_SHOWN)

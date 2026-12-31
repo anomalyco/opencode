@@ -14,7 +14,7 @@ import {
   Media,
   Message,
   ProviderID,
-  type LLMRequest,
+  type TextRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -91,8 +91,8 @@ class Sent {
 }
 const recorder: LanguageModelV3 = { ...streamModel([]), doStream: (options) => Promise.reject(new Sent(options)) }
 
-const sentOptions = (request: LLMRequest) =>
-  ai.stream(request).pipe(
+const sentOptions = (request: TextRequest) =>
+  ai.stream(request, { retry: false }).pipe(
     Stream.runDrain,
     Effect.flip,
     Effect.provide(client),
@@ -417,24 +417,6 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
   }),
 )
 
-it.effect("preserves cache write lifetimes from AI SDK usage for idle compaction", () =>
-  Effect.gen(function* () {
-    const aisdk = yield* AISDK.Service
-    const raw = { cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } }
-    yield* aisdk.hook.sdk((event) => {
-      event.sdk = {
-        languageModel: () =>
-          streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { ...usage, raw } }]),
-      }
-    })
-    const resolved = yield* aisdk.model(model("@ai-sdk/anthropic"))
-    const events = yield* ai
-      .stream(ai.request({ model: resolved, prompt: "Hello" }))
-      .pipe(Stream.runCollect, Effect.provide(client))
-    expect(Array.from(events).find((event) => event.type === "finish")?.usage?.native?.anthropic).toEqual(raw)
-  }),
-)
-
 it.effect("closes the open AI SDK reasoning part when the next one starts", () =>
   Effect.gen(function* () {
     // AI SDK OpenAI Responses can start summary part 1 before part 0 ends, then end both at item completion (#50662).
@@ -727,6 +709,57 @@ it.effect("sends AI SDK requests through the client's HTTP when the provider nam
   }),
 )
 
+it.effect("replaces only the audio an AI SDK package refuses to encode", () =>
+  Effect.gen(function* () {
+    const messages: unknown[] = []
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = createOpenAICompatible({
+        ...event.options,
+        name: "test",
+        baseURL: "https://example.test/v1",
+        transformRequestBody: (body) => {
+          messages.push(body.messages)
+          return body
+        },
+      })
+    })
+    const audio = (type: string, filename: string) =>
+      ({ type: "media", media: Media.base64("AAAA", type), filename }) as const
+    yield* ai
+      .stream({
+        model: yield* aisdk.model(model("test-audio-provider")),
+        messages: [
+          Message.user([
+            audio("audio/wav", "clip.wav"),
+            audio("audio/flac", "clip.flac"),
+            audio("audio/ogg", "clip.ogg"),
+          ]),
+        ],
+      })
+      .pipe(Stream.runDrain, Effect.provide(answering(() => Effect.void)))
+
+    expect(messages).toEqual([
+      [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.flac" (the ai-sdk API does not support audio/flac input). Inform the user.',
+            },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.ogg" (the ai-sdk API does not support audio/ogg input). Inform the user.',
+            },
+          ],
+        },
+      ],
+    ])
+  }),
+)
+
 it.effect("routes AI SDK requests and responses through HTTP hook middleware", () =>
   Effect.gen(function* () {
     const sent: Array<{ url: string; headers: Headers; body: string }> = []
@@ -832,7 +865,9 @@ it.effect("fails with a retryable transport error when response headers time out
       { preconnect: fetch.preconnect },
     )
     const request = yield* compatibleRequest(customFetch, { headerTimeout: 25 })
-    const failed = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip, Effect.forkChild)
+    const failed = yield* ai
+      .generate(request, { retry: false })
+      .pipe(Effect.provide(client), Effect.flip, Effect.forkChild)
     yield* Effect.promise(() => sending.promise)
     yield* TestClock.adjust("25 millis")
     const error = yield* Fiber.join(failed)
@@ -909,6 +944,38 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
   }),
 )
 
+it.effect("keeps provider-executed AI SDK string results as text", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([
+            { type: "tool-call", toolCallId: "text", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "text", toolName: "web_search", result: "a\nb" },
+            { type: "tool-call", toolCallId: "json", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "json", toolName: "web_search", result: { hits: 1 } },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ]),
+      }
+    })
+
+    const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Search" }))
+      .pipe(Stream.runCollect, Effect.provide(client))
+
+    expect(
+      Array.from(events)
+        .filter((event) => event.type === "tool-result")
+        .map((event) => event.result),
+    ).toEqual([
+      { type: "text", value: "a\nb" },
+      { type: "json", value: { hits: 1 } },
+    ])
+  }),
+)
+
 const failingModel = (failure: unknown): LanguageModelV3 => ({
   specificationVersion: "v3",
   provider: "test",
@@ -928,7 +995,7 @@ const streamFailure = (failure: unknown, streamed = false) =>
     })
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
     return yield* ai
-      .generate(ai.request({ model: resolved, prompt: "Hello" }))
+      .generate(ai.request({ model: resolved, prompt: "Hello" }), { retry: false })
       .pipe(Effect.provide(client), Effect.flip)
   })
 
@@ -1018,7 +1085,7 @@ it.effect("classifies a failed response the AI SDK got like a built-in API's", (
         preconnect: fetch.preconnect,
       }),
     )
-    const error = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip)
+    const error = yield* ai.generate(request, { retry: false }).pipe(Effect.provide(client), Effect.flip)
     expect(error.reason).toMatchObject({ _tag: "RateLimit", message: "Slow down", retryAfterMs: 7000, body })
     expect(error.reason.http?.status).toBe(429)
   }),
@@ -1034,7 +1101,7 @@ it.effect("keeps the code of a host name that didn't resolve", () =>
         { preconnect: fetch.preconnect },
       ),
     )
-    const error = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip)
+    const error = yield* ai.generate(request, { retry: false }).pipe(Effect.provide(client), Effect.flip)
     expect(error.reason).toMatchObject({ _tag: "Network", operation: "request", code: "ENOTFOUND" })
     expect(ModelRetry.isUnreachable(error)).toBeTrue()
   }),

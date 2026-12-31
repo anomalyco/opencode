@@ -369,7 +369,7 @@ pub(super) fn classify_engine_msg(msg: &EngineMsg) -> Route {
 pub(super) fn host_request_id(msg: &HostMsg) -> Option<u64> {
     match msg {
         HostMsg::ListExtensions { request_id } | HostMsg::CdpCall { request_id, .. }
-        | HostMsg::TypedCdpCall { request_id, .. } | HostMsg::SiteCookies { request_id, .. }
+        | HostMsg::TypedCdpCall { request_id, .. } | HostMsg::NavigatePreview { request_id, .. } | HostMsg::SiteCookies { request_id, .. }
         | HostMsg::ClearSite { request_id, .. } | HostMsg::ClearSiteCache { request_id, .. }
         | HostMsg::UploadFiles { request_id, .. } | HostMsg::DropFiles { request_id, .. }
         | HostMsg::ProfileCookiesList { request_id, .. } | HostMsg::ProfileCookiesSet { request_id, .. }
@@ -624,11 +624,11 @@ pub(crate) fn wire_stream(
                 #[cfg(unix)]
                 if let HostMsg::CpuShmGrant { tab_id, generation, slots, .. } = &msg {
                     if !raw_buf.is_empty() {
+                        if needs_answer { asked.ask(); needs_answer = false; }
                         if writer.write_all(&raw_buf).is_err() || writer.flush().is_err() {
                             write_failed = true;
                             break;
                         }
-                        if needs_answer { asked.ask(); needs_answer = false; }
                         raw_buf.clear();
                     }
                     let fds = tx_grant_fds.lock().unwrap_or_else(PoisonError::into_inner)
@@ -654,8 +654,8 @@ pub(crate) fn wire_stream(
             if write_failed { break; }
             if batch.capacity() > MAX_TX_BATCH { batch.shrink_to(TX_BATCH_INIT_CAP); }
             if !raw_buf.is_empty() {
-                if writer.write_all(&raw_buf).is_err() || writer.flush().is_err() { break; }
                 if needs_answer { asked.ask(); }
+                if writer.write_all(&raw_buf).is_err() || writer.flush().is_err() { break; }
             }
             raw_buf.clear();
             if raw_buf.capacity() > TX_SHRINK_ABOVE { raw_buf.shrink_to(TX_BUF_CAP); }
@@ -714,8 +714,10 @@ pub(crate) fn wire_stream(
                 raw_buf.as_slice()
             };
             if line_bytes.starts_with(b"{\"type\":\"cpu_frame\",")
-                && let Some(paint) = parse_cpu_frame_bytes(line_bytes)
-                    .or_else(|| serde_json::from_slice::<WirePaint>(line_bytes).ok().map(WirePaint::into_bytes))
+                && let Some(paint) = parse_cpu_frame_bytes(line_bytes).or_else(|| {
+                    let text = std::str::from_utf8(line_bytes).ok()?;
+                    serde_json::from_str::<WirePaint>(text).ok().map(WirePaint::into_bytes)
+                })
             {
                 answers.heard(&rx_link);
                 let surfaces = session.surfaces_for_tab(paint.tab_id);

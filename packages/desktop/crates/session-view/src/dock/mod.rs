@@ -16,7 +16,15 @@ pub mod knobs;
 mod ops;
 pub mod permission;
 pub mod question;
-pub mod secret;
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub use split_bridge::{
+    DockLoadState, has_deferred, has_request, install_split_hooks, register_host,
+    reset_on_close, set_load_state, take_deferred, take_requests,
+};
 
 pub use question::Dock;
 
@@ -36,6 +44,8 @@ pub enum DockPendingStamp {
 }
 
 /// A host that shows the dock: its open requests and where their replies go.
+/// Hosts that render [`question::face`] and route keys through [`question::key`] should also call
+/// [`question::poll`] each tick so a single-select confirmation beat advances.
 pub trait DockHost: ComposerHost {
     fn dock(&self) -> &Dock;
     fn dock_mut(&mut self) -> &mut Dock;
@@ -70,6 +80,11 @@ pub trait DockHost: ComposerHost {
     fn dock_auto_accept(&self, _session: &str) -> bool {
         false
     }
+    /// Whether a prior reply attempt for permission `id` failed or timed out, so the dock stays
+    /// visible even while auto-accept is enabled.
+    fn dock_permission_failed(&self, _id: &str) -> bool {
+        false
+    }
     /// Anchor the host's approval menu to the split button for this request.
     fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
     fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
@@ -78,8 +93,6 @@ pub trait DockHost: ComposerHost {
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    /// Saves a write-only environment secret and replies to its waiting `env-secret` form.
-    fn dock_save_secret(&mut self, _req: secret::SaveRequest, _tx: &mut Tx) {}
     /// Whether request `id` still waits.
     fn dock_waiting(&self, id: &str) -> bool;
     /// Whether request `id`'s reply is on its way or taken (Desktop's `isPermissionResponding`,
@@ -105,7 +118,9 @@ pub trait DockHost: ComposerHost {
     }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
-        ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
+        ["story-session", "panel", "window-main", "zoom"]
+            .into_iter()
+            .find_map(|k| rune::memo::layout_with(k, |r| r[3]))
     }
 }
 
@@ -113,7 +128,6 @@ pub trait DockHost: ComposerHost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DockKind {
     Question,
-    Secret,
     Permission,
 }
 
@@ -147,12 +161,46 @@ impl BoundRequest {
 }
 
 /// The composer's face while a request waits: the question's form, else the permission.
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let shown = question::face(s, p).or_else(|| secret::face(s, p)).or_else(|| permission::face(s, p));
+    split_bridge::face(s, p)
+}
+
+/// The composer's face while a request waits: the question's form, else the permission.
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    face_impl(s, p)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn face_impl<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
+    let shown = question::face(s, p).or_else(|| permission::face(s, p));
     if shown.is_none() {
         s.dock().clear_rendered();
     }
     shown
+}
+
+/// Handles a key event while the question dock is active; returns `false` when unhandled or while
+/// the split approval-dock chunk is still loading.
+#[inline]
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub fn question_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    split_bridge::question_key(s, ev, tx)
+}
+
+/// Handles a key event while the question dock is active; returns `false` when unhandled.
+#[inline]
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub fn question_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    question_key_impl(s, ev, tx)
+}
+
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn question_key_impl<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    question::key(s, ev, tx)
 }
 
 /// Whether the face draws its own surfaces instead of the composer's card: the composer-integrated
@@ -177,6 +225,13 @@ pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     ops::morph(s, tx);
 }
 
+/// Hands keyboard focus to the currently active dock face (question, else permission), or blurs
+/// when landing on a busy question.
+#[inline]
+pub fn focus<S: DockHost>(s: &mut S, tx: &mut Tx) {
+    ops::focus(s, tx);
+}
+
 /// How the composer's face and the dock's swap inside the one surface: the face that leaves
 /// fades out quickly, the one that arrives rises and fades up with the morph. The morph is
 /// shared by opening and closing, so the dock leaves the way it came.
@@ -195,12 +250,35 @@ pub enum Variant {
     Contrast,
 }
 
+pub(super) fn submit_hover(p: &Pal) -> Color {
+    if p.dark { Color::BLACK.alpha(0x14 as f32 / 255.0) } else { p.v2.contrast_hover }
+}
+
+pub(super) fn submit_chrome(b: El, p: &Pal, submit: bool) -> El {
+    let lit = if submit && p.dark { 0.6 } else { 0.2 };
+    let mut b = b.gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0));
+    if !opencode_ui::style::settled_software() {
+        let (y, blur, drop) = if p.dark { (1.0, 2.0, 0.4) } else { (1.0, 1.5, 0.2) };
+        b = b.shadow(y, blur, Color::BLACK.alpha(drop));
+    }
+    b = b.box_shadow(Pal::ring_out(p.q.submit_ring));
+    // The rest of the elevation (`theme.css`): light's inner lit top and shaded bottom
+    // (`alpha-light-14`, `alpha-dark-6`), dark's lit top edge 0.5 pt up (`alpha-light-30`).
+    let inset = |y: f32, color: Color| Shadow { y, blur: 2.0, color, inset: true, ..Shadow::default() };
+    if p.dark {
+        b.box_shadow(Shadow { y: -0.5, color: Color::WHITE.alpha(0x4d as f32 / 255.0), ..Shadow::default() })
+    } else {
+        b.box_shadow(inset(1.0, Color::WHITE.alpha(0x24 as f32 / 255.0))).box_shadow(inset(-1.0, Color::BLACK.alpha(0x0f as f32 / 255.0)))
+    }
+}
+
 /// `button-v2` at normal dock scale (`28 pt` height, matching the composer toolbar).
 pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&str>, live: bool) -> El {
     let (fill, fg) = match variant {
         Variant::Ghost => (Color::TRANSPARENT, p.text),
         // Dark's neutral fill is translucent (`alpha-light-6`), and the theme flattens it over
         // `bg-base`; the docks it sits on are `layer-01`, so it's laid over that instead.
+        Variant::Neutral if opencode_ui::glass::is_active() => (p.q.neutral, p.text),
         Variant::Neutral if p.dark && p.theme == 0 => (flat(Color::WHITE.alpha(0.06), p.layer1), p.text),
         Variant::Neutral => (p.q.neutral, p.text),
         Variant::Submit => (p.q.submit, p.q.submit_text),
@@ -223,8 +301,8 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
     // Submit and Contrast lay the contrast overlays over their dark fill (`submit.css`: dark's
     // Submit `--submit-hover` is `alpha-dark-8`; button.css's `contrast`); the rest the simple ones.
     let (hover, pressed) = match variant {
-        Variant::Submit if p.dark => (Color::BLACK.alpha(0x14 as f32 / 255.0), p.v2.contrast_pressed),
-        Variant::Submit | Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
+        Variant::Submit => (submit_hover(p), p.v2.contrast_pressed),
+        Variant::Contrast => (p.v2.contrast_hover, p.v2.contrast_pressed),
         Variant::Ghost | Variant::Neutral => (p.hover, p.pressed),
     };
     b = if live { b.focus_default(p).hover(hover).press(pressed) } else { b.opacity(dim).disabled(true).focusable(false).hit().cursor(rune::Cursor::NotAllowed) };
@@ -233,19 +311,7 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         Variant::Neutral => b = b.elevate(opencode_ui::toast::neutral_lift(p)),
         // `--v2-elevation-button-contrast` under the top-lit highlight (`--submit-highlight`,
         // brighter on dark's light Submit fill).
-        Variant::Submit | Variant::Contrast => {
-            let lit = if variant == Variant::Submit && p.dark { 0.6 } else { 0.2 };
-            let (y, blur, drop) = if p.dark { (1.0, 2.0, 0.4) } else { (1.0, 1.5, 0.2) };
-            b = b.gradient(Color::WHITE.alpha(lit), Color::WHITE.alpha(0.0)).shadow(y, blur, Color::BLACK.alpha(drop)).box_shadow(Pal::ring_out(p.q.submit_ring));
-            // The rest of the elevation (`theme.css`): light's inner lit top and shaded bottom
-            // (`alpha-light-14`, `alpha-dark-6`), dark's lit top edge 0.5 pt up (`alpha-light-30`).
-            let inset = |y: f32, color: Color| Shadow { y, blur: 2.0, color, inset: true, ..Shadow::default() };
-            b = if p.dark {
-                b.box_shadow(Shadow { y: -0.5, color: Color::WHITE.alpha(0x4d as f32 / 255.0), ..Shadow::default() })
-            } else {
-                b.box_shadow(inset(1.0, Color::WHITE.alpha(0x24 as f32 / 255.0))).box_shadow(inset(-1.0, Color::BLACK.alpha(0x0f as f32 / 255.0)))
-            };
-        }
+        Variant::Submit | Variant::Contrast => b = submit_chrome(b, p, variant == Variant::Submit),
     }
     b
 }

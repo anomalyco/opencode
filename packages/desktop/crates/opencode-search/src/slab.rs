@@ -20,6 +20,10 @@ pub struct SlabFind {
     /// stay aligned without panicking or wrapping.
     ends: Vec<u32>,
     mapped: Vec<(usize, Box<str>, Folded)>,
+    /// Folding mode captured on the first non-ASCII push so later `UnicodeOps` installation cannot
+    /// diverge indexed rows from subsequent queries.
+    #[cfg(target_arch = "wasm32")]
+    unicode_ops: Option<bool>,
 }
 
 impl SlabFind {
@@ -57,6 +61,12 @@ impl SlabFind {
             self.text.push('\n');
             self.ends.push(end);
         } else {
+            #[cfg(target_arch = "wasm32")]
+            let projection = {
+                let use_unicode = *self.unicode_ops.get_or_insert_with(crate::has_unicode_ops);
+                SearchFold::default().fold_with_map_with(row, use_unicode)
+            };
+            #[cfg(not(target_arch = "wasm32"))]
             let projection = SearchFold::default().fold_with_map(row);
             let end = projection
                 .text()
@@ -81,7 +91,15 @@ impl SlabFind {
 
     #[inline(never)]
     fn find_dyn(&self, query: &str, sink: &mut dyn FnMut(SlabMatch)) {
+        #[cfg(target_arch = "wasm32")]
+        let use_unicode = self.unicode_ops.unwrap_or_else(crate::has_unicode_ops);
+        #[cfg(target_arch = "wasm32")]
+        let mode = SearchFold::for_query_with(query, use_unicode);
+        #[cfg(not(target_arch = "wasm32"))]
         let mode = SearchFold::for_query(query);
+        #[cfg(target_arch = "wasm32")]
+        let needle = mode.fold_with(query, use_unicode);
+        #[cfg(not(target_arch = "wasm32"))]
         let needle = mode.fold(query);
         if needle.is_empty() {
             return;
@@ -90,6 +108,9 @@ impl SlabFind {
         // A strict query is not necessarily present in the loose projection.
         if mode != SearchFold::default() {
             for (row, source, _) in &self.mapped {
+                #[cfg(target_arch = "wasm32")]
+                let text = mode.fold_with_map_with(source, use_unicode);
+                #[cfg(not(target_arch = "wasm32"))]
                 let text = mode.fold_with_map(source);
                 let mut last_end = 0;
                 for p in finder.find_iter(text.text().as_bytes()) {

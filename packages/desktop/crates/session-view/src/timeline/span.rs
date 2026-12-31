@@ -293,49 +293,22 @@ impl<'a> TurnBuild<'a> {
         end: usize,
         live: bool,
         detail: &Detail,
-        script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
-    ) {
-        match std::mem::take(self) {
-            Self::Idle => {}
-            Self::Shell { start, steps } => {
-                turn_cache::rows(
-                    host,
-                    t,
-                    out,
-                    &steps,
-                    start,
-                    start,
-                    end,
-                    live,
-                    detail,
-                    script_diffs,
-                    flatten_cm,
-                    turn_diffs,
-                );
-            }
-            Self::Assistant {
-                start,
-                prefix_end,
-                steps,
-            } => {
-                turn_cache::rows(
-                    host,
-                    t,
-                    out,
-                    &steps,
-                    prefix_end,
-                    start,
-                    end,
-                    live,
-                    detail,
-                    script_diffs,
-                    flatten_cm,
-                    turn_diffs,
-                );
-            }
-        }
+        allow_head: bool,
+    ) -> bool {
+        self.flush_extended(
+            host,
+            t,
+            out,
+            Vec::new(),
+            end,
+            live,
+            detail,
+            flatten_cm,
+            turn_diffs,
+            allow_head,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -348,14 +321,16 @@ impl<'a> TurnBuild<'a> {
         end: usize,
         live: bool,
         detail: &Detail,
-        script_diffs: bool,
         flatten_cm: bool,
         turn_diffs: bool,
-    ) {
+        allow_head: bool,
+    ) -> bool {
         match std::mem::take(self) {
-            Self::Idle => {}
+            Self::Idle => false,
             Self::Shell { start, mut steps } => {
-                steps.extend(extra);
+                if !extra.is_empty() {
+                    steps.extend(extra);
+                }
                 turn_cache::rows(
                     host,
                     t,
@@ -366,17 +341,20 @@ impl<'a> TurnBuild<'a> {
                     end,
                     live,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
+                    false,
                 );
+                false
             }
             Self::Assistant {
                 start,
                 prefix_end,
                 mut steps,
             } => {
-                steps.extend(extra);
+                if !extra.is_empty() {
+                    steps.extend(extra);
+                }
                 turn_cache::rows(
                     host,
                     t,
@@ -387,10 +365,10 @@ impl<'a> TurnBuild<'a> {
                     end,
                     live,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
-                );
+                    allow_head,
+                )
             }
         }
     }
@@ -422,7 +400,7 @@ impl MsgIx {
     }
 }
 
-/// Bit-packed booleans for [`Inputs`] (10 flags in 2 bytes instead of 10 bytes).
+/// Bit-packed booleans for [`Inputs`] (9 flags in 2 bytes instead of 9 bytes).
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(transparent)]
 pub(super) struct InputFlags(u16);
@@ -435,9 +413,8 @@ impl InputFlags {
     const RUNS_OFF: u16 = 1 << 4;
     const OLDER: u16 = 1 << 5;
     const TURN_DIFFS: u16 = 1 << 6;
-    const FULL_CODEMODE: u16 = 1 << 7;
-    const FLATTEN_CODE_MODE: u16 = 1 << 8;
-    const TIMELINE_TILES: u16 = 1 << 9;
+    const FLATTEN_CODE_MODE: u16 = 1 << 7;
+    const TIMELINE_TILES: u16 = 1 << 8;
 
     #[inline]
     const fn has(self, bit: u16) -> bool {
@@ -474,7 +451,6 @@ struct ReadRaw<'a> {
     working_idle: bool,
     more_above: bool,
     turn_diffs: bool,
-    full_codemode: bool,
     flatten_code_mode: bool,
     timeline_tiles: bool,
     hint_turn: Option<&'a str>,
@@ -536,9 +512,8 @@ fn build_inputs<'a>(t: &Transcript, raw: ReadRaw<'a>) -> Inputs<'a> {
         | (u16::from(actions.is_some() || raw.queued.is_some()) << 4)
         | (u16::from(raw.more_above) << 5)
         | (u16::from(raw.turn_diffs) << 6)
-        | (u16::from(raw.full_codemode) << 7)
-        | (u16::from(raw.flatten_code_mode) << 8)
-        | (u16::from(raw.timeline_tiles) << 9);
+        | (u16::from(raw.flatten_code_mode) << 7)
+        | (u16::from(raw.timeline_tiles) << 8);
     let hint_footer = raw
         .hint_turn
         .and_then(|turn| t.hot_index_of(turn))
@@ -603,10 +578,6 @@ impl<'a> Inputs<'a> {
         self.flags.has(InputFlags::TURN_DIFFS)
     }
     #[inline]
-    pub(super) const fn full_codemode(&self) -> bool {
-        self.flags.has(InputFlags::FULL_CODEMODE)
-    }
-    #[inline]
     pub(super) const fn flatten_code_mode(&self) -> bool {
         self.flags.has(InputFlags::FLATTEN_CODE_MODE)
     }
@@ -633,7 +604,7 @@ mod ops {
         fn executing(&self, sid: &str) -> bool;
         fn fork(&self, sid: &str) -> Option<(i64, Option<usize>)>;
         fn detail(&self) -> Detail;
-        fn flags(&self, sid: &str) -> [bool; 5];
+        fn flags(&self, sid: &str) -> [bool; 4];
     }
     const _: Option<&dyn ReadOps> = None;
     impl<S: TimelineHost> ReadOps for S {
@@ -647,7 +618,7 @@ mod ops {
         fn executing(&self, sid: &str) -> bool { <S as TimelineHost>::is_session_executing(self, sid) }
         fn fork(&self, sid: &str) -> Option<(i64, Option<usize>)> { <S as TimelineHost>::session_fork(self, sid) }
         fn detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
-        fn flags(&self, sid: &str) -> [bool; 5] { [<S as TimelineHost>::more_above(self, sid), <S as TimelineHost>::turn_diffs(self), <S as TimelineHost>::full_codemode(self, sid), <S as TimelineHost>::flatten_code_mode(self), <S as TimelineHost>::timeline_tiles(self)] }
+        fn flags(&self, sid: &str) -> [bool; 4] { [<S as TimelineHost>::more_above(self, sid), <S as TimelineHost>::turn_diffs(self), <S as TimelineHost>::flatten_code_mode(self), <S as TimelineHost>::timeline_tiles(self)] }
     }
 }
 
@@ -659,8 +630,8 @@ fn read_inputs<'a>(s: &'a dyn ops::ReadOps, t: &Transcript) -> Inputs<'a> {
     let working_idle = run.is_running() && revert.is_none() && s.working_label(sid).is_none();
     let hint_turn = s.turn_tail_extra(sid).filter(|(turn, _)| s.needs_hint_footer(sid, turn)).map(|(turn, _)| turn);
     let (executing, fork, detail) = (s.executing(sid), s.fork(sid), s.detail());
-    let [more_above, turn_diffs, full_codemode, flatten_code_mode, timeline_tiles] = s.flags(sid);
-    build_inputs(t, ReadRaw { run, executing, revert, fork, inbox, queued, detail, working_idle, more_above, turn_diffs, full_codemode, flatten_code_mode, timeline_tiles, hint_turn })
+    let [more_above, turn_diffs, flatten_code_mode, timeline_tiles] = s.flags(sid);
+    build_inputs(t, ReadRaw { run, executing, revert, fork, inbox, queued, detail, working_idle, more_above, turn_diffs, flatten_code_mode, timeline_tiles, hint_turn })
 }
 
 /// How far back from the transcript's end a waiting steer is looked for among its prompts.
@@ -744,6 +715,8 @@ struct Open {
     reply: Option<MsgIx>,
     last_step: Option<MsgIx>,
     aborted: bool,
+    reply_emitted: bool,
+    can_reply: bool,
 }
 
 #[cfg(target_pointer_width = "64")]

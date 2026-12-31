@@ -8,11 +8,12 @@ use rune::{El, SelectionChange, TextHighlight, Tx};
 use rune_knobs::Knobs;
 
 use crate::{
-    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, dock, images, jump, line_reveal, media, palette, run_state, scroller, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
+    ChangedFile, ScriptFileFallback, activity, copied, detail, diagram, disclosure, images, jump, line_reveal, media, palette, run_state, session_chips, style, subagent_card, timeline, tools, turn_diff, working,
 };
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
+    fn mention_project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
     /// Current display refresh rate in Hz when the host knows it (e.g. from Rune's
@@ -171,8 +172,6 @@ pub trait TimelineHost: Sized + 'static {
     fn session_waiting(&self, _session: &str) -> Option<working::Waiting> {
         None
     }
-    /// Short description of the work an explicit background wait is watching.
-    fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
     fn session_revert(&self, _session: &str) -> Option<&str> { None }
     fn session_fork(&self, _session: &str) -> Option<(i64, Option<usize>)> { None }
     fn fork_source(&self, _session: &str) -> Option<timeline::ForkSource> { None }
@@ -471,10 +470,19 @@ pub trait TimelineHost: Sized + 'static {
     fn assistive(&self) -> bool {
         true
     }
-    fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
-    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
-        (!self.assistive()).then(|| timeline::pose_layer_id(1, session, p, scroller::device_scale()))
+    /// Whether a screen reader (rather than a transient UIA/AX probe or inspection tool) is
+    /// active. Gates native timeline and Markdown de-virtualization so idle probes cannot toggle
+    /// windowed blocks and shift a detached reader's scroll position.
+    fn screen_reader(&self) -> bool {
+        self.assistive()
     }
+    /// Whether the host window already wraps this timeline in a root `root_web_area` document
+    /// (`anomalyco/rune#11138`), so the timeline exposes `role("feed")` instead of a nested
+    /// `role("document")`.
+    fn inside_root_document(&self) -> bool {
+        false
+    }
+    fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
     fn on_timeline_selection_change(_s: &mut Self, _change: &SelectionChange, _tx: &mut Tx) {}
     /// Key handler checked on the timeline viewport ahead of Rune's `caret_browsing` keys when
     /// the chat timeline holds focus (`tx.focused() == Some("timeline")`).
@@ -558,18 +566,20 @@ pub trait TimelineHost: Sized + 'static {
     fn turn_diffs(&self) -> bool {
         false
     }
-    /// The server's `full_codemode` flag (`GET /api/experimental/flag`, `opencode#66509`):
-    /// gates script file diffs/counts and enables the flat execute layout.
-    fn full_codemode(&self, _session: &str) -> bool {
-        false
-    }
     fn mcp_apps_enabled(&self, _session: &str) -> bool { false }
     fn mcp_apps_stamp(&self, _session: &str) -> u64 { 0 }
     fn render_mcp_apps(&self, _p: &palette::Pal, _session: &str, _call: &tools::Call<'_>) -> Option<El> { None }
     fn mcp_apps_height(&self, _session: &str, _call: &tools::Call<'_>) -> f32 { 0.0 }
+    fn render_mcp_apps_group(&self, p: &palette::Pal, session: &str, calls: &[tools::Call<'_>]) -> Option<El> {
+        let items: Vec<El> = calls.iter().filter_map(|c| self.render_mcp_apps(p, session, c)).collect();
+        (!items.is_empty()).then(|| rune::col().w_full().children(items))
+    }
+    fn mcp_apps_group_height(&self, session: &str, calls: &[tools::Call<'_>]) -> f32 {
+        calls.iter().map(|c| self.mcp_apps_height(session, c)).sum()
+    }
 
     /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode
-    /// `execute` scripts into native timeline rows even when `full_codemode` is enabled.
+    /// `execute` scripts into native timeline rows instead of flat `Execute` blocks.
     fn flatten_code_mode(&self) -> bool {
         false
     }
@@ -629,6 +639,15 @@ pub trait TimelineHost: Sized + 'static {
     fn timeline_frame(&self) -> Option<&'static str> {
         None
     }
+    /// Target outer width of the timeline container while a host-driven width transition (not an
+    /// interactive drag) is in flight, in the same logical points as `"timeline-area"`.
+    ///
+    /// Callers invoke this inside `rune::memo` (where `Tracked` reads are paused), so hosts should
+    /// read through `rune::memo::layout_with` (or otherwise invalidate affected rows) when the
+    /// target changes.
+    fn timeline_target_width(&self) -> Option<f32> {
+        None
+    }
     /// Settings › Preferences › Background activity: where the pills over the composer sit.
     fn lane_align(&self) -> jump::Align {
         jump::Align::Start
@@ -643,26 +662,6 @@ pub trait TimelineHost: Sized + 'static {
     fn content_width(&self) -> f32 {
         style::CONTENT_W
     }
-    /// Pending primary-session `env-secret` form matching `call_id` or `name` (`request_secret`).
-    fn secret_form_pending(&self, _call_id: &str, _name: &str) -> Option<dock::secret::PendingSecretForm> {
-        None
-    }
-    /// Ephemeral masked-input draft for pending `env-secret` form `form_id`.
-    fn secret_draft(&self, _form_id: &str) -> Option<&dock::secret::Draft> {
-        None
-    }
-    /// Mutable ephemeral draft for pending `env-secret` form `form_id`, initializing with `default_scope`.
-    fn secret_draft_mut(
-        &mut self,
-        _form_id: &str,
-        _default_scope: opencode_kit::model::EnvSecretScope,
-    ) -> Option<&mut dock::secret::Draft> {
-        None
-    }
-    /// Saves a write-only environment secret and replies to its `env-secret` form.
-    fn secret_save(&mut self, _req: dock::secret::SaveRequest, _tx: &mut Tx) {}
-    /// Dismisses/cancels a pending `env-secret` form.
-    fn secret_dismiss(&mut self, _form_id: &str, _tx: &mut Tx) {}
     /// Records one per-window timeline cache (`projection`, `stamp_cache`, `group_hash`) lookup.
     fn record_cache_lookup(&self, _hit: bool) {}
 }

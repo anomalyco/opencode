@@ -4,7 +4,8 @@
 //! never count: each is a row of its own (anomalyco/opencode#64017). Every count comes from the
 //! steps' parts, never from the rows drawn (`timeline/facts.ts`' `summarize`, #65012).
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use super::events::{self, Event, Kind, Verb};
 use super::rules::{self, Layout, Mode};
@@ -17,7 +18,7 @@ use crate::turns::Step;
 /// surviving clauses glide horizontally instead of tearing down and remounting the whole row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clause {
-    pub id: String,
+    pub id: Cow<'static, str>,
     pub count: Option<usize>,
     pub text: String,
 }
@@ -27,7 +28,7 @@ pub struct Clause {
 /// in front of it, so surviving cars glide smoothly right as 100% rigid blocks.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Car {
-    pub id: String,
+    pub id: &'static str,
     pub verb: String,
     pub chips: Vec<String>,
     pub clauses: Vec<Clause>,
@@ -107,59 +108,108 @@ pub fn step_event(st: &Step) -> Option<Event> {
 /// that started it counts once, as how it ended.
 ///
 /// Each step's event is built once, and the launch and report indexes borrow their ids from
-/// those events, so no lookup allocates a key. Shell and session ids come from the app's own
-/// server, so `FxHash` is safe here.
+/// those events, so no lookup allocates a key. Groups with no events return `Vec::new()` with zero
+/// heap allocations, and single-source groups (only tool events or only notices) return directly
+/// without allocating match indexes.
 pub fn work_events(steps: &[Step]) -> Vec<Event> {
     /// What becomes of a step's event once launches and reports are matched.
     enum Fate { Drop, Keep, Ended { verb: Verb, failed: bool, shell_result: Option<std::sync::Arc<opencode_kit::model::ShellFinished>> } }
-    let evs: Vec<Option<Event>> = steps.iter().map(step_event).collect();
-    let fates: Vec<Fate> = {
-        let launched: FxHashSet<(Kind, &str)> =
-            steps.iter().zip(&evs).filter(|(st, _)| st.tool_ref().is_some()).filter_map(|(_, e)| events::work_key(e.as_ref()?)).collect();
-        // Like the `collect` into a map it replaces: a later report of the same work wins.
-        let notices = steps.iter().zip(&evs).filter(|(st, _)| matches!(st, Step::Notice(_))).filter_map(|(_, e)| e.as_ref());
-        let reports: FxHashMap<(Kind, &str), &Event> = notices.filter_map(|e| events::work_key(e).map(|key| (key, e))).collect();
-        steps
+    /// Which event sources have been pushed into `out`; tracks per-item origin only once both appear.
+    enum Seen { None, Tools, Notices, Mixed(Vec<bool>) }
+    let mut out = Vec::new();
+    let mut seen = Seen::None;
+    for st in steps {
+        let Some(ev) = step_event(st) else { continue };
+        let notice = matches!(st, Step::Notice(_));
+        if !notice && st.tool_ref().is_none() {
+            continue;
+        }
+        seen = match (seen, notice) {
+            (Seen::None | Seen::Tools, false) => Seen::Tools,
+            (Seen::None | Seen::Notices, true) => Seen::Notices,
+            (Seen::Tools, true) | (Seen::Notices, false) => {
+                let mut flags = Vec::with_capacity(out.len() + 1);
+                flags.resize(out.len(), !notice);
+                flags.push(notice);
+                Seen::Mixed(flags)
+            }
+            (Seen::Mixed(mut flags), n) => {
+                flags.push(n);
+                Seen::Mixed(flags)
+            }
+        };
+        out.push(ev);
+    }
+    let Seen::Mixed(is_notice) = seen else { return out };
+    let fates: Option<Vec<Fate>> = 'match_events: {
+        let launched: HashSet<(Kind, &str)> = out
             .iter()
-            .zip(&evs)
-            .map(|(st, e)| match (st, e) {
-                (_, None) => Fate::Drop,
-                (Step::Notice(_), Some(e)) => {
-                    if events::work_key(e).is_none_or(|key| !launched.contains(&key)) { Fate::Keep } else { Fate::Drop }
-                }
-                (st, Some(e)) if st.tool_ref().is_some() => match events::work_key(e).and_then(|key| reports.get(&key)) {
-                    Some(o) if e.verb == Verb::Started => Fate::Ended { verb: o.verb, failed: o.failed, shell_result: o.shell_result.clone() },
-                    _ => Fate::Keep,
-                },
-                _ => Fate::Drop,
-            })
-            .collect()
+            .zip(&is_notice)
+            .filter(|&(_, &notice)| !notice)
+            .filter_map(|(e, _)| events::work_key(e))
+            .collect();
+        if launched.is_empty() {
+            break 'match_events None;
+        }
+        // Like the `collect` into a map it replaces: a later report of the same work wins.
+        let reports: HashMap<(Kind, &str), &Event> = out
+            .iter()
+            .zip(&is_notice)
+            .filter(|&(_, &notice)| notice)
+            .filter_map(|(e, _)| events::work_key(e).map(|key| (key, e)))
+            .collect();
+        if reports.is_empty() {
+            break 'match_events None;
+        }
+        Some(
+            out.iter()
+                .zip(&is_notice)
+                .map(|(e, &notice)| {
+                    if notice {
+                        if events::work_key(e).is_none_or(|key| !launched.contains(&key)) { Fate::Keep } else { Fate::Drop }
+                    } else {
+                        match events::work_key(e).and_then(|key| reports.get(&key)) {
+                            Some(o) if e.verb == Verb::Started => Fate::Ended { verb: o.verb, failed: o.failed, shell_result: o.shell_result.clone() },
+                            _ => Fate::Keep,
+                        }
+                    }
+                })
+                .collect(),
+        )
     };
-    evs.into_iter()
-        .zip(fates)
-        .filter_map(|(e, fate)| match fate {
-            Fate::Drop => None,
-            Fate::Keep => e,
-            Fate::Ended { verb, failed, shell_result } => e.map(|e| Event { verb, failed, running: false, shell_result: shell_result.or(e.shell_result), ..e }),
-        })
-        .collect()
+    let Some(fates) = fates else { return out };
+    let mut fates = fates.into_iter();
+    out.retain_mut(|e| match fates.next() {
+        Some(Fate::Keep) => true,
+        Some(Fate::Ended { verb, failed, shell_result }) => {
+            e.verb = verb;
+            e.failed = failed;
+            e.running = false;
+            if let Some(sr) = shell_result {
+                e.shell_result = Some(sr);
+            }
+            true
+        }
+        Some(Fate::Drop) | None => false,
+    });
+    out
 }
 
 /// The most consequential work names a group: changing files over running commands, and both
 /// over reading (`modePriority`).
 const PRIORITY: [Mode; 4] = [Mode::Edit, Mode::Run, Mode::Tool, Mode::Explore];
 
-/// Single-pass counts gathered across a group's direct calls and (under `full_codemode`) every
+/// Single-pass counts gathered across a group's direct calls and every
 /// nested `execute` call, avoiding O(N²) read deduplication and intermediate call vectors.
 #[derive(Default)]
 struct Counts<'s> {
     files: Vec<&'s str>,
-    seen_files: FxHashSet<&'s str>,
-    reads: FxHashSet<&'s str>,
+    seen_files: HashSet<&'s str>,
+    reads: HashSet<&'s str>,
     direct_namespaces: Vec<&'s str>,
-    seen_namespaces: FxHashSet<&'s str>,
+    seen_namespaces: HashSet<&'s str>,
     used: Vec<&'s str>,
-    seen_used: FxHashSet<&'s str>,
+    seen_used: HashSet<&'s str>,
     searches: u32,
     web_searches: u32,
     pages: u32,
@@ -200,7 +250,7 @@ impl<'s> Counts<'s> {
         }
     }
 
-    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule, script_steps: bool) {
+    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule) {
         match rule.mode {
             Mode::Edit => {
                 self.set_flag(Self::FLAG_EDIT);
@@ -228,7 +278,7 @@ impl<'s> Counts<'s> {
                     }
                 } else {
                     let title = crate::turns::tool_title(name);
-                    self.use_tool(title, script_steps && title == name);
+                    self.use_tool(title, title == name);
                 }
             }
             Mode::Explore => self.set_flag(Self::FLAG_EXPLORE),
@@ -291,23 +341,34 @@ fn bump(n: &mut u32, by: usize) {
     *n = n.saturating_add(u32::try_from(by).unwrap_or(u32::MAX));
 }
 
-fn clause(id: impl Into<String>, count: Option<usize>, text: String) -> Clause {
+#[inline]
+fn clause(id: impl Into<Cow<'static, str>>, count: Option<usize>, text: String) -> Clause {
     Clause { id: id.into(), count, text }
 }
 
-fn car(id: impl Into<String>, verb: &str, chips: Vec<String>, clauses: Vec<Clause>) -> Car {
-    Car { id: id.into(), verb: verb.to_owned(), chips, clauses }
+fn car(id: &'static str, verb: &str, chips: Vec<String>, clauses: Vec<Clause>) -> Car {
+    Car { id, verb: verb.to_owned(), chips, clauses }
+}
+
+const fn shell_verb_id(verb: Verb) -> &'static str {
+    match verb {
+        Verb::Started => "shell-Started",
+        Verb::Ran => "shell-Ran",
+        Verb::Finished => "shell-Finished",
+        Verb::Stopped => "shell-Stopped",
+        Verb::Updated => "shell-Updated",
+    }
 }
 
 /// A shell bucket's clause, reading `text`.
 fn shell_clause(b: &events::Bucket, text: String) -> Clause {
-    clause(format!("shell-{:?}", b.verb), Some(b.count), text)
+    clause(shell_verb_id(b.verb), Some(b.count), text)
 }
 
 /// A shell bucket's own self-verbed car (`Started 1 shell`).
 fn shell_car(b: &events::Bucket) -> Car {
     let text = opencode_i18n::plural!("ui.timeline.event.shells", b.count);
-    car(format!("shell-{:?}", b.verb), events::verb_word(b.verb), Vec::new(), vec![shell_clause(b, text)])
+    car(shell_verb_id(b.verb), events::verb_word(b.verb), Vec::new(), vec![shell_clause(b, text)])
 }
 
 /// The verb a mode names a group with.
@@ -321,20 +382,15 @@ fn mode_verb(mode: Mode) -> &'static str {
 }
 
 /// A group's activity label, or `None` for one with neither calls nor work that runs on.
+/// A script counts as the calls it made rather than as itself (`opencode#66650`), and an edit step
+/// leads only once its files have landed (`activity-label.ts:53-59`).
 pub fn activity<'s>(steps: &[Step<'s>]) -> Option<Activity> {
-    activity_with(steps, false)
-}
-
-/// Like [`activity`]; with `script_steps` (`full_codemode`, `opencode#66650`), a script counts
-/// as the calls it made rather than as itself, and an edit step leads only once its files have
-/// landed (`activity-label.ts:53-59`).
-pub fn activity_with<'s>(steps: &[Step<'s>], script_steps: bool) -> Option<Activity> {
     let work = work_events(steps);
-    activity_with_work(steps, &work, script_steps)
+    activity_with_work(steps, &work)
 }
 
-/// Like [`activity_with`], reusing precomputed `work_events(steps)`.
-pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: bool) -> Option<Activity> {
+/// Like [`activity`], reusing precomputed `work_events(steps)`.
+pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event]) -> Option<Activity> {
     use opencode_i18n::{plural, t};
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
@@ -350,7 +406,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         // A flattened error describes the calls alongside it, not an extra command.
-        if (script_steps || sum.script_error()) && rule.name == "execute" {
+        if rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
             } else {
@@ -362,7 +418,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        counts.record_summary(t.name, sum, rule, script_steps);
+        counts.record_summary(t.name, sum, rule);
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
@@ -386,7 +442,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // Counting a script's steps, an edit step leads only once its files have landed
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
     let edits = |m: Mode| m == Mode::Edit && !counts.files.is_empty();
-    let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (!(m == Mode::Edit && script_steps) && counts.has_mode(m))) else {
+    let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (m != Mode::Edit && counts.has_mode(m))) else {
         let first = buckets.first()?;
         let main = plural!("ui.timeline.event.shells", first.count);
         return Some(Activity {
@@ -424,7 +480,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let calls = counts.model_calls as usize;
     let mut used: Vec<Clause> = (calls > 0).then(|| clause("model-call", Some(calls), plural!("ui.timeline.activity.modelCalls", calls))).into_iter().collect();
     let unknown_tool = counts.has_flag(Counts::FLAG_UNKNOWN_TOOL);
-    used.extend(counts.used.into_iter().map(|u| clause(format!("tool-{u}"), None, u.to_owned())));
+    used.extend(counts.used.into_iter().map(|u| clause(["tool-", u].concat(), None, u.to_owned())));
     if unknown_tool {
         let other = t!("ui.timeline.activity.otherTool");
         if counts.seen_used.insert(other) {
@@ -448,16 +504,18 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         files
             .iter()
             .map(|p| {
-                let name = crate::tools::file_name(p).to_owned();
-                clause(format!("edit-file-{name}"), None, name)
+                let name = crate::tools::file_name(p);
+                clause(["edit-file-", name].concat(), None, name.to_owned())
             })
             .collect()
     };
+    let edit = (!files.is_empty()).then(edit_clauses);
+    let explore_main = explore(true);
     let main_clauses: Vec<Clause> = match mode {
-        Mode::Edit => edit_clauses(),
+        Mode::Edit => edit.clone().unwrap_or_default(),
         Mode::Run => commands.clone(),
         Mode::Tool => used.clone(),
-        Mode::Explore => explore(true),
+        Mode::Explore => explore_main.clone(),
     };
     let mut main = String::with_capacity(main_clauses.iter().map(|c| c.text.len() + 2).sum());
     push_joined(&mut main, main_clauses.iter().map(|c| c.text.as_str()), ", ");
@@ -475,20 +533,19 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // Crucially, Explore keeps "Read 2 files, 1 search" (or "Explored 1 search" when 0 reads)
     // untouched when Ran or Edited promotes in front — zero renames, zero verb swaps!
     let mut cars: Vec<Car> = Vec::new();
-    if !files.is_empty() {
-        cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), edit_clauses()));
+    if let Some(clauses) = edit {
+        cars.push(car("edit", mode_verb(Mode::Edit), Vec::new(), clauses));
     }
     if !commands.is_empty() {
-        cars.push(car("run", mode_verb(Mode::Run), Vec::new(), commands.clone()));
+        cars.push(car("run", mode_verb(Mode::Run), Vec::new(), commands));
     }
     let ns_chips = if mode == Mode::Tool { chips.clone() } else { other_chips.clone() };
     if !used.is_empty() || !ns_chips.is_empty() {
-        cars.push(car("tool", mode_verb(Mode::Tool), ns_chips, used.clone()));
+        cars.push(car("tool", mode_verb(Mode::Tool), ns_chips, used));
     }
-    let explore_clauses = explore(true);
-    if !explore_clauses.is_empty() {
+    if !explore_main.is_empty() {
         let verb = if counts.reads.is_empty() { mode_verb(Mode::Explore) } else { t!("rune.activity.read") };
-        cars.push(car("explore", verb, Vec::new(), explore_clauses));
+        cars.push(car("explore", verb, Vec::new(), explore_main));
     }
     cars.extend(buckets.iter().map(shell_car));
     Some(Activity { verb: mode_verb(mode).to_owned(), chips, main, main_clauses, others, other_clauses, other_chips, other_chips_verb, cars })

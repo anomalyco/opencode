@@ -1,5 +1,4 @@
 import { Effect, Option, Schema, Stream } from "effect"
-import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
@@ -10,12 +9,13 @@ import {
   StreamEvent,
   Usage,
   type FinishReason,
-  type LLMRequest,
+  type TextRequest,
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
   type TextPart,
   type ToolCallPart,
+  type ToolContent,
   type ToolDefinition,
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
@@ -27,6 +27,8 @@ import { Lifecycle } from "./utils/lifecycle.js"
 
 const ADAPTER = "gemini"
 const CONTINUATION = "CONTINUATION"
+// Matches Google's GenAI SDKs (Python, JS, and Go).
+const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS = 3
 // Google documents this sentinel for replaying function calls after their original signature was lost.
 const SKIP_THOUGHT_SIGNATURE_VALIDATOR = "skip_thought_signature_validator"
 // Gemini 2.5 rejects a budget under the model's minimum: 512 on Flash-Lite, the highest, and 128 on Pro.
@@ -136,6 +138,7 @@ const Options = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))
 
 export type GeminiBody = {
+  readonly cacheControl?: { readonly mode: "OFF" }
   readonly cachedContent?: string
   readonly contents: ReadonlyArray<GeminiContent>
   readonly labels?: Readonly<Record<string, string>>
@@ -173,20 +176,24 @@ export type GeminiBody = {
   readonly continuationToken?: string
 }
 
-const GeminiUsage = Schema.Struct({
-  cachedContentTokenCount: optionalNull(Schema.Number),
-  thoughtsTokenCount: optionalNull(Schema.Number),
-  promptTokenCount: optionalNull(Schema.Number),
-  toolUsePromptTokenCount: optionalNull(Schema.Number),
-  candidatesTokenCount: optionalNull(Schema.Number),
-  totalTokenCount: optionalNull(Schema.Number),
-  ...ProviderShared.ReportedBilling.fields,
-})
+const GeminiUsage = Schema.StructWithRest(
+  Schema.Struct({
+    cachedContentTokenCount: optionalNull(Schema.Number),
+    thoughtsTokenCount: optionalNull(Schema.Number),
+    promptTokenCount: optionalNull(Schema.Number),
+    toolUsePromptTokenCount: optionalNull(Schema.Number),
+    candidatesTokenCount: optionalNull(Schema.Number),
+    totalTokenCount: optionalNull(Schema.Number),
+    ...ProviderShared.ReportedBilling.fields,
+  }),
+  [JsonObject],
+)
 type GeminiUsage = Schema.Schema.Type<typeof GeminiUsage>
 
 const GeminiCandidate = Schema.Struct({
   content: optionalNull(GeminiResponseContent),
   finishReason: optionalNull(Schema.String),
+  finishMessage: optionalNull(Schema.String),
 })
 
 const GeminiPromptFeedback = Schema.StructWithRest(
@@ -220,6 +227,7 @@ interface ParserState {
   readonly route: string
   readonly metadataKey: string
   readonly finishReason?: string
+  readonly finishMessage?: string
   readonly hasToolCalls: boolean
   readonly promptFeedback?: GeminiPromptFeedback
   readonly usage?: GeminiUsage
@@ -245,7 +253,7 @@ const lowerTool = (tool: ToolDefinition) => ({
   parametersJsonSchema: tool.inputSchema,
 })
 
-const lowerToolConfig = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolConfig = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({ functionCallingConfig: { mode: "AUTO" as const } }),
     none: () => ({ functionCallingConfig: { mode: "NONE" as const } }),
@@ -273,7 +281,7 @@ const lowerToolCall = (part: ToolCallPart, omitIds: boolean, metadataKey: string
   thoughtSignature: thoughtSignature(part.native, metadataKey),
 })
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest) {
   const contents: GeminiContent[] = []
   const metadataKey = request.model.api.metadataKey ?? request.model.provider
   const omitCallIds = omitsFunctionCallIds(request.model.id)
@@ -367,7 +375,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
         })
         continue
       }
-      const content: ReadonlyArray<Tool.Content> = part.result.value
+      const content: ReadonlyArray<ToolContent> = part.result.value
       const text = content.filter((item) => item.type === "text").map((item) => item.text)
       const media: GeminiInlineDataPart[] = []
       for (const item of content) {
@@ -402,7 +410,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
 })
 
 const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<GeminiBody, AIError> {
   const definitions = ProviderShared.flattenTools(request.tools)
   const hasTools = definitions.length > 0
@@ -435,6 +443,10 @@ const fromRequest = Effect.fn("Gemini.fromRequest")(function* (
   }
 
   return {
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cacheControl.
+    ...(request.cache === "none" && request.model.provider === "google"
+      ? { cacheControl: { mode: "OFF" as const } }
+      : {}),
     cachedContent: options.cachedContent,
     contents: yield* lowerMessages(request),
     safetySettings: options.safetySettings,
@@ -498,7 +510,7 @@ const mapUsage = (
 // Continued requests retain the first request's input instead of summing re-billed prompts.
 // Complete billed counts, including tool-use prompts from later requests, remain in provider metadata.
 const mapContinuedUsage = (requests: ReadonlyArray<GeminiUsage>, metadataKey: string) => {
-  const sum = (field: keyof GeminiUsage) =>
+  const sum = (field: keyof typeof GeminiUsage.schema.fields) =>
     ProviderShared.sumTokens(...requests.map((usage) => usage[field] ?? undefined))
   return mapUsage(
     {
@@ -572,6 +584,7 @@ const finish = (state: ParserState): ReadonlyArray<StreamEvent> => {
   Lifecycle.finish(lifecycle, events, {
     reason: promptBlockReason === undefined ? mapFinishReason(finishReason, state.hasToolCalls) : "content-filter",
     raw: finishReason,
+    ...(state.finishMessage ? { detail: state.finishMessage } : {}),
     usage:
       state.continuedUsage === undefined
         ? mapUsage(state.usage, state.metadataKey)
@@ -591,6 +604,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
       {
         ...state,
         finishReason: undefined,
+        finishMessage: undefined,
         promptFeedback: undefined,
         usage: undefined,
         continuedUsage: [...(state.continuedUsage ?? []), state.usage ?? {}],
@@ -616,6 +630,7 @@ const step = (state: ParserState, event: GeminiEvent | NextRequest) => {
     promptFeedback: event.promptFeedback ?? state.promptFeedback,
     usage: event.usageMetadata ?? state.usage,
     finishReason: finishReason ?? state.finishReason,
+    finishMessage: candidate?.finishMessage || state.finishMessage,
   }
   if (finishReason && mapFinishReason(finishReason, state.hasToolCalls) === "error") {
     const details = {
@@ -773,6 +788,12 @@ export interface Prepared {
   readonly input: TransportPrepareInput<GeminiBody>
 }
 
+interface Resume {
+  readonly token: string
+  readonly reconnectsWithoutProgress: number
+  readonly lastError?: AIError
+}
+
 const sse = HttpTransport.sseJson.with<GeminiBody>()
 
 /**
@@ -789,7 +810,7 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
       const label = `${request.model.provider}/${route}`
       // Frames are parsed once here, so errors recover each frame's raw text for their body.
       const raw = new WeakMap<object, string>()
-      const respond = (execution: TransportExecution<string>): Stream.Stream<unknown, AIError> =>
+      const respond = (execution: TransportExecution<string>, resume?: Resume): Stream.Stream<unknown, AIError> =>
         Stream.suspend(() => {
           let token: string | undefined
           let finishReason: string | undefined
@@ -801,7 +822,8 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
                   if (typeof event === "object" && event !== null) raw.set(event, frame)
                   const candidate = Option.getOrUndefined(decodeCheckpoint(event))?.candidates?.[0]
                   const candidateFinishReason = terminalFinishReason(candidate?.finishReason)
-                  token = candidate?.continuationToken ?? (candidateFinishReason ? undefined : token)
+                  const candidateToken = candidate?.continuationToken || undefined
+                  token = candidateToken ?? (candidateFinishReason ? undefined : token)
                   finishReason = candidateFinishReason ?? finishReason
                   return event
                 }),
@@ -817,22 +839,63 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
             ),
             Stream.concat(
               Stream.suspend(() => {
-                if (token !== undefined && (finishReason === undefined || finishReason === CONTINUATION))
-                  return Stream.concat(Stream.succeed(new NextRequest()), next(token))
+                const needsContinuation = finishReason === CONTINUATION
+                const resumable = finishReason === undefined || needsContinuation
+                const newToken = token !== resume?.token
+                if (token !== undefined && resumable && (!needsContinuation || newToken)) {
+                  const reconnectsWithoutProgress = newToken ? 0 : (resume?.reconnectsWithoutProgress ?? 0) + 1
+                  const lastError = dropped ?? (newToken ? undefined : resume?.lastError)
+                  if (reconnectsWithoutProgress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS) {
+                    const http = lastError ? lastError.reason.http : execution.http
+                    return Stream.fail(
+                      new AIError({
+                        reason: new AIError.Provider({
+                          message:
+                            lastError?.reason.message ?? "Gemini stream ended without advancing its continuation token",
+                          problem: "incomplete-stream",
+                          ...(lastError ? { cause: lastError } : {}),
+                          http,
+                          code: reportedCode(undefined, http),
+                        }),
+                      }),
+                    )
+                  }
+                  return Stream.concat(
+                    Stream.succeed(new NextRequest()),
+                    next({ token, reconnectsWithoutProgress, ...(lastError ? { lastError } : {}) }),
+                  )
+                }
                 if (dropped) return Stream.fail(dropped)
-                if (finishReason === CONTINUATION)
-                  return Stream.fail(ProviderShared.eventError(label, "Gemini continued the response without a token"))
+                if (needsContinuation) {
+                  if (token === undefined)
+                    return Stream.fail(
+                      ProviderShared.eventError(label, "Gemini continued the response without a token"),
+                    )
+                  // Fail explicitly because `finish()` emits a terminal event once `finishReason` or `continuedUsage` is set.
+                  return Stream.fail(
+                    new AIError({
+                      reason: new AIError.Provider({
+                        message: "Gemini continued the response with a repeated token",
+                        problem: "incomplete-stream",
+                        http: execution.http,
+                        code: reportedCode(undefined, execution.http),
+                      }),
+                    }),
+                  )
+                }
                 return Stream.empty
               }),
             ),
           )
         })
-      const next = (continuationToken: string) =>
+      const next = (resume: Resume) =>
         Stream.unwrap(
-          sse.prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken } }).pipe(
-            Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
-            Effect.map(respond),
-          ),
+          sse
+            .prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken: resume.token } })
+            .pipe(
+              Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
+              Effect.map((execution) => respond(execution, resume)),
+            ),
         )
       const first = yield* sse.execute(prepared.http, request, runtime)
       return {

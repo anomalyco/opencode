@@ -7,10 +7,10 @@ pub mod ids;
 pub mod media;
 /// Conversation messages (`Message`) and typed content parts.
 pub mod messages;
+pub mod native_options;
 /// Request options, HTTP configuration, timeouts, caching policies, capabilities, and compatibility flags.
 pub mod options;
-pub mod provider_options;
-/// Language-model `Request` builder enforcing prompt-xor-messages at compile time.
+/// Language-model `TextRequest` builder enforcing prompt-xor-messages at compile time.
 pub mod request;
 /// Wire tool declarations, namespaces, choices, mid-conversation tool changes, and freeform grammars.
 pub mod tools;

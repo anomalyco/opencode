@@ -213,7 +213,9 @@ mod repo {
         if std::fs::metadata(p).ok()?.len() > 1 << 20 {
             return None;
         }
-        serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+        let bytes = std::fs::read(p).ok()?;
+        let text = std::str::from_utf8(&bytes).ok()?;
+        serde_json::from_str(text).ok()
     }
 
     /// A manifest's layers, top first: image name, scale and translation in points.

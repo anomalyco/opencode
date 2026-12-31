@@ -92,8 +92,62 @@ fn wire_open_btn<H: SettingsHost + 'static>(btn: Button, href: String) -> Button
     btn.on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wire_open_link<H: SettingsHost + 'static>(el: El) -> El {
     el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+}
+
+// Associated functions only (no `self` receiver): the `wasm32` blanket impl covers every
+// `H: 'static`, so call sites use explicit UFCS `<H as ConsoleHost>::...` to avoid E0521.
+pub(super) trait ConsoleHost: 'static + Sized {
+    fn open_press(el: El, href: String) -> El;
+    fn open_btn(btn: Button, href: String) -> Button;
+    fn open_link(el: El) -> El;
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: SettingsHost + 'static> ConsoleHost for H {
+    #[inline]
+    fn open_press(el: El, href: String) -> El { wire_open_press::<H>(el, href) }
+    #[inline]
+    fn open_btn(btn: Button, href: String) -> Button { wire_open_btn::<H>(btn, href) }
+    #[inline]
+    fn open_link(el: El) -> El { wire_open_link::<H>(el) }
+    #[inline]
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { f(host); }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> ConsoleHost for H {
+    #[inline]
+    fn open_press(el: El, href: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| {
+            super::extensions::split_bridge::with_settings_host_mut(s, |h| {
+                super::extensions::split_bridge::open_external(h, &href, tx);
+            });
+        })
+    }
+    #[inline]
+    fn open_btn(btn: Button, href: String) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            super::extensions::split_bridge::with_settings_host_mut(s, |h| {
+                super::extensions::split_bridge::open_external(h, &href, tx);
+            });
+        })
+    }
+    #[inline]
+    fn open_link(el: El) -> El {
+        el.on_link(|s: &mut H, url: &str, tx: &mut Tx| {
+            super::extensions::split_bridge::with_settings_host_mut(s, |h| {
+                super::extensions::split_bridge::open_external(h, url, tx);
+            });
+        })
+    }
+    #[inline]
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) {
+        super::extensions::split_bridge::with_settings_host_mut(host, f);
+    }
 }
 
 #[inline(never)]
@@ -168,8 +222,8 @@ fn skills_link_inner(p: &Pal, font: TextStyle, wire: fn(El) -> El) -> El {
 
 /// `.settings-extension-link`: underlined in `text-accent`, `text-accent-hover` under the pointer.
 #[inline]
-pub(super) fn skills_link<H: SettingsHost + 'static>(p: &Pal, font: TextStyle) -> El {
-    skills_link_inner(p, font, wire_open_link::<H>)
+pub(super) fn skills_link<H: ConsoleHost>(p: &Pal, font: TextStyle) -> El {
+    skills_link_inner(p, font, <H as ConsoleHost>::open_link)
 }
 
 struct McpRowArgs<'a> {
@@ -235,8 +289,8 @@ fn mcp_row_parts_inner(
 /// Shared MCP row parts `(status_dot, name, override_badge, trailing)` for Extensions and Project Extensions.
 #[inline]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn mcp_row_parts<H: SettingsHost + 'static>(
-    s: &H,
+pub(super) fn mcp_row_parts<H: ConsoleHost>(
+    s: &dyn SettingsHost,
     p: &Pal,
     dir: &str,
     sources: &ConsoleSources,
@@ -245,7 +299,7 @@ pub(super) fn mcp_row_parts<H: SettingsHost + 'static>(
     name_font: TextStyle,
     wrap_temporary: bool,
 ) -> (El, El, Option<El>, El) {
-    mcp_row_parts_inner(s, p, McpRowArgs { dir, sources, key_prefix, server, name_font, wrap_temporary }, wire_open_press::<H>, wire_open_btn::<H>)
+    mcp_row_parts_inner(s, p, McpRowArgs { dir, sources, key_prefix, server, name_font, wrap_temporary }, <H as ConsoleHost>::open_press, <H as ConsoleHost>::open_btn)
 }
 
 #[inline(never)]
@@ -273,7 +327,7 @@ fn skill_name_inner(
 
 /// Shared skill name element (Console manage link when virtual, else truncated label).
 #[inline]
-pub(super) fn skill_name<H: SettingsHost + 'static>(
+pub(super) fn skill_name<H: ConsoleHost>(
     p: &Pal,
     sources: &ConsoleSources,
     signed_in: bool,
@@ -281,7 +335,7 @@ pub(super) fn skill_name<H: SettingsHost + 'static>(
     skill: &SkillInfo,
     name_font: TextStyle,
 ) -> El {
-    skill_name_inner(p, sources, signed_in, console_key, skill, name_font, wire_open_press::<H>)
+    skill_name_inner(p, sources, signed_in, console_key, skill, name_font, <H as ConsoleHost>::open_press)
 }
 
 #[inline(never)]
@@ -332,6 +386,22 @@ pub fn load_failed<H: SettingsHost + 'static>(
     let retry_btn = load_failed_retry_face(p, key, retry).on_press(move |s: &mut H, tx: &mut Tx| {
         tx.instant();
         on_retry(s, tx);
+    });
+    load_failed_frame(p, key, message, retry_btn)
+}
+
+/// Split-safe sibling of [`load_failed`] routing host coercion through [`ConsoleHost`].
+#[inline]
+pub(super) fn load_failed_with<H: ConsoleHost>(
+    p: &Pal,
+    key: &str,
+    message: &str,
+    retry: &str,
+    on_retry: impl Fn(&mut dyn SettingsHost, &mut Tx) + 'static,
+) -> El {
+    let retry_btn = load_failed_retry_face(p, key, retry).on_press(move |s: &mut H, tx: &mut Tx| {
+        tx.instant();
+        <H as ConsoleHost>::with_host_mut(s, |h| on_retry(h, tx));
     });
     load_failed_frame(p, key, message, retry_btn)
 }

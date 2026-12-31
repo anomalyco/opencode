@@ -223,10 +223,11 @@ pub enum Tone {
 /// single neutral hue temperature and caps brighten cleanly over hovered surfaces.
 #[inline]
 pub fn fill(p: &Pal, tone: Tone) -> Color {
+    let glass = crate::glass::is_active();
     match tone {
-        Tone::Row => p.text.alpha(if p.dark { 0.082 } else { 0.062 }),
-        Tone::Selected => p.text.alpha(if p.dark { 0.135 } else { 0.098 }),
-        Tone::Quiet => p.text.alpha(if p.dark { 0.05 } else { 0.04 }),
+        Tone::Row => p.text.alpha(match (glass, p.dark) { (true, true) => 0.16, (true, false) => 0.10, (false, true) => 0.082, (false, false) => 0.062 }),
+        Tone::Selected => p.text.alpha(match (glass, p.dark) { (true, true) => 0.22, (true, false) => 0.15, (false, true) => 0.135, (false, false) => 0.098 }),
+        Tone::Quiet => p.text.alpha(match (glass, p.dark) { (true, true) => 0.10, (true, false) => 0.07, (false, true) => 0.05, (false, false) => 0.04 }),
         Tone::Outline => Color::TRANSPARENT,
     }
 }
@@ -273,36 +274,43 @@ fn scaled_style(style: TextStyle, factor: f32) -> TextStyle {
     }
 }
 
-fn measure_badge_offset(label: &str, style: TextStyle, scale: f32) -> Option<(f32, f32)> {
+fn measure_badge_offset(label: &str, style: TextStyle, scale: f32) -> Option<((f32, f32), bool)> {
+    let ink = rune::text::ink(label, style)?;
     let (w, h) = rune::text::measure(label, &[], style, None);
     let f = scale / 8.0;
     let at_scale = scaled_style(style, f);
-    let [cx, cy] = rune::text::ink(label, at_scale)
-        .map(|coarse| coarse.centre().map(|v| v / f))
-        .or_else(|| rune::text::ink(label, style).map(|fine| fine.centre()))?;
+    // Keep 8× oversampled ink bounds so 1× antialiasing fringes (such as sub-pixel digit
+    // overshoot) do not quantize the centre to whole pixels; use the device-scale raster only for
+    // the coverage-weighted baseline rounding delta, matching `measured_optical_offset`.
+    let (baseline, both_ink_present) = match rune::text::ink(label, at_scale) {
+        Some(coarse) => (coarse.mass[1] / f - ink.mass[1], true),
+        None => (0.0, false),
+    };
+    let [cx, cy] = ink.centre();
     let snap = |v: f32| (v * scale).round() / scale;
-    Some((snap(snap(w) / 2.0 - cx), snap(snap(h) / 2.0 - cy)))
+    Some(((snap(w / 2.0 - cx), snap(h / 2.0 - (cy + baseline))), both_ink_present))
 }
 
 /// Optical `(dx, dy)` shift in points centering a multi-glyph badge label's rendered glyph ink
-/// inside its snapped laid-out text box at [`crate::scroller::device_scale`].
+/// inside its laid-out text box at [`crate::scroller::device_scale`].
 ///
 /// Unlike [`optical_offset`], this skips single-glyph punctuation clamping and horizontal
 /// centre-of-mass bias so compact badges such as `×N` and folded section counts sit centered on
 /// their full ink bounds. Labels up to 24 UTF-8 bytes are cached per thread under
-/// [`rune::text::metrics_stamp`] and released on thread rest.
+/// [`rune::text::metrics_stamp`] (bypassed when either `rune::text::ink` call returns `None`) and
+/// released on thread rest.
 pub fn badge_optical_offset(label: &str, style: TextStyle) -> (f32, f32) {
     let scale = crate::scroller::device_scale().max(1.0);
     let Some(key) = BadgeKey::new(label, scale, style) else {
-        return measure_badge_offset(label, style, scale).unwrap_or((0.0, 0.0));
+        return measure_badge_offset(label, style, scale).map_or((0.0, 0.0), |(off, _)| off);
     };
     BADGE_CACHE
         .try_with(|cache| {
             cache.get_or_measure(key, clear_badge_cache_on_rest, || {
-                measure_badge_offset(label, style, scale).map(|off| (off, true))
+                measure_badge_offset(label, style, scale)
             })
         })
-        .unwrap_or_else(|_| measure_badge_offset(label, style, scale))
+        .unwrap_or_else(|_| measure_badge_offset(label, style, scale).map(|(off, _)| off))
         .unwrap_or((0.0, 0.0))
 }
 
@@ -418,6 +426,8 @@ pub fn cap(p: &Pal, label: &str, size: Size, tone: Tone) -> El {
         box_el.box_shadow(Pal::ring_in(p.q.border_strong))
     } else if p.forced {
         box_el.box_shadow(Pal::ring_in(p.border))
+    } else if crate::glass::is_active() {
+        box_el.box_shadow(Pal::ring_in(if tone == Tone::Selected { p.border } else { p.border_muted }))
     } else {
         box_el
     }

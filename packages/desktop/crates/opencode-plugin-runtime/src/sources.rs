@@ -25,12 +25,6 @@ pub enum Tier {
 }
 
 impl Tier {
-    /// Whether it waits for the user's OK before it first runs: anything that isn't shipped with
-    /// the app or named on the command line.
-    pub fn needs_trust(self) -> bool {
-        matches!(self, Self::Override | Self::User | Self::Package)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Dev => "Dev",
@@ -53,7 +47,7 @@ pub type BuiltinEntry<'a> = (
 /// A plugin's files: a folder, or the copy built into the binary.
 #[derive(Clone, Debug)]
 pub enum Origin {
-    /// A folder, with its files as they were read: what runs, and what a trust OK was for.
+    /// A folder, with its files as they were read.
     Dir { dir: PathBuf, files: Arc<[(String, String)]> },
     /// Non-script metadata/asset files (`plugin.manifest.json`, `icons/*.svg`; `locales/` are packed into
     /// `catalogs` and precompiled scripts live exclusively in `psbc`), build-time precompiled
@@ -73,11 +67,11 @@ pub struct Found {
     pub origin: Origin,
     pub tier: Tier,
     pub error: Option<String>,
-    /// The SHA-256 of its files, when it asks for trust.
+    /// The SHA-256 of its files, when computed (e.g. for sidecar package diffing).
     pub hash: Option<String>,
     /// Optional user/package configuration options exposed on `ctx.options`.
     pub options: Option<serde_json::Value>,
-    /// Optional provenance label (e.g. npm package name & version) shown in trust UI and Settings.
+    /// Optional provenance label (e.g. npm package name & version) shown in Settings.
     pub provenance: Option<String>,
     /// Originating server key for remote package plugins (None for local or built-in plugins).
     pub server: Option<String>,
@@ -406,6 +400,12 @@ impl Origin {
         }
     }
 
+    /// Pre-sanitizes embedded `icons/<name>.svg` files fenced by [`crate::icons::rest_generation`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prewarm_icons(&self, rest_gen: u64) {
+        if let Origin::Embedded { files, .. } = self { crate::icons::prewarm_static_files_at(files, rest_gen); }
+    }
+
     /// The SHA-256 of every file (and embedded `.psbc` bytecode) in this origin without cloning
     /// its file list.
     pub fn content_hash(&self) -> String {
@@ -677,17 +677,19 @@ pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, St
     intern_icons_iter(plugin, files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
 }
 
+pub(crate) fn icon_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+    let segs = name.split('/').count();
+    (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some(name)
+}
+
 fn intern_icons_iter<'a>(
     plugin: &str,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<(String, String)> {
     let entries: Vec<(&str, &str)> = files
         .into_iter()
-        .filter_map(|(path, svg)| {
-            let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            let segs = name.split('/').count();
-            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
-        })
+        .filter_map(|(path, svg)| icon_name(path).map(|name| (name, svg)))
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
 }

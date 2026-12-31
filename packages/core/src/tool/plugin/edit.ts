@@ -9,8 +9,8 @@ export * as EditTool from "./edit.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
-import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
+import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
@@ -61,19 +61,20 @@ const findLineOccurrences = (content: string, search: string) => {
   const trailingNewline = search.endsWith("\n")
   const expected = search.split("\n")
   if (trailingNewline) expected.pop()
-  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)]
-    .filter((match) => match[0] !== "")
-    .map((match) => {
-      const newline = match[0].endsWith("\n")
-      const text = newline ? match[0].slice(0, -1) : match[0]
-      return {
+  const lines = [...content.matchAll(/[^\n]*(?:\n|$)/g)].flatMap((match) => {
+    if (match[0] === "") return []
+    const newline = match[0].endsWith("\n")
+    const text = newline ? match[0].slice(0, -1) : match[0]
+    return [
+      {
         start: match.index,
         end: match.index + match[0].length,
         text,
         contentEnd: match.index + text.length - (text.endsWith("\r") ? 1 : 0),
         newline,
-      }
-    })
+      },
+    ]
+  })
   const candidates = lines.flatMap((line, index) => {
     const actual = lines.slice(index, index + expected.length)
     if (actual.length !== expected.length) return []
@@ -128,7 +129,11 @@ const withRegionEndings = (region: string, replacement: string, fallback: string
   const key = (line: string) => normalizeForMatch(line.trimEnd())
   const source = alignLines(before.map(key), after.map(key))
   return after
-    .map((line, index) => (index === after.length - 1 ? line : line + (endings[source[index]!] ?? fallback)))
+    .map((line, index) => {
+      if (index === after.length - 1) return line
+      const sourceIndex = source[index]
+      return line + (sourceIndex === undefined ? fallback : (endings[sourceIndex] ?? fallback))
+    })
     .join("")
 }
 
@@ -204,13 +209,117 @@ const matchView = (source: string, oldString: string, newString: string) => {
 }
 
 const hintLines = 12
+const hintContextBefore = 3
 const hintLineLength = 200
+const hintScanLines = 20_000
+const hintMinSimilarity = 0.6
+const maxShownMatches = 5
+const matchSnippetLength = 120
+
+const formatHintLines = (lines: string[], from: number, to: number) =>
+  [
+    "The closest lines in the file:",
+    ...lines
+      .slice(from, to)
+      .map(
+        (line, index) =>
+          `${from + index + 1}: ${line.length > hintLineLength ? `${line.slice(0, hintLineLength)}…` : line}`,
+      ),
+  ].join("\n")
+
+const bigrams = (text: string) => {
+  const counts = new Map<string, number>()
+  for (let index = 0; index < text.length - 1; index++) {
+    const pair = text.slice(index, index + 2)
+    counts.set(pair, (counts.get(pair) ?? 0) + 1)
+  }
+  return counts
+}
+
+const diceSimilarity = (needle: Map<string, number>, needleCount: number, candidate: string) => {
+  const candidateCount = candidate.length - 1
+  if (needleCount <= 0 || candidateCount <= 0) return 0
+  const seen = new Map<string, number>()
+  let shared = 0
+  for (let index = 0; index < candidateCount; index++) {
+    const pair = candidate.slice(index, index + 2)
+    const available = needle.get(pair)
+    if (!available) continue
+    const used = seen.get(pair) ?? 0
+    if (used < available) {
+      shared++
+      seen.set(pair, used + 1)
+    }
+  }
+  return (2 * shared) / (needleCount + candidateCount)
+}
+
+const shortMissHint = (lines: string[], search: string[], key: (line: string) => string) => {
+  const trimmed = search.at(-1) === "" ? search.slice(0, -1) : search
+  if (trimmed.length === 0 || trimmed.length > 3) return
+  const needle = trimmed.map(key).join(" ").trim()
+  if (needle.length < 6 || needle.length > 400 || !/[\p{L}\p{N}]/u.test(needle)) return
+  const needleBigrams = bigrams(needle)
+  const needleCount = needle.length - 1
+  const limit = Math.min(lines.length, hintScanLines) - trimmed.length + 1
+  let bestIndex = -1
+  let bestScore = hintMinSimilarity
+  for (let index = 0; index < limit; index++) {
+    const candidate =
+      trimmed.length === 1
+        ? key(lines[index]!)
+        : lines
+            .slice(index, index + trimmed.length)
+            .map(key)
+            .join(" ")
+            .trim()
+    if (candidate.length === 0 || candidate.length > 400) continue
+    const ratio = candidate.length / needle.length
+    if (ratio < 0.4 || ratio > 2.5) continue
+    const score = diceSimilarity(needleBigrams, needleCount, candidate)
+    if (score >= bestScore && (bestIndex === -1 || score > bestScore)) {
+      bestScore = score
+      bestIndex = index
+    }
+  }
+  if (bestIndex === -1) return
+  return formatHintLines(lines, bestIndex, bestIndex + trimmed.length)
+}
+
+const matchHint = (source: string, matches: Match[]) => {
+  const starts = [0]
+  for (let index = source.indexOf("\n"); index !== -1; index = source.indexOf("\n", index + 1)) {
+    starts.push(index + 1)
+  }
+  const counts = new Map<number, number>()
+  for (const match of matches) {
+    let offset = match.start
+    while (offset < match.end && (source[offset] === "\r" || source[offset] === "\n")) offset++
+    const anchor = offset < match.end ? offset : match.start
+    const lineIndex = countBefore(starts, anchor + 1) - 1
+    counts.set(lineIndex, (counts.get(lineIndex) ?? 0) + 1)
+  }
+  const entries = [...counts]
+  const shown = entries.slice(0, maxShownMatches).map(([lineIndex, count]) => {
+    const lineStart = starts[lineIndex]!
+    const next = starts[lineIndex + 1]
+    const lineEnd = next === undefined ? source.length : next - 1
+    const raw = source.slice(lineStart, lineEnd).replace(/\r$/, "").trim()
+    const snippet = raw.length > matchSnippetLength ? `${raw.slice(0, matchSnippetLength)}…` : raw
+    const suffix = count > 1 ? ` (${count} matches)` : ""
+    return `${lineIndex + 1}: ${snippet}${suffix}`
+  })
+  const remaining = entries.length - maxShownMatches
+  if (remaining > 0) shown.push(`... and ${remaining} more ${remaining === 1 ? "line" : "lines"}`)
+  return ["Matches:", ...shown].join("\n")
+}
 
 /**
  * A short hint for an oldString miss, so the next attempt can succeed without rereading the file: newString is
  * already there (often an edit that already applied), or the lines closest to oldString, numbered like Read output.
- * Lines vote for where oldString starts when they match ignoring all whitespace; at least half must agree. Only the
- * span from the first to the last line that matched is shown, so padding oldString cannot reveal the lines after it.
+ * Lines vote for where oldString starts when they match ignoring all whitespace; at least half must agree. The window
+ * stays within the non-blank search span (so blank-line padding cannot reveal trailing lines) and centers on the
+ * first differing line when the span exceeds `hintLines`. Short 1-to-3-line misses fall back to bigram similarity.
  */
 const missHint = (source: string, oldString: string, newString: string) => {
   const view = source.replaceAll(crlf, "\n")
@@ -237,23 +346,32 @@ const missHint = (source: string, oldString: string, newString: string) => {
     return true
   }).length
   const [start, count] = [...votes].reduce((best, vote) => (vote[1] > best[1] ? vote : best), [0, 0])
-  if (count === 0 || count * 2 < wanted) return
-  const matched = search.flatMap((line, offset) => {
-    const value = key(line)
+  if (count === 0 || count * 2 < wanted) return shortMissHint(lines, search, key)
+  const firstNonBlank = search.findIndex((line) => key(line) !== "")
+  const lastNonBlank = search.findLastIndex((line) => key(line) !== "")
+  if (firstNonBlank === -1 || lastNonBlank === -1) return
+  const spanFrom = Math.max(0, start + firstNonBlank)
+  const spanTo = Math.min(lines.length, start + lastNonBlank + 1)
+  if (spanFrom >= spanTo) return
+  let firstDiff = -1
+  for (let offset = firstNonBlank; offset <= lastNonBlank; offset++) {
     const index = start + offset
-    return value !== "" && index >= 0 && index < lines.length && key(lines[index]) === value ? [index] : []
-  })
-  const from = matched[0]
-  const to = Math.min(matched.at(-1)! + 1, from + hintLines)
-  return [
-    "The closest lines in the file:",
-    ...lines
-      .slice(from, to)
-      .map(
-        (line, index) =>
-          `${from + index + 1}: ${line.length > hintLineLength ? `${line.slice(0, hintLineLength)}…` : line}`,
-      ),
-  ].join("\n")
+    if (index < 0 || index >= lines.length) {
+      firstDiff = Math.min(Math.max(index, spanFrom), spanTo - 1)
+      break
+    }
+    if (normalizeForMatch(lines[index]!.trimEnd()) !== normalizeForMatch(search[offset]!.trimEnd())) {
+      firstDiff = index
+      break
+    }
+  }
+  const focus = firstDiff === -1 ? spanFrom : firstDiff
+  const from =
+    spanTo - spanFrom <= hintLines
+      ? spanFrom
+      : Math.max(spanFrom, Math.min(focus - hintContextBefore, spanTo - hintLines))
+  const to = Math.min(spanTo, from + hintLines)
+  return formatHintLines(lines, from, to)
 }
 
 /** Number of sorted positions strictly before offset. */
@@ -279,36 +397,33 @@ export const Plugin = {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    const flags = yield* Flag.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: flags.current().full_codemode.enabled
-            ? {
-                codemode: {
-                  pinned: true,
-                  description:
-                    "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate.",
-                },
-                permission: "edit",
-              }
-            : { codemode: false, permission: "edit" },
+          options: {
+            codemode: {
+              pinned: true,
+              description:
+                "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate. Concurrent edits to the same file are serialized, so non-overlapping edits can run in parallel.",
+            },
+            permission: "edit",
+          },
           description:
-            "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
+            "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable. Concurrent edits to the same file are serialized, so non-overlapping edits can run in parallel.",
           input: Input,
           output: Output,
           execute: (input, context) => {
             return Effect.gen(function* () {
               if (input.oldString === input.newString) {
                 return yield* new ToolFailure({
-                  message: "No changes to apply: oldString and newString are identical.",
+                  message: `No changes to apply to ${input.path}: oldString and newString are identical.`,
                 })
               }
               if (input.oldString === "") {
                 return yield* new ToolFailure({
-                  message: "oldString must not be empty. Use write to create or overwrite a file.",
+                  message: `oldString must not be empty in ${input.path}. Use write to create or overwrite a file.`,
                 })
               }
 
@@ -347,23 +462,48 @@ export const Plugin = {
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
+              // An edit that cannot apply has nothing to approve: report a policy denial, but never ask.
+              if (preview) yield* fileWrite.authorize(target, context, preview)
+              else
+                yield* permission.assertNotDenied(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows({
-                  action: "read",
-                  resources: [target.resource],
-                  save: ["*"],
-                  ...Permission.invocation(context),
-                })
+                const readable = yield* permission.allows(
+                  {
+                    action: "read",
+                    resources: [target.resource],
+                    save: ["*"],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
                 })
               }
               if (replacements > 1 && input.replaceAll !== true) {
+                // Match snippets show file contents, so only when reading this file is already allowed.
+                const readable = yield* permission.allows(
+                  {
+                    action: "read",
+                    resources: [target.resource],
+                    save: ["*"],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
+                const hint = readable ? matchHint(source, matches) : undefined
                 return yield* new ToolFailure({
-                  message: `Found ${replacements} matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.`,
+                  message: `Found ${replacements} matches for oldString in ${input.path}, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.${hint ? `\n\n${hint}` : ""}`,
                 })
               }
               if (replaced === source) {

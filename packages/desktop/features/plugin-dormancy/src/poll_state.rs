@@ -30,7 +30,7 @@ pub(crate) const QUIESCENT_SLEEP_CHECK_SECS: f64 = 1.0;
 /// Keyed Rune frame wake ensuring `lifecycle::poll` wakes at the earliest pending JS timer or
 /// live deferred-task deadline (`Script::next_deadline()`), including timers armed outside
 /// `Script::poll` (for example via `spawn_fn_with(..., None)` or `eval_fn`).
-const PLUGIN_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0x706c_675f_746d_7231);
+const PLUGIN_TIMER_WAKE_KEY: WakeKey = WakeKey::new(0x706c_675f_746d_7230);
 
 /// Explicit readiness of dormant plugin wake work on a window.
 #[derive(Clone, Copy, Debug, PartialEq)]

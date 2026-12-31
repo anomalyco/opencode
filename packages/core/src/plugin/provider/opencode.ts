@@ -23,6 +23,7 @@ import { Flag } from "../../flag.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
+import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { AbsolutePath } from "../../schema.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -33,10 +34,18 @@ import { OpencodeArtifacts } from "./opencode-artifacts.js"
 import { OpencodeWatches } from "./opencode-watches.js"
 import { ProviderRefresh } from "./refresh.js"
 
-const clientID = "opencode-cli"
+const defaultClientID = "opencode-cli"
+// Upgrade-compatible only: OAuth binds refresh/revoke to the issuing client_id, so downgrading requires signing in again.
+const clientIDs = new Set(["opencode-cli", "opencode-tui", "opencode-desktop"])
+const resolveClientID = (value: unknown) =>
+  typeof value === "string" && clientIDs.has(value) ? value : defaultClientID
 const methodID = Integration.MethodID.make("device")
 const pollInterval = Duration.minutes(5)
 const pollJitter = Duration.minutes(1)
+const defaultDeviceLifetime = Duration.minutes(10)
+const maxDeviceLifetime = Duration.hours(1)
+const devicePollTimeout = Duration.seconds(15)
+const maxDevicePollBackoff = Duration.seconds(60)
 const Device = Schema.Struct({
   device_code: Schema.String,
   user_code: Schema.String,
@@ -61,8 +70,6 @@ const SsoRequired = Schema.Struct({
   connectionId: Schema.String,
 })
 const InvalidGrant = Schema.Struct({ error: Schema.Literal("invalid_grant") })
-// Console's 401 when the session behind the access token was revoked or expired.
-const Unauthorized = Schema.Struct({ _tag: Schema.Literal("Unauthorized") })
 // The workspace's instructions arrive whole, its skills as versions whose files download separately.
 const ConsoleInstructions = Schema.Struct({
   instructions: Schema.Array(Schema.Struct({ id: Schema.String, content: Schema.String })),
@@ -81,7 +88,6 @@ type ConsoleConfig = NonNullable<Effect.Success<ReturnType<typeof fetchConfig>>>
   readonly instructions: (typeof ConsoleInstructions.Type)["instructions"]
   readonly skills: (typeof ConsoleSkills.Type)["skills"]
 }
-const signedOutMessage = "Reconnect OpenCode Console to continue"
 const ssoMessage = (organization: string | undefined) =>
   `Sign in with SSO again to use ${organization ?? "your OpenCode Console organization"}`
 
@@ -91,13 +97,6 @@ class SsoRequiredError extends Schema.TaggedError<SsoRequiredError>()("OpencodeC
 }) {
   override get message() {
     return `${ssoMessage(this.organization)}.`
-  }
-}
-
-// The Console session or refresh token was revoked or expired; only a new device login recovers.
-class SignedOutError extends Schema.TaggedError<SignedOutError>()("OpencodeConsole.SignedOut", {}) {
-  override get message() {
-    return `${signedOutMessage}.`
   }
 }
 
@@ -116,11 +115,18 @@ function oauth(http: HttpClient.HttpClient) {
           hidden: true,
           default: ConsoleAccess.defaultServer,
         },
+        {
+          key: "client_id",
+          type: "string",
+          hidden: true,
+          default: defaultClientID,
+        },
       ],
     },
     authorize: (answer) =>
       Effect.gen(function* () {
         const server = yield* normalizeServer(answer.server ?? ConsoleAccess.defaultServer)
+        const clientID = resolveClientID(answer.client_id)
         const device = yield* post(
           http,
           `${server}/auth/device/code`,
@@ -136,11 +142,29 @@ function oauth(http: HttpClient.HttpClient) {
           catch: (cause) =>
             new Error(`Invalid device verification URL: ${cause instanceof Error ? cause.message : String(cause)}`),
         })
+        const created = yield* Clock.currentTimeMillis
+        const lifetime =
+          Number.isFinite(device.expires_in) && device.expires_in > 0
+            ? Math.min(device.expires_in * 1000, Duration.toMillis(maxDeviceLifetime))
+            : undefined
+        const expiresAt = lifetime === undefined ? undefined : created + lifetime
+        const interval =
+          Number.isFinite(device.interval) && device.interval >= 0
+            ? Duration.seconds(device.interval)
+            : Duration.seconds(5)
         return {
           mode: "auto" as const,
           url: verification.href,
           instructions: `Enter code: ${device.user_code}`,
-          callback: poll(http, server, device.device_code, Duration.seconds(device.interval)),
+          ...(expiresAt === undefined ? {} : { expiresAt }),
+          callback: poll(
+            http,
+            server,
+            clientID,
+            device.device_code,
+            interval,
+            expiresAt ?? created + Duration.toMillis(defaultDeviceLifetime),
+          ),
         }
       }),
     refresh: (credential) =>
@@ -148,11 +172,11 @@ function oauth(http: HttpClient.HttpClient) {
         const response = yield* send(http, `${ConsoleAccess.server(credential)}/auth/device/token`, {
           grant_type: "refresh_token",
           refresh_token: credential.refresh,
-          client_id: clientID,
+          client_id: resolveClientID(credential.metadata?.clientID),
         })
         if (response.status === 400) {
           const body = yield* HttpClientResponse.schemaBodyJson(InvalidGrant)(response).pipe(Effect.option)
-          if (Option.isSome(body)) return yield* new SignedOutError()
+          if (Option.isSome(body)) return yield* new ConsoleAccess.SignedOutError()
         }
         const token = yield* HttpClientResponse.filterStatusOk(response).pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(Token)),
@@ -184,7 +208,7 @@ function oauth(http: HttpClient.HttpClient) {
             HttpClientRequest.bodyUrlParams({
               token: credential.refresh,
               token_type_hint: "refresh_token",
-              client_id: clientID,
+              client_id: resolveClientID(credential.metadata?.clientID),
             }),
           ),
         )
@@ -273,7 +297,7 @@ export const OpencodePlugin = define<
               force,
               // A sign-in error is Console's answer for this sign-in, so it is shared like a config rather than
               // replaced by the last config, as a network failure is.
-              load: fetchConfig(http, credential).pipe(
+              load: fetchConfig(http, credential, force).pipe(
                 Effect.map((remote) => ({ remote })),
                 Effect.catch((cause) =>
                   connectionStatus(cause) ? Effect.succeed({ failed: cause }) : Effect.fail(cause),
@@ -517,7 +541,7 @@ export const OpencodePlugin = define<
       )
       if (hasKey) return
       for (const model of models.list(item.provider.id)) {
-        if (!model.cost.some((cost) => cost.input > 0)) continue
+        if (Model.isFree(model)) continue
         models.update(item.provider.id, model.id, (draft) => {
           draft.enabled = false
         })
@@ -546,7 +570,8 @@ export const OpencodePlugin = define<
         { concurrency: 5, discard: true },
       )
     })
-    const refresh = () => loading.withPermit(load().pipe(Effect.andThen(apply)))
+    // A new login or account switch bypasses cached config so newly purchased Go or balance shows up right away.
+    const refresh = () => loading.withPermit(load(pollInterval, true).pipe(Effect.andThen(apply)))
     // Annotated: `apply` re-registers the hooks that call `check`, which would otherwise make inference circular.
     const check = (maxAge?: Duration.Input): Effect.Effect<void> =>
       loading.withPermit(
@@ -558,7 +583,7 @@ export const OpencodePlugin = define<
     // Annotated for the same reason `check` is: `apply` re-registers the hooks that call this.
     // Returns false when a config load already holds the permit. Waiting for it would make the refusal outlast the
     // 8s bound, and that load applies the same snapshot when it finishes.
-    const refreshGoActive = (): Effect.Effect<boolean> =>
+    const refreshFresh = (): Effect.Effect<boolean> =>
       loading
         .withPermitsIfAvailable(1)(
           Effect.gen(function* () {
@@ -569,23 +594,14 @@ export const OpencodePlugin = define<
         .pipe(
           Effect.map(Option.isSome),
           Effect.catchCause((cause) =>
-            Effect.logWarning("failed to refresh Console config after a Go-active refusal", { cause }).pipe(
-              Effect.as(true),
-            ),
+            Effect.logWarning("failed to refresh Console config", { cause }).pipe(Effect.as(true)),
           ),
         )
 
-    // Usage limits ask for a reload when Console starts reporting Go for the workspace, since the config fetched before
-    // the subscription still lacks its provider. A config that already lists Go needs nothing.
+    // Explicit refresh requests (such as usage limits, throttled to once a minute per workspace) fetch fresh config
+    // even when Go is already listed, so newly purchased Go or funded paid models arrive without waiting for a poll.
     const refreshRequests = yield* ProviderRefresh.Service
-    yield* refreshRequests.register(
-      "opencode",
-      Effect.suspend(() =>
-        snapshot.remote?.providers?.["opencode-go"] === undefined
-          ? refreshGoActive().pipe(Effect.asVoid)
-          : Effect.void,
-      ),
-    )
+    yield* refreshRequests.register("opencode", refreshFresh().pipe(Effect.asVoid))
 
     // Console inference rejects a missing SSO sign-in with a generic 401/403. Re-check the Console config, which
     // reports the reason, and replace the response with instructions when the connection needs the user.
@@ -608,7 +624,7 @@ export const OpencodePlugin = define<
         // Refresh now even when the poll cached a config moments ago: this refusal can arrive before the purchase's
         // config did. Bound only the fetch: a catalog reload that already saved the new config must run to completion,
         // or later checks would see it unchanged and skip the reload.
-        if (!(yield* refreshGoActive())) goActiveCheck = undefined
+        if (!(yield* refreshFresh())) goActiveCheck = undefined
         return
       }
       if (event.response.status !== 401 && event.response.status !== 403) return
@@ -620,7 +636,8 @@ export const OpencodePlugin = define<
         {
           error: {
             type: "authentication_error",
-            message: `${status.message}.`,
+            message: status.url ? `${status.message}: ${status.url}` : `${status.message}.`,
+            ...(status.url ? { url: status.url } : {}),
           },
         },
         { status: event.response.status },
@@ -658,17 +675,19 @@ export const OpencodePlugin = define<
   }),
 })
 
-function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Credential.OAuth) {
+function fetchConfig(http: HttpClient.HttpClient, value: Credential.Key | Credential.OAuth, fresh = false) {
   return ConsoleAccess.request(http, {
-    url: `${ConsoleAccess.server(value)}/api/v2/config`,
+    url: `${ConsoleAccess.server(value)}/api/v2/config${fresh ? "?fresh=true" : ""}`,
     headers: ConsoleAccess.headers(value),
   }).pipe(
     Effect.flatMap((response) =>
       Effect.gen(function* () {
         if (response.status === 404) return undefined
         if (response.status === 401) {
-          const body = yield* HttpClientResponse.schemaBodyJson(Unauthorized)(response).pipe(Effect.option)
-          if (Option.isSome(body)) return yield* new SignedOutError()
+          const body = yield* HttpClientResponse.schemaBodyJson(ConsoleAccess.Unauthorized)(response).pipe(
+            Effect.option,
+          )
+          if (Option.isSome(body)) return yield* new ConsoleAccess.SignedOutError()
         }
         if (response.status === 403) {
           const body = yield* HttpClientResponse.schemaBodyJson(SsoRequired)(response).pipe(Effect.option)
@@ -738,10 +757,10 @@ function connectionStatus(cause: unknown): IntegrationConnection.Status | undefi
       url: cause.url,
     }
   if (
-    cause instanceof SignedOutError ||
-    (cause instanceof Integration.AuthorizationError && cause.cause instanceof SignedOutError)
+    cause instanceof ConsoleAccess.SignedOutError ||
+    (cause instanceof Integration.AuthorizationError && cause.cause instanceof ConsoleAccess.SignedOutError)
   )
-    return { status: "needs_auth", message: signedOutMessage }
+    return { status: "needs_auth", message: ConsoleAccess.signedOutMessage }
   return undefined
 }
 
@@ -863,32 +882,88 @@ function normalizeServer(input: unknown) {
   })
 }
 
-function poll(http: HttpClient.HttpClient, server: string, deviceCode: string, interval: Duration.Duration) {
-  const loop = (wait: Duration.Duration): Effect.Effect<Credential.OAuth, unknown> =>
-    Effect.gen(function* () {
-      yield* Effect.sleep(wait)
-      const result = yield* post(
-        http,
-        `${server}/auth/device/token`,
-        {
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: deviceCode,
-          client_id: clientID,
-        },
-        DeviceToken,
-        false,
-      )
-      if ("access_token" in result) return yield* credential(http, server, result)
-      if (result.error === "authorization_pending") return yield* loop(wait)
-      if (result.error === "slow_down") {
-        return yield* loop(Duration.sum(wait, Duration.seconds(5)))
+function poll(
+  http: HttpClient.HttpClient,
+  server: string,
+  clientID: string,
+  deviceCode: string,
+  interval: Duration.Duration,
+  expiresAt: number,
+) {
+  const tokenRequest = Effect.gen(function* () {
+    const request = yield* HttpClientRequest.post(`${server}/auth/device/token`).pipe(
+      HttpClientRequest.acceptJson,
+      HttpClientRequest.schemaBodyJson(Schema.Record(Schema.String, Schema.String))({
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: deviceCode,
+        client_id: clientID,
+      }),
+    )
+    const response = yield* HttpClient.withScope(http).execute(request)
+    if (response.status === 408 || response.status === 429 || response.status >= 500) {
+      return {
+        _tag: "retry" as const,
+        status: response.status,
+        retryAfter: response.headers["retry-after"],
       }
-      return yield* Effect.fail(new Error(`Device authorization failed: ${result.error}`))
+    }
+    const body = yield* HttpClientResponse.schemaBodyJson(DeviceToken)(response)
+    return { _tag: "body" as const, body }
+  }).pipe(Effect.scoped, Effect.timeout(devicePollTimeout))
+  const loop = (
+    wait: Duration.Duration,
+    delay: Duration.Duration,
+    failures: number,
+  ): Effect.Effect<Credential.OAuth, unknown> =>
+    Effect.gen(function* () {
+      const remaining = expiresAt - (yield* Clock.currentTimeMillis)
+      if (remaining <= 0) return yield* Effect.fail(new Error(deviceErrorMessage("expired_token")))
+      yield* Effect.sleep(Duration.min(delay, Duration.millis(remaining)))
+      if ((yield* Clock.currentTimeMillis) >= expiresAt) {
+        return yield* Effect.fail(new Error(deviceErrorMessage("expired_token")))
+      }
+      const outcome = yield* tokenRequest.pipe(
+        Effect.catch((error) =>
+          SharedCache.transient(error)
+            ? Effect.succeed({ _tag: "retry" as const, status: 0, retryAfter: undefined })
+            : Effect.fail(error),
+        ),
+      )
+      if (outcome._tag === "retry") {
+        return yield* loop(wait, deviceRetryDelay(wait, failures, outcome.status, outcome.retryAfter), failures + 1)
+      }
+      const result = outcome.body
+      if ("access_token" in result) return yield* credential(http, server, clientID, result)
+      if (result.error === "authorization_pending") return yield* loop(wait, wait, 0)
+      if (result.error === "slow_down") {
+        const next = Duration.min(Duration.sum(wait, Duration.seconds(5)), maxDevicePollBackoff)
+        return yield* loop(next, next, 0)
+      }
+      return yield* Effect.fail(new Error(deviceErrorMessage(result.error)))
     })
-  return loop(interval)
+  return loop(interval, interval, 0)
 }
 
-function credential(http: HttpClient.HttpClient, server: string, token: typeof Token.Type) {
+function deviceRetryDelay(wait: Duration.Duration, failures: number, status: number, retryAfter: string | undefined) {
+  if (status === 429) {
+    const seconds = retryAfter?.trim() ? Number(retryAfter) : Number.NaN
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Duration.min(Duration.seconds(seconds), maxDevicePollBackoff)
+    }
+    return Duration.min(Duration.sum(wait, Duration.seconds(5 * (failures + 1))), maxDevicePollBackoff)
+  }
+  const base = Math.max(Duration.toMillis(wait), 1000)
+  return Duration.millis(Math.min(base * 2 ** Math.min(failures, 5), Duration.toMillis(maxDevicePollBackoff)))
+}
+
+// Keep the OAuth error code in the message: Desktop's connect dialog matches these substrings for localized copy.
+function deviceErrorMessage(code: string) {
+  if (code === "expired_token") return "Sign-in code expired. Start again to get a new code. (expired_token)"
+  if (code === "access_denied") return "Sign-in was denied in OpenCode Console. (access_denied)"
+  return `Device authorization failed: ${code}`
+}
+
+function credential(http: HttpClient.HttpClient, server: string, clientID: string, token: typeof Token.Type) {
   return Effect.gen(function* () {
     const [user, orgs] = yield* Effect.all(
       [
@@ -912,6 +987,7 @@ function credential(http: HttpClient.HttpClient, server: string, token: typeof T
       expires: Date.now() + token.expires_in * 1000,
       metadata: {
         server,
+        clientID,
         accountID: user.id,
         email: user.email,
         orgID: org?.id,
@@ -932,10 +1008,9 @@ function post<S extends Schema.Top>(
   url: string,
   body: Record<string, string | boolean>,
   schema: S,
-  statusOk = true,
 ) {
   return send(http, url, body).pipe(
-    Effect.flatMap((response) => (statusOk ? HttpClientResponse.filterStatusOk(response) : Effect.succeed(response))),
+    Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
   )
 }
