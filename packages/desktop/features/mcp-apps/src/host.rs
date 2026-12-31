@@ -78,6 +78,13 @@ pub trait McpAppsHost: AppEnv {
     fn mcp_apps_disabled(&self, session: &str) -> bool;
     fn app_version(&self) -> String;
     fn open_external_url(&mut self, tx: &mut Tx, url: &str);
+    fn submit_mcp_app_message(
+        &mut self,
+        server: &ServerKey,
+        session: &str,
+        message_text: &str,
+        tx: &mut Tx,
+    ) -> Result<(), String>;
 
     // --- Side-panel integration ---
 

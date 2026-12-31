@@ -169,6 +169,16 @@ mod native {
             crate::open_in::open_external(tx, url);
         }
 
+        fn submit_mcp_app_message(
+            &mut self,
+            server: &ServerKey,
+            session: &str,
+            message_text: &str,
+            tx: &mut Tx,
+        ) -> Result<(), String> {
+            super::super::context::submit_message(self, server, session, message_text, tx)
+        }
+
         fn side_panel_open(&self) -> bool {
             opencode_feature_panels::side_open(self)
         }
@@ -332,11 +342,28 @@ mod native {
     pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
         state::on_ime(app, ime)
     }
+
+    pub fn context_chips(app: &App, palette: &Pal) -> Vec<El> {
+        super::super::context::context_chips(app, palette)
+    }
+
+    pub fn context_stamp(app: &App) -> u64 {
+        super::super::context::context_stamp(app)
+    }
+
+    pub fn append_context_to_prompt(
+        app: &App,
+        session: Option<&str>,
+        base_text: String,
+    ) -> String {
+        super::super::context::append_context_to_prompt(app, session, base_text)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    MCP_APPS, McpAppsFeature, active_visible_tab_ids, close_all, forget_session_on,
+    MCP_APPS, McpAppsFeature, active_visible_tab_ids, append_context_to_prompt, close_all,
+    context_chips, context_stamp, forget_session_on,
     group_height, has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed,
     on_flag_disabled, on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
     panel_tab_on_active_server, panel_version, render, render_group, stamp,
@@ -345,6 +372,8 @@ pub use native::{
 #[cfg(target_arch = "wasm32")]
 mod web {
     use opencode_feature_mcp_apps::{McpApps, web as stubs};
+    use opencode_ui::palette::Pal;
+    use rune::El;
     use opencode_kernel::{Feature, KernelBuilder, Slot};
 
     use crate::App;
@@ -378,7 +407,26 @@ mod web {
     pub fn on_ime(_app: &mut App, _ime: &rune::Ime) -> bool {
         stubs::on_ime()
     }
+
+    pub fn context_chips(_app: &App, _palette: &Pal) -> Vec<El> {
+        Vec::new()
+    }
+
+    pub fn context_stamp(_app: &App) -> u64 {
+        0
+    }
+
+    pub fn append_context_to_prompt(
+        _app: &App,
+        _session: Option<&str>,
+        base_text: String,
+    ) -> String {
+        base_text
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{MCP_APPS, McpAppsFeature, has_pending_work, on_ime, on_rest, panel_version};
+pub use web::{
+    MCP_APPS, McpAppsFeature, append_context_to_prompt, context_chips, context_stamp,
+    has_pending_work, on_ime, on_rest, panel_version,
+};

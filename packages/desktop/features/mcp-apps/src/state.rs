@@ -25,6 +25,10 @@ use super::machine::{
     PagePhase, Placement, ReadyView, TabEvent, TabPhase, ViewEffect, ViewEvent, ViewPhase, step_tab, step_view,
 };
 use super::panel;
+pub use super::model_context::{
+    ActiveModelContext, ModelContextUpdate, active_model_contexts, clear_model_context,
+    format_active_model_contexts_for_prompt, has_active_model_contexts, model_context_version,
+};
 use super::protocol::{ExtractedView, McpAppCall, McpAppDocument, extract_views};
 use super::reveal::Reveal;
 use super::server::McpAppHttpServer;
@@ -83,6 +87,7 @@ pub struct McpAppEntry {
     pub(super) placement: Placement,
     pub(super) last_used: Instant,
     pub(super) mount_gen: u64,
+    pub(super) model_context: Option<ModelContextUpdate>,
 }
 
 impl McpAppEntry {
@@ -108,6 +113,7 @@ pub struct McpApps {
     pub(super) token_to_key: HashMap<String, ViewKey>,
     session_revs: HashMap<ServerKey, HashMap<String, u64>>,
     pub(super) panel_rev: u64,
+    pub(super) model_context_rev: u64,
     pub(super) opened_side_sessions: FxHashSet<(ServerKey, String)>,
     pub(super) groups: HashMap<ViewKey, super::group::GroupState>,
     next_group_seq: u64,
@@ -137,6 +143,7 @@ impl Default for McpApps {
             token_to_key: HashMap::new(),
             session_revs: HashMap::new(),
             panel_rev: 0,
+            model_context_rev: 0,
             opened_side_sessions: FxHashSet::default(),
             groups: HashMap::new(),
             next_group_seq: 1,
@@ -319,6 +326,7 @@ impl McpApps {
                 .saturating_add(k.session.capacity())
                 .saturating_add(k.tab_id.capacity());
             account_payload(&mut total, &e.call, &e.input);
+            if let Some(context) = &e.model_context { total = total.saturating_add(context.estimated_bytes()); }
             match &e.phase {
                 ViewPhase::Loading { .. } => {}
                 ViewPhase::Failed { message, .. } => {

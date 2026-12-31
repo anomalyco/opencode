@@ -577,6 +577,7 @@ impl ComposerHost for App {
             let _paused = attach_queue_untracked().then(rune::tracked::Paused::new);
             chips.extend(crate::add_selection::chips(self, p));
         }
+        chips.extend(crate::surfaces::mcp_apps::context_chips(self, p));
         chips
     }
     fn composer_has_extra_payload(&self) -> bool {

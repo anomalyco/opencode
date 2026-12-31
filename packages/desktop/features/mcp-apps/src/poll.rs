@@ -156,6 +156,7 @@ fn drain_ensures(
                     placement: Placement::Inline,
                     last_used: Instant::now(),
                     mount_gen,
+                    model_context: None,
                 },
             );
         }

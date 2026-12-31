@@ -13,11 +13,13 @@ use serde_json::{Map, Value, json};
 use super::host::McpAppsHost;
 use super::machine::{Placement, TabEvent, step_tab};
 use super::protocol::{
-    MCP_APP_MAX_HEIGHT, MCP_APP_PROTOCOL, RpcId, RpcMessage, clamp_height, decode_rpc, rpc_error,
+    MCP_APP_MAX_HEIGHT, MCP_APP_PROTOCOL, RpcId, RpcMessage, clamp_height,
+    decode_model_context_update, decode_rpc, decode_user_message_request, rpc_error,
     rpc_notification, rpc_result, strip_resource_types, validate_external_link,
 };
 use super::reveal::size_hidden_view;
 use super::server::{InboundPacket, McpAppHttpServer};
+use super::model_context::set_model_context;
 use super::state::{McpAppEntry, ViewKey};
 
 pub(super) fn handle_inbound(
@@ -44,21 +46,19 @@ pub(super) fn handle_inbound(
     };
     match msg.id {
         None => handle_notification(host, &key, &pkt.token, &msg, &srv, touched_sessions),
-        Some(ref id) => {
-            handle_request(
-                host,
-                &key,
-                &pkt.token,
-                id,
-                &msg,
-                &pkt.time_zone,
-                dark,
-                locale,
-                &srv,
-                tx,
-            );
-            false
-        }
+        Some(ref id) => handle_request(
+            host,
+            &key,
+            &pkt.token,
+            id,
+            &msg,
+            &pkt.time_zone,
+            dark,
+            locale,
+            &srv,
+            touched_sessions,
+            tx,
+        ),
     }
 }
 
@@ -141,8 +141,9 @@ fn handle_request(
     dark: bool,
     locale: &'static str,
     srv: &Arc<McpAppHttpServer>,
+    touched_sessions: &mut HashSet<(ServerKey, String)>,
     tx: &mut Tx,
-) {
+) -> bool {
     let params = msg.params.as_ref();
     match msg.method.as_str() {
         "ui/initialize" => {
@@ -166,6 +167,8 @@ fn handle_request(
                     "serverTools": {},
                     "serverResources": {},
                     "logging": {},
+                    "message": {},
+                    "updateModelContext": {},
                     "sandbox": { "csp": csp, "permissions": {} },
                 },
                 "hostContext": {
@@ -179,10 +182,20 @@ fn handle_request(
                 },
             });
             srv.push_rpc(token, &rpc_result(id, result));
+            false
         }
-        "ping" => srv.push_rpc(token, &rpc_result(id, json!({}))),
-        "tools/call" => dispatch_tool_call(host, key, token, id, params, srv),
-        "resources/read" => dispatch_resource_read(host, key, token, id, params, srv),
+        "ping" => {
+            srv.push_rpc(token, &rpc_result(id, json!({})));
+            false
+        }
+        "tools/call" => {
+            dispatch_tool_call(host, key, token, id, params, srv);
+            false
+        }
+        "resources/read" => {
+            dispatch_resource_read(host, key, token, id, params, srv);
+            false
+        }
         "ui/open-link" => {
             let valid = params
                 .and_then(|p| p.get("url"))
@@ -190,29 +203,79 @@ fn handle_request(
                 .and_then(validate_external_link);
             let Some(url) = valid else {
                 srv.push_rpc(token, &rpc_error(id, -32602, "Invalid URL"));
-                return;
+                return false;
             };
             host.open_external_url(tx, &url);
             srv.push_rpc(token, &rpc_result(id, json!({})));
+            false
         }
         "ui/request-display-mode" => {
             srv.push_rpc(token, &rpc_result(id, json!({ "mode": "inline" })));
+            false
         }
-        "ui/message" | "ui/update-model-context" => {
-            srv.push_rpc(
-                token,
-                &rpc_error(
-                    id,
-                    -32000,
-                    "OpenCode does not accept this from MCP Apps yet",
-                ),
-            );
+        "ui/update-model-context" => {
+            handle_update_model_context(host, key, token, id, params, srv, touched_sessions)
         }
+        "ui/message" => handle_user_message(host, key, token, id, params, srv, tx),
         _ => {
             srv.push_rpc(
                 token,
                 &rpc_error(id, -32601, format!("Method not found: {}", msg.method)),
             );
+            false
+        }
+    }
+}
+
+fn handle_update_model_context(
+    host: &mut dyn McpAppsHost,
+    key: &ViewKey,
+    token: &str,
+    id: &RpcId,
+    params: Option<&Value>,
+    srv: &McpAppHttpServer,
+    touched_sessions: &mut HashSet<(ServerKey, String)>,
+) -> bool {
+    let update = match decode_model_context_update(params) {
+        Ok(update) => update,
+        Err(reason) => {
+            srv.push_rpc(token, &rpc_error(id, -32602, reason));
+            return false;
+        }
+    };
+    let changed = set_model_context(host, key, update);
+    if changed {
+        touched_sessions.insert((key.server.clone(), key.session.clone()));
+    }
+    srv.push_rpc(token, &rpc_result(id, json!({})));
+    changed
+}
+
+fn handle_user_message(
+    host: &mut dyn McpAppsHost,
+    key: &ViewKey,
+    token: &str,
+    id: &RpcId,
+    params: Option<&Value>,
+    srv: &McpAppHttpServer,
+    tx: &mut Tx,
+) -> bool {
+    let request = match decode_user_message_request(params) {
+        Ok(request) => request,
+        Err(reason) => {
+            srv.push_rpc(token, &rpc_error(id, -32602, reason));
+            return false;
+        }
+    };
+    let message_text = request.render_text();
+    match host.submit_mcp_app_message(&key.server, &key.session, &message_text, tx) {
+        Ok(()) => {
+            srv.push_rpc(token, &rpc_result(id, json!({})));
+            true
+        }
+        Err(reason) => {
+            srv.push_rpc(token, &rpc_error(id, -32000, reason));
+            false
         }
     }
 }

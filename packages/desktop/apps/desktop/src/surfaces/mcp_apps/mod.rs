@@ -5,8 +5,13 @@
 //! the zero-sized no-op stubs without pulling in native dependencies.
 
 mod adapter;
+#[cfg(not(target_arch = "wasm32"))]
+mod context;
 
-pub use adapter::{MCP_APPS, McpAppsFeature, has_pending_work, on_ime, on_rest, panel_version};
+pub use adapter::{
+    MCP_APPS, McpAppsFeature, append_context_to_prompt, context_chips, context_stamp,
+    has_pending_work, on_ime, on_rest, panel_version,
+};
 pub use opencode_feature_mcp_apps::PLUGIN;
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -30,12 +30,13 @@ pub(crate) enum PromptOrigin<'a> {
     Deferred,
     Dictation(Option<&'a str>),
     Comment(Option<&'a str>),
+    McpApp,
 }
 
 impl<'a> PromptOrigin<'a> {
     fn launch_from(self) -> Option<&'a str> {
         match self {
-            Self::Editor | Self::Deferred => None,
+            Self::Editor | Self::Deferred | Self::McpApp => None,
             Self::Dictation(key) | Self::Comment(key) => key,
         }
     }
@@ -76,6 +77,9 @@ impl App {
     /// `QueueFirst`).
     pub fn submit_mode(&mut self, mode: SubmitMode, tx: &mut Tx) {
         self.submit_mode_from(mode, PromptOrigin::Editor, tx);
+    }
+    pub(crate) fn send_prompt_from_mcp_app(&mut self, tx: &mut Tx) {
+        self.send_prompt(SubmitMode::Default, PromptOrigin::McpApp, tx);
     }
 
     pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
@@ -201,7 +205,7 @@ impl App {
     }
 
     fn send_prompt(&mut self, mode: SubmitMode, origin: PromptOrigin<'_>, tx: &mut Tx) {
-        let clear_draft = !matches!(origin, PromptOrigin::Comment(_));
+        let clear_draft = !matches!(origin, PromptOrigin::Comment(_) | PromptOrigin::McpApp);
         let alternate = mode == SubmitMode::Alternate;
         // Held, not dropped, while the session still opens (`submit.rs`).
         if clear_draft && self.hold_submit(mode) { return; }
@@ -281,7 +285,7 @@ impl App {
         let trimmed = wire.text.trim();
         let has_slash_args = trimmed.contains(char::is_whitespace);
         let is_cd = matches!(trimmed.split_whitespace().next(), Some("/cd"));
-        if self.run_slash_with_mode(&wire.text, mode, tx) {
+        if !matches!(origin, PromptOrigin::McpApp) && self.run_slash_with_mode(&wire.text, mode, tx) {
             if has_slash_args && !is_cd && self.composer.text.is_empty() {
                 if session_view::TimelineHost::smooth_timeline(self)
                     && !session_view::TimelineHost::reduced_motion(self)
@@ -298,7 +302,7 @@ impl App {
         let sub_mode = match mode { SubmitMode::Default => "default", SubmitMode::Alternate => "alternate", SubmitMode::InPlace => "in-place", SubmitMode::QueueFirst => "queue-first" };
         let sub_sid = self.active_session_id().map(str::to_owned);
         let sub_dir = self.composer_directory();
-        let command = self.slash_command(&wire.text);
+        let command = (!matches!(origin, PromptOrigin::McpApp)).then(|| self.slash_command(&wire.text)).flatten();
         // Match official `packages/app/src/composer/submit.ts`: block live non-slash, non-shell
         // prompts when no available model is selected so the composer stays intact and no empty
         // session starts.
@@ -374,7 +378,11 @@ impl App {
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
         let text = match &command {
             Some((_, args)) => args.clone(),
-            None => opencode_kit::quote::model_text(&attachments::path_lines(&wire.text, &refs), &quotes),
+            None => crate::surfaces::mcp_apps::append_context_to_prompt(
+                self,
+                sub_sid.as_deref(),
+                opencode_kit::quote::model_text(&attachments::path_lines(&wire.text, &refs), &quotes),
+            ),
         };
         // Direct sends from a floating/inline comment field launch from that field; otherwise a
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
@@ -526,7 +534,7 @@ impl App {
                         self.composer_ext.attach.paths.extend(paths);
                         self.composer_ext.attach.context.extend(saved_context);
                         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-                        crate::queue::split::seal_replay_start(self, !matches!(origin, PromptOrigin::Comment(_)));
+                        crate::queue::split::seal_replay_start(self, !matches!(origin, PromptOrigin::Comment(_) | PromptOrigin::McpApp));
                         return;
                     }
                 } else {

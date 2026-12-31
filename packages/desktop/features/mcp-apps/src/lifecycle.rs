@@ -288,6 +288,9 @@ pub(super) fn remove_keys(
             let Some(entry) = state.entries.remove(k) else {
                 continue;
             };
+            if entry.model_context.is_some() {
+                state.model_context_rev = state.model_context_rev.wrapping_add(1).max(1);
+            }
             if entry.placement == Placement::SidePanel {
                 touched_panel = true;
                 close_tabs.push((k.session.clone(), panel::panel_key(&k.tab_id)));

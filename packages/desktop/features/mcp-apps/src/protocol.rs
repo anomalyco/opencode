@@ -18,6 +18,13 @@ pub const MCP_APP_MAX_HEIGHT: f32 = 640.0;
 pub const MAX_DOC_BYTES: usize = 8 * 1024 * 1024;
 /// Upper bound on a single incoming JSON-RPC message body (1 MiB).
 pub const MAX_MSG_BYTES: usize = 1024 * 1024;
+/// Upper bound on a serialized `ui/update-model-context` params payload (64 KiB).
+pub const MAX_MODEL_CONTEXT_BYTES: usize = 64 * 1024;
+/// Upper bound on a serialized `ui/message` params payload (64 KiB).
+pub const MAX_USER_MESSAGE_BYTES: usize = 64 * 1024;
+/// Maximum number of MCP `ContentBlock` items accepted in a single message or context update.
+pub const MAX_CONTENT_BLOCKS: usize = 64;
+const CONTEXT_PREVIEW_MAX_CHARS: usize = 160;
 
 /// A tool call's `metadata.mcpApp` record written by the server.
 #[derive(Clone, Debug, PartialEq)]
@@ -481,6 +488,256 @@ pub fn clamp_height(height: f64) -> Option<f32> {
 pub fn validate_external_link(raw: &str) -> Option<String> {
     let parsed = url::Url::parse(raw).ok()?;
     matches!(parsed.scheme(), "http" | "https" | "mailto").then(|| parsed.to_string())
+}
+
+/// Validated `ui/update-model-context` payload stored per MCP App view (latest-wins).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelContextUpdate {
+    pub content: Vec<Map<String, Value>>,
+    pub structured_content: Option<Map<String, Value>>,
+}
+
+impl ModelContextUpdate {
+    pub fn is_empty(&self) -> bool {
+        self.content.is_empty() && self.structured_content.is_none()
+    }
+
+    /// Short plain-text preview for the composer chip tooltip.
+    pub fn preview_summary(&self) -> String {
+        let joined_blocks = render_content_blocks_text(&self.content);
+        if !joined_blocks.is_empty() {
+            return truncate_preview(&joined_blocks, CONTEXT_PREVIEW_MAX_CHARS);
+        }
+        let Some(structured) = &self.structured_content else {
+            return String::new();
+        };
+        let keys: Vec<&str> = structured.keys().map(String::as_str).collect();
+        if keys.is_empty() {
+            return "Structured context".to_owned();
+        }
+        truncate_preview(&keys.join(", "), CONTEXT_PREVIEW_MAX_CHARS)
+    }
+
+    /// Plain-text representation appended client-side to the outgoing prompt request.
+    pub fn render_for_prompt(&self, server_name: &str) -> String {
+        let mut sections: Vec<String> = Vec::new();
+        let text_body = render_content_blocks_text(&self.content);
+        if !text_body.is_empty() {
+            sections.push(text_body);
+        }
+        if let Some(structured) = &self.structured_content
+            && let Ok(serialized) = serde_json::to_string_pretty(structured)
+        {
+            sections.push(serialized);
+        }
+        let body = sections.join("\n\n");
+        format!("[MCP App context from {server_name}]\n{body}")
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    pub fn estimated_bytes(&self) -> usize {
+        self.content.capacity() * std::mem::size_of::<Map<String, Value>>()
+            + self.content.iter().map(map_bytes).sum::<usize>()
+            + self.structured_content.as_ref().map_or(0, map_bytes)
+    }
+}
+
+/// Validated `ui/message` request submitted by an MCP App view as a visible user turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserMessageRequest {
+    pub content: Vec<Map<String, Value>>,
+}
+
+impl UserMessageRequest {
+    pub fn render_text(&self) -> String {
+        render_content_blocks_text(&self.content)
+    }
+}
+
+/// Validates and decodes `ui/update-model-context` params.
+///
+/// Accepts optional `content` (`ContentBlock[]`) and optional `structuredContent` (JSON object),
+/// enforcing `MAX_MODEL_CONTEXT_BYTES` (64 KiB) on the serialized params object.
+pub fn decode_model_context_update(params: Option<&Value>) -> Result<ModelContextUpdate, &'static str> {
+    let Some(params_value) = params else {
+        return Err("Missing params");
+    };
+    let Some(params_object) = params_value.as_object() else {
+        return Err("Params must be a JSON object");
+    };
+    validate_serialized_size(params_value, MAX_MODEL_CONTEXT_BYTES, "Model context exceeds 64 KiB size limit")?;
+
+    let content = match params_object.get("content") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => validate_content_blocks(value, false)?,
+    };
+    let structured_content = match params_object.get("structuredContent") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => Some(map.clone()),
+        Some(_) => return Err("structuredContent must be a JSON object"),
+    };
+    Ok(ModelContextUpdate {
+        content,
+        structured_content,
+    })
+}
+
+/// Validates and decodes `ui/message` params.
+///
+/// Requires `role: "user"` and `content` as either a single `ContentBlock` object or a non-empty
+/// `ContentBlock[]` array, enforcing `MAX_USER_MESSAGE_BYTES` (64 KiB) on serialized params.
+pub fn decode_user_message_request(params: Option<&Value>) -> Result<UserMessageRequest, &'static str> {
+    let Some(params_value) = params else {
+        return Err("Missing params");
+    };
+    let Some(params_object) = params_value.as_object() else {
+        return Err("Params must be a JSON object");
+    };
+    validate_serialized_size(params_value, MAX_USER_MESSAGE_BYTES, "Message exceeds 64 KiB size limit")?;
+
+    let role = params_object.get("role").and_then(Value::as_str);
+    if role != Some("user") {
+        return Err("Only role \"user\" is supported");
+    }
+    let Some(content_value) = params_object.get("content") else {
+        return Err("Missing message content");
+    };
+    let content = validate_content_blocks(content_value, true)?;
+    if content.is_empty() {
+        return Err("Message content must not be empty");
+    }
+    let request = UserMessageRequest { content };
+    if request.render_text().trim().is_empty() {
+        return Err("Message content must include non-empty text");
+    }
+    Ok(request)
+}
+
+fn validate_serialized_size(
+    value: &Value,
+    max_bytes: usize,
+    overflow_message: &'static str,
+) -> Result<(), &'static str> {
+    let serialized = serde_json::to_vec(value).map_err(|_| "Invalid JSON payload")?;
+    if serialized.len() > max_bytes {
+        return Err(overflow_message);
+    }
+    Ok(())
+}
+
+fn validate_content_blocks(
+    value: &Value,
+    allow_single_object: bool,
+) -> Result<Vec<Map<String, Value>>, &'static str> {
+    if allow_single_object && value.is_object() {
+        let single_block = validate_content_block(value)?;
+        return Ok(vec![single_block]);
+    }
+    let Some(items) = value.as_array() else {
+        return Err("content must be an array of content blocks");
+    };
+    if items.len() > MAX_CONTENT_BLOCKS {
+        return Err("Too many content blocks");
+    }
+    items.iter().map(validate_content_block).collect()
+}
+
+fn validate_content_block(value: &Value) -> Result<Map<String, Value>, &'static str> {
+    let Some(block) = value.as_object() else {
+        return Err("Each content block must be a JSON object");
+    };
+    let Some(block_type) = block.get("type").and_then(Value::as_str) else {
+        return Err("Content block is missing a string type");
+    };
+    match block_type {
+        "text" => {
+            if !block.get("text").is_some_and(Value::is_string) {
+                return Err("Text content block requires a string text field");
+            }
+        }
+        "image" | "audio" => {
+            let has_data = block.get("data").is_some_and(Value::is_string);
+            let has_mime = block
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .is_some_and(|mime| !mime.trim().is_empty());
+            if !has_data || !has_mime {
+                return Err("Media content block requires string data and mimeType");
+            }
+        }
+        "resource" => {
+            let has_uri = block
+                .get("resource")
+                .and_then(Value::as_object)
+                .and_then(|resource| resource.get("uri"))
+                .and_then(Value::as_str)
+                .is_some_and(|uri| !uri.trim().is_empty());
+            if !has_uri {
+                return Err("Resource content block requires resource.uri");
+            }
+        }
+        "resource_link" => {
+            let has_uri = block
+                .get("uri")
+                .and_then(Value::as_str)
+                .is_some_and(|uri| !uri.trim().is_empty());
+            if !has_uri {
+                return Err("Resource link content block requires uri");
+            }
+        }
+        _ => return Err("Unsupported content block type"),
+    }
+    Ok(block.clone())
+}
+
+fn render_content_blocks_text(blocks: &[Map<String, Value>]) -> String {
+    blocks
+        .iter()
+        .filter_map(render_single_content_block)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn render_single_content_block(block: &Map<String, Value>) -> Option<String> {
+    let block_type = block.get("type").and_then(Value::as_str)?;
+    match block_type {
+        "text" => block.get("text").and_then(Value::as_str).map(str::to_owned),
+        "resource" => {
+            let resource = block.get("resource").and_then(Value::as_object)?;
+            if let Some(resource_text) = resource.get("text").and_then(Value::as_str) {
+                return Some(resource_text.to_owned());
+            }
+            resource
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(|uri| format!("[Resource: {uri}]"))
+        }
+        "resource_link" => {
+            let uri = block.get("uri").and_then(Value::as_str)?;
+            let name = block.get("name").and_then(Value::as_str);
+            Some(match name {
+                Some(label) if !label.trim().is_empty() => format!("[{label}]({uri})"),
+                _ => format!("[Resource: {uri}]"),
+            })
+        }
+        "image" | "audio" => {
+            let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or(block_type);
+            Some(format!("[{block_type}: {mime}]"))
+        }
+        _ => None,
+    }
+}
+
+fn truncate_preview(raw: &str, max_chars: usize) -> String {
+    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single_line.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
 }
 
 #[cfg(feature = "perf-monitor")]
