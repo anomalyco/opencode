@@ -128,19 +128,18 @@ function pathCandidates(env: NodeJS.ProcessEnv): string[] {
 
 function resolveCached(input: Lookup): Cached {
   const now = Date.now()
+  let pending = false
   for (const candidate of candidates(input)) {
     const key = inspect(candidate)
     if (!key) continue
     const cached = probeCache.get(key)
-    if (cached === undefined) {
-      // Skip a candidate that just timed out so a valid binary later on PATH resolves without looping.
-      const until = timeoutUntil.get(key)
-      if (until !== undefined && now < until) continue
-      return { status: "pending" }
-    }
-    if (cached) return { status: "found", bin: candidate }
+    if (cached === true) return { status: "found", bin: candidate }
+    if (cached === false) continue
+    // Keep scanning so an uncached or previously timed-out candidate cannot drop a valid binary later on PATH.
+    const until = timeoutUntil.get(key)
+    if (until === undefined || now >= until) pending = true
   }
-  return { status: "missing" }
+  return pending ? { status: "pending" } : { status: "missing" }
 }
 
 function isConfigured(documents: readonly Document[]) {
