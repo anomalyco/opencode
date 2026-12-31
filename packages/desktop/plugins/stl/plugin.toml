@@ -4,4 +4,3 @@ name = "STL preview"
 version = "1.0.0"
 contract = "1.0"
 description = "GPU-accelerated 3D previews of STL files in the file view (WebGL embed, CPU fallback)"
-capabilities = ["embeds"]
