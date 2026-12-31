@@ -225,6 +225,24 @@ fn a_newer_root_permission_does_not_replace_the_shown_subagent_permission() {
 }
 
 #[test]
+fn subagent_picker_hides_permission_and_escape_does_not_reject() {
+    let harness = mount(
+        Fixture { root: vec![request("per_1", "ses_root", "shell", &["ls -la"], &[])], ..Fixture::default() },
+        Permissions::Prompt,
+    );
+    harness.wait_for("Permission required");
+    harness.tui.keymap.dispatch("session.child.first", None);
+    harness.wait("popup hides the permission prompt", || {
+        let screen = harness.app.text();
+        screen.contains("Subagents") && !screen.contains("Permission required")
+    });
+    harness.app.press("escape");
+    let screen = harness.wait_for("Permission required");
+    assert!(screen.contains("Allow once"), "{screen}");
+    assert!(harness.sent.lock().unwrap().is_empty(), "leaving the picker must not answer the permission");
+}
+
+#[test]
 fn escape_rejects_a_root_request() {
     let harness = mount(
         Fixture { root: vec![request("per_1", "ses_root", "read", &["/etc/hosts"], &[])], ..Fixture::default() },
