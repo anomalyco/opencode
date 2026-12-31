@@ -1076,7 +1076,7 @@ export function createData(config: CreateDataInput) {
           })
         return
       case "session.agent.selected": {
-        const previous = store.session.info[event.data.sessionID]?.agent
+        const previous = event.data.previous ?? store.session.info[event.data.sessionID]?.agent
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "agent", event.data.agent)
         // The session already ran as this agent, so the server records no message.
