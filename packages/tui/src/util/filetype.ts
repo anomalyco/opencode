@@ -30,6 +30,7 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
   ".patch": "diff",
   ".dart": "dart",
   ".dockerfile": "dockerfile",
+  dockerfile: "dockerfile",
   ".ex": "elixir",
   ".exs": "elixir",
   ".erl": "erlang",
@@ -129,7 +130,11 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
 
 export function filetype(input?: string) {
   if (!input) return "none"
-  const language = LANGUAGE_EXTENSIONS[path.extname(input)]
+  const name = path.basename(input).toLowerCase()
+  // Files such as Makefile and .gitcommit have no extension, so they are matched by their whole name.
+  const key = path.extname(name) || name
+  if (!Object.hasOwn(LANGUAGE_EXTENSIONS, key)) return undefined
+  const language = LANGUAGE_EXTENSIONS[key]
   if (["typescriptreact", "javascriptreact", "javascript"].includes(language)) return "typescript"
   return language
 }
