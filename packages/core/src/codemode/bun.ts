@@ -1,7 +1,6 @@
 export * as CodeModeBun from "./bun.js"
 
 import { Extension, Host } from "@opencode/codemode"
-import { FSUtil } from "@opencode/util/fs-util"
 import { Glob } from "@opencode/util/glob"
 import { isUtf8 } from "buffer"
 import { Context, Effect, Option } from "effect"
@@ -13,9 +12,7 @@ import { EnvironmentPath } from "../environment/path.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
 import { FileWrite } from "../file-write.js"
-import { Location } from "../location.js"
 import { Permission } from "../permission.js"
-import { AbsolutePath } from "../schema.js"
 import { fileDiff } from "../tool/plugin/file-diff.js"
 import { CodeModeDiffs } from "./diffs.js"
 import { CodeModeExecution, later } from "./execution.js"
@@ -148,125 +145,6 @@ export const readWhole = (files: Environment.Files, absolute: string, name: stri
     return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   })
 
-const MAX_LINK_HOPS = 40
-
-const statOption = (files: Environment.Files, absolute: string) =>
-  files.stat(absolute).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
-
-/**
- * The file a destination symlink leads to, with its external directory approved, or the target itself. Writes follow
- * links, even to a file that does not exist yet, so edit approval has to cover this file too, and writeStream's atomic
- * rename has to land on it instead of replacing the link.
- */
-export const linkDestination = (
-  host: {
-    readonly context: FileAccess.Invocation
-    readonly access: FileAccess.Interface
-  },
-  target: FileAccess.Target,
-) =>
-  Effect.gen(function* () {
-    const files = target.environment.files
-    const realpath = files.realpath
-    if (!realpath) return target
-    const info = yield* statOption(files, target.absolute)
-    if (info?.type !== "symlink") return target
-    const resolved = yield* realpath(target.absolute).pipe(
-      Effect.catchTag("Environment.NotFound", () => danglingDestination(target.environment, target.absolute)),
-    )
-    const lexical = yield* mapToWorkingDirectory(target.environment, resolved)
-    const destination = yield* host.access.resolve({ path: lexical, kind: "file", base: target })
-    const result = lexical === resolved ? destination : { ...destination, absolute: AbsolutePath.make(resolved) }
-    if (result.externalDirectory?.resource !== target.externalDirectory?.resource)
-      yield* host.access.authorizeExternal([result], host.context)
-    return result
-  })
-
-// A realpath target under the working directory's real path must keep the lexical working directory prefix so
-// FileAccess.resolve computes the expected internal flag and relative permission resource.
-const mapToWorkingDirectory = (
-  environment: Environment.Interface,
-  resolved: string,
-): Effect.Effect<string, Environment.NotFound | Environment.Failed> =>
-  Effect.gen(function* () {
-    const files = environment.files
-    if (!files.realpath) return resolved
-    // Environment.Service is optional in CodeModeTool.services; only remap when a session working directory is known.
-    const current = yield* Environment.CurrentWorkingDirectory
-    const workingDirectory =
-      current ??
-      Option.all({
-        location: yield* Effect.serviceOption(Location.Service),
-        environment: yield* Effect.serviceOption(Environment.Service),
-      }).pipe(
-        Option.map((found) => ({ absolute: found.location.directory, environment: found.environment })),
-        Option.getOrUndefined,
-      )
-    if (!workingDirectory || workingDirectory.environment.id !== environment.id) return resolved
-    const rules = environment.path
-    const canonical = yield* files
-      .realpath(workingDirectory.absolute)
-      .pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
-    if (canonical === undefined || !FSUtil.contains(canonical, resolved, rules)) return resolved
-    return rules.resolve(workingDirectory.absolute, rules.relative(canonical, resolved))
-  })
-
-/** The missing file a dangling symlink leads to, with its parent's links resolved. Fails when that parent is missing. */
-const danglingDestination = (
-  environment: Environment.Interface,
-  link: string,
-  hops = MAX_LINK_HOPS,
-): Effect.Effect<string, Environment.NotFound | Environment.Failed> =>
-  Effect.gen(function* () {
-    const files = environment.files
-    const rules = environment.path
-    if (!files.realpath || !files.readlink)
-      return yield* new Environment.Failed({ path: link, cause: new Error("Cannot resolve the symlink's target") })
-    if (hops === 0)
-      return yield* new Environment.Failed({
-        path: link,
-        cause: Object.assign(new Error("ELOOP: too many symbolic links encountered"), { code: "ELOOP" }),
-      })
-    const text = yield* files.readlink(link)
-    const parts = linkTarget(environment, link, text)
-    if (parts === undefined) return yield* new Environment.NotFound({ path: link })
-    const parent = yield* files.realpath(parts.directory)
-    const next = rules.join(parent, parts.name)
-    const info = yield* statOption(files, next)
-    return info?.type === "symlink" ? yield* danglingDestination(environment, next, hops - 1) : next
-  })
-
-// Splits a symlink target into its parent directory and final name without normalizing "..", so realpath follows the
-// operating system's own resolution (and rejects empty, "." and ".." names and trailing separators).
-const linkTarget = (environment: Environment.Interface, link: string, text: string) => {
-  const rules = environment.path
-  const name = rules.basename(text)
-  if (
-    name === "" ||
-    name === "." ||
-    name === ".." ||
-    text.endsWith(rules.sep) ||
-    (rules.sep === "\\" && text.endsWith("/"))
-  )
-    return
-  const directory = rules.dirname(text)
-  if (rules.sep !== "\\") {
-    if (text.startsWith("/")) return { directory, name }
-    return { directory: joinRaw(rules, rules.dirname(link), directory), name }
-  }
-  const parsed = rules.parse(text)
-  if (parsed.root === "") return { directory: joinRaw(rules, rules.dirname(link), directory), name }
-  if (/^[A-Za-z]:$/.test(parsed.root)) return
-  if (/^[\\/]$/.test(parsed.root))
-    return { directory: rules.parse(rules.dirname(link)).root + directory.replace(/^[\\/]+/, ""), name }
-  return { directory, name }
-}
-
-const joinRaw = (rules: path.PlatformPath, base: string, part: string) => {
-  const separated = base.endsWith(rules.sep) || (rules.sep === "\\" && base.endsWith("/"))
-  return separated ? base + part : base + rules.sep + part
-}
-
 const read = (handle: Handle) =>
   call("open", handle.name, () =>
     Effect.gen(function* () {
@@ -325,18 +203,28 @@ export const followed = (files: Environment.Files, absolute: string) =>
         ),
   )
 
+// A BunFile's target with its links followed again: the program may have changed them since `Bun.file` was approved.
+const current = (host: Host, target: FileAccess.Target, links: "follow" | "entry" = "follow") =>
+  Effect.gen(function* () {
+    if (!target.environment.files.readlink) return target
+    const next = yield* host.access.resolve({ path: target.absolute, base: target, kind: "file", links })
+    yield* FileAccess.authorizeLinked(host.permission, "external_directory", [next], host.context)
+    return next
+  })
+
 // As in Bun, `delete` removes a file, never a directory. It holds the file's mutation lock, as a patch that deletes
 // a file does.
 const remove = (handle: Handle) =>
   call("unlink", handle.name, (host) =>
     Effect.gen(function* () {
-      const info = yield* handle.target.environment.files.stat(handle.target.absolute)
+      const target = yield* current(host, handle.target, "entry")
+      const info = yield* target.environment.files.stat(target.absolute)
       if (info.type === "directory")
-        return yield* new Environment.WrongKind({ path: handle.target.absolute, actual: info.type })
-      yield* host.fileWrite.authorize(handle.target, host.context)
-      yield* handle.target.environment.files.remove(handle.target.absolute)
+        return yield* new Environment.WrongKind({ path: target.absolute, actual: info.type })
+      yield* host.fileWrite.authorize(target, host.context)
+      yield* target.environment.files.remove(target.absolute)
       // Removing a file builds no diff, so the change is recorded without counts.
-      yield* CodeModeDiffs.record({ file: handle.target.resource, status: "deleted" })
+      yield* CodeModeDiffs.record({ file: target.resource, status: "deleted" })
     }).pipe(host.fileMutation.withLock([handle.target])),
   )
 
@@ -368,37 +256,35 @@ const put = (
 ) =>
   call("open", typeof to === "string" ? to : to.name, (host) =>
     Effect.gen(function* () {
-      const target = typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : to.target
-      const destination = yield* linkDestination(host, target)
-      const targets = destination === target ? [target] : [target, destination]
+      const target =
+        typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : yield* current(host, to.target)
       return yield* Effect.gen(function* () {
-        const type = yield* typeOf(destination.environment.files, destination.absolute)
-        if (type === "directory") return yield* new Environment.WrongKind({ path: destination.absolute, actual: type })
+        const type = yield* typeOf(target.environment.files, target.absolute)
+        if (type === "directory") return yield* new Environment.WrongKind({ path: target.absolute, actual: type })
         if (
           type === undefined &&
           !options.parents &&
-          (yield* typeOf(destination.environment.files, destination.environment.path.dirname(destination.absolute))) ===
-            undefined
+          (yield* typeOf(target.environment.files, target.environment.path.dirname(target.absolute))) === undefined
         )
-          return yield* new Environment.NotFound({ path: destination.absolute })
+          return yield* new Environment.NotFound({ path: target.absolute })
         const after = options.diff ? text(bytes) : undefined
         const before =
           after === undefined || options.append || type === undefined
             ? ""
-            : text((yield* destination.environment.files.read(destination.absolute)).bytes)
+            : text((yield* target.environment.files.read(target.absolute)).bytes)
         const status = type === undefined ? "added" : "modified"
         const preview =
           after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
-        yield* host.fileWrite.authorize(targets, host.context, preview)
+        yield* host.fileWrite.authorize(target, host.context, preview)
         yield* options.append
-          ? host.fileMutation.append({ target: destination, content: bytes })
-          : host.fileMutation.write({ target: destination, content: bytes })
+          ? host.fileMutation.append({ target, content: bytes })
+          : host.fileMutation.write({ target, content: bytes })
         // The run's record reuses the request's diff. An append's diff starts at an empty file, so only its counts hold.
         yield* options.append
           ? CodeModeDiffs.appended(target, status, after)
           : CodeModeDiffs.written(target, status, preview)
         return bytes.byteLength
-      }).pipe(host.fileMutation.withLock(targets))
+      }).pipe(host.fileMutation.withLock([target]))
     }),
   )
 
@@ -573,6 +459,7 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       kind: "directory",
     })
     yield* host.access.authorizeExternal([target], host.context)
+    yield* FileAccess.authorizeLinked(host.permission, "read", [target], host.context)
     yield* host.permission.assert(
       {
         action: "read",

@@ -443,6 +443,7 @@ export const Plugin = {
                   ? workingDirectory
                   : requested.target,
               kind: "directory",
+              links: "ignore",
             })
       invocation.cwd = target.absolute
       const timeout = invocation.timeout
@@ -593,6 +594,7 @@ export const Plugin = {
                   path: cwd,
                   base: input.workdir === undefined ? workingDirectory : undefined,
                   kind: "directory",
+                  links: "ignore",
                 }),
                 stoppedBeforeStart,
               ),

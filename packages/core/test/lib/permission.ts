@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect"
 
 export const permissionLayer = (overrides: Partial<Permission.Interface> = {}) =>
   Layer.mock(Permission.Service, {
+    assertNotDenied: () => Effect.void,
     close: Effect.void,
     forSession: () => Effect.succeed([]),
     nested: () => Effect.void,

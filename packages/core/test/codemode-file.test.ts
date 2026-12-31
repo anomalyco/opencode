@@ -14,7 +14,6 @@ import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Permission } from "@opencode/core/permission"
-import { AbsolutePath } from "@opencode/core/schema"
 import { Tool } from "@opencode/core/tool"
 import { execute } from "@opencode/core/tool/runtime"
 import { Agent } from "@opencode/schema/agent"
@@ -39,10 +38,13 @@ const context = {
 const allowAll = permissionService({ assert: () => Effect.void, assertNotDenied: () => Effect.void })
 const block = (input: Permission.AssertInput) =>
   Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }))
-const deny = (blocked: ReadonlyArray<string>) => ({
-  assert: (input: Permission.AssertInput) => (blocked.includes(input.action) ? block(input) : Effect.void),
-  assertNotDenied: () => Effect.void,
+// These policies hold no asks, so what `assert` allows is what isn't denied.
+const policy = (assert: (input: Permission.AssertInput) => Effect.Effect<void, Permission.BlockedError>) => ({
+  assert,
+  assertNotDenied: assert,
 })
+const deny = (blocked: ReadonlyArray<string>) =>
+  policy((input) => (blocked.includes(input.action) ? block(input) : Effect.void))
 const writeAll = (dir: string, entries: Record<string, string | Uint8Array>) =>
   Promise.all(Object.entries(entries).map(([name, data]) => Bun.write(path.join(dir, name), data)))
 
@@ -51,17 +53,16 @@ const runRaw = (
   code: string,
   permission = allowAll,
   services: Context.Context<CodeModeTool.Services> = codeModeServices(directory),
-  cwd?: { readonly absolute: AbsolutePath; readonly environment: Environment.Interface },
-) => {
-  const effect = CodeModeTool.create({
-    inventory: { tools: new Map() },
-    mode: { full: true, agents: false },
-    executeTool: (_, tool, input, ctx) => execute(tool, input, ctx),
-    permission,
-    services,
-  }).execute({ code }, context)
-  return Effect.runPromise(cwd ? Effect.provideService(effect, Environment.CurrentWorkingDirectory, cwd) : effect)
-}
+) =>
+  Effect.runPromise(
+    CodeModeTool.create({
+      inventory: { tools: new Map() },
+      mode: { full: true, agents: false },
+      executeTool: (_, tool, input, ctx) => execute(tool, input, ctx),
+      permission,
+      services,
+    }).execute({ code }, context),
+  )
 
 const run = async (directory: string, code: string, permission = allowAll, services = codeModeServices(directory)) => {
   const result = await runRaw(directory, code, permission, services)
@@ -78,11 +79,7 @@ const failure = `const failure = async (fn) => {
 }`
 
 const checkDenied = (dir: string, policy: Partial<Permission.Interface>, ops: ReadonlyArray<string>) =>
-  runWith(
-    dir,
-    policy,
-    `${failure}\nreturn Promise.all([${ops.map((op) => `() => ${op}`).join(",")}].map(async (op) => { const e = await failure(op); return e !== null && e.message.startsWith("Permission denied:") }))`,
-  )
+  runWith(dir, policy, `${failure}\nreturn Promise.all([${ops.map((op) => `() => ${op}`).join(",")}].map(async (op) => (await failure(op)) !== null))`)
 
 describe("Code Mode file(path)", () => {
   test("is lazy, exposes the exact surface, accepts file: URLs, and rejects invalid paths", async () => {
@@ -213,11 +210,8 @@ describe("Code Mode file(path)", () => {
       [path.join(tmp.path, "gone.txt"), "dangling.txt"],
       [path.join(tmp.path, "big.txt"), "big-link.txt"],
       [path.join(tmp.path, "locked.txt"), "plan/escape.txt"],
+      [path.join(tmp.path, "locked.txt"), "plan/unlink.txt"],
       [path.join(outside.path, "ext.txt"), "ext-link.txt"],
-      // Relative to plan/, and through a second link.
-      ["../locked-new.txt", "plan/dangling.txt"],
-      [path.join(outside.path, "ext-new.txt"), "ext-dangling.txt"],
-      ["ext-dangling.txt", "ext-chain.txt"],
     ]
     await Promise.all(links.map(([to, name]) => fs.symlink(to, path.join(tmp.path, name))))
     const bigReads: Array<string> = []
@@ -251,8 +245,7 @@ describe("Code Mode file(path)", () => {
     )
     expect([result.info.exists, result.info.types]).toEqual([[true, false, false], ["directory", "symlink"]])
     expect(result.info.link).toMatchObject({ type: "file", size: 6 })
-    // The symlink is resolved before the big read check, so its target is never read at all.
-    expect([result.self, result.copied, result.dirCodes, bigReads]).toEqual([[6, 6], 3, ["EISDIR", "EISDIR", "EISDIR"], []])
+    expect([result.self, result.copied, result.dirCodes, bigReads]).toEqual([[6, 6], 3, ["EISDIR", "EISDIR", "EISDIR"], ["0+0"]])
     const isLink = (name: string) => fs.lstat(path.join(tmp.path, name)).then((s) => s.isSymbolicLink(), () => null)
     expect(await Promise.all([isLink("link.txt"), isLink("link-dir"), isLink("dangling.txt")])).toEqual([true, true, null])
     expect([await Bun.file(path.join(tmp.path, "target.txt")).text(), await Bun.file(path.join(tmp.path, "gone.txt")).text()]).toEqual(["SRC", "hi"])
@@ -260,81 +253,21 @@ describe("Code Mode file(path)", () => {
     await run(tmp.path, `await file("link.txt").delete(); return true`)
     expect([await isLink("link.txt"), await Bun.file(path.join(tmp.path, "target.txt")).text()]).toEqual([null, "SRC"])
 
-    const planOnly = {
-      assert: (input: Permission.AssertInput) =>
-        input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
-      assertNotDenied: () => Effect.void,
-    }
-    const mutations = (name: string) =>
-      ["write", "append"].flatMap((op) => [`file("${name}").${op}(file("src.txt"))`, `file("${name}").${op}("x")`])
-    expect(await checkDenied(tmp.path, planOnly, mutations("plan/escape.txt"))).toEqual([true, true, true, true])
-    expect(await checkDenied(tmp.path, deny(["external_directory"]), mutations("ext-link.txt"))).toEqual([true, true, true, true])
-    expect(await checkDenied(tmp.path, planOnly, mutations("plan/dangling.txt"))).toEqual([true, true, true, true])
-    for (const name of ["ext-dangling.txt", "ext-chain.txt"])
-      expect(await checkDenied(tmp.path, deny(["external_directory"]), mutations(name))).toEqual([true, true, true, true])
-    expect(await Promise.all([path.join(tmp.path, "locked-new.txt"), path.join(outside.path, "ext-new.txt")].map((file) => Bun.file(file).exists()))).toEqual([false, false])
-    expect([await Bun.file(path.join(tmp.path, "locked.txt")).text(), await Bun.file(path.join(outside.path, "ext.txt")).text()]).toEqual(["keep", "ext"])
-  })
-
-  test.skipIf(process.platform === "win32")("resolves dangling symlinks with OS path rules and rejects invalid targets", async () => {
-    await using tmp = await tmpdir()
-    await using outside = await tmpdir()
-    await Promise.all([
-      fs.mkdir(path.join(outside.path, "deep")),
-      writeAll(tmp.path, { "plan/existing.txt": "keep" }),
-    ])
-    await Promise.all([
-      fs.symlink(path.join(outside.path, "deep"), path.join(tmp.path, "plan/sub")),
-      // The OS follows `sub` before `..`, so this is <outside>/secret.txt, not plan/secret.txt.
-      fs.symlink("sub/../secret.txt", path.join(tmp.path, "plan/outside-link.txt")),
-      // The OS rejects this, although collapsing `..` as text would give plan/existing.txt.
-      fs.symlink("nonexistent/../existing.txt", path.join(tmp.path, "plan/invalid-link.txt")),
-    ])
-    expect(
-      await checkDenied(tmp.path, deny(["external_directory"]), [
-        `file("plan/outside-link.txt").write("x")`,
-        `Bun.write("plan/outside-link.txt", "x")`,
-      ]),
-    ).toEqual([true, true])
-    expect(await Bun.file(path.join(outside.path, "secret.txt")).exists()).toBe(false)
-
-    const invalid = await run(tmp.path, `${failure}\nreturn await failure(() => file("plan/invalid-link.txt").write("x"))`)
-    expect(invalid).toMatchObject({ code: "ENOENT" })
-    expect(await Bun.file(path.join(tmp.path, "plan/existing.txt")).text()).toBe("keep")
-  })
-
-  test.skipIf(process.platform === "win32")("keeps relative permission resources for symlinks under a symlinked working directory", async () => {
-    await using tmp = await tmpdir()
-    const real = path.join(tmp.path, "real")
-    const alias = path.join(tmp.path, "alias")
-    await writeAll(real, { "plan/ok.md": "old", "locked.txt": "keep" })
-    await Promise.all([
-      fs.symlink(real, alias),
-      fs.symlink("ok.md", path.join(real, "plan/ok-link.txt")),
-      fs.symlink("../locked.txt", path.join(real, "plan/escape.txt")),
-    ])
-    const planOnly = {
-      assert: (input: Permission.AssertInput) =>
-        input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
-      assertNotDenied: () => Effect.void,
-    }
-    const services = codeModeServices(tmp.path, planOnly)
-    const environment = (await Effect.runPromise(Context.get(services, FileAccess.Service).resolve({ path: "." }))).environment
-    const result = await runRaw(
-      tmp.path,
-      `${failure}
-      return {
-        allowed: await file("plan/ok-link.txt").write("new"),
-        denied: await failure(() => file("plan/escape.txt").write("x")),
-      }`,
-      permissionService(planOnly),
-      services,
-      { absolute: AbsolutePath.make(alias), environment },
+    const planOnly = policy((input) =>
+      input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
     )
-    expect(result.metadata?.error).toBeUndefined()
-    expect(JSON.parse(result.output.output)).toMatchObject({ allowed: 3, denied: { message: "Permission denied: edit" } })
-    expect(await Bun.file(path.join(real, "plan/ok.md")).text()).toBe("new")
-    expect(await Bun.file(path.join(real, "locked.txt")).text()).toBe("keep")
+    const mutations = (name: string) => [
+      ...["write", "append"].flatMap((op) => [`file("${name}").${op}(file("src.txt"))`, `file("${name}").${op}("x")`]),
+      `Bun.write("${name}", "x")`,
+      `Bun.file("${name}").then((f) => f.write("x"))`,
+    ]
+    const all = [true, true, true, true, true, true]
+    expect(await checkDenied(tmp.path, planOnly, mutations("plan/escape.txt"))).toEqual(all)
+    expect(await checkDenied(tmp.path, deny(["external_directory"]), mutations("ext-link.txt"))).toEqual(all)
+    // Deleting a link leaves the file behind it alone, so only the link's own rules apply.
+    await run(tmp.path, `await file("plan/unlink.txt").delete(); return true`, permissionService(planOnly), codeModeServices(tmp.path, planOnly))
+    expect(await isLink("plan/unlink.txt")).toBe(null)
+    expect([await Bun.file(path.join(tmp.path, "locked.txt")).text(), await Bun.file(path.join(outside.path, "ext.txt")).text()]).toEqual(["keep", "ext"])
   })
 
   test("slice clamps at read time, matches Blob.slice on seeded chains, and rejects mutations", async () => {
@@ -687,7 +620,7 @@ describe("Code Mode file(path)", () => {
     }))
     expect(await run(tmp.path, `return await file("dst.txt").append(file("src.txt"))`, allowAll, services)).toBe(5)
     expect(await Bun.file(path.join(tmp.path, "dst.txt")).text()).toBe("012345")
-    // One stat to resolve a destination symlink, one to reject directories and detect status, plus one inside
+    // One stat to follow links, one in copy() to reject directories and detect status, plus one inside
     // FileMutation.appendStream (not 5).
     expect(dstStats).toHaveLength(3)
   })

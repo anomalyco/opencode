@@ -258,6 +258,7 @@ export const Plugin = {
               })
               if (target && stemProbe) {
                 yield* access.authorizeExternal([target, stemProbe], context)
+                yield* FileAccess.authorizeLinked(permission, "edit", [target], context)
                 yield* permission.assert(
                   {
                     action: "edit",
@@ -334,6 +335,8 @@ export const Plugin = {
                           ...Permission.invocation(context),
                         }
                         const aliasOptions = { aliases: FileAccess.aliases([actual]) }
+                        yield* FileAccess.authorizeLinked(permission, "external_directory", [actual], context)
+                        yield* FileAccess.authorizeLinked(permission, "edit", [actual], context)
                         yield* replaces
                           ? permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
                           : permission.assertNotDenied(request, aliasOptions)

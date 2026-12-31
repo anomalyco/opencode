@@ -12,7 +12,6 @@ import { fileDiff } from "../tool/plugin/file-diff.js"
 import {
   decode,
   followed,
-  linkDestination,
   MAX_READ_BYTES,
   method,
   mime,
@@ -279,7 +278,8 @@ const putStream = <E1, E2>(
 ) =>
   Effect.gen(function* () {
     const target = yield* host.fileWrite.target(to.name, host.context)
-    const destination = yield* linkDestination(host, target)
+    // writeStream's atomic rename has to land on the file a link leads to instead of replacing the link.
+    const destination = target.real ?? target
     const targets = destination === target ? [target] : [target, destination]
     return yield* Effect.gen(function* () {
       const content = yield* prepare(destination)
@@ -287,7 +287,7 @@ const putStream = <E1, E2>(
       if (existing?.type === "directory")
         return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
       const status = existing === undefined ? "added" : "modified"
-      yield* host.fileWrite.authorize(targets, host.context)
+      yield* host.fileWrite.authorize(target, host.context)
       if (typeof content === "number") return content
       const result =
         mode === "write"
@@ -304,12 +304,10 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
   call("open", to.name, (host) =>
     Effect.gen(function* () {
       const target = yield* host.fileWrite.target(to.name, host.context)
-      const destination = yield* linkDestination(host, target)
-      const targets = destination === target ? [target] : [target, destination]
       return yield* Effect.gen(function* () {
-        const existing = yield* followedOption(destination.environment.files, destination.absolute)
+        const existing = yield* followedOption(target.environment.files, target.absolute)
         if (existing?.type === "directory")
-          return yield* new Environment.WrongKind({ path: destination.absolute, actual: existing.type })
+          return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
         const status = existing === undefined ? "added" : "modified"
         const withinBudget =
           bytes.byteLength <= CodeModeDiffs.MAX_PATCH_BYTES &&
@@ -318,21 +316,21 @@ const put = (to: WholeHandle, bytes: Uint8Array, mode: WriteMode) =>
         const before =
           after === undefined || mode === "append" || existing === undefined
             ? ""
-            : text((yield* destination.environment.files.read(destination.absolute)).bytes)
+            : text((yield* target.environment.files.read(target.absolute)).bytes)
         const preview =
           after !== undefined && before !== undefined ? fileDiff(target.resource, before, after, status) : undefined
-        yield* host.fileWrite.authorize(targets, host.context, preview)
+        yield* host.fileWrite.authorize(target, host.context, preview)
         if (mode === "append") {
           if (existing === undefined)
-            yield* destination.environment.files.mkdir(destination.environment.path.dirname(destination.absolute))
-          yield* host.fileMutation.append({ target: destination, content: bytes })
+            yield* target.environment.files.mkdir(target.environment.path.dirname(target.absolute))
+          yield* host.fileMutation.append({ target, content: bytes })
           yield* CodeModeDiffs.appended(target, status, after)
           return bytes.byteLength
         }
-        yield* host.fileMutation.write({ target: destination, content: bytes })
+        yield* host.fileMutation.write({ target, content: bytes })
         yield* CodeModeDiffs.written(target, status, preview)
         return bytes.byteLength
-      }).pipe(host.fileMutation.withLock(targets))
+      }).pipe(host.fileMutation.withLock([target]))
     }),
   )
 
@@ -341,7 +339,7 @@ const remove = (handle: WholeHandle) =>
     { tool: "delete", input: { path: handle.name } },
     call("unlink", handle.name, (host) =>
       Effect.gen(function* () {
-        const target = yield* host.fileWrite.target(handle.name, host.context)
+        const target = yield* host.fileWrite.target(handle.name, host.context, { links: "entry" })
         yield* Effect.gen(function* () {
           const info = yield* target.environment.files.stat(target.absolute)
           if (info.type === "directory")

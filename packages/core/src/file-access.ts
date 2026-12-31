@@ -25,6 +25,11 @@ export const ResolveInput = Schema.Struct({
   kind: Kind.pipe(Schema.optional),
   /** The directory and machine the text was written in, for a path derived from an existing target. */
   base: Environment.Place.pipe(Schema.optional),
+  /**
+   * How far to look up `Target.real`; "follow" by default. "entry" is for acting on the path's own entry, as a delete
+   * does, so a symlink at the end is not followed. "ignore" skips the lookup, for callers that never use it.
+   */
+  links: Schema.Literals(["follow", "entry", "ignore"]).pipe(Schema.optional),
 })
 export type ResolveInput = typeof ResolveInput.Type
 
@@ -45,7 +50,11 @@ export interface Target {
   readonly environment: Environment.Interface
   /** The machine the file is on, when it is not on this server. */
   readonly machine?: Environment.ID
+  /** Where symlinks in the path lead, when that is somewhere else. Set only for files on this server. */
+  readonly real?: Target
 }
+
+const MAX_LINK_HOPS = 40
 
 const hasSave = (
   item: ExternalDirectoryAuthorization,
@@ -95,9 +104,30 @@ export const parent = (target: {
 
 export type Invocation = Pick<Tool.Context, "sessionID" | "agent" | "messageID" | "id">
 
+/**
+ * Applies deny rules to where these targets' symlinks lead. Everything else about a request follows the path as written,
+ * so a link never adds a prompt; it only can't be used to get around a deny.
+ */
+export const authorizeLinked = Effect.fn("FileAccess.authorizeLinked")(function* (
+  permission: Permission.Interface,
+  action: "external_directory" | "read" | "edit",
+  targets: readonly Target[],
+  context: Invocation,
+) {
+  const linked = targets.flatMap((target) => (target.real ? [target.real] : []))
+  const resources = linked.flatMap((target) => {
+    if (action !== "external_directory") return [target.resource]
+    return target.externalDirectory ? [target.externalDirectory.resource] : []
+  })
+  if (resources.length === 0) return
+  yield* permission.assertNotDenied(
+    { action, resources: [...new Set(resources)], ...Permission.invocation(context) },
+    { ...(action === "external_directory" ? {} : { aliases: aliases(linked) }), rulesOnly: true },
+  )
+})
+
 export interface ReadOptions {
-  /** A target already authorized by this invocation, used for filename recovery. */
-  readonly siblingOf: Target
+  /** A target already authorized by this invocation, used for filename recovery. */ readonly siblingOf: Target
 }
 
 export interface Interface {
@@ -108,9 +138,9 @@ export interface Interface {
    * unknown machine.
    */
   readonly locate: (path: string, base?: Environment.Place) => Effect.Effect<Environment.Place, Environment.Failed>
-  /** Resolve a lexical path and its permission resources, without requesting approval. */
+  /** Resolve a path and its permission resources, and where its symlinks lead, without requesting approval. */
   readonly resolve: (input: ResolveInput) => Effect.Effect<Target, Environment.Failed>
-  /** Approve external directories in one batch, preserving first-seen resource order. */
+  /** Approve external directories in one batch, preserving first-seen resource order. Links may not lead to a denied one. */
   readonly authorizeExternal: (
     targets: readonly Target[],
     context: Invocation,
@@ -130,6 +160,63 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Fi
 export const resolvePath = (directory: string, input: string, home = Global.Path.home) =>
   path.resolve(directory, FSUtil.expandHome(FSUtil.windowsPath(input), home))
 
+/**
+ * Where a path leads once its symlinks are followed, one `lstat` per component. `realpath` can't do this: it fails for
+ * files that don't exist yet, and on macOS it may return another name of a hard-linked file. With `entry` the last
+ * component is not followed. macOS's own `/tmp`, `/var` and `/etc` links stay as written, as rules name them that way.
+ */
+const followLinks = Effect.fnUntraced(function* (
+  files: Environment.Files,
+  readlink: NonNullable<Environment.Files["readlink"]>,
+  rules: path.PlatformPath,
+  absolute: string,
+  entry: boolean,
+) {
+  const split = (text: string) => text.split(rules.sep === "\\" ? /[\\/]+/ : /\/+/).filter((part) => part !== "")
+  const fail = (code: string) =>
+    new Environment.Failed({ path: absolute, cause: Object.assign(new Error(`${code}: ${absolute}`), { code }) })
+  const root = rules.parse(absolute).root
+  const pending = split(absolute.slice(root.length))
+  let current = root
+  let missing = false
+  let hops = 0
+  while (pending.length > 0) {
+    const part = pending.shift()!
+    if (part === ".") continue
+    if (part === "..") {
+      // The operating system rejects `missing/..`, so it must not be collapsed into a path that exists.
+      if (missing) return yield* fail("ENOENT")
+      current = rules.dirname(current)
+      continue
+    }
+    const next = rules.join(current, part)
+    const info: Environment.FileInfo | undefined =
+      missing || (entry && pending.length === 0)
+        ? undefined
+        : yield* files.stat(next).pipe(Effect.catchTag("Environment.NotFound", () => Effect.undefined))
+    if (info?.type !== "symlink") {
+      missing = missing || info === undefined
+      current = next
+      continue
+    }
+    const text = yield* readlink(next).pipe(Effect.catchTag("Environment.NotFound", () => fail("ENOENT")))
+    if (process.platform === "darwin" && current === "/" && text === `private/${part}`) {
+      current = next
+      continue
+    }
+    if (++hops > MAX_LINK_HOPS) return yield* fail("ELOOP")
+    const linkRoot = rules.parse(text).root
+    // `C:name` is relative to a drive's own working directory, which only the process that made the link knew.
+    if (/^[A-Za-z]:$/.test(linkRoot)) return yield* fail("ENOENT")
+    if (linkRoot !== "") current = rules.resolve(rules.parse(current).root, linkRoot)
+    pending.unshift(...split(text.slice(linkRoot.length)))
+  }
+  return current
+})
+
+/** One spelling for macOS's `/private/tmp` and `/tmp`, for comparing paths only. */
+const spelling = (value: string) =>
+  process.platform === "darwin" ? value.replace(/^\/private\/(tmp|var|etc)(?=\/|$)/, "/$1") : value
 interface Placed {
   readonly place: Environment.Place
   readonly target?: Environment.Interface
@@ -251,12 +338,53 @@ const layer = Layer.effect(
       const enabled = yield* flags.enabled("machines")
       const workingDirectory = yield* currentWorkingDirectory
       const located = yield* place(input.path, input.base, enabled, workingDirectory)
+      const target = yield* lexical(located, input.kind, enabled, workingDirectory)
+      const { files, path: rules } = target.environment
+      const readlink = files.readlink
+      if (!readlink || input.links === "ignore") return target
+      const follow = (value: string, entry = false) => followLinks(files, readlink, rules, value, entry)
+      const real = yield* follow(target.absolute, input.links === "entry")
+      if (real === target.absolute) return target
+      // Rules are written for the directory the user opened, so a file inside it keeps that directory's name even when
+      // the directory is itself reached through a link.
+      const worktree = rules.resolve(location.project.directory)
+      const roots = [
+        ...(workingDirectory.environment.id === target.environment.id ? [workingDirectory.absolute] : []),
+        ...(target.environment.id === environment.id && worktree !== rules.parse(worktree).root ? [worktree] : []),
+      ]
+      const inside = yield* Effect.forEach(roots, (root) =>
+        Effect.map(follow(root), (followed) =>
+          FSUtil.contains(spelling(followed), spelling(real), rules)
+            ? [rules.resolve(root, rules.relative(spelling(followed), spelling(real)))]
+            : [],
+        ),
+      )
+      const absolute = AbsolutePath.make(inside.flat()[0] ?? real)
+      if (absolute === target.absolute) return target
+      return {
+        ...target,
+        real: yield* lexical(
+          { ...located, place: { absolute, environment: located.place.environment } },
+          input.kind,
+          enabled,
+          workingDirectory,
+        ),
+      } satisfies Target
+    })
+
+    // A path's permission resources from its text alone, before any symlink in it is followed.
+    const lexical = Effect.fnUntraced(function* (
+      located: Placed,
+      kind: Kind | undefined,
+      enabled: boolean,
+      workingDirectory: Environment.Place & { readonly environment: Pick<Environment.Interface, "id" | "path"> },
+    ): Effect.fn.Return<Target, Environment.Failed> {
       // A machine path is another machine's absolute path: it is never internal to this Location and never this server's.
       if (located.place.environment.id !== environment.id) {
         const inside =
           located.place.environment.id === workingDirectory.environment.id &&
           FSUtil.contains(workingDirectory.absolute, located.place.absolute, workingDirectory.environment.path)
-        return yield* machineTarget(located, input.kind, inside)
+        return yield* machineTarget(located, kind, inside)
       }
       const rules = environment.path
       const format = (value: string) => formatPath(value, rules)
@@ -292,7 +420,7 @@ const layer = Layer.effect(
         externalDirectory: yield* externalBoundary({
           absolute,
           targetEnvironment: environment,
-          kind: input.kind,
+          kind,
           ready,
         }),
         environment,
@@ -383,6 +511,7 @@ const layer = Layer.effect(
       context: Invocation,
       metadata?: Permission.AssertInput["metadata"],
     ) {
+      yield* authorizeLinked(permission, "external_directory", targets, context)
       const request = externalDirectoryRequest(targets)
       if (!request) return
       const toInput = (item: NonNullable<ReturnType<typeof externalDirectoryRequest>>) => ({
@@ -439,7 +568,9 @@ const layer = Layer.effect(
           options.siblingOf.environment.path.dirname(options.siblingOf.absolute)
 
       // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
-      if (!sibling) yield* authorizeExternal([target], context)
+      if (sibling) yield* authorizeLinked(permission, "external_directory", [target], context)
+      else yield* authorizeExternal([target], context)
+      yield* authorizeLinked(permission, "read", [target], context)
       yield* permission.assert(
         {
           action: "read",

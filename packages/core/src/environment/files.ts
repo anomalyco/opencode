@@ -43,7 +43,7 @@ export interface Files extends FilesImpl {
    * Remote environments enforce isolation at the sandbox or worker boundary instead.
    */
   readonly realpath?: (path: string) => Effect.Effect<string, NotFound | Failed>
-  /** Reads the text of a symlink as written, on the backends that have `realpath`. A dangling link has no real path. */
+  /** Reads the text of a symlink as written, on the backends that have `realpath`. */
   readonly readlink?: (path: string) => Effect.Effect<string, NotFound | Failed>
   /**
    * Streams bytes over one open handle when the backend supports it (currently `makeLocalDriver`).
