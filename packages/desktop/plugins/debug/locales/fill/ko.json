@@ -11,6 +11,6 @@
   "console.summary": "{{lines}}, {{errors}}",
   "console.target": "{{plugin}}에서 실행",
   "console.target.tip": "명령 입력줄이 실행되는 플러그인입니다. 클릭하면 다음 플러그인으로 바뀝니다.",
-  "console.tip": "플러그인 콘솔: 모든 플러그인의 출력과 오류를 보고, 명령 입력줄에서 플러그인의 JavaScript를 실행합니다",
+  "console.tip": "플러그인 콘솔: 모든 플러그인의 출력과 오류를 보고, 명령 입력줄로 JavaScript를 플러그인 안에서 실행합니다",
   "console.title": "플러그인 콘솔"
 }
