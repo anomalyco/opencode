@@ -28,6 +28,8 @@ const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnu
 pub(super) struct PresetRowData<'a> {
     pub(super) r: &'a Row<'a>,
     pub(super) number: Option<usize>,
+    /// The model's id, where another model of its provider has the same name.
+    pub(super) model_id: Option<&'a str>,
     pub(super) provider: Option<&'a str>,
     pub(super) is_active: bool,
     pub(super) is_cur: bool,
@@ -70,6 +72,7 @@ fn preset_row_hash(
     (
         &d.r.preset,
         d.number,
+        d.model_id,
         d.provider,
         opencode_ui::style::hover_none(),
         d.is_active,
@@ -136,6 +139,23 @@ fn preset_row_inner(
     }
     if let Some(sp) = d.r.preset.speed.as_deref() {
         name_group = name_group.child(speed_mark(p, sp, bolts_of(sp, d.offered)));
+    }
+    if let Some(id) = d.model_id {
+        // Colliding IDs differ at either end (e.g. `-value` vs `-fast`, or `bytedance/` vs
+        // `volcengine/`), so elide the middle and keep the separator dot outside it.
+        name_group = name_group
+            .child(text("·").font(ROW_TEXT).color(p.faint))
+            .child(
+                text(id)
+                    .key("preset-model-id")
+                    .font(ROW_TEXT)
+                    .color(p.faint)
+                    .dir(rune::Direction::Ltr)
+                    .truncate_middle()
+                    .shrink()
+                    .help_when_truncated(id)
+                    .help_above(),
+            );
     }
     if let Some(provider) = d.provider {
         name_group = name_group.child(
@@ -265,6 +285,10 @@ fn preset_row_inner(
     }
     if let Some(sp) = d.r.preset.speed.as_deref() {
         crate::view::push_label_part(&mut row_label, &speed_name(Some(sp)));
+    }
+    if let Some(id) = d.model_id {
+        row_label.push_str(", ");
+        row_label.push_str(id);
     }
     if let Some(provider) = d.provider {
         row_label.push_str(", ");
