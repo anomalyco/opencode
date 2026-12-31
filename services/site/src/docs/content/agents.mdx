@@ -144,7 +144,7 @@ OpenCode includes these visible agents:
 | --- | --- | --- |
 | **Build** (`build`) | `primary` | Default coding agent. Tools and access outside the workspace are allowed by default; sensitive environment-file reads ask for approval. |
 | **Plan** (`plan`) | `primary` | Explores and plans without editing normal project files. It may write OpenCode plan files when asked, and shell commands remain permission-controlled. |
-| **General** (`general`) | `subagent` | Handles research and multi-step work with broad tool access, but cannot launch more subagents. |
+| **General** (`general`) | `subagent` | Handles research and multi-step work with broad tool access. It can launch more subagents up to [`subagent_depth`](/config#subagent-depth). |
 | **Explore** (`explore`) | `subagent` | Searches and reads code or web sources without editing files. |
 
 Override a built-in by using the same ID:

@@ -200,13 +200,9 @@ Shell permission checks use OpenCode's built-in shell scanner across Bash, Zsh, 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "policies": [
-    {
-      "permissions": [
-        { "action": "shell", "resource": "git status *", "effect": "allow" },
-        { "action": "shell", "resource": "rm *", "effect": "deny" },
-      ],
-    },
+  "permissions": [
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "rm *", "effect": "deny" },
   ],
 }
 ```
@@ -232,7 +228,7 @@ Shipped agents append these policies:
 | ------------ | ------------------------------------------------------------------------------ |
 | `build`      | Allows questions                                                               |
 | `plan`       | Allows questions; denies edits except files under `~/.opencode/plan`           |
-| `general`    | Denies questions and launching subagents                                       |
+| `general`    | Denies questions                                                               |
 | `explore`    | Denies everything except shell, reads, globs, grep, web fetches, web searches, and external directories; asks for `.env` reads |
 | `title`      | Denies all actions                                                              |
 | `summary`    | Denies all actions                                                              |
