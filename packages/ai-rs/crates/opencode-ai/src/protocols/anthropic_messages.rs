@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -26,11 +25,11 @@ use crate::protocols::shared::{
     can_finalize_tools, fit_thinking_budget, flatten_tools, is_http_url, json_number_f64,
     reported_billing, sum_tokens,
 };
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent,
-    ToolResultEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputErrorEvent, ToolInputStartEvent, ToolResultEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
@@ -46,7 +45,7 @@ use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue,
 };
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
 pub const ADAPTER: &str = "anthropic-messages";
@@ -2310,12 +2309,6 @@ fn lower_messages(
 // Streaming SSE Parser State Machine
 // =============================================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
-}
-
 fn deserialize_non_null_cow<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Cow<'de, str>>, D::Error>
@@ -2443,12 +2436,53 @@ struct WireAnthropicEvent<'a> {
     error: Option<WireStreamError<'a>>,
 }
 
+struct AnthropicStreamMachine {
+    state: ParserState,
+    observer: Option<ThreadObserver>,
+}
+
+impl JsonStreamMachine for AnthropicStreamMachine {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        if self.observer.is_some() {
+            return None;
+        }
+        Some(
+            self.state
+                .step_str(raw_str)
+                .map(|events| out.extend(events)),
+        )
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        if let Some(obs) = self.observer.as_mut() {
+            obs.observe(raw);
+        }
+        self.state.step_value(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, _err: serde_json::Error) -> AiError {
+        self.state.invalid_event_raw(&raw_str)
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        if self.state.saw_message_stop
+            && let Some(obs) = self.observer.as_ref()
+        {
+            obs.complete();
+        }
+        Ok(Vec::new())
+    }
+}
+
 fn decode_anthropic_stream(
     request: &TextRequest,
     response: ExecutedResponse,
     observer: Option<ThreadObserver>,
 ) -> EventStream {
-    let include_raw = request.include_raw;
     let http_ctx = HttpContext {
         url: response.url,
         status: response.status,
@@ -2459,84 +2493,15 @@ fn decode_anthropic_stream(
         request.model.metadata_key().to_owned(),
         http_ctx,
     );
-    let sse = SseStream::new(
+    drive_json_sse(
         response.body,
         SseOptions {
             include_done: false,
             allowed_events: Some(SSE_EVENTS.to_vec()),
         },
-    );
-
-    let stream = futures_util::stream::unfold(
-        (
-            sse,
-            state,
-            observer,
-            VecDeque::<StreamEvent>::new(),
-            DecodePhase::Reading,
-            include_raw,
-        ),
-        |(mut sse, mut state, mut observer, mut pending, mut phase, include_raw)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, observer, pending, phase, include_raw)));
-                }
-                if phase == DecodePhase::Done {
-                    return None;
-                }
-                match sse.next().await {
-                    Some(Ok(frame)) => {
-                        let step_result = if include_raw || observer.is_some() {
-                            match serde_json::from_str::<Value>(&frame.data) {
-                                Ok(raw_json) => {
-                                    if let Some(obs) = observer.as_mut() {
-                                        obs.observe(&raw_json);
-                                    }
-                                    let res = state.step_value(&raw_json, &frame.data);
-                                    if include_raw && res.is_ok() {
-                                        pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json,
-                                        }));
-                                    }
-                                    res
-                                }
-                                Err(_) => Err(state.invalid_event_raw(&frame.data)),
-                            }
-                        } else {
-                            state.step_str(&frame.data)
-                        };
-                        match step_result {
-                            Ok(events) => pending.extend(events),
-                            Err(err) => {
-                                phase = DecodePhase::Done;
-                                return Some((
-                                    Err(err),
-                                    (sse, state, observer, pending, phase, include_raw),
-                                ));
-                            }
-                        }
-                    }
-                    Some(Err(err)) => {
-                        phase = DecodePhase::Done;
-                        return Some((
-                            Err(err),
-                            (sse, state, observer, pending, phase, include_raw),
-                        ));
-                    }
-                    None => {
-                        if state.saw_message_stop
-                            && let Some(obs) = observer.as_ref()
-                        {
-                            obs.complete();
-                        }
-                        return None;
-                    }
-                }
-            }
-        },
-    );
-
-    EventStream::new(stream)
+        AnthropicStreamMachine { state, observer },
+        request.include_raw,
+    )
 }
 
 #[derive(Debug, Clone)]
