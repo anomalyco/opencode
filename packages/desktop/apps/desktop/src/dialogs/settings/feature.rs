@@ -362,6 +362,9 @@ impl Feature<App> for SettingsFeature {
         builder.schedule(stage::REACT_STATUS, "settings.about", |s, now, tx| {
             split::poll_with(s, |m, s| (m.poll_about)(s, now, tx))
         });
+        builder.schedule(stage::REACT_STATUS, "settings.devices", |s, now, tx| {
+            split::poll_with(s, |m, s| (m.poll_devices)(s, now, tx))
+        });
         builder.schedule(stage::REACT_STATUS, "settings.theme_picker", |s, now, tx| {
             split::poll_with(s, |m, s| (m.poll_theme_picker)(s, now, tx))
         });

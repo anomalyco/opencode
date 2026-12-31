@@ -18,8 +18,8 @@ pub use dialog::dialog;
 pub use machine::State;
 pub use view::view;
 
-/// Keyed wake for live pairing status polling (`0x0700_0C00_...`, disjoint from server retry).
-const PAIR_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0C00_0000_0000);
+/// Keyed wake for live pairing status polling (`0x0700_0F00_...`, disjoint from other Settings wakes).
+const PAIR_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0F00_0000_0000);
 
 pub fn load(host: &mut dyn SettingsHost) {
     let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
