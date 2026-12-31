@@ -44,6 +44,19 @@ export function clickedLink(renderer: CliRenderer, event: MouseEvent) {
   return renderer.getLinkAt(event.x, event.y) ?? undefined
 }
 
+/**
+ * Whether a browser opened from this process can reach the user. Over SSH or on a headless host the opener runs on the
+ * remote machine and usually fails without an error. On Linux an explicit $BROWSER (which remote editors set to forward
+ * links to the client) or a forwarded display still works.
+ */
+export function canOpenBrowser() {
+  if (process.platform === "linux")
+    return Boolean(
+      process.env.BROWSER || process.env.DISPLAY || process.env.WAYLAND_DISPLAY || process.env.WSL_DISTRO_NAME,
+    )
+  return !process.env.SSH_CONNECTION && !process.env.SSH_TTY && !process.env.SSH_CLIENT
+}
+
 /** The http(s) URLs in plain text, split like the web app's linked text. */
 export function urlRanges(text: string) {
   return Array.from(text.matchAll(/https?:\/\/[^\s<>"'`]+/g)).flatMap((match) => {

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { SessionMessageInfo } from "@opencode/client"
 import * as Open from "@opencode/util/open"
 import { createAppFixture } from "./fixture/app"
@@ -13,15 +13,38 @@ const session = {
   tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   time: { created: 0, updated: 0 },
 }
-const url = "https://example.com/some/really/long/path/segment/that/keeps/going/and/going/index.html?query=value&other=1"
+const url =
+  "https://example.com/some/really/long/path/segment/that/keeps/going/and/going/index.html?query=value&other=1"
 const messages = [
   { type: "user", id: "msg_link_a", text: `Read ${url}. Then reply`, time: { created: 1 } },
 ] as SessionMessageInfo[]
 
-test("a wrapped URL in a user message opens in full from any row without the message dialog", async () => {
-  // The app opens links in the system browser, which a test must not launch.
-  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
-  await using setup = await createAppFixture({
+const browserEnv = [
+  "BROWSER",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "WSL_DISTRO_NAME",
+  "SSH_CONNECTION",
+  "SSH_TTY",
+  "SSH_CLIENT",
+]
+const originalEnv = browserEnv.map((key) => [key, process.env[key]] as const)
+
+// Whether a link opens or is copied depends on the machine, so start each test from a local desktop.
+beforeEach(() => {
+  browserEnv.forEach((key) => delete process.env[key])
+  process.env.DISPLAY = ":0"
+})
+
+afterEach(() => {
+  originalEnv.forEach(([key, value]) => {
+    if (value === undefined) delete process.env[key]
+    if (value !== undefined) process.env[key] = value
+  })
+})
+
+function linkFixture() {
+  return createAppFixture({
     width: 64,
     height: 30,
     config: { animations: false, session: { verbosity: "medium" }, tabs: { enabled: false } },
@@ -34,6 +57,12 @@ test("a wrapped URL in a user message opens in full from any row without the mes
       return json({ data: messages, cursor: {} })
     },
   })
+}
+
+test("a wrapped URL in a user message opens in full from any row without the message dialog", async () => {
+  // The app opens links in the system browser, which a test must not launch.
+  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  await using setup = await linkFixture()
   await setup.ready
   await setup.waitForFrame((frame) => frame.includes("Then reply"))
   await setup.waitForVisualIdle({ quietFrames: 3 })
@@ -57,4 +86,19 @@ test("a wrapped URL in a user message opens in full from any row without the mes
   await setup.mockMouse.click(rows[tail]!.indexOf("Then reply") + 2, tail)
   await setup.waitForFrame((frame) => frame.includes("Message Actions"))
   expect(openSpy).toHaveBeenCalledTimes(1)
+})
+
+test("clicking a URL over SSH without a display copies it instead of opening a browser on the host", async () => {
+  delete process.env.DISPLAY
+  process.env.SSH_CONNECTION = "10.0.0.2 50000 10.0.0.1 22"
+  using openSpy = spyOn(Open, "openUrl").mockResolvedValue(undefined as never)
+  await using setup = await linkFixture()
+  await setup.ready
+  await setup.waitForFrame((frame) => frame.includes("Then reply"))
+  await setup.waitForVisualIdle({ quietFrames: 3 })
+  const rows = setup.captureCharFrame().split("\n")
+  const head = rows.findIndex((row) => row.includes("https://example"))
+  await setup.mockMouse.click(rows[head]!.indexOf("https://example"), head)
+  await setup.waitForFrame((frame) => frame.includes("Copied URL"))
+  expect(openSpy).not.toHaveBeenCalled()
 })

@@ -84,7 +84,7 @@ import { SessionTabs } from "./component/session-tabs"
 import { clampSessionTabsWidth, sessionTabsFitVertically, SESSION_SIDEBAR_WIDTH } from "./ui/layout"
 import { createPaneResize } from "./ui/pane-resize"
 import { PaneResizeHandle } from "./ui/pane-resize-handle"
-import { clickedLink } from "./ui/link"
+import { canOpenBrowser, clickedLink } from "./ui/link"
 import { ThemeErrorToast } from "./component/theme-error-toast"
 import { createThemeSource, ThemeProvider, useTheme, useThemes } from "./context/theme"
 import { Home } from "./routes/home"
@@ -1484,7 +1484,12 @@ function App() {
       }}
       onMouseUp={(event) => {
         const url = clickedLink(renderer, event)
-        if (url) return void openUrl(url).catch(toast.error)
+        if (url && canOpenBrowser()) return void openUrl(url).catch(toast.error)
+        if (url)
+          return void clipboard
+            .write(url)
+            .then(() => toast.show({ message: "No browser available here. Copied URL to clipboard", variant: "info" }))
+            .catch(toast.error)
         Selection.copyOnSelectRelease(event, renderer, toast, clipboard, Config.copyMode(config.data))
       }}
     >
