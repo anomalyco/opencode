@@ -803,12 +803,12 @@ describe("SubagentReport joined settlement", () => {
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
       expect((yield* jobs.get(child))?.status).toBe("running")
 
-      // Owned work finishes normally and its notice wakes the held child; settle consumes the wake
-      // and prepare sees priorHeld !== undefined with empty blocking, so it unholds and reports.
+      // Owned work finishes normally and its notice wakes the held child before completeBackground
+      // clears the outbox row (matching production notifiers); settle consumes the wake and reports once.
       yield* Deferred.succeed(shellDone, undefined)
       yield* jobs.wait({ id: shell.id })
-      yield* jobs.completeBackground(shell.notificationID)
       yield* execution.wake(child)
+      yield* jobs.completeBackground(shell.notificationID)
       yield* execution.awaitIdle(child)
 
       const reports = yield* SessionInbox.list(database.db, parent)
