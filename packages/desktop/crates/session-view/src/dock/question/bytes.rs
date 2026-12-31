@@ -2,7 +2,7 @@
 
 use rune::TextEdit;
 
-use super::{ArrivalGuard, Dock, State};
+use super::{ArrivalGuard, Dock, Parked, State};
 use crate::dock::permission;
 
 #[inline]
@@ -27,6 +27,7 @@ impl Dock {
     pub fn has_request(&self, form: &str) -> bool {
         let has_key = |k: &String| k.strip_prefix(form).is_some_and(|r| r.starts_with('/'));
         self.state.for_form(form).is_some()
+            || self.parked.contains_key(form)
             || matches!(
                 &self.permission,
                 permission::QueueState::Showing { request_id, .. } if request_id == form
@@ -47,7 +48,11 @@ impl Dock {
     pub fn estimated_bytes(&self) -> usize {
         let mut total = hash_table_bytes::<String, Vec<String>>(self.picks.capacity())
             .saturating_add(hash_table_bytes::<String, TextEdit>(self.typed.capacity()))
-            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()));
+            .saturating_add(hash_table_bytes::<String, ()>(self.custom.capacity()))
+            .saturating_add(hash_table_bytes::<String, Parked>(self.parked.capacity()));
+        for form in self.parked.keys() {
+            total = total.saturating_add(form.capacity());
+        }
         if let State::Active(active) = &self.state {
             total = total.saturating_add(active.form.capacity());
         }

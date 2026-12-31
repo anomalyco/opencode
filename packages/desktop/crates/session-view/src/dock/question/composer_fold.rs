@@ -78,7 +78,7 @@ impl State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event<'a> {
-    Ensure { form: &'a str, focus: usize },
+    Ensure { form: &'a str, focus: usize, fold: FoldPhase },
     Forget(&'a str),
     Modality(InputModality),
     ActiveOption(Option<usize>),
@@ -101,11 +101,11 @@ pub enum Effect {
 /// Pure transition function for [`Dock`]'s active UI state machine.
 pub fn step(state: &mut State, event: Event<'_>) -> Effects<Effect> {
     match event {
-        Event::Ensure { form, focus } => {
+        Event::Ensure { form, focus, fold } => {
             if state.for_form(form).is_none() {
                 *state = State::Active(ActiveForm {
                     form: form.to_owned(),
-                    fold: FoldPhase::default(),
+                    fold,
                     modality: InputModality::Pointer,
                     active_option: Some(focus),
                     header_pointer: HeaderPointer::Outside,

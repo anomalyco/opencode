@@ -109,12 +109,21 @@ pub fn face<S: DockHost>(s: &S, p: &crate::palette::Pal) -> Option<Vec<rune::El>
     Some(composer::face(s, p, &f, bound))
 }
 
+/// Where a question waits while another session's question is the active one.
+#[derive(Clone, Copy)]
+struct Parked {
+    tab: usize,
+    fold: FoldPhase,
+}
+
 /// Active question UI [`State`], tab/highlight cursor, answers by `form/key`, and permission queue.
 #[derive(Default)]
 pub struct Dock {
     pub state: State,
     pub tab: usize,
     pub focus: usize,
+    /// Steps of the other pending questions, by form. Never holds the active form.
+    parked: HashMap<String, Parked>,
     pub picks: HashMap<String, Vec<String>>,
     pub typed: HashMap<String, TextEdit>,
     custom: HashSet<String>,
@@ -143,7 +152,26 @@ impl Dock {
     }
 
     pub fn is_minimized(&self, form: &str) -> bool {
-        self.state.for_form(form).is_some_and(|a| a.fold == FoldPhase::Minimized)
+        let fold = self.state.for_form(form).map(|a| a.fold).or_else(|| self.parked.get(form).map(|p| p.fold));
+        fold == Some(FoldPhase::Minimized)
+    }
+
+    /// Makes `form` the active question at `(tab, focus)`, parking the one it replaces so that
+    /// switching back to its session restores its step and fold. No-op when already active.
+    fn activate(&mut self, form: &str, (tab, focus): (usize, usize)) {
+        if self.state.for_form(form).is_some() {
+            return;
+        }
+        let fold = self.parked.remove(form).map_or_else(FoldPhase::default, |p| p.fold);
+        if let State::Active(prev) = &self.state {
+            let fold = if prev.fold == FoldPhase::Minimized { FoldPhase::Minimized } else { FoldPhase::default() };
+            // The first step, unfolded, is where an unknown form opens anyway.
+            if self.tab > 0 || fold == FoldPhase::Minimized {
+                self.parked.insert(prev.form.clone(), Parked { tab: self.tab, fold });
+            }
+        }
+        (self.tab, self.focus) = (tab, focus);
+        step(&mut self.state, Event::Ensure { form, focus, fold });
     }
 
     /// Whether a single-select confirmation beat timer is currently armed.
@@ -206,6 +234,7 @@ impl Dock {
         self.picks.retain(|k, _| !k.starts_with(&prefix));
         self.typed.retain(|k, _| !k.starts_with(&prefix));
         self.custom.retain(|k| !k.starts_with(&prefix));
+        self.parked.remove(form);
         step(&mut self.state, Event::Forget(form));
         confirm::step(&mut self.confirm, confirm::ConfirmEvent::Forget(form));
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
