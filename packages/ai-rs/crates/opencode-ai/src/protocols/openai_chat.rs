@@ -685,7 +685,7 @@ fn lower_messages(
                 .and_then(Value::as_str)
                 == Some("tool")
         {
-            msgs.push(json!({ "role": "assistant", "content": "Done." }));
+            msgs.push(json!({ "role": "assistant", "content": "Tool result received." }));
         }
     };
     let flush_attachments = |msgs: &mut Vec<Value>, pending: &mut Vec<Value>| {

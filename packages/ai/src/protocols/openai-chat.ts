@@ -720,7 +720,7 @@ const lowerMessages = Effect.fnUntraced(function* (
   const requireAssistantAfterTool = request.model.compatibility?.requireAssistantAfterTool ?? mistral
   const bridgeTools = () => {
     if (requireAssistantAfterTool && messages.at(-1)?.role === "tool")
-      messages.push({ role: "assistant", content: "Done." })
+      messages.push({ role: "assistant", content: "Tool result received." })
   }
   // Templates that need an assistant turn after a tool (Mistral's) also reject two user messages in a row, which a
   // turn that failed before answering leaves behind, so those merge.

@@ -809,7 +809,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect(prepared.body.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant", "user"])
-      expect(prepared.body.messages[2]).toEqual({ role: "assistant", content: "Done." })
+      expect(prepared.body.messages[2]).toEqual({ role: "assistant", content: "Tool result received." })
     }),
   )
 
@@ -834,7 +834,7 @@ describe("OpenAI Chat route", () => {
         "assistant",
         "user",
       ])
-      expect(prepared.body.messages[3]).toEqual({ role: "assistant", content: "Done." })
+      expect(prepared.body.messages[3]).toEqual({ role: "assistant", content: "Tool result received." })
     }),
   )
 
