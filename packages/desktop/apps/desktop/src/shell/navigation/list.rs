@@ -577,7 +577,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     // The clip reaches into the sidebar's start padding, as side tabs' sections' does. No scroll
     // anchoring, as side tabs have none: holding the top row in place scrolled at once under a
     // row leaving above it, cancelling its glide.
-    let viewport = col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER);
+    let viewport = group_drag::viewport(s, col().grow(1.0).shrink().min_h(0.0).ml(-GUTTER));
     let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, col().key(GUTTER_KEY).w_full().pl(GUTTER).child(body));
 
     let shelf = shelf_idx.map(|idx| {
