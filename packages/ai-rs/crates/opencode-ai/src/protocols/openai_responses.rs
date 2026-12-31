@@ -1306,7 +1306,8 @@ pub(crate) fn encode_openai_responses_body(request: &TextRequest) -> Result<Map<
     Ok(body)
 }
 
-#[cfg(all(test, feature = "openai"))]
+#[cfg(test)]
+#[cfg(feature = "openai")]
 mod ws_driver_unit_tests {
     use serde_json::{Map, Value, json};
 

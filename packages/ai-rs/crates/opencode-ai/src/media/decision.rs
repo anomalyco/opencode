@@ -79,6 +79,7 @@ impl DecisionPart {
 /// Typed choice value: `ChoiceValue::Bool(true)` and `ChoiceValue::String("true")` are distinct.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ChoiceValue {
     /// Bool variant.
     Bool(bool),
@@ -117,6 +118,10 @@ impl From<String> for ChoiceValue {
 
 /// Optional truth/falsehood definitions for a [`DecisionQuestion::Predicate`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct PredicateCriteria {
     /// When true.
     #[serde(rename = "true", skip_serializing_if = "Option::is_none")]
@@ -141,6 +146,10 @@ impl PredicateCriteria {
 
 /// One offered option on a [`DecisionQuestion::Choice`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ChoiceOption {
     /// Extracted or configured value.
     pub value: ChoiceValue,
@@ -169,6 +178,10 @@ impl ChoiceOption {
 
 /// One ordered level on a [`DecisionQuestion::Score`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ScoreLevel {
     /// Human-readable level or option label.
     pub label: String,
@@ -291,6 +304,10 @@ impl DecisionQuestion {
 
 /// Choice probability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ChoiceProbability {
     /// Extracted or configured value.
     pub value: ChoiceValue,
@@ -300,6 +317,10 @@ pub struct ChoiceProbability {
 
 /// Score probability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ScoreProbability {
     /// Extracted or configured value.
     pub value: i64,
@@ -466,6 +487,29 @@ pub struct DecisionResponse {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl DecisionResponse {
+    /// Create a new `DecisionResponse`.
+    pub fn new(answers: impl IntoIterator<Item = DecisionAnswer>) -> Self {
+        Self {
+            answers: answers.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Validate, materialize URL media when required, execute, and post-validate a [`DecisionRequest`].

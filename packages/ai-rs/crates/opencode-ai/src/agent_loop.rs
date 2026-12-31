@@ -122,6 +122,30 @@ pub struct LoopResponse {
     pub finish: FinishDetails,
 }
 
+impl LoopResponse {
+    /// Create a new `LoopResponse`.
+    pub fn new(
+        message: AssistantMessage,
+        steps: Vec<TextResponse>,
+        messages: Vec<Message>,
+        finish: FinishDetails,
+    ) -> Self {
+        Self {
+            message,
+            steps,
+            messages,
+            usage: None,
+            finish,
+        }
+    }
+
+    /// Attach usage reported for the loop.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+}
+
 /// Client tool calls to answer after a step.
 ///
 /// - Returns empty unless the finish reason confirms tool calls (`Stop` or `ToolCalls`).
