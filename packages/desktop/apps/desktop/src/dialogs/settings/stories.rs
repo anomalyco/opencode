@@ -47,9 +47,10 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story { path: "Settings/Layout switch", scene: |_| {}, knobs: &[], keys: LAYOUT_KEYS, variants: &[] },
 ]);
 
-fn seed_devices(s: &mut App, show_pair: bool, show_remove: bool) {
+fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::machine::PairTab>, show_remove: bool) {
     use crate::settings::pages::devices::{
-        machine::{LoadPhase, PairPhase, RemovePhase},
+        machine::{LoadPhase, PairCodeData, PairPhase, RemovePhase},
+        qr::{build_qr_icon, qr_payload},
         wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus},
     };
     on(s, Page::Devices);
@@ -139,17 +140,24 @@ fn seed_devices(s: &mut App, show_pair: bool, show_remove: bool) {
         },
     ];
     sp.devices.load = LoadPhase::Ready { server, devices };
-    sp.devices.pair = if show_pair {
-        PairPhase::PairCode {
-            id: Some("pair_demo123".into()),
-            code: "violin-garden-tiger-lamp".into(),
-            urls: vec!["https://romulus.example.com".into()],
-            expires_in: 300,
-            copied_words: false,
-            copied_link: false,
+    sp.devices.pair = match pair_tab {
+        Some(tab) => {
+            let code = "violin-garden-tiger-lamp".to_owned();
+            let urls = vec!["https://romulus.example.com".to_owned()];
+            let payload = qr_payload(&code, &urls, Some("romulus"));
+            PairPhase::PairCode(Box::new(PairCodeData {
+                id: Some("pair_demo123".into()),
+                code,
+                urls,
+                hostname: Some("romulus".into()),
+                version: Some("0.0.0-dev-1650".into()),
+                expires_in: 300,
+                qr: build_qr_icon(&payload),
+                tab,
+                copied: None,
+            }))
         }
-    } else {
-        PairPhase::Idle
+        None => PairPhase::Idle,
     };
     sp.devices.remove = if show_remove {
         RemovePhase::Confirming { device: Box::new(hailmary) }
@@ -279,9 +287,10 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
     ("settings-server", |s| on(s, Page::Servers)),
-    ("settings-devices", |s| seed_devices(s, false, false)),
-    ("settings-devices-pair", |s| seed_devices(s, true, false)),
-    ("settings-devices-remove", |s| seed_devices(s, false, true)),
+    ("settings-devices", |s| seed_devices(s, None, false)),
+    ("settings-devices-pair-app", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::App), false)),
+    ("settings-devices-pair-worker", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Worker), false)),
+    ("settings-devices-remove", |s| seed_devices(s, None, true)),
     ("settings-experimental", |s| on(s, Page::Experimental)),
     ("settings-about", |s| on(s, Page::About)),
     // Settings search for "notif": its results in the rail, Preferences beside them.

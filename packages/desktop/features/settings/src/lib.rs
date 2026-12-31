@@ -648,6 +648,7 @@ fn open_settings_inner(
 pub fn close_settings(host: &mut dyn SettingsHost) {
     if host.is_settings_window() { return; }
     let was_open = host.settings_open();
+    pages::devices::leave(host);
     host.set_settings_open(false);
     search::clear(host);
     let now = host.clock();

@@ -54,6 +54,15 @@ pub struct PairIssued {
     pub expires_in: u64,
     pub words: bool,
     pub urls: Vec<String>,
+    pub hostname: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ServerPairInfo {
+    pub urls: Vec<String>,
+    pub hostname: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -170,7 +179,7 @@ pub fn parse_devices_response(value: &Value) -> Vec<DeviceInfo> {
     out
 }
 
-pub fn parse_pair_response(value: &Value, urls: Vec<String>) -> Option<PairIssued> {
+pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIssued> {
     let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object())?;
     let code = non_empty_str(obj.get("code"))?;
     let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
@@ -180,11 +189,19 @@ pub fn parse_pair_response(value: &Value, urls: Vec<String>) -> Option<PairIssue
             && code
                 .split('-')
                 .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase())));
-    Some(PairIssued { id, code, expires_in, words, urls })
+    Some(PairIssued {
+        id,
+        code,
+        expires_in,
+        words,
+        urls: info.urls,
+        hostname: info.hostname,
+        version: info.version,
+    })
 }
 
-pub fn parse_info_urls(value: &Value) -> Vec<String> {
-    value
+pub fn parse_server_pair_info(value: &Value) -> ServerPairInfo {
+    let urls = value
         .get("urls")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -195,5 +212,8 @@ pub fn parse_info_urls(value: &Value) -> Vec<String> {
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let hostname = non_empty_str(value.get("hostname"));
+    let version = non_empty_str(value.get("version"));
+    ServerPairInfo { urls, hostname, version }
 }

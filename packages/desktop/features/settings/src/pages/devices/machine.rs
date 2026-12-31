@@ -1,12 +1,29 @@
-//! Explicit state machine for Settings › Devices: list loading, inline pairing code,
-//! and device removal confirmation.
+//! Explicit state machine for Settings › Devices: list loading, tabbed inline pairing code
+//! (Mobile & app QR + Worker instructions sharing one code), and device removal confirmation.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::servers::ServerKey;
+use rune::OwnedIcon;
 
+use super::qr::{build_qr_icon, qr_payload};
 use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PairTab {
+    #[default]
+    App,
+    Worker,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CopiedField {
+    Words,
+    Link,
+    Install,
+    Join,
+}
 
 #[derive(Default)]
 pub enum LoadPhase {
@@ -26,17 +43,22 @@ pub enum PairPhase {
     RequestingPair {
         seq: u64,
     },
-    PairCode {
-        id: Option<String>,
-        code: String,
-        urls: Vec<String>,
-        expires_in: u64,
-        copied_words: bool,
-        copied_link: bool,
-    },
+    PairCode(Box<PairCodeData>),
     Error {
         message: String,
     },
+}
+
+pub struct PairCodeData {
+    pub id: Option<String>,
+    pub code: String,
+    pub urls: Vec<String>,
+    pub hostname: Option<String>,
+    pub version: Option<String>,
+    pub expires_in: u64,
+    pub qr: Option<OwnedIcon>,
+    pub tab: PairTab,
+    pub copied: Option<CopiedField>,
 }
 
 #[derive(Default)]
@@ -53,6 +75,7 @@ pub struct State {
     pub load: LoadPhase,
     pub pair: PairPhase,
     pub remove: RemovePhase,
+    latest_load_seq: u64,
     next_seq: u64,
     rev: u64,
 }
@@ -63,8 +86,8 @@ pub enum Event {
     LoadFinished { server: ServerKey, seq: u64, outcome: DevicesLoadOutcome },
     RequestPair { server: ServerKey },
     PairSettled { server: ServerKey, seq: u64, result: Result<PairIssued, String> },
-    CopyPairWords,
-    CopyPairLink(String),
+    SelectPairTab(PairTab),
+    CopyPairField { field: CopiedField, text: String },
     CancelPair { server: ServerKey },
     DismissPair,
     AskRemove(DeviceInfo),
@@ -113,7 +136,7 @@ impl State {
 
     fn active_pair_id(&self) -> Option<String> {
         match &self.pair {
-            PairPhase::PairCode { id: Some(id), .. } if !id.is_empty() => Some(id.clone()),
+            PairPhase::PairCode(data) => data.id.as_ref().filter(|s| !s.is_empty()).cloned(),
             _ => None,
         }
     }
@@ -134,6 +157,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 state.remove = RemovePhase::Idle;
             }
             let seq = state.bump();
+            state.latest_load_seq = seq;
             if switched || !matches!(state.load, LoadPhase::Ready { .. }) {
                 state.load = LoadPhase::Loading { server: server.clone(), seq };
             }
@@ -142,6 +166,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
         }
         Event::RefreshRequested { server } => {
             let seq = state.bump();
+            state.latest_load_seq = seq;
             if !matches!(&state.load, LoadPhase::Ready { server: s, .. } if *s == server) {
                 state.load = LoadPhase::Loading { server: server.clone(), seq };
             }
@@ -149,15 +174,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             state.touch();
         }
         Event::LoadFinished { server, seq, outcome } => {
-            let current = match &state.load {
-                LoadPhase::Loading { server: s, seq: g } => *s == server && *g == seq,
-                LoadPhase::Ready { server: s, .. }
-                | LoadPhase::Disabled { server: s }
-                | LoadPhase::PolicyDenied { server: s, .. }
-                | LoadPhase::Error { server: s, .. } => *s == server,
-                LoadPhase::Idle => false,
-            };
-            if !current {
+            if seq < state.latest_load_seq || state.active_server() != Some(&server) {
                 return effects;
             }
             state.load = match outcome {
@@ -177,20 +194,30 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             effects.push(Effect::FetchPair { server, seq });
             state.touch();
         }
-        Event::PairSettled { server: _, seq, result } => {
+        Event::PairSettled { server, seq, result } => {
             if !matches!(state.pair, PairPhase::RequestingPair { seq: g } if g == seq) {
+                if let Ok(issued) = result
+                    && let Some(id) = issued.id.filter(|s| !s.is_empty())
+                {
+                    effects.push(Effect::CancelRemotePair { server, id });
+                }
                 return effects;
             }
             match result {
                 Ok(issued) => {
-                    state.pair = PairPhase::PairCode {
+                    let payload = qr_payload(&issued.code, &issued.urls, issued.hostname.as_deref());
+                    let qr = build_qr_icon(&payload);
+                    state.pair = PairPhase::PairCode(Box::new(PairCodeData {
                         id: issued.id,
                         code: issued.code,
                         urls: issued.urls,
+                        hostname: issued.hostname,
+                        version: issued.version,
                         expires_in: issued.expires_in,
-                        copied_words: false,
-                        copied_link: false,
-                    };
+                        qr,
+                        tab: PairTab::App,
+                        copied: None,
+                    }));
                 }
                 Err(message) => {
                     state.pair = PairPhase::Error { message };
@@ -198,19 +225,19 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             state.touch();
         }
-        Event::CopyPairWords => {
-            if let PairPhase::PairCode { code, copied_words, copied_link, .. } = &mut state.pair {
-                effects.push(Effect::CopyText(code.clone()));
-                *copied_words = true;
-                *copied_link = false;
+        Event::SelectPairTab(tab) => {
+            if let PairPhase::PairCode(data) = &mut state.pair
+                && data.tab != tab
+            {
+                data.tab = tab;
+                data.copied = None;
                 state.touch();
             }
         }
-        Event::CopyPairLink(link) => {
-            if let PairPhase::PairCode { copied_words, copied_link, .. } = &mut state.pair {
-                effects.push(Effect::CopyText(link));
-                *copied_link = true;
-                *copied_words = false;
+        Event::CopyPairField { field, text } => {
+            if let PairPhase::PairCode(data) = &mut state.pair {
+                effects.push(Effect::CopyText(text));
+                data.copied = Some(field);
                 state.touch();
             }
         }
@@ -252,6 +279,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     }
                     state.remove = RemovePhase::Idle;
                     let seq = state.bump();
+                    state.latest_load_seq = seq;
                     effects.push(Effect::FetchDevices { server, seq });
                 }
                 Err(message) => {

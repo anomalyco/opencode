@@ -1,6 +1,7 @@
 //! Settings › Devices: per-server paired workers, clients, and older devices (`GET /api/experimental/device`).
 
 pub mod machine;
+pub mod qr;
 pub mod requests;
 pub mod view;
 pub mod wire;

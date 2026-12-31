@@ -5,7 +5,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::percent_encode;
 
-use super::wire::{DevicesLoadOutcome, parse_devices_response, parse_info_urls, parse_pair_response};
+use super::wire::{DevicesLoadOutcome, ServerPairInfo, parse_devices_response, parse_pair_response, parse_server_pair_info};
 use crate::jobs::SettingsReply;
 
 fn format_err(e: &WireError) -> String {
@@ -18,17 +18,20 @@ fn format_err(e: &WireError) -> String {
 pub async fn load_devices(srv: &Server, server: ServerKey, seq: u64) -> SettingsReply {
     let outcome = match srv.get("/api/experimental/device").await {
         Ok(v) => DevicesLoadOutcome::Loaded(parse_devices_response(&v)),
-        Err(e) if e.status() == Some(404) => DevicesLoadOutcome::Disabled,
-        Err(e) if e.status() == Some(403) => DevicesLoadOutcome::PolicyDenied(format_err(&e)),
+        Err(e) if e.status() == Some(404) || e.status() == Some(403) => DevicesLoadOutcome::Disabled,
         Err(e) => DevicesLoadOutcome::Failed(format_err(&e)),
     };
     SettingsReply::DevicesLoaded { server, seq, outcome }
 }
 
 pub async fn pair_device(srv: &Server, server: ServerKey, seq: u64) -> SettingsReply {
-    let urls = srv.get("/api/info").await.map(|v| parse_info_urls(&v)).unwrap_or_default();
+    let info = srv
+        .get("/api/info")
+        .await
+        .map(|v| parse_server_pair_info(&v))
+        .unwrap_or_else(|_| ServerPairInfo::default());
     let result = match srv.write("POST", "/api/pair", None).await {
-        Ok(v) => parse_pair_response(&v, urls).ok_or_else(|| "Unexpected pairing response from server".to_owned()),
+        Ok(v) => parse_pair_response(&v, info).ok_or_else(|| "Unexpected pairing response from server".to_owned()),
         Err(e) => Err(format_err(&e)),
     };
     SettingsReply::DevicePairIssued { server, seq, result }
