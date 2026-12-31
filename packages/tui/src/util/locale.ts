@@ -62,7 +62,9 @@ export function truncateWidth(str: string, width: number): string {
 }
 
 export function truncateLeft(str: string, len: number): string {
+  if (len <= 0) return ""
   if (str.length <= len) return str
+  if (len === 1) return "…"
   return "…" + str.slice(-(len - 1))
 }
 
