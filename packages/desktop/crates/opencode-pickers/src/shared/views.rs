@@ -144,6 +144,12 @@ impl SharedModels {
         self.any_in_provider(provider, |m| !m.free())
     }
 
+    /// Whether `m`'s provider has another model with the same name, shown or not, so its rows also
+    /// say its id: models.dev gives a provider's differently priced models one name (#77729).
+    pub(crate) fn shares_name(&self, m: &Model) -> bool {
+        self.any_in_provider(m.provider(), |other| !other.is_speed() && other.name == m.name && other.key != m.key)
+    }
+
     /// Returns the first model (lowest original index) with `m.provider() == provider`, preferring
     /// non-speed entries (`!m.is_speed()`). Runs in `O(log M + M_p)` time where `M_p` is the
     /// `"{provider}:"` prefix run length in `by_key` (including colon-collision neighbors), or
