@@ -3,11 +3,11 @@ import { EOL } from "node:os"
 import { Duration, Effect, Schedule, Schema } from "effect"
 
 export class PluginsNotLoadedError extends Schema.TaggedError<PluginsNotLoadedError>()("PluginsNotLoadedError", {
-  directory: Schema.String,
+  directory: Schema.optional(Schema.String),
   timeout: Schema.String,
 }) {
   override get message() {
-    return `No plugins were active in ${this.directory} after ${this.timeout}, so the result would be incomplete`
+    return `No plugins were active in ${this.directory || "the default location"} after ${this.timeout}, so the result would be incomplete`
   }
 }
 
@@ -15,8 +15,8 @@ export class PluginsNotLoadedError extends Schema.TaggedError<PluginsNotLoadedEr
 // One-shot commands read once and exit, so they give that first activation a moment before reading, and fail rather
 // than print a result from a Location with nothing active yet. This only detects the cold case: once anything is
 // active (local plugins apply before package installs finish), the list is non-empty and the wait ends.
-export const waitForPlugins = (client: OpenCodeClient, directory: string, timeout: Duration.Input = "5 seconds") =>
-  Effect.tryPromise((signal) => client.plugin.list({ location: { directory } }, { signal })).pipe(
+export const waitForPlugins = (client: OpenCodeClient, directory?: string, timeout: Duration.Input = "5 seconds") =>
+  Effect.tryPromise((signal) => client.plugin.list(directory ? { location: { directory } } : {}, { signal })).pipe(
     Effect.repeat({
       until: (plugins) => plugins.data.length > 0,
       schedule: Schedule.spaced("25 millis").pipe(Schedule.upTo({ duration: timeout })),

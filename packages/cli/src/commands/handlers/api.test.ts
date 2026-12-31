@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { once } from "node:events"
 import { EOL } from "node:os"
 import { PassThrough } from "node:stream"
-import { rawRequest, resolveOperation, writeBody } from "./api"
+import { pluginWaitTarget, rawRequest, resolveOperation, writeBody } from "./api"
 
 describe("api request resolution", () => {
   test("resolves an operation ID with path and query parameters", () => {
@@ -34,6 +34,76 @@ describe("api request resolution", () => {
   test("resolves curl-like method and path input", () => {
     expect(rawRequest(["post", "/api/foo"])).toEqual({ method: "POST", path: "/api/foo" })
     expect(rawRequest(["session.list"])).toBeUndefined()
+  })
+})
+
+describe("api plugin wait targeting", () => {
+  test.each([
+    "/api/skill",
+    "/api/experimental/skill",
+    "/api/experimental/skill/greet/file/SKILL.md",
+    "/api/model",
+    "/api/model/default",
+    "/api/provider",
+    "/api/integration",
+    "/api/agent",
+    "/api/agent/build",
+    "/api/command",
+    "/api/mcp",
+    "/api/mcp/resource",
+  ])("waits for plugin-backed path %s", (path) => {
+    expect(pluginWaitTarget(new URL(path, "http://127.0.0.1:4096"), new Headers(), "GET")).toEqual({
+      directory: undefined,
+    })
+  })
+
+  test.each([
+    ["DELETE", "/api/integration/foo/connect/oauth/bar"],
+    ["POST", "/api/integration/foo/connect/key"],
+    ["POST", "/api/mcp/foo/connect"],
+  ])("skips waiting for mutating request %s %s", (method, path) => {
+    expect(pluginWaitTarget(new URL(path, "http://127.0.0.1:4096"), new Headers(), method)).toBeUndefined()
+  })
+
+  test.each([
+    "/api/plugin",
+    "/api/info",
+    "/openapi.json",
+    "/api/session",
+    "/api/models-other",
+  ])("skips waiting for non-catalog path %s", (path) => {
+    expect(pluginWaitTarget(new URL(path, "http://127.0.0.1:4096"), new Headers())).toBeUndefined()
+  })
+
+  test("prefers location[directory] over x-opencode-directory", () => {
+    const headers = new Headers({ "x-opencode-directory": encodeURIComponent("/from-header") })
+    const url = new URL("/api/skill?location%5Bdirectory%5D=%2Ffrom-query", "http://127.0.0.1:4096")
+    expect(pluginWaitTarget(url, headers)).toEqual({ directory: "/from-query" })
+  })
+
+  test("falls through from empty location[directory] to decoded x-opencode-directory", () => {
+    const headers = new Headers({ "x-opencode-directory": encodeURIComponent("/from header") })
+    const url = new URL("/api/model?location%5Bdirectory%5D=", "http://127.0.0.1:4096")
+    expect(pluginWaitTarget(url, headers)).toEqual({ directory: "/from header" })
+  })
+
+  test("falls back to raw x-opencode-directory when percent decoding fails", () => {
+    const headers = new Headers({ "x-opencode-directory": "C:\\bad%ZZ\\dir" })
+    expect(pluginWaitTarget(new URL("/api/skill", "http://127.0.0.1:4096"), headers)).toEqual({
+      directory: "C:\\bad%ZZ\\dir",
+    })
+  })
+
+  test("preserves Windows backslashes in query and header directories", () => {
+    const fromQuery = new URL("/api/skill?location[directory]=C%3A%5Cwork%5Capp", "http://127.0.0.1:4096")
+    expect(pluginWaitTarget(fromQuery, new Headers())).toEqual({ directory: "C:\\work\\app" })
+    const fromHeader = new Headers({ "x-opencode-directory": "C:\\work\\header" })
+    expect(pluginWaitTarget(new URL("/api/skill", "http://127.0.0.1:4096"), fromHeader)).toEqual({
+      directory: "C:\\work\\header",
+    })
+    expect(
+      pluginWaitTarget(new URL("/api/skill", "http://127.0.0.1:4096"), new Headers({ "x-opencode-directory": "" })),
+    ).toEqual({ directory: undefined })
   })
 })
 
