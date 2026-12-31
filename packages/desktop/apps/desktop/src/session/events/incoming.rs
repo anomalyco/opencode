@@ -55,7 +55,9 @@ fn is_non_heard(m: &Incoming) -> bool {
             | Incoming::Flags { outcome: FlagsOutcome::Failed, .. }
             | Incoming::ProjectOpenFailed { .. }
             | Incoming::WorktreesFailed { .. }
-            | Incoming::ActiveFailed(_)
+            | Incoming::ActiveFailed { .. }
+            | Incoming::SessionsFailed { .. }
+            | Incoming::ProjectsFailed { .. }
             | Incoming::StreamDown(_)
             | Incoming::Unanswered(_)
             | Incoming::SendFailed { .. }
@@ -248,7 +250,9 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Status(e) => status_toast::from_server(s, e),
         Incoming::Failed(e) => failed(s, e, tx),
-        Incoming::ActiveFailed(e) => reconnect::active_failed(s, &e, tx),
+        Incoming::ActiveFailed { error, epoch } => reconnect::active_failed(s, &error, epoch, tx),
+        Incoming::SessionsFailed { error, epoch } => if !reconnect::shared_failed(s, &error, epoch, true, tx) { status_toast::from_wire(s, error); },
+        Incoming::ProjectsFailed { error, epoch } => if !reconnect::shared_failed(s, &error, epoch, false, tx) { status_toast::from_wire(s, error); },
         Incoming::StreamDown(e) => {
             let active_server = crate::servers::runtime::active(s).clone();
             #[cfg(not(target_arch = "wasm32"))]
@@ -270,7 +274,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
 /// is the toast for a failed write (a read stays in the debug bar: the app retries those).
 fn failed(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
     reconnect::call_failed(s, &e, tx);
-    if reconnect::shared_failed(s, &e, tx) || permission::failed(s, &e) {
+    if permission::failed(s, &e) {
         return;
     }
     status_toast::from_wire(s, e);
@@ -297,7 +301,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !is_non_heard(&m) && reconnect::heard(s);
     match m {
         Incoming::Sessions { sessions: list, epoch } => {
-            s.stops.active_sync.sessions_landed();
+            if !s.stops.active_sync.sessions_landed(epoch) {
+                if !list.is_empty() { opencode_ui::drop_off_ui(list); }
+                return link_changed;
+            }
             reconnect::sync_current_retry_wakes(s, tx);
             let pre_list = resync::snapshot_resident_meta(s);
             let promoted: Vec<SessionInfo> = if s.queue.starts.is_empty() {
@@ -611,8 +618,16 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Status(e) => status_toast::from_server(s, e),
         Incoming::Failed(e) => failed(s, e, tx),
-        Incoming::ActiveFailed(e) => {
-            reconnect::active_failed(s, &e, tx);
+        Incoming::ActiveFailed { error, epoch } => {
+            reconnect::active_failed(s, &error, epoch, tx);
+            return false;
+        }
+        Incoming::SessionsFailed { error, epoch } => {
+            if !reconnect::shared_failed(s, &error, epoch, true, tx) { status_toast::from_wire(s, error); }
+            return false;
+        }
+        Incoming::ProjectsFailed { error, epoch } => {
+            if !reconnect::shared_failed(s, &error, epoch, false, tx) { status_toast::from_wire(s, error); }
             return false;
         }
         Incoming::StreamDown(e) => reconnect::stream_down(s, e, tx),
@@ -678,10 +693,12 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             return message(s, Incoming::Opened, tx);
         }
         Incoming::Active { ids, epoch } => {
-            tx.animated();
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
-            let deltas = s.stops.active_sync.landed();
+            let Some(deltas) = s.stops.active_sync.landed(epoch) else {
+                return link_changed;
+            };
+            tx.animated();
             s.stops.note_active_snapshot(epoch);
             reconnect::sync_current_retry_wakes(s, tx);
             let mut merged: std::collections::HashSet<String> = ids.into_iter().collect();

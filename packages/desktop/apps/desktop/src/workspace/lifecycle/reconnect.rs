@@ -40,7 +40,7 @@ const RETRY_WAKE_KEYS: [WakeKey; 3] = [RECONNECT_ACT_WAKE_KEY, RECONNECT_SES_WAK
 
 enum FetchSync<P = ()> {
     Idle { synced: bool },
-    InFlight { payload: P, started_at: Instant, owner: u64, attempts: u32, synced: bool },
+    InFlight { payload: P, epoch: u64, started_at: Instant, owner: u64, attempts: u32, synced: bool },
     Retry { due: Instant, attempts: u32, synced: bool },
 }
 
@@ -53,26 +53,23 @@ impl<P: Default> FetchSync<P> {
         }
     }
 
-    fn start(&mut self, reset: bool, send: bool, owner: u64, now: Instant) -> bool {
+    fn start(&mut self, reset: bool, send: bool, owner: u64, now: Instant, next_epoch: impl FnOnce() -> u64) -> Option<u64> {
         let prev_synced = !reset && self.synced();
         if !send {
-            if reset {
-                *self = Self::Idle { synced: false };
-            }
-            return false;
+            if reset { *self = Self::Idle { synced: false }; }
+            return None;
         }
-        match *self {
-            Self::InFlight { started_at, .. } if !reset && now.saturating_duration_since(started_at) < IN_FLIGHT_LEASE => false,
-            Self::Retry { attempts, .. } if !reset => {
-                *self = Self::InFlight { payload: P::default(), started_at: now, owner, attempts, synced: prev_synced };
-                true
-            }
-            _ => {
-                *self = Self::InFlight { payload: P::default(), started_at: now, owner, attempts: 0, synced: prev_synced };
-                true
-            }
-        }
+        let attempts = match *self {
+            Self::InFlight { started_at, .. } if !reset && now.saturating_duration_since(started_at) < IN_FLIGHT_LEASE => return None,
+            Self::Retry { attempts, .. } if !reset => attempts,
+            _ => 0,
+        };
+        let epoch = next_epoch();
+        *self = Self::InFlight { payload: P::default(), epoch, started_at: now, owner, attempts, synced: prev_synced };
+        Some(epoch)
     }
+
+    fn matches_epoch(&self, epoch: u64) -> bool { matches!(*self, Self::InFlight { epoch: cur, .. } if cur == epoch) }
 
     fn settle(&mut self) -> P {
         match std::mem::replace(self, Self::Idle { synced: true }) {
@@ -133,7 +130,6 @@ pub struct ActiveSync {
 impl ActiveSync {
     pub fn synced(&self) -> bool { self.active.synced() }
     pub(crate) fn current_epoch(&self) -> u64 { self.epoch }
-    pub(crate) fn next_epoch(&mut self) -> u64 { self.epoch = self.epoch.wrapping_add(1); self.epoch }
     pub(crate) fn next_projects_epoch(&self) -> u64 { self.projects_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1) }
     pub(crate) fn note_projects_opened(&mut self) { self.projects_floor = self.next_projects_epoch(); self.projects.settle(); }
     pub fn mark_boot_synced(&mut self) { let _ = self.active.settle(); }
@@ -150,12 +146,15 @@ impl ActiveSync {
         }
     }
 
-    pub fn landed(&mut self) -> HashMap<String, bool> {
-        self.active.settle()
+    pub fn landed(&mut self, epoch: u64) -> Option<HashMap<String, bool>> {
+        self.active.matches_epoch(epoch).then(|| self.active.settle())
     }
 
-    pub fn sessions_landed(&mut self) {
+    pub fn sessions_landed(&mut self, epoch: u64) -> bool {
+        if epoch == 0 { return !matches!(self.sessions, FetchSync::InFlight { .. }); }
+        if !self.sessions.matches_epoch(epoch) { return false; }
         self.sessions.settle();
+        true
     }
 
     pub fn projects_landed(&mut self, epoch: u64) -> bool {
@@ -182,11 +181,11 @@ impl ActiveSync {
 pub fn request_active(s: &mut App, reset_synced: bool) {
     let live = matches!(&*s.source, Source::Live { requests: Some(_), .. });
     let owner = crate::windows::peer::token(s);
-    if s.stops.active_sync.active.start(reset_synced, live, owner, Instant::now()) {
-        let epoch = s.stops.active_sync.next_epoch();
-        if let Source::Live { requests: Some(r), .. } = &*s.source {
-            r.send(Request::Active { epoch }).ok();
-        }
+    let sync = &mut s.stops.active_sync;
+    if let Some(epoch) = sync.active.start(reset_synced, live, owner, Instant::now(), || { sync.epoch = sync.epoch.wrapping_add(1); sync.epoch })
+        && let Source::Live { requests: Some(r), .. } = &*s.source
+    {
+        r.send(Request::Active { epoch }).ok();
     }
 }
 
@@ -195,11 +194,9 @@ pub fn request_shared(s: &mut App, reset: bool) {
     if !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
         return;
     }
-    let (owner, now) = (crate::windows::peer::token(s), Instant::now());
-    let ask_sessions = s.stops.active_sync.sessions.start(reset, true, owner, now);
-    let ask_projects = s.stops.active_sync.projects.start(reset, true, owner, now);
-    let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
-    let projects_epoch = ask_projects.then(|| s.stops.active_sync.next_projects_epoch());
+    let (owner, now, sync) = (crate::windows::peer::token(s), Instant::now(), &mut s.stops.active_sync);
+    let sessions_epoch = sync.sessions.start(reset, true, owner, now, || { sync.epoch = sync.epoch.wrapping_add(1); sync.epoch });
+    let projects_epoch = sync.projects.start(reset, true, owner, now, || sync.projects_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1));
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
         if let Some(epoch) = projects_epoch { r.send(Request::Projects { epoch }).ok(); }
@@ -239,20 +236,26 @@ pub(crate) fn sync_current_retry_wakes(s: &App, tx: &mut Tx) {
     sync_retry_wakes(s, matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }), Instant::now(), tx, false);
 }
 
-/// Records `Request::Active` failure: retries transient errors with backoff; settles others (e.g. `404`).
-pub fn active_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &mut Tx) {
+/// Records `Request::Active` failure for the current in-flight `epoch`; ignores stale pre-gap failures.
+pub fn active_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, epoch: u64, tx: &mut Tx) {
+    if !rune::Tracked::untracked(&s.stops).active_sync.active.matches_epoch(epoch) { return; }
     call_failed(s, e, tx);
     let now = Instant::now();
     let due = if e.transient() { Some(s.stops.active_sync.active.failed(now, 4, ACTIVE_RETRY_MAX)) } else { s.stops.active_sync.active.abandon(true); None };
     sync_retry_slot(s, 0, due, now, tx, false);
 }
 
-/// Intercepts `Request::Sessions`/`Projects` failures: retries transient errors or clears `InFlight`.
-pub fn shared_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &mut Tx) -> bool {
-    if e.method != "GET" { return false; }
-    let (idx, slot) = if e.path == opencode_kit::client::SESSION_INDEX_PATH { (1, &mut s.stops.active_sync.sessions) }
-        else if e.path == "/api/project" { (2, &mut s.stops.active_sync.projects) }
-        else { return false; };
+/// Handles `Request::Sessions`/`Projects` failures for the matching in-flight `epoch` (`true` = handled).
+pub fn shared_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, epoch: u64, is_sessions: bool, tx: &mut Tx) -> bool {
+    let sync = &rune::Tracked::untracked(&s.stops).active_sync;
+    let matched = if is_sessions { sync.sessions.matches_epoch(epoch) } else { sync.projects.matches_epoch(epoch) };
+    if !matched {
+        let ad_hoc = if is_sessions { epoch == 0 } else { epoch >= sync.projects_floor && !matches!(sync.projects, FetchSync::InFlight { .. }) };
+        if ad_hoc { call_failed(s, e, tx); }
+        return !ad_hoc;
+    }
+    call_failed(s, e, tx);
+    let (idx, slot) = if is_sessions { (1, &mut s.stops.active_sync.sessions) } else { (2, &mut s.stops.active_sync.projects) };
     let now = Instant::now();
     let due = e.transient().then(|| slot.failed(now, 3, INDEX_RETRY_MAX));
     if due.is_none() { slot.abandon(false); }
@@ -577,16 +580,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if armed && rune::Tracked::untracked(&s.stops).active_sync.any_due(now_inst) {
             let owner = crate::windows::peer::token(s);
             let sync = &mut s.stops.active_sync;
-            let ask_active = sync.active.is_due(now_inst) && sync.active.start(false, true, owner, now_inst);
-            let ask_sessions = sync.sessions.is_due(now_inst) && sync.sessions.start(false, true, owner, now_inst);
-            let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
-            let (active_epoch, sessions_epoch, projects_epoch) = (ask_active.then(|| sync.next_epoch()), ask_sessions.then(|| sync.next_epoch()), ask_projects.then(|| sync.next_projects_epoch()));
+            let active_epoch = if sync.active.is_due(now_inst) { sync.active.start(false, true, owner, now_inst, || { sync.epoch = sync.epoch.wrapping_add(1); sync.epoch }) } else { None };
+            let sessions_epoch = if sync.sessions.is_due(now_inst) { sync.sessions.start(false, true, owner, now_inst, || { sync.epoch = sync.epoch.wrapping_add(1); sync.epoch }) } else { None };
+            let projects_epoch = if sync.projects.is_due(now_inst) { sync.projects.start(false, true, owner, now_inst, || sync.projects_sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1)) } else { None };
             if let Source::Live { requests: Some(r), .. } = &*s.source {
                 if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
                 if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
                 if let Some(epoch) = projects_epoch { r.send(Request::Projects { epoch }).ok(); }
             }
-            if ask_active || ask_sessions || ask_projects { crate::windows::peer::touch(s); }
+            if active_epoch.is_some() || sessions_epoch.is_some() || projects_epoch.is_some() { crate::windows::peer::touch(s); }
         }
         if had_retry { sync_retry_wakes(s, live, now_inst, tx, true); }
     }
