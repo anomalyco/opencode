@@ -1,5 +1,11 @@
 import { APICallError, UnsupportedFunctionalityError } from "@ai-sdk/provider"
-import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
+import type {
+  LanguageModelV2,
+  LanguageModelV2StreamPart,
+  LanguageModelV3,
+  LanguageModelV3CallOptions,
+  LanguageModelV3StreamPart,
+} from "@ai-sdk/provider"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
 import { ModelRetry } from "@opencode/core/model-retry"
@@ -1199,5 +1205,122 @@ it.effect("classifies a failed response an SDK reports without our fetch like on
     )
     expect(error.reason).toMatchObject({ _tag: "RateLimit", retryAfterMs: 7000 })
     expect(error.reason.http?.status).toBe(429)
+  }),
+)
+
+const streamModelV2 = (events: ReadonlyArray<LanguageModelV2StreamPart>): LanguageModelV2 => ({
+  specificationVersion: "v2",
+  provider: "test-v2",
+  modelId: "test-v2",
+  supportedUrls: {},
+  doGenerate: () => Promise.reject(new Error("Unexpected non-streaming request")),
+  doStream: () =>
+    Promise.resolve({
+      stream: new ReadableStream({
+        start(controller) {
+          events.forEach((event) => controller.enqueue(event))
+          controller.close()
+        },
+      }),
+    }),
+})
+
+it.effect("normalizes LanguageModelV2 string finish reasons and flat usage", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const cases = [
+      {
+        pkg: "v2-stop",
+        finishReason: "stop" as const,
+        expected: "stop" as const,
+        v2Usage: { inputTokens: 100, outputTokens: 40, totalTokens: 140, cachedInputTokens: 30, reasoningTokens: 10 },
+        expectedUsage: {
+          inputTokens: 100,
+          nonCachedInputTokens: 70,
+          cacheReadInputTokens: 30,
+          outputTokens: 40,
+          reasoningTokens: 10,
+          totalTokens: 140,
+        },
+      },
+      {
+        pkg: "v2-tool-calls",
+        finishReason: "tool-calls" as const,
+        expected: "tool-calls" as const,
+        v2Usage: { inputTokens: 5, outputTokens: 1, totalTokens: 6 },
+        expectedUsage: {
+          inputTokens: 5,
+          nonCachedInputTokens: 5,
+          outputTokens: 1,
+          totalTokens: 6,
+        },
+      },
+      {
+        pkg: "v2-other",
+        finishReason: "other" as const,
+        expected: "unknown" as const,
+        v2Usage: { inputTokens: undefined, outputTokens: undefined, totalTokens: undefined },
+        expectedUsage: undefined,
+      },
+      {
+        pkg: "v2-unknown",
+        finishReason: "unknown" as const,
+        expected: "unknown" as const,
+        v2Usage: { inputTokens: 20, outputTokens: 10, totalTokens: undefined, cachedInputTokens: 50 },
+        expectedUsage: {
+          inputTokens: 20,
+          nonCachedInputTokens: 0,
+          cacheReadInputTokens: 50,
+          outputTokens: 10,
+          totalTokens: 30,
+        },
+      },
+    ]
+
+    for (const entry of cases) {
+      yield* aisdk.hook.sdk((event) => {
+        if (event.package !== entry.pkg) return
+        event.sdk = {
+          languageModel: () =>
+            streamModelV2([
+              { type: "text-start", id: "t1" },
+              { type: "text-delta", id: "t1", delta: "PONG" },
+              { type: "text-end", id: "t1" },
+              { type: "finish", finishReason: entry.finishReason, usage: entry.v2Usage },
+            ]),
+        }
+      })
+
+      const resolved = yield* aisdk.model(model(entry.pkg))
+      const events = Array.from(
+        yield* ai
+          .stream(ai.request({ model: resolved, prompt: "Ping" }))
+          .pipe(Stream.runCollect, Effect.provide(client)),
+      )
+      const finish = events.find((event) => event.type === "finish")
+      expect(finish).toMatchObject({ reason: entry.expected, raw: undefined })
+      if (entry.expectedUsage === undefined) expect(finish?.usage).toBeUndefined()
+      if (entry.expectedUsage !== undefined) expect(finish?.usage).toMatchObject(entry.expectedUsage)
+    }
+  }),
+)
+
+it.effect("maps LanguageModelV3 other finish reason to unknown while preserving raw", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([{ type: "finish", finishReason: { unified: "other", raw: "provider_custom" }, usage }]),
+      }
+    })
+    const resolved = yield* aisdk.model(model("v3-other"))
+    const events = Array.from(
+      yield* ai.stream(ai.request({ model: resolved, prompt: "Ping" })).pipe(Stream.runCollect, Effect.provide(client)),
+    )
+    expect(events.find((event) => event.type === "finish")).toMatchObject({
+      reason: "unknown",
+      raw: "provider_custom",
+    })
   }),
 )
