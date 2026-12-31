@@ -1,7 +1,7 @@
 #:schema ../plugin.schema.json
 id = "session-project"
 name = "Session Project"
-version = "1.1.0"
+version = "1.1.1"
 contract = "1.24"
 description = "Add Change Project to the session right-click menu and the session titlebar menu, including picking an unlisted directory."
 entry = "init.js"

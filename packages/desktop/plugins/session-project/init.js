@@ -62,9 +62,16 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const currentId = session?.projectId
     const currentDir = normalize(session?.directory)
-    const targets = projects
-      .filter((project) => project.id !== currentId && normalize(project.canonical) !== currentDir)
-      .sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)))
+    const seenDirectories = new Set()
+    const targets = []
+    for (const project of projects) {
+      if (project.id === currentId) continue
+      const directory = normalize(project.canonical)
+      if (directory === currentDir || seenDirectories.has(directory)) continue
+      seenDirectories.add(directory)
+      targets.push(project)
+    }
+    targets.sort((a, b) => projectLabel(a).localeCompare(projectLabel(b)))
 
     const choices = []
     if (canPickDirectory(session)) {
