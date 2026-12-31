@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test"
-import { Effect, Option, Scope, Tracer } from "effect"
+import { Effect, Logger, Option, References, Scope, Tracer } from "effect"
 import { HttpMiddleware, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
-import { withoutParentSpan } from "../src/request-tracing"
+import { hasPairingCode, redactPairingCode, withoutParentSpan } from "../src/request-tracing"
 
 test("requests ignore ambient parents and continue inbound trace context", async () => {
   const spans: Tracer.NativeSpan[] = []
@@ -84,4 +84,46 @@ it.live("handler spans nest under their request, not under server startup", () =
     expect(create?.traceId).toBe(request!.traceId)
     expect(create?.traceId).not.toBe(startup?.traceId)
   }).pipe(Effect.withTracer(tracer), Effect.scoped)
+})
+
+test("pairing codes in request paths are redacted for logs and skipped by tracing", () => {
+  expect(redactPairingCode("/auth/connect/abc-DEF_123")).toBe("/auth/connect/<redacted>")
+  expect(redactPairingCode("/auth/connect/abc/")).toBe("/auth/connect/<redacted>/")
+  expect(redactPairingCode("/auth/connect/abc?x=1")).toBe("/auth/connect/<redacted>?x=1")
+  expect(redactPairingCode("/api/session")).toBe("/api/session")
+  expect(hasPairingCode("/auth/connect/abc/")).toBe(true)
+  expect(hasPairingCode("/api/pair")).toBe(false)
+})
+
+it.live("failed pairing requests log no code and record no server span", () => {
+  const spans: Tracer.NativeSpan[] = []
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options)
+      spans.push(span)
+      return span
+    },
+  })
+  const logged: string[] = []
+  const logger = Logger.make((options) => {
+    logged.push(JSON.stringify(options.fiber.getRef(References.CurrentLogAnnotations)))
+  })
+  return Effect.gen(function* () {
+    const server = yield* ServerProcess.start<never, never>({
+      hostname: "127.0.0.1",
+      port: 0,
+      password: "secret",
+      app: { version: "test" },
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+    })
+    const response = yield* Effect.promise(() =>
+      fetch(new URL("/auth/connect/secret-pairing-code/", HttpServer.formatAddress(server.address))),
+    )
+    expect(response.status).toBe(401)
+
+    expect(logged.some((line) => line.includes("/auth/connect/<redacted>/"))).toBe(true)
+    expect(logged.some((line) => line.includes("secret-pairing-code"))).toBe(false)
+    expect(spans.some((span) => JSON.stringify([...span.attributes]).includes("secret-pairing-code"))).toBe(false)
+  }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])), Effect.scoped)
 })
