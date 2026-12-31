@@ -80,6 +80,8 @@ pub struct ProjectsCoreOps {
     as_settings_host: fn(&dyn Any) -> Option<&dyn SettingsHost>,
     as_settings_host_mut: fn(&mut dyn Any) -> Option<&mut dyn SettingsHost>,
     servers_switcher: fn(&dyn Any, &Pal) -> Option<El>,
+    projects_subtabs: fn(&Pal) -> El,
+    roles_subtabs: fn(&dyn Any, &Pal) -> Option<El>,
     multi_server_name: fn(&dyn SettingsHost) -> Option<String>,
     menu_open: fn(&dyn Any, &str) -> bool,
     wire_menu_button: fn(El, String, MenuOpenCb) -> El,
@@ -343,6 +345,8 @@ fn apply_or_merge_agent_models(s: &mut dyn SettingsHost, key: ServerKey, start_g
 #[inline] pub(super) fn project_startup_field_mut(host: &mut dyn Any) -> Option<&mut TextEdit> { Some(&mut as_settings_host_mut(host)?.settings_pages_mut().project.startup) }
 #[inline] pub(crate) fn project_rename_field_mut(host: &mut dyn Any) -> Option<&mut TextEdit> { Some(&mut as_settings_host_mut(host)?.settings_pages_mut().project.rename) }
 #[inline] pub(crate) fn servers_switcher(host: &dyn Any, p: &Pal) -> Option<El> { (CORE_OPS.get()?.servers_switcher)(host, p) }
+#[inline] pub(crate) fn projects_subtabs(p: &Pal) -> Option<El> { Some((CORE_OPS.get()?.projects_subtabs)(p)) }
+#[inline] pub(crate) fn roles_subtabs(host: &dyn Any, p: &Pal) -> Option<El> { (CORE_OPS.get()?.roles_subtabs)(host, p) }
 #[inline] pub(super) fn multi_server_name(s: &dyn SettingsHost) -> Option<String> { (CORE_OPS.get()?.multi_server_name)(s) }
 #[inline] pub(crate) fn menu_open(host: &dyn Any, anchor: &str) -> bool { CORE_OPS.get().is_some_and(|c| (c.menu_open)(host, anchor)) }
 #[inline] pub(crate) fn wire_menu_button(trigger: El, anchor: String, on_open: MenuOpenCb) -> El { match CORE_OPS.get() { Some(c) => (c.wire_menu_button)(trigger, anchor, on_open), None => trigger } }
@@ -668,6 +672,8 @@ mod core_ops {
     fn as_settings_host<H: SettingsHost + 'static>(host: &dyn Any) -> Option<&dyn SettingsHost> { match host.downcast_ref::<H>() { Some(s) => Some(s), None => None } }
     fn as_settings_host_mut<H: SettingsHost + 'static>(host: &mut dyn Any) -> Option<&mut dyn SettingsHost> { match host.downcast_mut::<H>() { Some(s) => Some(s), None => None } }
     fn servers_switcher<H: SettingsHost + PopupHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> { host.downcast_ref::<H>().and_then(|s| servers::switcher(s, p)) }
+    fn projects_subtabs<H: SettingsHost + 'static>(p: &Pal) -> El { pages::subtabs::projects::<H>(p, &pages::Page::Projects) }
+    fn roles_subtabs<H: SettingsHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> { host.downcast_ref::<H>().and_then(|s| pages::subtabs::models::<H>(s, p, &pages::Page::Roles)) }
     fn multi_server_name(s: &dyn SettingsHost) -> Option<String> { (servers::inventory::list(s).len() > 1).then(|| servers::inventory::selected(s).name) }
     fn menu_open<H: PopupHost + 'static>(host: &dyn Any, anchor: &str) -> bool { host.downcast_ref::<H>().is_some_and(|s| <H as PopupHost>::popup(s).open_at(anchor)) }
     fn wire_menu_button<H: PopupHost + 'static>(trigger: El, anchor: String, on_open: MenuOpenCb) -> El { trigger.menu_button(anchor, move |s: &mut H, tx: &mut Tx| on_open(s, tx)) }
@@ -707,6 +713,8 @@ mod core_ops {
             as_settings_host: as_settings_host::<H>,
             as_settings_host_mut: as_settings_host_mut::<H>,
             servers_switcher: servers_switcher::<H>,
+            projects_subtabs: projects_subtabs::<H>,
+            roles_subtabs: roles_subtabs::<H>,
             multi_server_name,
             menu_open: menu_open::<H>,
             wire_menu_button: wire_menu_button::<H>,

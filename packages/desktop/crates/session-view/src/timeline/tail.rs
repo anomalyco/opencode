@@ -478,8 +478,11 @@ fn turn_tail_inner(
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
     // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the
     // same frame the incoming `th-` row grows instead of holding `height` during the `Working` exit
-    // fade; `drawn` still keeps `status_pair` mounted until the fade settles.
-    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent { 0.0 } else { height };
+    // fade; `drawn` still keeps `status_pair` mounted until the fade settles. The lane keeps the
+    // room its words have below them beyond the thought row's, so the swap moves nothing above.
+    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent {
+        if state.thought_row { crate::working::LANE_UNDER_THOUGHT } else { 0.0 }
+    } else { height };
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let footer = s.settled_footer(p, t, FooterArgs {
         reply, sources: sources.as_ref(), interrupted, shown: state.copy, tracks, mask: state.mask, y,

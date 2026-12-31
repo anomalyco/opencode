@@ -154,6 +154,8 @@ impl App {
             let lookup = StrLookup::for_len(gone, arch.list.len());
             arch.list.retain(|a| !lookup.contains(a.id.as_str()));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::restore::copies::meta::forget_copies(self, server, gone);
         self.hide_home_project_sessions(server, gone);
         self.invalidate_home_project_sessions(server);
         self.session_search.invalidate();

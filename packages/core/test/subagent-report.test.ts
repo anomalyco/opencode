@@ -952,6 +952,85 @@ describe("SubagentReport joined settlement", () => {
     }),
   )
 
+  it.effect("does not hold a report for a leftover notice in an idle descendant", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_join_leftover_parent")
+      const child = sessionID("ses_join_leftover_child")
+      const grandchild = sessionID("ses_join_leftover_grandchild")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Leftover" })
+      yield* seedSessions(database, [grandchild], { parent_id: child, agent: "explore", title: "Grandchild" })
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: grandchild,
+        item: { type: "synthetic", payload: { text: "leftover notice" }, delivery: "steer" },
+      })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, replies(database, child, "Child done"))
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Leftover"), {
+        stopTree: stopTreeFor(jobs, execution),
+      })
+      yield* execution.awaitIdle(child)
+
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(text(reports[0])).toContain("Child done")
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* SessionInbox.list(database.db, grandchild)).toHaveLength(1)
+    }),
+  )
+
+  it.effect("releases a report restored after a restart when only an idle descendant has a leftover notice", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_join_restore_parent")
+      const child = sessionID("ses_join_restore_child")
+      const grandchild = sessionID("ses_join_restore_grandchild")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Restored" })
+      yield* seedSessions(database, [grandchild], { parent_id: child, agent: "explore", title: "Grandchild" })
+      yield* seedAssistant(database, child, 10, "Held answer")
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: grandchild,
+        item: { type: "synthetic", payload: { text: "leftover notice" }, delivery: "steer" },
+      })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: recoveryFor(parent, child, "Restored"),
+        background: true,
+        held: true,
+        run: jobs.awaitHeld(child).pipe(Effect.as("")),
+      })
+      yield* execution.restoreHeldSubagent!(child)
+
+      // A descendant that still owes a drain keeps the report held.
+      yield* SessionDoorbell.ring(database.db, grandchild)
+      yield* execution.recheckSubagent!(child, { restart: true })
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+
+      yield* SessionDoorbell.silence(database.db, grandchild)
+      yield* execution.recheckSubagent!(child, { restart: true })
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(text(reports[0])).toContain("Held answer")
+    }),
+  )
+
   it.effect("persists a running job row with afterSeq when a mode-none hold defers work", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

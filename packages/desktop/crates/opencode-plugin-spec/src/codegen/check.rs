@@ -138,25 +138,11 @@ pub fn validate(c: &Contract) -> Result<(), Vec<String>> {
 }
 
 fn validate_gates(c: &Contract, errors: &mut Vec<String>) {
-    let caps: HashSet<&str> = c
-        .enum_def("Capability")
-        .map(|e| e.values.iter().map(|v| v.value.as_str()).collect())
-        .unwrap_or_default();
     let channels: HashSet<&str> = c
         .enum_def("Channel")
         .map(|e| e.values.iter().map(|v| v.value.as_str()).collect())
         .unwrap_or_default();
     let mut check = |owner: &str, g: Gate<'_>| {
-        if let Some(cap) = g.capability
-            && !caps.contains(cap)
-        {
-            errors.push(format!("{owner}: unknown capability `{cap}`"));
-        }
-        if let Some(tier) = g.tier
-            && !matches!(tier, "bundled" | "privileged")
-        {
-            errors.push(format!("{owner}: unknown tier `{tier}` (expected `bundled` or `privileged`)"));
-        }
         for ch in g.channels {
             if !channels.contains(ch.as_str()) {
                 errors.push(format!("{owner}: unknown channel `{ch}`"));

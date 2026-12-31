@@ -38,7 +38,7 @@ use crate::schema::messages::{
     AssistantContentPart, Message, SystemMessage, ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer, ToolUpdateKind,
+    CachePolicy, NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer, ToolUpdateKind,
 };
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{
@@ -1116,6 +1116,10 @@ pub(crate) fn encode_interactions_body(request: &TextRequest) -> Result<Map<Stri
             .collect::<Vec<_>>()
             .join("\n");
         body.insert("system_instruction".into(), Value::String(text));
+    }
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cache_control.
+    if matches!(request.cache, Some(CachePolicy::None)) && request.model.provider() == "google" {
+        body.insert("cache_control".into(), json!({ "mode": "off" }));
     }
     if let Some(tier) = service_tier {
         body.insert("service_tier".into(), Value::String(tier));
@@ -2381,6 +2385,96 @@ mod tests {
                 req.headers.get("x-body-len").map(String::as_str),
                 Some(expected.as_str()),
                 "hop {i} signature mismatch"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn maps_cache_none_to_top_level_cache_control_on_google_only() {
+        use crate::schema::options::CachePolicy;
+
+        let client = Client::default();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+
+        let disabled = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert_eq!(
+            disabled.body.get("cache_control"),
+            Some(&serde_json::json!({ "mode": "off" }))
+        );
+        assert!(
+            disabled
+                .body
+                .get("generation_config")
+                .and_then(|v| v.get("cache_control"))
+                .is_none()
+        );
+
+        let follow_up = client
+            .compile_request(
+                &TextRequest::prompt(model.clone(), "next")
+                    .cache(CachePolicy::None)
+                    .native(
+                        super::GoogleInteractionsOptions::default()
+                            .previous_interaction_id("int_1"),
+                    ),
+            )
+            .unwrap();
+        assert_eq!(
+            follow_up.body.get("cache_control"),
+            Some(&serde_json::json!({ "mode": "off" }))
+        );
+
+        let auto = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Auto))
+            .unwrap();
+        assert!(!auto.body.contains_key("cache_control"));
+
+        let unset = client
+            .compile_request(&TextRequest::prompt(model, "hi"))
+            .unwrap();
+        assert!(!unset.body.contains_key("cache_control"));
+
+        let other = crate::provider::Provider::builder("opencode")
+            .base_url("https://example.test/v1beta")
+            .api(super::api())
+            .build()
+            .unwrap()
+            .try_model("gemini-3.8-flash")
+            .unwrap();
+        let other_req = client
+            .compile_request(&TextRequest::prompt(other, "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert!(!other_req.body.contains_key("cache_control"));
+
+        let hop1 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}\n\n";
+        let hop2 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n";
+        let transport = Arc::new(SequenceSseTransport::new(vec![hop1, hop2]));
+        let stream_client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let stream_model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+        let mut stream = stream_client
+            .stream(TextRequest::prompt(stream_model, "hi").cache(CachePolicy::None))
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for req in reqs.iter() {
+            let body: serde_json::Value =
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            assert_eq!(
+                body.get("cache_control"),
+                Some(&serde_json::json!({ "mode": "off" }))
             );
         }
     }

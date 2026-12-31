@@ -65,12 +65,6 @@ impl Cache {
         for k in self.plugins.keys() {
             total = total.saturating_add(std::mem::size_of::<(String, bool)>()).saturating_add(k.capacity());
         }
-        for (k, v) in &self.trust {
-            total = total
-                .saturating_add(std::mem::size_of::<(String, String)>())
-                .saturating_add(k.capacity())
-                .saturating_add(v.capacity());
-        }
         if let OutboxCache::Loaded(map) = &self.outbox {
             for (k, rows) in map {
                 total = total

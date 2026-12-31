@@ -31,7 +31,6 @@ use opencode_feature_plugin_boot::page_later::{PageLaterEffect, PageLaterEvent};
 use opencode_feature_plugin_boot::watch_core;
 use opencode_feature_plugin_boot::watch_core::PluginRootWatcher;
 use opencode_plugin_runtime::boot::Boot;
-use opencode_plugin_runtime::capabilities::CapabilitySet;
 use opencode_plugin_runtime::dormant::{Record, Wait, Why};
 use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
@@ -40,11 +39,13 @@ use opencode_plugin_spec::PanelMobileKind;
 use rune::Waker;
 use rune::{Tracked, Tx};
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::lifecycle;
 #[cfg(target_arch = "wasm32")]
 use super::super::psbc_web;
 use super::super::{
-    app_half, dormant, dormant_sweep, engine, event_wakes, first_screen, hot, lifecycle, plugin,
-    poll_state, sources,
+    app_half, dormant, dormant_sweep, engine, event_wakes, first_screen, hot, plugin, poll_state,
+    sources,
 };
 use crate::App;
 #[cfg(target_arch = "wasm32")]
@@ -77,46 +78,22 @@ pub(crate) fn watch_estimated_bytes(app: &App) -> usize {
     }
 }
 
-pub(in crate::plugin_host::runtime) type SaveRecordCallback =
-    Box<dyn FnOnce(&mut App, &mut Tx, Result<(), String>) + Send>;
-
-/// Writes plugin `id`'s record (its off switch and the files it's trusted for) as the window holds
-/// it, in one durable commit; `then` gets how it went, on this window's thread.
-pub(in crate::plugin_host::runtime) fn save_record(
-    app: &App,
-    id: &str,
-    then: Option<SaveRecordCallback>,
-) {
+/// Writes plugin `id`'s record (its off switch) as the window holds it, in one durable commit.
+pub(in crate::plugin_host::runtime) fn save_record(app: &App, id: &str) {
     let key = app.plugins.record_key(id).into_owned();
     let record = opencode_storage::PluginRecord {
         enabled: app.plugins.disabled.contains(key.as_str()).then_some(false),
-        trusted: app.plugins.trusted.get(key.as_str()).cloned(),
     };
-    let (deliver, who) = (app.deliverer(), key.clone());
-    let line = format!(
-        "{} enabled={} trusted={}",
-        who,
-        record.enabled.is_none(),
-        record
-            .trusted
-            .as_deref()
-            .map_or("none", |h| &h[..h.floor_char_boundary(12)])
-    );
+    let line = format!("{key} enabled={}", record.enabled.is_none());
     eprintln!("plugins: record saving: {line}");
     crate::storage::plugin_record(
         &key,
         record,
         Box::new(move |result| {
-            let result = result.map_err(|e| e.0);
             // Proof runs kill the app around this line: it says the record is on disk.
-            match &result {
+            match result {
                 Ok(()) => eprintln!("plugins: record saved: {line}"),
-                Err(e) => eprintln!("plugins: record not saved: {line}: {e}"),
-            }
-            if let Some(then) = then {
-                deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                    then(app, tx, result)
-                }));
+                Err(e) => eprintln!("plugins: record not saved: {line}: {}", e.0),
             }
         }),
     );
@@ -296,14 +273,12 @@ fn tag_compile_thread() {
 fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
     let AdoptedPlugin {
         found,
-        trust,
         precompiled,
         replaces,
         first,
         record,
     } = adopted;
     let id = found.manifest.id.clone();
-    let caps = CapabilitySet::from_manifest(&found.manifest, found.tier);
     let opts = Arc::new(
         found
             .options
@@ -314,13 +289,11 @@ fn commit_adopted(app: &mut App, adopted: AdoptedPlugin) {
         origin: found.origin,
         tier: found.tier,
         life: Life::Discovered,
-        trust,
         hot: Hot::Idle,
         half: Half::new(
             &id,
             plugin::Kind::Window,
             found.tier,
-            caps,
             opts,
             found.provenance,
             found.server.map(Arc::from),
@@ -368,9 +341,7 @@ impl PluginBootHost for App {
             HostQuery::NoPlugins => crate::flag("--no-plugins"),
             HostQuery::PluginsEager => crate::flag("--plugins-eager"),
             HostQuery::PluginIndex => crate::flag("--plugin-index"),
-            HostQuery::HotEnabled => {
-                crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())
-            }
+            HostQuery::HotEnabled => crate::flag("--plugin-hot") || !crate::headless(),
             HostQuery::Headless => crate::headless(),
             HostQuery::Realtime => crate::realtime(),
             #[cfg(not(target_arch = "wasm32"))] HostQuery::CanPlanHeadless => headless::can_plan(self),
@@ -480,20 +451,11 @@ impl PluginBootHost for App {
             HostQuery::PluginDirMatches { index, dir } => {
                 self.plugins.list[index].origin.dir() == dir
             }
-            HostQuery::IsTrustDeferred {
-                id,
-                tier,
-                dir,
-                hash,
-            } => lifecycle::sync::is_trust_deferred(id, tier, dir, hash),
         }
     }
 
-    fn text(&self, query: TextQuery<'_>) -> Option<&str> {
+    fn text(&self, query: TextQuery) -> Option<&str> {
         match query {
-            TextQuery::TrustedHash { id, mode } => {
-                plugins(self, mode).trusted.get(id).map(String::as_str)
-            }
             TextQuery::ActiveSessionId => self.active_session_id(),
             TextQuery::ActiveNarrowPanelOwner => {
                 crate::panels::tabs::split_panel_key(self.narrow_view()).map(|(p, _)| p)
@@ -614,10 +576,6 @@ impl PluginBootHost for App {
             BootAction::MarkEngineExplicit => engine::mark_explicit(self),
             BootAction::MarkPollDirty => poll_state::mark_dirty(self),
             #[cfg(not(target_arch = "wasm32"))]
-            BootAction::OnBrowserPluginChanged => {
-                crate::surfaces::browser::rpc::on_browser_plugin_changed(self);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
             BootAction::OnLaterDrained => {
                 poll_state::mark_dirty(self);
                 crate::purge_free_pages_soft();
@@ -681,7 +639,7 @@ impl PluginBootHost for App {
     fn run_bool(&mut self, action: BoolAction<'_>) -> bool {
         match action {
             BoolAction::RefreshRecords => {
-                let Some((overrides, trusted)) = crate::storage::plugin_records() else {
+                let Some(overrides) = crate::storage::plugin_records() else {
                     return false;
                 };
                 self.plugins.disabled = overrides
@@ -689,7 +647,6 @@ impl PluginBootHost for App {
                     .filter(|(_, on)| !on)
                     .map(|(id, _)| id)
                     .collect();
-                self.plugins.trusted = trusted;
                 self.plugins.records_known = true;
                 true
             }
@@ -707,7 +664,7 @@ impl PluginBootHost for App {
             FolderScan::Initial => {
                 let p = plugins(self, ReadMode::Untracked);
                 let (hooks, filter) = (self.compile_hooks(), (!crate::headless() && p.records_known).then(|| FolderScanFilter {
-                    channel: services::app::channel(), disabled: p.disabled.clone(), trusted: p.trusted.clone(),
+                    channel: services::app::channel(), disabled: p.disabled.clone(),
                     existing: p.list.iter().map(|e| (e.manifest.id.clone(), e.tier)).collect(),
                 }));
                 tasks::run(move || {

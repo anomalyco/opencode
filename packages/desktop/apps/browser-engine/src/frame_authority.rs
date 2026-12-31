@@ -33,10 +33,16 @@ pub enum Post {
     None,
     /// The frame must still be usable when the reply arrives (`chromium.ts:1623-1625`).
     Frame(String),
-    /// As `Frame`, and the returned `objectId` becomes usable on this session.
+    /// As `Frame`, and the returned `object.objectId` becomes usable on this session.
     Resolve(String),
+    /// As `Frame`, and the returned `result.objectId` (if any) becomes usable on this session.
+    Eval(String),
+    /// `Page.createIsolatedWorld`: record the returned `executionContextId` for the verified frame.
+    IsolatedWorld(String),
     /// `DOM.getNodeForLocation`: the hit frame must be usable.
     Hit,
+    /// `Page.captureScreenshot` with `captureBeyondViewport` or `clip`: re-sync CEF OSR viewport.
+    RestoreViewport,
     /// `Page.getFrameTree`: ingest, then remove excluded subtrees before the app sees it.
     Tree,
 }
@@ -217,7 +223,10 @@ impl EngineCdpLedger {
     /// reaches every frame of its session (READER-12 #451 critical 1).
     pub fn reach(&self, method: &str, session: Option<&str>, frame_id: Option<&str>, params: &Value) -> Reach {
         // A screenshot captures every frame's pixels, out-of-process ones included.
-        if method.starts_with("Input.") || method == "Page.captureScreenshot" || params.get("uniqueContextId").is_some() {
+        if method.starts_with("Input.")
+            || matches!(method, "Page.captureScreenshot" | "Page.printToPDF" | "Page.startScreencast")
+            || params.get("uniqueContextId").is_some()
+        {
             return Reach::WholeTab;
         }
         let sess = session.map(str::to_owned);
@@ -521,70 +530,112 @@ impl EngineCdpLedger {
                 self.check_frame(&fid, session)?;
                 Ok(Dispatch::Send(if method == "DOM.resolveNode" { Post::Resolve(fid) } else { Post::Frame(fid) }))
             }
-            "Runtime.callFunctionOn" | "Runtime.releaseObject" => {
+            "Page.createIsolatedWorld" => {
+                let fid = params.get("frameId").and_then(Value::as_str).ok_or(UNAVAILABLE_FRAME)?.to_owned();
+                self.check_frame(&fid, session)?;
+                Ok(Dispatch::Send(Post::IsolatedWorld(fid)))
+            }
+            "Runtime.releaseObject" => {
                 let oid = params.get("objectId").and_then(Value::as_str).unwrap_or("");
-                let Some((osid, fid)) = self.objects.get(oid).cloned() else {
-                    return Err("TypedCdpCall objectId was not produced by an engine-verified DOM.resolveNode.".into());
+                let Some((osid, _)) = self.objects.get(oid) else {
+                    return Err("TypedCdpCall objectId was not produced by an engine-verified call.".into());
                 };
                 if osid.as_deref() != session {
                     return Err("TypedCdpCall objectId belongs to another session.".into());
                 }
-                if method == "Runtime.releaseObject" {
-                    self.objects.remove(oid);
-                    return Ok(Dispatch::Send(Post::None));
-                }
+                self.objects.remove(oid);
+                Ok(Dispatch::Send(Post::None))
+            }
+            "Runtime.callFunctionOn" => {
+                let fid = if let Some(oid) = params.get("objectId").and_then(Value::as_str) {
+                    let Some((osid, fid)) = self.objects.get(oid).cloned() else {
+                        return Err("TypedCdpCall objectId was not produced by an engine-verified call.".into());
+                    };
+                    if osid.as_deref() != session {
+                        return Err("TypedCdpCall objectId belongs to another session.".into());
+                    }
+                    fid
+                } else if let Some(cid) = params.get("executionContextId").and_then(Value::as_i64) {
+                    let Some(fid) = self.contexts.get(&(cid, session.map(str::to_owned))).cloned() else {
+                        return Err("TypedCdpCall executionContextId is not an engine-verified execution context.".into());
+                    };
+                    fid
+                } else {
+                    return Err("TypedCdpCall Runtime.callFunctionOn requires a verified objectId or executionContextId.".into());
+                };
                 let foreign = params["arguments"].as_array().is_some_and(|args| {
                     args.iter().filter_map(|a| a.get("objectId").and_then(Value::as_str)).any(|a| {
                         self.objects.get(a).is_none_or(|(s, f)| s.as_deref() != session || self.post_check(f).is_err())
                     })
                 });
                 if foreign {
-                    return Err("TypedCdpCall argument objectId was not produced by an engine-verified DOM.resolveNode.".into());
+                    return Err("TypedCdpCall argument objectId was not produced by an engine-verified call.".into());
                 }
                 self.post_check(&fid)?;
-                Ok(Dispatch::Send(Post::Frame(fid)))
+                Ok(Dispatch::Send(Post::Eval(fid)))
             }
             "Runtime.evaluate" => {
                 let Some(cid) = params.get("contextId").and_then(Value::as_i64) else {
                     return Err("TypedCdpCall Runtime.evaluate requires a verified integer contextId.".into());
                 };
                 let Some(fid) = self.contexts.get(&(cid, session.map(str::to_owned))).cloned() else {
-                    return Err("TypedCdpCall contextId is not an engine-verified main-world execution context.".into());
+                    return Err("TypedCdpCall contextId is not an engine-verified execution context.".into());
                 };
                 self.post_check(&fid)?;
-                Ok(Dispatch::Send(Post::Frame(fid)))
+                Ok(Dispatch::Send(Post::Eval(fid)))
             }
             "DOM.getNodeForLocation" => Ok(Dispatch::Send(Post::Hit)),
             "Page.getFrameTree" => Ok(Dispatch::Send(Post::Tree)),
+            "Page.captureScreenshot"
+                if params.get("captureBeyondViewport") == Some(&Value::Bool(true))
+                    || params.get("clip").is_some_and(|v| !v.is_null()) =>
+            {
+                Ok(Dispatch::Send(Post::RestoreViewport))
+            }
             _ => Ok(Dispatch::Send(Post::None)),
         }
+    }
+
+    fn record_object(&mut self, fid: &str, session: Option<&str>, oid: Option<&str>) -> Result<(), String> {
+        if let Err(err) = self.post_check(fid) {
+            if let Some(oid) = oid {
+                let release = self.msg("Runtime.releaseObject", json!({ "objectId": oid }), session, None);
+                self.outbox.push(release);
+            }
+            return Err(err);
+        }
+        if let Some(oid) = oid {
+            if self.objects.len() >= MAX_OBJECTS
+                && let Some(old) = self.object_order.pop_front()
+            {
+                self.objects.remove(&old);
+            }
+            // Tagged with the frame of the context the object really lives in: a node id is
+            // the renderer's, so the resolved node can be in another same-process frame.
+            let tag = self.object_context_frame(oid, session).unwrap_or_else(|| fid.to_owned());
+            self.objects.insert(oid.to_owned(), (session.map(str::to_owned), tag));
+            self.object_order.push_back(oid.to_owned());
+        }
+        Ok(())
     }
 
     /// Checks a successful typed reply again and rewrites what the app may see.
     pub fn finish_typed(&mut self, post: &Post, session: Option<&str>, result: &mut Value) -> Result<(), String> {
         match post {
-            Post::None => Ok(()),
+            Post::None | Post::RestoreViewport => Ok(()),
             Post::Frame(fid) => self.post_check(fid),
             Post::Resolve(fid) => {
                 let oid = result.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str);
-                if let Err(err) = self.post_check(fid) {
-                    if let Some(oid) = oid {
-                        let release = self.msg("Runtime.releaseObject", json!({ "objectId": oid }), session, None);
-                        self.outbox.push(release);
-                    }
-                    return Err(err);
-                }
-                if let Some(oid) = oid {
-                    if self.objects.len() >= MAX_OBJECTS
-                        && let Some(old) = self.object_order.pop_front()
-                    {
-                        self.objects.remove(&old);
-                    }
-                    // Tagged with the frame of the context the object really lives in: a node id is
-                    // the renderer's, so the resolved node can be in another same-process frame.
-                    let tag = self.object_context_frame(oid, session).unwrap_or_else(|| fid.clone());
-                    self.objects.insert(oid.to_owned(), (session.map(str::to_owned), tag));
-                    self.object_order.push_back(oid.to_owned());
+                self.record_object(fid, session, oid)
+            }
+            Post::Eval(fid) => {
+                let oid = result.get("result").and_then(|o| o.get("objectId")).and_then(Value::as_str);
+                self.record_object(fid, session, oid)
+            }
+            Post::IsolatedWorld(fid) => {
+                self.post_check(fid)?;
+                if let Some(cid) = result.get("executionContextId").and_then(Value::as_i64) {
+                    self.contexts.insert((cid, session.map(str::to_owned)), fid.clone());
                 }
                 Ok(())
             }

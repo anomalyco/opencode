@@ -12,17 +12,19 @@ use opencode_kit::path::{same_directory_key, trim};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::servers::link::Link;
 use opencode_plugin_runtime::sources::Found;
-use rune::{Tracked, Tx, Waker};
+use rune::{Tracked, Waker};
 use serde_json::Value;
 
 use super::super::boot;
-use super::super::lifecycle::{self, reap, sync};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::lifecycle;
+use super::super::lifecycle::{reap, sync};
 use super::super::{app_half, poll_state, sources};
 use super::{
     PackageReplaceState, PackageUpdateKind, PluginSourcesEnv, PluginSourcesHost, ResolvedServer,
-    TrustPrompt, TrustSaveCallback, WindowSidecarSync,
+    WindowSidecarSync,
 };
-use crate::plugin_host::{Life, LifeEvent, Origin, PluginHost, Tier, Trust, console};
+use crate::plugin_host::{Life, PluginHost, Tier, console};
 use crate::{App, Route};
 
 /// Registered in `PluginHostFeature::register`.
@@ -119,89 +121,6 @@ pub(super) fn sources_env() -> PluginSourcesEnv {
 }
 
 impl PluginSourcesHost for App {
-    fn find_plugin(&self, id: &str) -> Option<usize> {
-        self.plugins.find(id)
-    }
-
-    fn plugin_id(&self, index: usize) -> &str {
-        &self.plugins.list[index].manifest.id
-    }
-
-    fn effective_zoom(&self) -> f32 {
-        App::effective_zoom(self)
-    }
-
-    fn pending_trust_prompt(&self) -> Option<TrustPrompt<'_>> {
-        let plugin = self.plugins.list.iter().find(|p| {
-            matches!(p.life, Life::AwaitingTrust) && matches!(p.trust, Trust::Unknown { .. })
-        })?;
-        Some(TrustPrompt {
-            manifest: &plugin.manifest,
-            origin: &plugin.origin,
-            tier: plugin.tier,
-            provenance: plugin.half.provenance.borrow().clone(),
-            remote_server: plugin.half.server.as_deref().map(str::to_owned),
-        })
-    }
-
-    fn take_trust(&mut self, index: usize) -> Trust {
-        std::mem::replace(&mut self.plugins.list[index].trust, Trust::NotNeeded)
-    }
-
-    fn set_trust(&mut self, index: usize, trust: Trust) {
-        self.plugins.list[index].trust = trust;
-    }
-
-    fn broadcast_trust_deferred(&self, index: usize, id: &str, hash: String) {
-        let plugin = &self.plugins.list[index];
-        sync::broadcast_trust_deferred(
-            self,
-            id,
-            Some(hash),
-            plugin.tier,
-            plugin.origin.dir().map(Path::to_path_buf),
-        );
-    }
-
-    fn save_trust_grant(&mut self, id: &str, hash: String, on_saved: TrustSaveCallback) {
-        let key = self.plugins.record_key(id).into_owned();
-        self.plugins.disabled.remove(&key);
-        self.plugins.trusted.insert(key, hash);
-        boot::save_record(
-            self,
-            id,
-            Some(Box::new(move |app: &mut App, tx: &mut Tx, result| {
-                on_saved(app, tx, result);
-            })),
-        );
-    }
-
-    fn forget_trust(&mut self, id: &str) {
-        let key = self.plugins.record_key(id).into_owned();
-        self.plugins.trusted.remove(&key);
-    }
-
-    fn broadcast_trust_granted(&self, index: usize, id: &str) -> bool {
-        let plugin = &self.plugins.list[index];
-        let files = match &plugin.origin {
-            Origin::Dir { files, .. } => Some(files.clone()),
-            Origin::Embedded { .. } => None,
-        };
-        match &plugin.trust {
-            Trust::Granted { hash } => {
-                sync::broadcast_trust_granted(self, id, hash.clone(), true, files)
-            }
-            Trust::GrantedThisRun { hash } => {
-                sync::broadcast_trust_granted(self, id, hash.clone(), false, files)
-            }
-            _ => true,
-        }
-    }
-
-    fn drive_load(&mut self, index: usize) {
-        lifecycle::drive(self, index, LifeEvent::Load);
-    }
-
     fn is_live(&self) -> bool {
         self.live()
     }
@@ -215,6 +134,10 @@ impl PluginSourcesHost for App {
 
     fn active_server_key(&self) -> ServerKey {
         self.checkout.active_untracked().clone()
+    }
+
+    fn remote_gui_plugins_flag(&self, key: &ServerKey, dir: Option<&str>) -> Option<bool> {
+        crate::session::meta::flags::location_flag_untracked(self, key, dir, "remote_gui_plugins")
     }
 
     fn project_scope_version(&self) -> u64 {
@@ -372,12 +295,10 @@ impl PluginSourcesHost for App {
         if p.tier != Tier::Package {
             return None;
         }
-        if matches!(p.life, Life::AwaitingTrust | Life::Disabled)
-            && matches!(p.trust, Trust::Unknown { .. } | Trust::Deferred { .. })
-        {
-            Some(PackageReplaceState::IdleUnapproved)
-        } else if p.running() && p.trust.allows() {
-            Some(PackageReplaceState::RunningTrusted)
+        if matches!(p.life, Life::Disabled) {
+            Some(PackageReplaceState::Disabled)
+        } else if p.running() {
+            Some(PackageReplaceState::Running)
         } else {
             None
         }
@@ -418,19 +339,28 @@ impl PluginSourcesHost for App {
         index: usize,
         origin_dir: Option<&Path>,
         expected_hash: &str,
+        next_has_app: bool,
     ) -> PackageUpdateKind {
         let p = &self.plugins.list[index];
-        let same_files_and_valid = !matches!(p.life, Life::Refused(_))
-            && p.origin.dir() == origin_dir
-            && p.origin.content_hash() == expected_hash;
-        if !same_files_and_valid {
+        let same_dir_and_valid = !matches!(p.life, Life::Refused(_))
+            && origin_dir.is_some()
+            && p.origin.dir() == origin_dir;
+        if !same_dir_and_valid {
             return PackageUpdateKind::Swap;
         }
-        if matches!(p.life, Life::AwaitingTrust | Life::Disabled)
-            && matches!(p.trust, Trust::Unknown { .. } | Trust::Deferred { .. })
+        if matches!(p.life, Life::Disabled) {
+            if p.origin.content_hash() == expected_hash {
+                PackageUpdateKind::IdleOptionsOnly
+            } else {
+                PackageUpdateKind::Swap
+            }
+        } else if p.running()
+            && p.half.server.is_none()
+            && p.manifest.app.is_none()
+            && !next_has_app
+            && !self.app_half_is_package(&p.manifest.id)
+            && !cfg!(target_arch = "wasm32")
         {
-            PackageUpdateKind::IdleOptionsOnly
-        } else if p.running() && p.trust.allows() && p.half.server.is_none() && !cfg!(target_arch = "wasm32") {
             PackageUpdateKind::HotReloadSameDigest
         } else {
             PackageUpdateKind::Swap

@@ -468,6 +468,8 @@ pub struct DecisionResponse {
 /// Validate, materialize URL media when required, execute, and post-validate a [`DecisionRequest`].
 pub(crate) async fn execute_decision(
     executor: &RequestExecutor,
+    retry: &crate::retry::RetryOptions,
+    clock: &dyn crate::media::job::Clock,
     request: DecisionRequest,
     options: RunOptions,
 ) -> Result<DecisionResponse> {
@@ -555,18 +557,27 @@ pub(crate) async fn execute_decision(
         .auth()
         .apply_custom(&mut http_request, resolved.api_key.as_ref())?;
 
-    let executed = executor
-        .execute(http_request, timeouts, &options.middlewares)
-        .await?;
-    let body_bytes = read_executed_body(executed.body).await?;
-    let body_text = String::from_utf8_lossy(&body_bytes);
-    let response = protocol.decode_response(&resolved, &body_text)?;
+    let (body_text, response) = crate::retry::retry_future(
+        retry,
+        crate::retry::RetryKind::Unexecuted,
+        clock,
+        || async {
+            let executed = executor
+                .execute(http_request.clone(), timeouts, &options.middlewares)
+                .await?;
+            let body_bytes = read_executed_body(executed.body).await?;
+            let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
+            let response = protocol.decode_response(&resolved, &body_text)?;
+            Ok((body_text, response))
+        },
+    )
+    .await?;
 
     if !answers_match(&resolved.questions, &response.answers) {
         return Err(AiError::invalid_output(
             protocol.id(),
             "Decision answers do not match the requested questions",
-            Some(body_text.into_owned()),
+            Some(body_text),
         ));
     }
 

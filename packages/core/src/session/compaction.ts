@@ -719,14 +719,14 @@ export const layer = Layer.effect(
             return Effect.gen(function* () {
               const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
               const response = yield* llm
-                .compact(request, { ...prepared.options, mechanism: "trigger" })
+                .compact(request, { ...prepared.options, mechanism: "trigger", retry: false })
                 .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
               return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
             })
           }
           if (ai.canCompact(request)) {
             return llm
-              .compact(request, { mechanism: "endpoint", http: prepared.options.http })
+              .compact(request, { mechanism: "endpoint", http: prepared.options.http, retry: false })
               .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
           }
           return unsupported(
@@ -955,7 +955,7 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
-      return llm.stream(request, prepared.options).pipe(
+      return llm.stream(request, { ...prepared.options, retry: false }).pipe(
         Stream.provideContext(prepared.context ?? Context.empty()),
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
@@ -1025,6 +1025,7 @@ export const layer = Layer.effect(
         tools: context.tools,
         system: base.system,
         messages: base.messages,
+        messageSeqs: context.messageSeqs,
         webSocket,
         inputTokens: { measured: Math.min(budget, summaryRoom(context.model.limit)), estimated: 0 },
       })
@@ -1181,7 +1182,6 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
   SessionModelRequest.baseTranscript({
     agent: context.agent.info,
     model: context.model,
-    tools: context.tools,
     initial: context.initial,
     messages,
     attachmentPaths: context.attachmentPaths,
@@ -1466,7 +1466,9 @@ const estimateTool = (tool: ToolEntry): number => {
   )
 }
 
-const estimateMessage = (message: Message) => message.content.reduce((sum, part) => sum + estimatePart(part), 0)
+const estimateMessage = (message: Message) =>
+  message.content.reduce((sum, part) => sum + estimatePart(part), 0) +
+  (message.role === "system" ? (message.tools?.add ?? []).reduce((sum, tool) => sum + estimateTool(tool), 0) : 0)
 
 export const estimatePart = (part: ContentPart): number => {
   // An encrypted native compaction has no locally measurable size.

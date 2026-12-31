@@ -36,11 +36,8 @@ export const backgrounded = (id: string) => `Script ${id} is still running; its 
  */
 export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
-// How long a call waited before its script moved to the background, as its receipt says it.
-const waited = (timeout: number | undefined) => CodeModeTool.formatTimeout(timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS)
-
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
-/** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
+/** The execute call's own `timeout` and `background` inputs. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
 type Run = (context: Tool.Context, execute: Execute, options?: Options) => ReturnType<Execute>
 
@@ -243,7 +240,6 @@ export const make = Effect.fnUntraced(function* (
   const permission = Option.getOrUndefined(yield* Effect.serviceOption(Permission.Service))
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
-    if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
     const worker = CodeModeAgents.isOpenWorker(sessionID)
@@ -274,7 +270,8 @@ export const make = Effect.fnUntraced(function* (
             result,
           ),
         })
-        const timeout = Duration.millis(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS)
+        const timeoutMs = Math.min(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS, CodeModeTool.MAX_TIMEOUT_MS)
+        const timeout = Duration.millis(timeoutMs)
         const hasPending = () =>
           permission === undefined
             ? Effect.succeed(false)
@@ -321,7 +318,7 @@ export const make = Effect.fnUntraced(function* (
           ? `Script ${id} started in the background.`
           : Option.isSome(blocked)
             ? `Script ${id} was moved to the background.`
-            : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
+            : `Script ${id} is still running after ${CodeModeTool.formatTimeout(timeoutMs)} and moved to the background.`
         const waiting = (yield* hasPending())
           ? " It is waiting for user approval on a pending permission prompt; don't cancel it or work around it."
           : ""

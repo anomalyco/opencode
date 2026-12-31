@@ -1,6 +1,6 @@
 export * as LocationActivity from "./location-activity.js"
 
-import { Clock, Context, Duration, Effect, Layer, Option, Queue, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Queue } from "effect"
 import type { Document } from "@opencode/schema/config"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -13,7 +13,6 @@ import { SessionExecution } from "./session/execution.js"
 import { SessionStore } from "./session/store.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
-const isSessionEvent = Schema.is(SessionEvent.Durable)
 
 export class Service extends Context.Service<Service, {}>()("@opencode/LocationActivity") {}
 
@@ -82,7 +81,7 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
         )
 
       const unsubscribe = yield* bus.listen((event) => {
-        if (!isSessionEvent(event) || !event.location) return Effect.void
+        if (!event.location || !Object.hasOwn(SessionEvent.Durable.cases, event.type)) return Effect.void
         const location = LocationServiceMap.canonical(event.location)
         return locations.has(location).pipe(Effect.flatMap((active) => (active ? touch(location) : Effect.void)))
       })

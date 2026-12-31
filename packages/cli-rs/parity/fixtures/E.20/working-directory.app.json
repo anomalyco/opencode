@@ -11,11 +11,11 @@
  "args": {},
  "routes": [],
  "steps": [
-  {"checkpoint":"home","until":"/tmp/opencode/packages/tui:main","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.20/working-directory/home"},
-  {"click":[16,20]},
-  {"checkpoint":"dialog","until":"Working directory","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.20/working-directory/dialog"},
+  {"checkpoint":"home","until":"/tmp/opencode/packages/tui:main","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.20/working-directory/home"},
+  {"click":[16,18]},
+  {"checkpoint":"dialog","until":"Working directory","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.20/working-directory/dialog"},
   {"keys":["escape"]},
-  {"checkpoint":"closed","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.20/working-directory/closed"}
+  {"checkpoint":"closed","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"E.20/working-directory/closed"}
  ],
  "requests": {
   "writes": [],

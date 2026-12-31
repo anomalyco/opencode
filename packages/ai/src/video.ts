@@ -13,6 +13,7 @@ import {
   type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
+import type { RetryOptions } from "./retry.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -122,9 +123,12 @@ const requestEffect = (input: VideoRequestInput) => parseRequest(() => request(i
 /** Submit a generation, poll it until it finishes, and return the videos. */
 export function generate<const M extends Model<"video">>(
   input: VideoRequestInput<M>,
-  options?: AwaitOptions,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<VideoResponse, AIError, AIService>
-export function generate(input: VideoRequestInput, options?: AwaitOptions) {
+export function generate(
+  input: VideoRequestInput,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
+) {
   return requestEffect(input).pipe(
     Effect.flatMap((request) => AIService.use((ai) => ai.video.generate(request, options))),
   )
@@ -133,9 +137,9 @@ export function generate(input: VideoRequestInput, options?: AwaitOptions) {
 /** Submit a generation and stream its progress, then each video and `finish`. */
 export function stream<const M extends Model<"video">>(
   input: VideoRequestInput<M>,
-  options?: AwaitOptions,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
 ): Stream.Stream<VideoEvent, AIError, AIService>
-export function stream(input: VideoRequestInput, options?: AwaitOptions) {
+export function stream(input: VideoRequestInput, options?: AwaitOptions & { readonly retry?: boolean | RetryOptions }) {
   return Stream.unwrap(
     requestEffect(input).pipe(
       Effect.flatMap((request) => AIService.useSync((ai) => ai.video.stream(request, options))),
@@ -146,9 +150,10 @@ export function stream(input: VideoRequestInput, options?: AwaitOptions) {
 /** Submit a generation and return at once; nothing polls. */
 export function start<const M extends Model<"video">>(
   input: VideoRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<VideoJob, AIError, AIService>
-export function start(input: VideoRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.video.start(request))))
+export function start(input: VideoRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.video.start(request, options))))
 }
 
 /** One status read for a job ID. */

@@ -18,6 +18,7 @@ use super::super::Web;
 pub(super) type TxDone = Box<dyn FnOnce(Result<(), (String, bool)>)>;
 pub(super) type ReqOk = Box<dyn FnOnce(JsValue)>;
 pub(super) type ReqErr = Box<dyn FnOnce((String, bool))>;
+pub(super) type OpenDbDone = Box<dyn FnOnce(JsValue, bool)>;
 pub(super) type BatchGetDone = Box<dyn FnOnce(Vec<String>, Option<js_sys::Array>)>;
 
 #[wasm_bindgen(inline_js = r#"
@@ -216,16 +217,27 @@ export function attachDbLifecycle(db, onEnd) {
   db.onclose = () => finish(false);
 }
 
+export function detachDbLifecycle(db) {
+  const onClose = db.onclose;
+  db.onversionchange = null;
+  db.onclose = null;
+  // Release the one-shot Wasm closure when closing a handle ourselves; the state machine has
+  // already moved off this handle, so the fenced callback is a no-op.
+  if (typeof onClose === 'function') {
+    onClose();
+  }
+}
+
 export function attachOpenDb(req, stores, onDone) {
   let settled = false;
-  const finish = (db) => {
+  const finish = (db, permanent) => {
     if (settled) return;
     settled = true;
     req.onupgradeneeded = null;
     req.onblocked = null;
     req.onerror = null;
     req.onsuccess = null;
-    onDone(db);
+    onDone(db, permanent);
   };
   req.onupgradeneeded = () => {
     try {
@@ -246,7 +258,10 @@ export function attachOpenDb(req, stores, onDone) {
       console.warn('opencode-storage: IndexedDB open blocked by another tab');
     }
   };
-  req.onerror = () => finish(undefined);
+  req.onerror = (ev) => {
+    const name = reqError(req, ev)?.name;
+    finish(undefined, name === 'VersionError' || name === 'SecurityError');
+  };
   req.onsuccess = () => {
     let db;
     try {
@@ -254,7 +269,7 @@ export function attachOpenDb(req, stores, onDone) {
     } catch {
       db = undefined;
     }
-    finish(db);
+    finish(db, false);
   };
 }
 "#)]
@@ -281,6 +296,8 @@ extern "C" {
     fn attach_get_many(tx: &JsValue, reqs: &JsValue, on_done: &js_sys::Function);
     #[wasm_bindgen(js_name = attachDbLifecycle)]
     fn attach_db_lifecycle_js(db: &JsValue, on_end: &js_sys::Function);
+    #[wasm_bindgen(js_name = detachDbLifecycle)]
+    fn detach_db_lifecycle_js(db: &JsValue);
     #[wasm_bindgen(js_name = attachOpenDb)]
     fn attach_open_db_js(req: &JsValue, stores: &JsValue, on_done: &js_sys::Function);
 }
@@ -363,23 +380,30 @@ fn classify_or_fallback(err: &JsValue, fallback: &str) -> (String, bool) {
 
 #[inline(never)]
 pub(super) fn wire_tx_boxed(
+    web: &Rc<RefCell<Web>>,
     tx: &IdbTransaction,
     track: TxErrTrack,
     fallback_msg: &'static str,
     on_done: TxDone,
 ) {
     let slot = track.attach_slot();
+    let err_web = Rc::downgrade(web);
+    let db = tx.db();
     let cb = Closure::once_into_js(move |ok: bool, err: JsValue, fb: JsValue| {
         let res = if ok {
             Ok(())
         } else {
-            Err(track.take().unwrap_or_else(|| {
+            let classified = track.take().unwrap_or_else(|| {
                 if !err.is_null() && !err.is_undefined() {
                     super::classify_js_error(&err)
                 } else {
                     (fb.as_string().unwrap_or_else(|| fallback_msg.to_owned()), false)
                 }
-            }))
+            });
+            if let Some(web) = err_web.upgrade() {
+                super::note_connection_error(&web, &db, &classified.0, classified.1);
+            }
+            Err(classified)
         };
         on_done(res);
     });
@@ -407,10 +431,15 @@ pub(super) fn attach_db_lifecycle(db: &IdbDatabase, on_end: Box<dyn FnOnce(bool)
 }
 
 #[inline(never)]
-pub(super) fn attach_open_db(req: &IdbOpenDbRequest, stores: &[&str], on_done: ReqOk) {
+pub(super) fn detach_db_lifecycle(db: &IdbDatabase) {
+    detach_db_lifecycle_js(db.as_ref());
+}
+
+#[inline(never)]
+pub(super) fn attach_open_db(req: &IdbOpenDbRequest, stores: &[&str], on_done: OpenDbDone) {
     let names: js_sys::Array = stores.iter().map(|s| JsValue::from_str(s)).collect();
-    let cb = Closure::once_into_js(move |db: JsValue| {
-        on_done(db);
+    let cb = Closure::once_into_js(move |db: JsValue, permanent: bool| {
+        on_done(db, permanent);
     });
     attach_open_db_js(req.as_ref(), names.as_ref(), cb.unchecked_ref());
 }
@@ -448,6 +477,7 @@ pub(super) fn start_batch(
                 let err = super::classify_js_error(&e);
                 drop(tx.abort());
                 track.clear_reqs();
+                super::note_connection_error(web, &tx.db(), &err.0, err.1);
                 return BatchStart::EnqueueErr(err);
             }
         }
@@ -477,8 +507,9 @@ pub(super) fn start_put(
     let req = match req {
         Ok(r) => r,
         Err(e) => {
-            let (msg, _) = super::classify_js_error(&e);
+            let (msg, is_quota) = super::classify_js_error(&e);
             drop(tx.abort());
+            super::note_connection_error(web, &tx.db(), &msg, is_quota);
             return Err(StorageError(msg));
         }
     };

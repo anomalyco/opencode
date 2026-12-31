@@ -156,21 +156,25 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
                 .on_press(choose_go),
         );
     } else {
+        let has_recovery = match &current.next {
+            Some(next) => !next.actions.is_empty(),
+            None => true,
+        };
         match &current.next {
             Some(next) => {
                 for (index, action) in next.actions.iter().enumerate() {
                     let label = action_label(action.kind, next.product);
-                    action_els.push(link_btn(format!("session-go-next-{index}"), label, action.url.clone(), index == 0 && !has_free));
+                    action_els.push(link_btn(format!("session-go-next-{index}"), label, action.url.clone(), index == 0));
                 }
             }
             None => {
-                action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goLimit.extraUsage").to_owned(), current.link.clone(), !has_free));
+                action_els.push(link_btn("session-go-limit-extra-usage".to_owned(), t!("session.goAction.extraUsage").to_owned(), current.link.clone(), true));
             }
         }
         if has_free {
             let label = t!("session.goLimit.switchFree").to_owned();
             action_els.push(
-                small_button(p, "session-go-limit-free".to_owned(), label, true).on_press(switch_to_free),
+                small_button(p, "session-go-limit-free".to_owned(), label, !has_recovery).on_press(switch_to_free),
             );
         }
     }
@@ -196,20 +200,24 @@ pub(crate) fn tray(s: &App, p: &Pal, session_id: &str) -> Option<El> {
         actions = actions.flex_wrap().justify_end();
     }
 
-    let frame = row()
+    let base = row()
         .key("session-go-limit-tray")
         .role("status")
         .w_full()
         .max_w(dock_w())
-        .mb(-TUCK)
         .pl(12.0)
         .pr(6.0)
         .pt(6.0)
-        .pb(TUCK + 6.0)
-        .radius(10.0)
-        .fill(p.bg_base)
-        .box_shadow(Pal::ring_in(p.border))
-        .center_y();
+        .radius(10.0);
+    let frame = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base.mb(6.0).pb(6.0), opencode_ui::glass::GlassTier::Composer)
+    } else {
+        base.mb(-TUCK)
+            .pb(TUCK + 6.0)
+            .fill(p.bg_base)
+            .box_shadow(Pal::ring_in(p.border))
+    }
+    .center_y();
 
     let el = match &current.next {
         Some(next) => {

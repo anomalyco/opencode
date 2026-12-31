@@ -127,13 +127,11 @@ await ai.media.write(videos[0], "balloon.mp4")
 
 ```ts example="media/speech.ts#docs"
 import { ai } from "@opencode/ai"
-import { openai } from "@opencode/ai/providers"
+import { deepgram } from "@opencode/ai/providers"
 
 const { audio } = await ai.speech.generate({
-  model: openai().speech("gpt-4o-mini-tts"),
+  model: deepgram().speech("aura-2-thalia-en"),
   text: "Hello from OpenCode.",
-  voice: "coral",
-  format: "mp3",
 })
 await ai.media.write(audio, "hello.mp3")
 ```

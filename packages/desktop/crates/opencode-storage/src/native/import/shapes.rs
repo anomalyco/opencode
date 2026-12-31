@@ -21,7 +21,6 @@ pub enum Row {
     Doc { key: String, value: String },
     Window { id: String, frame: WindowFrame },
     Plugin { id: String, enabled: bool },
-    Trust { id: String, sha256: String },
     Outbox(Box<OutboxRow>),
 }
 
@@ -291,28 +290,26 @@ fn open_in(r: &Read) -> Source {
     }
 }
 
-/// `plugins-state.json`: the disabled plugins become `plugin` rows, the trusted libraries
-/// `plugin_trust` rows.
+/// `plugins-state.json`: the disabled plugins become `plugin` rows; legacy `trusted` hashes are
+/// ignored.
 fn plugins_state(r: &Read) -> Source {
     let mut source = paths_of(r);
     let disabled: Vec<String> = r.value["disabled"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-    let trusted: Vec<(String, String)> = r.value["trusted"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect();
     for id in &disabled {
         source.rows.push(Row::Plugin { id: id.clone(), enabled: false });
     }
-    for (id, sha256) in &trusted {
-        source.rows.push(Row::Trust { id: id.clone(), sha256: sha256.clone() });
-    }
-    let mut sorted = disabled.clone();
+    let mut sorted = disabled;
     sorted.sort_unstable();
     sorted.dedup();
     let mut original = r.value.clone();
+    if let Some(obj) = original.as_object_mut() {
+        obj.remove("trusted");
+    }
     if let Some(list) = original.get_mut("disabled").and_then(Value::as_array_mut) {
         list.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
         list.dedup();
     }
-    let trusted: Map<String, Value> = trusted.into_iter().map(|(k, v)| (k, json!(v))).collect();
-    let rebuilt = json!({ "disabled": sorted, "trusted": trusted });
+    let rebuilt = json!({ "disabled": sorted });
     if rebuilt != original {
         source.rows.push(archive("plugins-state.json", &r.raw));
     }

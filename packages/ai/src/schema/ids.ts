@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { withStatics } from "@opencode/schema/schema"
+import { withStatics } from "./shared.js"
 
 /** Stable string identifier for a protocol implementation. */
 export const ProtocolID = Schema.String

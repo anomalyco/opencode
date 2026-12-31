@@ -554,6 +554,15 @@ impl Server {
         self.call("GET", &format!("/api/mcp{}", location_query(dir)), None).await.map(|v| parse_mcp(&v))
     }
 
+    /// Adds or replaces an MCP server at runtime for a location
+    /// (`PUT /api/experimental/mcp/:server`, `204 No Content`).
+    pub async fn mcp_add(&self, name: &str, dir: Option<&str>, config: Value) -> Result<(), String> {
+        let path = format!("/api/experimental/mcp/{}{}", encode_component(name), location_query(dir));
+        self.call_within("PUT", &path, Some(json!({ "config": config })), Duration::from_secs(30))
+            .await
+            .map(|_| ())
+    }
+
     /// Connects (`enabled`) or disconnects an MCP server of a location
     /// (`MCP_TOGGLE_TIMEOUT_MS = 60_000`, `packages/app/src/providers/connect/mcp-machine.ts:2`).
     pub async fn mcp_toggle(&self, name: &str, dir: Option<&str>, enabled: bool) -> Result<(), String> {

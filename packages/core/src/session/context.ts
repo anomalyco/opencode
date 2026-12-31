@@ -49,6 +49,7 @@ import { ThinkingSignature } from "./thinking-signature.js"
 import { SessionBlob } from "./blob.js"
 import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -280,6 +281,7 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
+          SessionSystemPrompt.instructions(agent.info.system ? undefined : tools),
           CodeModeInstructions.make(tools.codeModeCatalog),
           CodeModeFile.instructions(mode.full && tools.codeModeCatalog !== undefined),
           CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),

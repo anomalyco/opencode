@@ -15,10 +15,7 @@ use std::rc::Rc;
 use opencode_kit::async_task::BoxFuture;
 use opencode_kit::client::Server;
 use opencode_kit::model::ModelRef;
-use opencode_plugin_runtime::capabilities::{self, CapabilitySet};
-use opencode_plugin_runtime::js::{Completer, JsError, JsResult};
-use opencode_plugin_runtime::sources::Tier;
-use opencode_plugin_spec as spec;
+use opencode_plugin_runtime::js::Completer;
 use rune::{FileDialogOptions, Waker};
 
 /// Deferred UI-thread mutation scheduled onto the owning [`PluginFsNetHost`].
@@ -30,10 +27,6 @@ pub(super) type ServerJob = Box<dyn FnOnce(Server) -> BoxFuture<'static, ()> + S
 /// One-shot callback invoked off-thread when a goal-resume agent/model switch fails, scheduling
 /// cancellation of the tracked pick commit back on the UI thread.
 pub(super) type SwitchFailHook = Box<dyn FnOnce() + Send>;
-
-/// Live capability check for a long-lived JS method closure, reading the plugin half's current
-/// capability set on each invocation rather than at service registration time.
-pub(super) type RequireCap = Box<dyn Fn(spec::Capability, &str) -> JsResult<()>>;
 
 /// Opaque one-shot sink recording a settled `opencode.goal/get` probe into the host's dormant
 /// settlement queue without exposing desktop-only `event_wakes` types.
@@ -49,34 +42,10 @@ impl GoalSettlementSink {
     }
 }
 
-/// Borrowed snapshot of a calling plugin half's identity and live capability set for a single JS
-/// service invocation.
+/// Borrowed snapshot of a calling plugin half's identity for a single JS service invocation.
 #[derive(Clone, Copy)]
 pub(super) struct Caller<'a> {
     pub(super) id: &'a Rc<str>,
-    pub(super) tier: Tier,
-    pub(super) capabilities: CapabilitySet,
-    /// Originating server key for remote package plugins (None for local or built-in plugins).
-    pub(super) server: Option<&'a str>,
-}
-
-impl Caller<'_> {
-    /// Whether this half is permitted to use `cap` (fail-closed default-deny on `User`/`Package`).
-    #[inline]
-    pub(super) fn allows(self, cap: spec::Capability) -> bool {
-        capabilities::allows(self.tier, self.capabilities, cap)
-    }
-
-    /// Fails closed with a descriptive JS runtime error unless this half is allowed `cap`.
-    pub(super) fn require(self, cap: spec::Capability, api: &str) -> JsResult<()> {
-        if self.allows(cap) {
-            Ok(())
-        } else {
-            Err(JsError::runtime(capabilities::denied_error(
-                self.id, api, cap,
-            )))
-        }
-    }
 }
 
 /// Window-thread dialog request queued by workspace filesystem services on the active plugin host.

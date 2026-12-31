@@ -31,15 +31,15 @@ use rune::{Color, Key, KeyEvent, Tx};
 use serde_json::{Map, Value, json};
 
 pub use host::{
-    AboutInfo, CommandItem, HttpServer, PluginPageMeta, PluginSearchItem, PluginServerInfo, ProviderRow, ServerEntry, ServerKind, SettingsConfig, SettingsHost, build_channel,
+    AboutInfo, CommandItem, GuiPluginRow, HttpServer, PluginPageMeta, PluginSearchItem, PluginServerInfo, ProviderRow, ServerEntry, ServerKind, SettingsConfig, SettingsHost, build_channel,
     build_version, configure,
 };
 pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute_request};
 pub use preferences::{PreferenceKey, PreferenceRow};
 pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
-    CODE_FONTS, DockPlacement, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, Font, HardwareGpu, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
-    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, clamp_font_size, css_family, custom_name, font_index, matches_font_name, step_zoom,
+    CODE_FONTS, DockPlacement, Font, HardwareGpu, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
+    TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, css_family, custom_name, font_index, matches_font_name, step_zoom,
 };
 use types::{PLATFORM_FONT_FAMILY, sanitize_font_name};
 
@@ -90,8 +90,6 @@ pub struct Settings {
     pub ui_font_name: String,
     pub code_font_name: String,
     pub terminal_font_name: String,
-    /// Desktop's base UI font size in px (`appearance.fontSize`, default 14, clamped 10..=24).
-    pub font_size: u16,
     /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); off by default.
     pub record_glitches: bool,
     /// One side panel open state for every session tab instead of one per tab (`general.sharedSidePanel`, #64950).
@@ -126,6 +124,10 @@ pub struct Settings {
     /// Experimental › Home folder (`homeFolder`, on by default in dev builds): the home folder
     /// pinned in the project picker, and new sessions start there when no project is selected.
     pub home_folder: Option<bool>,
+    pub catalog_mentions: Option<bool>,
+    /// Experimental › Full panel (`fullPanel`, on by default in dev builds): the side panel fills
+    /// the session row with a floating composer and reply status (`apps/desktop/src/shell/focus_mode`).
+    pub full_panel: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -215,7 +217,6 @@ impl Default for Settings {
             ui_font_name: String::new(),
             code_font_name: String::new(),
             terminal_font_name: String::new(),
-            font_size: FONT_SIZE_DEFAULT,
             record_glitches: false,
             shared_side_panel: false,
             smooth_timeline: None,
@@ -230,6 +231,8 @@ impl Default for Settings {
             find_previews: None,
             unified_search: None,
             home_folder: None,
+            catalog_mentions: None,
+            full_panel: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -284,6 +287,8 @@ impl Settings {
             if let Some(on) = self.find_previews { m.insert("findPreviews".into(), json!(on)); }
             if let Some(on) = self.unified_search { m.insert("unifiedSearch".into(), json!(on)); }
             if let Some(on) = self.home_folder { m.insert("homeFolder".into(), json!(on)); }
+            if let Some(on) = self.catalog_mentions { m.insert("catalogMentions".into(), json!(on)); }
+            if let Some(on) = self.full_panel { m.insert("fullPanel".into(), json!(on)); }
         }
         v
     }
@@ -316,7 +321,6 @@ impl Settings {
         m.insert("uiFont".into(), json!(if self.ui_font_name.is_empty() { UI_FONTS[self.ui_font.min(UI_FONTS.len() - 1)].name } else { self.ui_font_name.as_str() }));
         m.insert("codeFont".into(), json!(if self.code_font_name.is_empty() { CODE_FONTS[self.code_font.min(CODE_FONTS.len() - 1)].name } else { self.code_font_name.as_str() }));
         m.insert("terminalFontName".into(), json!(self.terminal_font_name));
-        m.insert("fontSize".into(), json!(self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)));
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
         m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
@@ -369,11 +373,6 @@ impl Settings {
             ui_font_name: custom_name(&UI_FONTS, ui_font),
             code_font_name: custom_name(&CODE_FONTS, code_font),
             terminal_font_name: v["terminalFontName"].as_str().map(str::trim).filter(|&s| s != "JetBrainsMono Nerd Font Mono").unwrap_or("").to_owned(),
-            font_size: v["fontSize"]
-                .as_f64()
-                .or_else(|| v["appearance"]["fontSize"].as_f64())
-                .filter(|n| n.is_finite())
-                .map_or(FONT_SIZE_DEFAULT, clamp_font_size),
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(d.record_glitches),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
@@ -388,6 +387,8 @@ impl Settings {
             find_previews: v["findPreviews"].as_bool(),
             unified_search: v["unifiedSearch"].as_bool(),
             home_folder: v["homeFolder"].as_bool(),
+            catalog_mentions: v["catalogMentions"].as_bool(),
+            full_panel: v["fullPanel"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
@@ -448,12 +449,6 @@ impl Settings {
             new_navigation::NavMode::Tabs => TabLayout::Horizontal,
             new_navigation::NavMode::Sessions => TabLayout::Vertical,
         }
-    }
-
-    /// UI scale multiplier derived from `appearance.fontSize` relative to the 14 px default.
-    pub fn font_scale(&self) -> f32 {
-        let px = self.font_size.clamp(FONT_SIZE_MIN, FONT_SIZE_MAX);
-        if px == FONT_SIZE_DEFAULT { 1.0 } else { f32::from(px) / f32::from(FONT_SIZE_DEFAULT) }
     }
 
     /// The zoom as a whole percentage, as Appearance › Zoom names it.
@@ -664,7 +659,7 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         p.console_expanded = false;
     }
     pages::go_usage::close(host);
-    if was_open && host.settings_pages().page == pages::Page::Appearance {
+    if was_open && matches!(host.settings_pages().page, pages::Page::Appearance | pages::Page::Terminal) {
         pages::appearance::commit_terminal_font_on_leave(host);
     }
     pages::theme_picker::dispose(host);

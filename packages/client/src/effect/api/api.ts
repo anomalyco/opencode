@@ -109,8 +109,6 @@ export type PluginListOperation<E = never> = (input?: PluginListInput) => Effect
 export type PluginGuiInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly id: Plugin.ID
-  readonly include?: "files" | undefined
-  readonly revision?: string | undefined
 }
 export type PluginGuiOutput = { readonly location: Location.PublicRef; readonly data: Plugin.GuiBundle }
 export type PluginGuiOperation<E = never> = (input: PluginGuiInput) => Effect.Effect<PluginGuiOutput, E>
@@ -2649,8 +2647,30 @@ export type ExperimentalBlobRemoveOperation<E = never> = (
   input: ExperimentalBlobRemoveInput,
 ) => Effect.Effect<ExperimentalBlobRemoveOutput, E>
 
-export type ExperimentalBrowserTunnelOutput = boolean
-export type ExperimentalBrowserTunnelOperation<E = never> = () => Effect.Effect<ExperimentalBrowserTunnelOutput, E>
+export type ExperimentalBrowserTunnelTokenInput = {
+  readonly "x-opencode-ticket"?: string | undefined
+  readonly connectionID: string
+  readonly protocol: 1
+}
+export type ExperimentalBrowserTunnelTokenOutput = {
+  readonly ticket: string
+  readonly expiresIn: number
+  readonly protocol: 1
+  readonly path: "/api/experimental/browser/tunnel"
+}
+export type ExperimentalBrowserTunnelTokenOperation<E = never> = (
+  input: ExperimentalBrowserTunnelTokenInput,
+) => Effect.Effect<ExperimentalBrowserTunnelTokenOutput, E>
+
+export type ExperimentalBrowserTunnelGrantInput = {
+  readonly connectionID: string
+  readonly target: { readonly host: string; readonly port: number }
+  readonly ports?: ReadonlyArray<number> | undefined
+}
+export type ExperimentalBrowserTunnelGrantOutput = void
+export type ExperimentalBrowserTunnelGrantOperation<E = never> = (
+  input: ExperimentalBrowserTunnelGrantInput,
+) => Effect.Effect<ExperimentalBrowserTunnelGrantOutput, E>
 
 export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: Session.ID | undefined
@@ -3043,7 +3063,12 @@ export interface ExperimentalApi<E = never> {
     readonly update: ExperimentalBlobUpdateOperation<E>
     readonly remove: ExperimentalBlobRemoveOperation<E>
   }
-  readonly browser: { readonly tunnel: ExperimentalBrowserTunnelOperation<E> }
+  readonly browser: {
+    readonly tunnel: {
+      readonly token: ExperimentalBrowserTunnelTokenOperation<E>
+      readonly grant: ExperimentalBrowserTunnelGrantOperation<E>
+    }
+  }
   readonly automation: {
     readonly create: ExperimentalAutomationCreateOperation<E>
     readonly list: ExperimentalAutomationListOperation<E>
@@ -3365,7 +3390,9 @@ export interface ConfigApi<E = never> {
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null | undefined } } | undefined
-  readonly experimental?: { readonly mcp_apps?: boolean | null | undefined } | undefined
+  readonly experimental?:
+    | { readonly mcp_apps?: boolean | null | undefined; readonly remote_gui_plugins?: boolean | null | undefined }
+    | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
 export type ExperimentalConfigUpdateOperation<E = never> = (

@@ -16,7 +16,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 
 use crate::host::SettingsHost;
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
-use crate::{BackgroundActivity, Choice as _, TimelineWidth, change_settings, list, neutral_lift, switch};
+use crate::{Choice as _, Settings, TimelineWidth, change_settings, list, neutral_lift, switch};
 
 const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 const LINE: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
@@ -54,8 +54,6 @@ impl Advanced {
     }
 }
 
-const TIMELINE: opencode_i18n::Key = key!("settings.timeline.title");
-
 const fn timeline_switch(
     target: &'static str,
     control: &'static str,
@@ -64,13 +62,15 @@ const fn timeline_switch(
     get: fn(&crate::Settings) -> bool,
     write: fn(&mut crate::Settings, bool),
 ) -> PreferenceRow {
-    PreferenceRow::switch(PreferencePage::General, PreferenceKey::new(target, control), title, description, get, write).section(TIMELINE)
+    PreferenceRow::switch(PreferencePage::Chat, PreferenceKey::new(target, control), title, description, get, write).section(TIMELINE)
 }
 
-/// Static descriptors for the Timeline section's choice and switch rows (shared with `search::index`).
+const TIMELINE: opencode_i18n::Key = key!("settings.timeline.title");
+
+/// Static descriptors for Settings › Chat › Timeline (shared with `search::index`).
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     PreferenceRow::choice::<TimelineWidth>(
-        PreferencePage::General,
+        PreferencePage::Chat,
         PreferenceKey::new("settings-timeline-width", "settings-timeline-width-select"),
         key!("settings.timeline.row.width.title"),
         RowDescription::Static(key!("settings.timeline.row.width.description")),
@@ -78,17 +78,7 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
         |x, id| x.timeline_width = TimelineWidth::parse(Some(id)),
     )
     .section(TIMELINE)
-    .keywords("column line length measure narrow focused comfortable wide readability"),
-    PreferenceRow::choice::<BackgroundActivity>(
-        PreferencePage::General,
-        PreferenceKey::new("settings-background-activity", "settings-background-activity-select"),
-        key!("settings.timeline.row.backgroundActivity.title"),
-        RowDescription::Static(key!("settings.timeline.row.backgroundActivity.description")),
-        |s| s.background_activity.name(),
-        |x, id| x.background_activity = BackgroundActivity::parse(Some(id)),
-    )
-    .section(TIMELINE)
-    .keywords("capsule panel subagent shell background activity position alignment hidden left center right"),
+    .keywords("timeline width column line length measure narrow focused comfortable wide readability"),
     timeline_switch("settings-fold-user-messages", "fold-user-switch", key!("settings.timeline.row.foldUserMessages.title"), key!("settings.timeline.row.foldUserMessages.description"), |s| s.fold_user, |x, on| x.fold_user = on)
         .keywords("fold collapse long messages prompts read more")
         .label_static(),
@@ -96,13 +86,20 @@ pub(crate) const PREFERENCES: &[PreferenceRow] = &[
     timeline_switch("settings-wrap-code-blocks", "wrap-code-blocks-switch", key!("settings.timeline.row.wrapCodeBlocks.title"), key!("settings.timeline.row.wrapCodeBlocks.description"), |s| s.wrap_code_blocks, |x, on| x.wrap_code_blocks = on)
         .keywords("code wrap lines horizontal scroll")
         .label_static(),
+    timeline_switch("settings-mobile-diff-wrap", "mobile-diff-wrap-switch", key!("plugin.review.settings.wrapLines.title"), key!("plugin.review.settings.wrapLines.description"), |s| s.mobile_diff_wrap, |x, on| x.mobile_diff_wrap = on)
+        .keywords("diff wrap lines mobile")
+        .visible(|_, s| s.narrow())
+        .omit_search_description(),
     timeline_switch("settings-scroll-to-bottom-on-submit", "scroll-to-bottom-on-submit-switch", key!("rune.settings.timeline.row.scrollToBottomOnSubmit.title"), key!("rune.settings.timeline.row.scrollToBottomOnSubmit.description"), |s| s.scroll_to_bottom_on_submit, |x, on| x.scroll_to_bottom_on_submit = on)
         .keywords("scroll bottom jump submit send stay in place")
         .label_static(),
+    timeline_switch("settings-smooth-timeline", "smooth-timeline-switch", key!("rune.settings.experimental.row.smoothTimeline.title"), key!("rune.settings.experimental.row.smoothTimeline.description"), Settings::smooth_timeline, |x, on| x.smooth_timeline = Some(on))
+        .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
+        .keywords("motion animation pending working queue steer tray delivery"),
     // A reveal needs this machine's file manager: the browser build has none.
     #[cfg(not(target_arch = "wasm32"))]
     PreferenceRow::choice::<crate::FileLinks>(
-        PreferencePage::General,
+        PreferencePage::Chat,
         PreferenceKey::new("settings-file-links", "settings-file-links-select"),
         key!("rune.settings.timeline.row.fileLinks.title"),
         RowDescription::Static(key!("rune.settings.timeline.row.fileLinks.description")),
@@ -198,12 +195,12 @@ impl<H: SettingsHost + 'static> TimelineOps for H {
     }
 }
 
-/// The section: its title over the preference rows.
+/// The Timeline section inside Settings › Chat.
 pub fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let mut rows = vec![("settings-timeline-detail", col().key("setting-settings-timeline-detail").w_full().py(20.0).child(detail(s, s, p)))];
     preferences::push_rows(s, p, PREFERENCES, &mut rows);
-    let rows = super::rows(s, p, 20.0, rows);
-    super::section(p, "settings-timeline-section", Some(t!("settings.timeline.title")), list(p, "settings-timeline-list", rows))
+    let card = list(p, "settings-timeline-list", super::rows(s, p, 20.0, rows));
+    super::section(p, "settings-timeline-section", Some(t!("settings.timeline.title")), card)
 }
 
 fn stop(d: &Detail) -> usize {

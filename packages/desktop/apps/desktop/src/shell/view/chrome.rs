@@ -220,7 +220,7 @@ impl WindowChrome {
     }
 
     /// Where the main area starts (`<main>`, `shell.tsx`): right under the titlebar row, above
-    /// the inset the panels keep in it. A plugin's server cover fills it from there.
+    /// the inset the panels keep in it.
     pub fn main_top(&self) -> f32 {
         let bar = if self.bottom { 0.0 } else { self.row_h };
         bar + self.top_slot_h

@@ -5,6 +5,7 @@ import { addUsage } from "./loop.js"
 import { inlineRouteOf } from "./media-model.js"
 import type { Model } from "./model.js"
 import { Api } from "./api.js"
+import { retryEffect, type RetryOptions } from "./retry.js"
 import type { RequestExecutor } from "./route/executor.js"
 import { AIError, type Usage } from "./schema/index.js"
 
@@ -13,15 +14,16 @@ export type Execute = RequestExecutor.Interface["execute"]
 export interface Interface {
   readonly generate: <Options extends EmbeddingOptions>(
     request: EmbeddingRequest<Model<"embedding", Options>>,
+    options?: { readonly retry?: boolean | RetryOptions },
   ) => Effect.Effect<EmbeddingResponse, AIError>
 }
 
 export const make = (execute: Execute): Interface => ({
-  generate: Effect.fnUntraced(function* (request) {
+  generate: Effect.fnUntraced(function* (request, options) {
     const api = internal(request.model.api)
     const route = inlineRouteOf<EmbeddingRequest, EmbeddingResponse>(request.model, api, request.apiKey)
     const response = yield* split(Api.maxValues(api.maxValues, request.model.id), (part) =>
-      route.generate(part, execute),
+      retryEffect(route.generate(part, execute), options?.retry),
     )(request)
     if (response.embeddings.length === request.values.length) return response
     return yield* new AIError({

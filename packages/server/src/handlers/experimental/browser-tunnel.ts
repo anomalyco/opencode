@@ -1,22 +1,23 @@
+/**
+ * Internal/experimental HTTP and WebSocket handlers for the per-server remote browser tunnel.
+ * Not a locked-in stable API; may change without compatibility guarantees.
+ */
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/NodeWS"
-import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
-import { LocationLifecycle } from "@opencode/core/location-lifecycle"
-import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel/index"
+import { ForbiddenError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   BROWSER_TUNNEL_CONNECTION_HEADER,
   BROWSER_TUNNEL_PROTOCOL_HEADER,
   BROWSER_TUNNEL_PROTOCOL_VERSION,
-  BROWSER_TUNNEL_SESSION_HEADER,
   BROWSER_TUNNEL_TICKET_HEADER,
 } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
-import { Session } from "@opencode/schema/session"
-import { Effect, Option, Schema, Scope } from "effect"
+import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
+import { Effect, Option, Scope } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { IncomingMessage } from "node:http"
 import { CorsConfig, isAllowedRequestOrigin } from "../../cors"
-import { locationErrors, requestRef } from "../../location"
 
 const STOPPING = "1 second"
 const CLOSING = "5 seconds"
@@ -99,7 +100,7 @@ const upgradeSocket = (sockets: WebSocketServer, incoming: IncomingMessage) =>
       sockets.handleUpgrade(incoming, incoming.socket, Buffer.alloc(0), (ws) => {
         incoming.socket.off("close", refused)
         incoming.socket.setNoDelay(true)
-        // Pause until the attachment's mux installs its message listener.
+        // Pause until the connection's mux installs its message listener.
         ws.pause()
         resume(Effect.succeed(ws))
       })
@@ -117,14 +118,12 @@ const upgradeSocket = (sockets: WebSocketServer, incoming: IncomingMessage) =>
   )
 
 /**
- * Narrow experimental upgrade route for remote desktop browser streaming.
- * Authenticates a single-use, attachment-bound ticket from `x-opencode-browser-ticket`,
- * checks origin, upgrades to a raw binary WebSocket, and hands ownership directly to the
- * live browser attachment. Never exposes a general TCP proxy API.
+ * Narrow experimental routes for per-server remote desktop browser streaming.
+ * Mints single-use connection-bound tickets, applies explicit egress grants to an active or
+ * pending connection's policy, and upgrades authenticated binary WebSockets into the gateway.
  */
 export const makeBrowserTunnel = Effect.gen(function* () {
   const gateway = yield* BrowserTunnelGateway.Service
-  const locations = yield* LocationServiceMap.Service
   const cors = yield* CorsConfig
   const scope = yield* Effect.scope
 
@@ -149,7 +148,55 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     ).pipe(Scope.provide(scope)),
   )
 
-  return Effect.fn("BrowserTunnelHandler.connect")(function* (request: HttpServerRequest.HttpServerRequest) {
+  const token = Effect.fn("BrowserTunnelHandler.token")(function* (
+    headers: { readonly [PTY_CONNECT_TOKEN_HEADER]?: string | undefined },
+    payload: { readonly connectionID: string; readonly protocol: 1 },
+    request: HttpServerRequest.HttpServerRequest,
+  ) {
+    // The custom header forces a CORS preflight, so cross-origin pages cannot mint tickets.
+    if (
+      headers[PTY_CONNECT_TOKEN_HEADER] !== PTY_CONNECT_TOKEN_HEADER_VALUE ||
+      !isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors)
+    ) {
+      return yield* new ForbiddenError({ message: "Invalid browser tunnel token request" })
+    }
+    return yield* gateway
+      .issueTicket({ connectionID: payload.connectionID, protocol: payload.protocol })
+      .pipe(
+        Effect.catchTag("BrowserTunnelGateway.CapacityError", (error) =>
+          Effect.fail(new ServiceUnavailableError({ message: error.message, service: "browser-tunnel" })),
+        ),
+      )
+  })
+
+  const grant = Effect.fn("BrowserTunnelHandler.grant")(function* (
+    payload: {
+      readonly connectionID: string
+      readonly target: { readonly host: string; readonly port: number }
+      readonly ports?: readonly number[] | undefined
+    },
+    request: HttpServerRequest.HttpServerRequest,
+  ) {
+    if (!isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors)) {
+      return yield* new ForbiddenError({ message: "Invalid browser tunnel grant request" })
+    }
+    yield* gateway
+      .grant({
+        connectionID: payload.connectionID,
+        target: payload.target,
+        ports: payload.ports,
+      })
+      .pipe(
+        Effect.catchTags({
+          "BrowserTunnelGateway.ConnectionNotFoundError": (error) =>
+            Effect.fail(new ForbiddenError({ message: error.message })),
+          "BrowserTunnelGateway.GrantDeniedError": (error) =>
+            Effect.fail(new ForbiddenError({ message: error.message })),
+        }),
+      )
+  })
+
+  const connect = Effect.fn("BrowserTunnelHandler.connect")(function* (request: HttpServerRequest.HttpServerRequest) {
     if (!isAllowedRequestOrigin(request.headers.origin, request.headers.host, cors)) {
       return HttpServerResponse.empty({ status: 403 })
     }
@@ -168,23 +215,15 @@ export const makeBrowserTunnel = Effect.gen(function* () {
       return HttpServerResponse.empty({ status: 403 })
     }
 
-    const rawSession = request.headers[BROWSER_TUNNEL_SESSION_HEADER]?.trim() ?? url.searchParams.get("sessionID")?.trim()
-    const connectionID =
-      request.headers[BROWSER_TUNNEL_CONNECTION_HEADER]?.trim() ?? url.searchParams.get("connectionID")?.trim()
-    const rawProtocol =
-      request.headers[BROWSER_TUNNEL_PROTOCOL_HEADER]?.trim() ?? url.searchParams.get("protocol")?.trim()
+    const connectionID = request.headers[BROWSER_TUNNEL_CONNECTION_HEADER]?.trim()
+    const rawProtocol = request.headers[BROWSER_TUNNEL_PROTOCOL_HEADER]?.trim()
     const protocol = rawProtocol ? Number(rawProtocol) : NaN
-    const sessionID = rawSession ? Option.getOrUndefined(Schema.decodeUnknownOption(Session.ID)(rawSession)) : undefined
-
-    if (!sessionID || !connectionID || protocol !== BROWSER_TUNNEL_PROTOCOL_VERSION) {
+    if (!connectionID || protocol !== BROWSER_TUNNEL_PROTOCOL_VERSION) {
       return HttpServerResponse.empty({ status: 403 })
     }
 
-    const ref = LocationServiceMap.canonical(requestRef(request))
     const binding = yield* gateway.consumeTicket({
       ticket,
-      location: ref,
-      sessionID,
       connectionID,
       protocol,
     })
@@ -192,27 +231,21 @@ export const makeBrowserTunnel = Effect.gen(function* () {
       return HttpServerResponse.empty({ status: 403 })
     }
 
-    if (Option.isNone(yield* Effect.option(request.upgrade))) {
-      return HttpServerResponse.empty({ status: 400 })
-    }
-
     return yield* Effect.gen(function* () {
+      if (Option.isNone(yield* Effect.option(request.upgrade))) {
+        return HttpServerResponse.empty({ status: 400 })
+      }
       const sockets = yield* server
       const ws = yield* upgradeSocket(sockets, incoming)
       yield* HttpMiddleware.withLoggerDisabled(Effect.void)
-      const lifecycle = yield* LocationLifecycle.Service
-      yield* lifecycle.retain
-      yield* lifecycle.awaitShutdown.pipe(
-        Effect.andThen(Effect.sync(() => ws.close(1012, "location shut down"))),
-        Effect.forkChild,
-      )
-      yield* binding.onUpgrade(adaptWebSocket(ws))
+      yield* binding.attach(adaptWebSocket(ws))
       return HttpServerResponse.empty()
     }).pipe(
       Effect.scoped,
-      Effect.provide(locations.get(ref)),
-      locationErrors,
+      Effect.ensuring(Effect.sync(binding.release)),
       Effect.orElseSucceed(() => HttpServerResponse.empty()),
     )
   })
+
+  return { token, grant, connect }
 })

@@ -287,6 +287,20 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    // Mobile browsers can copy the address without `http://`.
+    name: "completes from a pasted redirect without its scheme, still checking the state",
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, redirect } = yield* signIn(server.url, { client_id: "client" })
+        const bare = (url: URL) => url.href.replace("http://", "")
+        expect((yield* Effect.flip(authorization.submit(bare(redirect("pasted", "another-sign-in"))))).message).toBe(
+          "This URL belongs to a different sign-in",
+        )
+        yield* authorization.submit(bare(redirect("pasted")))
+        expect((yield* authorization.callback).access).toBe("a2")
+      }),
+  },
+  {
     // A denial replayed from an earlier attempt fails this sign-in but isn't shown as the user cancelling.
     name: "shows a cancelled page only for a denial carrying this sign-in's state",
     run: (server) =>
