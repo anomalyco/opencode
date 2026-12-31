@@ -57,7 +57,8 @@ fn fire_value(host: &dyn PluginLifecycleVmHost, i: usize, signal: JsVal, args: D
     })
 }
 
-/// Fires one drained terminal stream event: `Input`'s text, or `Resized`'s `{ cols, rows }`.
+/// Fires one drained terminal stream event: `Input`'s text, `Resized`'s `{ cols, rows }`,
+/// `Exited`'s code (or undefined when it reported none), or `TitleChanged`'s title.
 #[cfg(not(target_arch = "wasm32"))]
 fn fire_stream(
     host: &dyn PluginLifecycleVmHost,
@@ -74,6 +75,12 @@ fn fire_stream(
             ctx.obj_set(size, KEY_STREAM_COLS, Val::from(i64::from(cols)));
             ctx.obj_set(size, KEY_STREAM_ROWS, Val::from(i64::from(rows)));
             vals.push(size);
+        }),
+        StreamPayload::Exited { code } => fire_with_args(host, i, signal, |_ctx, vals| {
+            vals.push(code.map_or(Val::UNDEFINED, |c| Val::from(i64::from(c))));
+        }),
+        StreamPayload::TitleChanged(title) => fire_with_args(host, i, signal, |ctx, vals| {
+            vals.push(ctx.new_str(&title));
         }),
     }
 }

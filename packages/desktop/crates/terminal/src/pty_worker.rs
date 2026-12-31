@@ -228,6 +228,16 @@ pub(crate) fn run_stream_worker(
                     drop(screen.core.take_pty_writes());
                     dirty.mark_output();
                 }
+                WorkerCmd::Exit(code) => {
+                    // The stream's end reaches whoever listens through the events channel; the
+                    // worker itself keeps running until its tab is removed.
+                    if let Some(tx) = &events {
+                        tx.send(StreamEvent::Exited { code }).ok();
+                    }
+                    if !apply_worker_cmd(WorkerCmd::Exit(code), &mut screen, &shared, &mut sink, &mut dirty) {
+                        return;
+                    }
+                }
                 cmd => {
                     if !apply_worker_cmd(cmd, &mut screen, &shared, &mut sink, &mut dirty) {
                         return;
