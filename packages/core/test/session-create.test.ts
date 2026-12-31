@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
-import { DateTime, Effect, Layer, Stream } from "effect"
+import { DateTime, Effect, Layer, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { Money } from "@opencode/schema/money"
 import { Shell } from "@opencode/schema/shell"
@@ -1633,7 +1633,7 @@ describe("SessionTransfer", () => {
           text: `[redacted:text:${sourceMessageID}]`,
           skills: [{ id: "effect", name: "[redacted:skill-name:0]", text: "[redacted:skill:0]" }],
         },
-        { id: errorMessageID, error: { type: "test_error", message: "Original error" } },
+        { id: errorMessageID, error: { type: "test_error", message: `[redacted:error-message:${errorMessageID}]` } },
       ])
 
       yield* session.prompt({ sessionID, text: "Continue", resume: false })
@@ -1645,6 +1645,78 @@ describe("SessionTransfer", () => {
         "user",
       ])
       expect(yield* Bus.latestSequence(db, sessionID)).toBe(4)
+    }),
+  )
+
+  it.effect("sanitizes native data, errors and paths but keeps error diagnostics", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const template = yield* session.create({ location })
+      const sessionID = Session.ID.create()
+      const time = { created: DateTime.makeUnsafe(1) }
+      const error = {
+        type: "provider.rate-limit",
+        message: "PRIVATE message",
+        status: 429,
+        response: { body: "PRIVATE body" },
+        retryAfterMs: 1_000,
+      }
+      const placement = {
+        location: { directory: AbsolutePath.make("/PRIVATE/project") },
+        subpath: RelativePath.make("PRIVATE/subpath"),
+      }
+      yield* transfer.import({
+        data: {
+          info: { ...template, id: sessionID },
+          messages: [
+            { id: SessionMessage.ID.create(), type: "location-switched", ...placement, previous: placement, time },
+            { id: SessionMessage.ID.create(), type: "system", text: "PRIVATE", description: "PRIVATE", time },
+            {
+              id: SessionMessage.ID.create(),
+              type: "assistant",
+              agent: Agent.ID.make("build"),
+              model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
+              content: [
+                { type: "tool", id: "failed", name: "read", state: { status: "error", input: {}, error }, time },
+                {
+                  type: "tool",
+                  id: "running",
+                  name: "execute",
+                  state: { status: "running", input: {}, metadata: {}, data: { value: "PRIVATE" } },
+                  time,
+                },
+              ],
+              snapshot: { files: [RelativePath.make("PRIVATE.ts")] },
+              native: { reason: "PRIVATE" },
+              error,
+              retry: { attempt: 1, at: DateTime.makeUnsafe(2), error },
+              time: { ...time, completed: DateTime.makeUnsafe(3) },
+            },
+            { id: SessionMessage.ID.create(), type: "compaction", status: "failed", reason: "auto", error, time },
+            { id: SessionMessage.ID.create(), type: "idle", outcome: "failed", error, time },
+          ],
+        },
+        location,
+      })
+
+      const encode = Schema.encodeSync(Schema.fromJsonString(SessionTransfer.Data))
+      expect(encode(yield* transfer.export({ sessionID })).match(/PRIVATE/g)).toHaveLength(19)
+      const sanitized = yield* transfer.export({ sessionID, sanitize: true })
+      expect(encode(sanitized)).not.toContain("PRIVATE")
+      const diagnostics = { type: "provider.rate-limit", status: 429, retryAfterMs: 1_000 }
+      expect(sanitized.messages).toMatchObject([
+        { type: "location-switched" },
+        { type: "system" },
+        {
+          type: "assistant",
+          content: [{ state: { status: "error", error: diagnostics } }, { state: { status: "running" } }],
+          error: diagnostics,
+          retry: { attempt: 1, error: diagnostics },
+        },
+        { type: "compaction", error: diagnostics },
+        { type: "idle", error: diagnostics },
+      ])
     }),
   )
 
