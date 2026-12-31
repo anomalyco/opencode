@@ -8549,6 +8549,14 @@ PermissionReply {
 }
 }
 
+literal_enum! {
+/// `Permission.ClientReplyReason`
+PermissionClientReplyReason {
+    User => "user",
+    Auto => "auto",
+}
+}
+
 /// Input of `Client::permission_reply`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionReplyInput {
@@ -8556,6 +8564,7 @@ pub struct PermissionReplyInput {
     pub request_id: PermissionID,
     pub decision: PermissionReply,
     pub message: Option<String>,
+    pub reason: Option<PermissionClientReplyReason>,
 }
 
 /// Input of `Client::file_read`.
@@ -9049,6 +9058,17 @@ pub struct PermissionAsked {
     pub data: PermissionAskedData,
 }
 
+literal_enum! {
+/// `Permission.ReplyReason`
+PermissionReplyReason {
+    User => "user",
+    Auto => "auto",
+    Batch => "batch",
+    Saved => "saved",
+    Cancelled => "cancelled",
+}
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PermissionRepliedData {
     #[serde(rename = "sessionID")]
@@ -9056,6 +9076,8 @@ pub struct PermissionRepliedData {
     #[serde(rename = "requestID")]
     pub request_id: PermissionID,
     pub reply: PermissionReply,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<PermissionReplyReason>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
