@@ -67,7 +67,7 @@ fn place_toolbar(host: &dyn QuoteHost, m: ToolbarMeasure) -> Option<ToolbarPlace
     if let (Some(path), Some(origin)) = (m.first_path, m.first_origin.map(shell)) {
         let rel_rects = rects.iter().map(|r| [r[0] - origin[0], r[1] - origin[1], r[2], r[3]]).collect();
         let bounds = match &offer.origin {
-            super::Origin::Timeline => comment::Bounds::Timeline(offer.session.clone()),
+            super::Origin::Timeline | super::Origin::Thread(_) => comment::Bounds::Timeline(offer.session.clone()),
             super::Origin::MarkdownFile { scroll_key, .. } => comment::Bounds::Element(scroll_key.clone()),
         };
         *q.placed.borrow_mut() = Some(comment::Anchor {
@@ -99,7 +99,7 @@ pub fn toolbar<H: QuoteHost + 'static>(s: &H, p: &Pal, cx: &mut Cx<H>) -> Option
     // they arrive.
     let rects = cx.selection_rects();
     let view = match &offer.origin {
-        super::Origin::Timeline => with_prefixed_key("scroll-", &offer.session, |k| cx.window_layout(k))?,
+        super::Origin::Timeline | super::Origin::Thread(_) => with_prefixed_key("scroll-", &offer.session, |k| cx.window_layout(k))?,
         super::Origin::MarkdownFile { scroll_key, .. } => cx.window_layout(scroll_key)?,
     };
     // Its own size, from the last layout. Unmeasured, it lays out unseen in the same pass the

@@ -103,8 +103,8 @@ pub(crate) fn render_editor_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
 pub(crate) fn render_toolbar_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
     dispatch!(s, { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); quote::toolbar::<App>(s, &p, cx).into_iter().collect() }, |m| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (m.toolbar)(s, &p, cx).into_iter().collect() }, lazy::toolbar_unloaded(s))
 }
-pub(super) fn chips(s: &App, p: &Pal) -> Vec<El> {
-    dispatch!(s, quote::cards::chips::<App>(s, p), |m| (m.chips)(s, p), lazy::chips_unloaded(s, p))
+pub(super) fn chips(s: &App, p: &Pal, thread: Option<&str>) -> Vec<El> {
+    dispatch!(s, quote::cards::chips::<App>(s, p, thread), |m| (m.chips)(s, p, thread), lazy::chips_unloaded(s, p, thread))
 }
 pub(super) fn editor_modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
     dispatch!(s, quote::editor::modifiers(s, mods, tx), |m| (m.editor_modifiers)(s, mods, tx), false)
@@ -164,8 +164,8 @@ pub(super) fn quote_selected_from(s: &mut App, selected: &str, src: Value, comme
 pub(super) fn selected_in(s: &App, message: &str) -> Option<String> {
     dispatch!(s, quote::selected_in(s, message), |m| (m.selected_in)(s, message), lazy::selected_in_unloaded(s, message))
 }
-pub(super) fn selection_changed(s: &mut App, change: &SelectionChange, tx: &mut Tx) {
-    dispatch!(s, quote::selection_changed(s, change, tx), |m| (m.selection_changed)(s, change, tx), lazy::selection_changed_unloaded(s, change, tx));
+pub(super) fn selection_changed(s: &mut App, session: &str, change: &SelectionChange, tx: &mut Tx) {
+    dispatch!(s, quote::selection_changed(s, session, change, tx), |m| (m.selection_changed)(s, session, change, tx), lazy::selection_changed_unloaded(s, session, change, tx));
 }
 pub(super) fn send_result(s: &mut App, id: &str, result: SendResult) {
     dispatch!(s, quote::send_result(s, id, result), |m| (m.send_result)(s, id, result), ());
@@ -247,7 +247,7 @@ pub(crate) mod lazy {
         fn active_modal_item_exists(&self, s: &App, tracked: bool) -> bool {
             let Some(key) = self.required_quote_key() else { return true };
             let q = if tracked { Some(s.kernel.slots.get(&QUOTE)) } else { s.kernel.slots.try_untracked(&QUOTE) };
-            q.is_some_and(|q| q.items.iter().any(|it| it.key == key && it.comment.quote().is_some()))
+            q.and_then(|q| q.item(key)).is_some_and(|it| it.comment.quote().is_some())
         }
         fn active_modal_open(&self, s: &App, tracked: bool) -> bool {
             self.active_modal().is_some_and(|c| c.origin_valid(s, tracked)) && self.active_modal_item_exists(s, tracked)
@@ -591,7 +591,7 @@ pub(crate) mod lazy {
                 if let Some(sel) = step.pending_selection { replayed |= replay_selection(s, module, sel, tx); }
                 if let Some(open) = step.pending_open && open.ctx.origin_valid(s, false) {
                     let ok = s.kernel.slots.try_untracked(&QUOTE)
-                        .is_some_and(|q| q.items.iter().any(|it| it.key == open.key && it.comment.quote().is_some()));
+                        .and_then(|q| q.item(open.key)).is_some_and(|it| it.comment.quote().is_some());
                     if ok { (module.editor_open)(s, open.key, open.anchor); replayed = true; }
                 }
                 let changed = step.changed || became_ready || replayed;
@@ -649,19 +649,21 @@ pub(crate) mod lazy {
         else { request_open(s, key, None, Some(tx)); }
     }
 
-    pub(super) fn chips_unloaded(s: &App, p: &Pal) -> Vec<El> {
+    pub(super) fn chips_unloaded(s: &App, p: &Pal, thread: Option<&str>) -> Vec<El> {
         let q = s.kernel.slots.get(&QUOTE);
-        if q.items.is_empty() { return Vec::new(); }
+        let items: Vec<_> = thread.map_or_else(|| q.items.iter().collect(), |id| q.thread_items(id).collect());
+        if items.is_empty() { return Vec::new(); }
         let _slot = s.kernel.slots.try_get(&QUOTE_SPLIT);
-        if split_pending::has_quote_card(q) { maybe_schedule_background_load(s); }
+        if split_pending::has_quote_card(&items) { maybe_schedule_background_load(s); }
         let active_lc = crate::line_comments::split::lazy::pending_card_key(s, false);
-        split_pending::render_chips(s, p, q, pending_card_key(s), active_lc, toggle_quote_card, remove_quote_card)
+        split_pending::render_chips(s, p, q, items.into_iter(), pending_card_key(s), active_lc, toggle_quote_card, remove_quote_card)
     }
 
-    pub(super) fn selection_changed_unloaded(s: &mut App, change: &SelectionChange, tx: &mut Tx) {
+    pub(super) fn selection_changed_unloaded(s: &mut App, timeline: &str, change: &SelectionChange, tx: &mut Tx) {
         if change.dragging() { clear_timeline(s); tx.live_only(); return; }
         let Some(sel) = change.selection() else { clear_timeline(s); tx.live_only(); return; };
-        let Some(session) = QuoteHost::quote_session(s).map(str::to_owned) else { clear_timeline(s); tx.live_only(); return; };
+        let thread = QuoteHost::thread_takes_quotes(s, timeline).then_some(timeline);
+        let Some(session) = thread.or_else(|| QuoteHost::quote_session(s)).map(str::to_owned) else { clear_timeline(s); tx.live_only(); return; };
         if !sel.truncated() && sel.text().trim().is_empty() { clear_timeline(s); tx.live_only(); return; }
         let unchanged = s.kernel.slots.try_untracked(&QUOTE_SPLIT).and_then(|st| st.selection.as_ref())
             .is_some_and(|prev| prev.is_same_timeline(&session, sel.truncated(), sel.backward(), sel.text()));
@@ -707,20 +709,26 @@ pub(crate) mod lazy {
         let Some(PendingSelection::Markdown { path, text, marks, .. }) = take_selection(s) else { return false };
         let (clean, truncated) = quote_text(&text);
         if truncated || clean.is_empty() { return false; }
-        attach_quote(s, AttachQuote { text: clean, source: Some(file_source(&path)), marks, comment: false, anchor: None }, tx);
+        attach_quote(s, AttachQuote { text: clean, source: Some(file_source(&path)), marks, comment: false, anchor: None, thread: None }, tx);
         true
+    }
+    /// The side thread the buffered selection is in.
+    pub(crate) fn pending_thread(s: &App) -> Option<String> {
+        let Some(PendingSelection::Timeline { session, .. }) = &s.kernel.slots.try_untracked(&QUOTE_SPLIT)?.selection else { return None };
+        QuoteHost::thread_takes_quotes(s, session).then(|| session.clone())
     }
     pub(super) fn quote_selected_unloaded(s: &mut App, selected: &str, tx: &mut Tx) {
         let (clean, truncated) = quote_text(selected);
-        if QuoteHost::quote_session(s).is_none() || truncated || clean.is_empty() { return; }
+        let thread = pending_thread(s);
+        if (QuoteHost::quote_session(s).is_none() && thread.is_none()) || truncated || clean.is_empty() { return; }
         let marks = split_pending::timeline_marks(take_selection(s));
-        attach_quote(s, AttachQuote { text: clean, source: None, marks, comment: false, anchor: None }, tx);
+        attach_quote(s, AttachQuote { text: clean, source: None, marks, comment: false, anchor: None, thread }, tx);
     }
     pub(super) fn quote_selected_from_unloaded(s: &mut App, selected: &str, src: Value, comment: bool, anchor: Option<Anchor>, tx: &mut Tx) {
         let (clean, truncated) = quote_text(selected);
         if QuoteHost::quote_session(s).is_none() || truncated || clean.is_empty() { return; }
         drop(take_selection(s));
-        attach_quote(s, AttachQuote { text: clean, source: Some(src), marks: Vec::new(), comment, anchor: anchor.filter(|_| comment) }, tx);
+        attach_quote(s, AttachQuote { text: clean, source: Some(src), marks: Vec::new(), comment, anchor: anchor.filter(|_| comment), thread: None }, tx);
     }
     pub(super) fn typed_unloaded(s: &mut App, tx: &mut Tx) {
         if take_selection(s).is_some() { tx.clear_text_selection(); }

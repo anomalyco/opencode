@@ -43,7 +43,9 @@ pub(super) fn resolve_editor_layout(host: &dyn QuoteHost, m: &ViewMeasure) -> Ed
     let opening = q.opening.get();
     let height = m.measured.unwrap_or(0.0);
     let rect = m.chip.map(shell).unwrap_or([GAP, m.vh - GAP, 0.0, 0.0]);
-    let header = if host.narrow() || !matches!(q.comment.anchor().map(|a| &a.bounds), Some(Bounds::Timeline(_))) { 0.0 } else { session_view::style::HEADER_H };
+    // A side thread's timeline has no session header over it.
+    let in_thread = q.comment.key().is_some_and(|key| q.thread_of(key).is_some());
+    let header = if host.narrow() || in_thread || !matches!(q.comment.anchor().map(|a| &a.bounds), Some(Bounds::Timeline(_))) { 0.0 } else { session_view::style::HEADER_H };
     let was = q.placing.get();
     let spot = q
         .comment

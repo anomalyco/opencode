@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use opencode_kernel::Slot;
-use opencode_kit::model::{ModelRef, Pending};
+use opencode_feature_annotations::quote::Pending;
+use opencode_kit::model::{ModelRef, Pending as Request};
+use opencode_kit::prompt::Prompt;
 use rune::{El, TextEdit, Tracked, Tx, col, spacer, text};
 use session_view::composer;
 use opencode_pickers::{self as pickers, Effort, PickerHost, Selection};
@@ -19,7 +21,7 @@ pub(crate) struct Threads(HashMap<String, Thread>);
 enum Thread {
     Opening,
     Failed(String),
-    Open { selection: Selection, edit: Box<TextEdit>, phase: Phase },
+    Open { parent: String, selection: Selection, edit: Box<TextEdit>, phase: Phase },
 }
 
 enum Phase {
@@ -28,13 +30,18 @@ enum Phase {
 }
 
 enum Write {
-    Sending(String),
+    Sending { words: String, quotes: Vec<Pending> },
     Switching(ModelRef),
     Stopping,
 }
 
 pub(crate) fn contains(s: &App, id: &str) -> bool {
     s.kernel.slots.try_untracked(&THREADS).is_some_and(|threads| threads.0.contains_key(id))
+}
+
+/// Whether `id` is an open thread in the side panel on the page, whose composer can take a quote.
+pub(crate) fn takes_quotes(s: &App, id: &str) -> bool {
+    matches!(s.kernel.slots.get(&THREADS).0.get(id), Some(Thread::Open { parent, .. }) if s.panel_shows(parent))
 }
 
 pub(crate) fn refresh(s: &App, id: &str) {
@@ -52,6 +59,7 @@ pub(crate) fn close(s: &mut App, id: &str, tx: &mut Tx) {
         s.close_picker_with(pickers::menu::CloseReason::Replaced, tx);
     }
     s.kernel.slots.get_mut(&THREADS).0.remove(id);
+    if has_quotes(s, id) { s.kernel.slots.get_mut(&crate::quote::QUOTE).take_thread(id); }
 }
 
 fn open(s: &mut App, parent: String, id: String) {
@@ -74,6 +82,7 @@ fn open(s: &mut App, parent: String, id: String) {
             };
             let data = &info["data"];
             *slot = Thread::Open {
+                parent,
                 selection: Selection {
                     model: ModelRef::parse(&data["model"]),
                     agent: data["agent"].as_str().unwrap_or_default().to_owned(),
@@ -108,42 +117,55 @@ fn editor<'a>(s: &'a mut App, id: &str) -> Option<&'a mut TextEdit> {
     }
 }
 
+fn has_quotes(s: &App, id: &str) -> bool {
+    s.kernel.slots.get(&crate::quote::QUOTE).thread_items(id).next().is_some()
+}
+
 fn submit(s: &mut App, id: &str, stop: bool, tx: &mut Tx) {
     if stop {
         write(s, id, Write::Stopping);
         return;
     }
+    let quoted = has_quotes(s, id);
     let Some(edit) = editor(s, id) else { return };
-    if edit.text.trim().is_empty() { return; }
+    if edit.text.trim().is_empty() && !quoted { return; }
     let words = edit.text.clone();
-    write(s, id, Write::Sending(words));
+    write(s, id, Write::Sending { words, quotes: Vec::new() });
     tx.scroll_to_y(format!("scroll-{id}"), f32::MAX);
     tx.focus(format!("prompt-{id}"), false);
 }
 
-fn write(s: &mut App, id: &str, action: Write) {
+fn write(s: &mut App, id: &str, mut action: Write) {
     if !s.can_write() { return; }
     let Some(Thread::Open { phase, edit, .. }) = s.kernel.slots.get_mut(&THREADS).0.get_mut(id) else { return };
     if !matches!(phase, Phase::Ready) { return; }
-    if matches!(action, Write::Sending(_)) { edit.replace_text(""); }
+    if matches!(action, Write::Sending { .. }) { edit.replace_text(""); }
     *phase = Phase::Submitting;
+    if let Write::Sending { quotes, .. } = &mut action && has_quotes(s, id) {
+        *quotes = s.kernel.slots.get_mut(&crate::quote::QUOTE).take_thread(id);
+    }
     let id = id.to_owned();
     s.job_async(move |srv| async move {
         let result = match &action {
-            Write::Sending(words) => srv.send_prompt(&id, words).await,
+            Write::Sending { words, quotes } => {
+                let comments: Vec<_> = quotes.iter().map(|q| q.comment.clone()).collect();
+                let text = opencode_kit::quote::model_text(words, &comments);
+                srv.send(&id, &Prompt { text, display_text: Some(words.clone()), comments, ..Prompt::default() }).await.map(|_| ())
+            }
             Write::Switching(model) => srv.switch_model(&id, model).await,
             Write::Stopping => srv.stop(&id).await.map(|_| ()),
         };
         Box::new(move |s: &mut App, _: &mut Tx| {
-            let Some(Thread::Open { phase, edit, selection }) = s.kernel.slots.get_mut(&THREADS).0.get_mut(&id) else { return };
+            let Some(Thread::Open { phase, edit, selection, .. }) = s.kernel.slots.get_mut(&THREADS).0.get_mut(&id) else { return };
             *phase = Phase::Ready;
             match result {
                 Ok(()) => {
                     if let Write::Switching(model) = action { selection.model = model; }
                 }
                 Err(err) => {
-                    if let Write::Sending(words) = action {
+                    if let Write::Sending { words, quotes } = action {
                         edit.replace_text(&format!("{words}{}", edit.text));
+                        if !quotes.is_empty() { s.kernel.slots.get_mut(&crate::quote::QUOTE).restore_thread(&id, quotes); }
                     }
                     crate::status_toast::failed_wire(s, opencode_i18n::t!("common.requestFailed"), &err);
                 }
@@ -160,7 +182,7 @@ pub(crate) fn view(s: &App, p: &Pal, parent: &str, id: &str, width: f32, tip: El
         s.later(Box::new(move |s, _| open(s, parent, id)));
         return body;
     };
-    let Thread::Open { selection, edit, phase } = thread else {
+    let Thread::Open { selection, edit, phase, .. } = thread else {
         if let Thread::Failed(reason) = thread {
             let id = id.to_owned();
             return body.padding(16.0).child(text(reason.clone()).color(p.muted).wrap())
@@ -173,7 +195,7 @@ pub(crate) fn view(s: &App, p: &Pal, parent: &str, id: &str, width: f32, tip: El
     let transcript = Tracked::untracked(&s.transcripts).get(id);
     let timeline = session_view::read_only(s, p, id, transcript);
     let mut dock = col().w_full().center().px(session_view::style::DOCK_SIDE).pb(session_view::style::DOCK_SIDE);
-    let mut permissions = s.pending.iter().filter(|req| req.session() == id && matches!(req, Pending::Permission { .. }));
+    let mut permissions = s.pending.iter().filter(|req| req.session() == id && matches!(req, Request::Permission { .. }));
     if let Some(req) = permissions.next() {
         dock = dock.children(session_view::dock::permission::card(s, p, req.clone(), 1 + permissions.count(), None).unwrap_or_default());
     } else {
@@ -182,6 +204,7 @@ pub(crate) fn view(s: &App, p: &Pal, parent: &str, id: &str, width: f32, tip: El
         toolbar.push(spacer().min_w(0.0));
         let card = composer::embedded(s, p, id, composer::Embedded {
             edit, access: editor, submit, toolbar,
+            quotes: crate::quote::cards::thread_chips(s, p, id),
             submitting: matches!(phase, Phase::Submitting),
             busy: s.session_busy(id),
             placeholder: crate::plugin_host::sources::builtin_message("btw", opencode_i18n::locale().id(), "thread.followUp")

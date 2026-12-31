@@ -64,7 +64,7 @@ fn find_quote(host: &dyn QuoteHost, key: u64) -> Option<&opencode_kit::model::Qu
 }
 
 fn set_quote_comment(host: &mut dyn QuoteHost, key: u64, comment: String) {
-    if let Some(quote) = host.quotes_mut().items.iter_mut().find(|q| q.key == key).and_then(|q| q.comment.quote_mut()) {
+    if let Some(quote) = host.quotes_mut().item_mut(key).and_then(|q| q.comment.quote_mut()) {
         quote.comment = Some(comment);
     }
 }
@@ -91,7 +91,12 @@ pub fn close(host: &mut dyn QuoteHost, focus: bool) {
 }
 
 fn close_tx(host: &mut dyn QuoteHost, focus: bool, tx: &mut Tx) {
-    close(host, focus);
+    let q = host.quotes();
+    let thread = q.comment.key().and_then(|key| q.thread_of(key)).map(str::to_owned);
+    close(host, focus && thread.is_none());
+    if focus && thread.is_some() && !session_view::style::touch_controls() {
+        super::threads::focus_composer(host, thread.as_deref(), tx);
+    }
     disarm_mention_wake(host.quotes(), tx);
 }
 
@@ -226,7 +231,9 @@ fn settle(host: &mut dyn QuoteHost, attempt: rune::machine::Attempt, result: Sen
 fn config(host: &dyn QuoteHost) -> Config {
     let q = host.quotes();
     let blank = q.comment.draft().is_none_or(|d| d.text.trim().is_empty());
-    Config { alternate: Some(!host.can_send_quote()), submitting: q.comment.sending(), allow_empty: true, blank }
+    // Sending a quote on its own goes through the session's composer, so a side thread's is only saved.
+    let in_thread = q.comment.key().is_some_and(|key| q.thread_of(key).is_some());
+    Config { alternate: (!in_thread).then(|| !host.can_send_quote()), submitting: q.comment.sending(), allow_empty: true, blank }
 }
 
 fn field(host: &mut dyn QuoteHost, event: FieldEvent, tx: &mut Tx) -> bool {
@@ -470,11 +477,12 @@ fn view_inner(s: &dyn QuoteHost, p: &Pal, ops: &dyn QuoteEditorOps) -> Option<El
     let chip = ops.window_layout(&chip_key(key));
     let opening = if q.opening.get() == 0.0 { measured.unwrap_or(0.0) } else { q.opening.get() };
     let (scroll, dock, anchor_origin) = match q.comment.anchor().filter(|_| opening > 0.0) {
-        // The timeline runs on under the composer; a terminal's pane is its own.
+        // The timeline runs on under the composer; a side thread's stops above its own, and a
+        // terminal's pane is its own.
         Some(a) => match &a.bounds {
             Bounds::Timeline(session) => (
                 ops.window_layout(&format!("scroll-{session}")),
-                ops.window_layout("composer-dock").or_else(|| ops.window_layout("dock")),
+                if q.thread_of(key).is_some() { None } else { ops.window_layout("composer-dock").or_else(|| ops.window_layout("dock")) },
                 ops.window_layout(&a.path),
             ),
             Bounds::Element(key) => (ops.window_layout(key), None, ops.window_layout(&a.path)),

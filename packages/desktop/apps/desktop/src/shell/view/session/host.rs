@@ -668,8 +668,8 @@ impl session_view::TimelineHost for App {
     fn on_timeline_near_top(&mut self, session: &str, near_top: bool) -> bool {
         super::pose::on_near_top(self, session, near_top)
     }
-    fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
-        quote::selection_changed(s, change, tx);
+    fn on_timeline_selection_change(s: &mut Self, session: &str, change: &rune::SelectionChange, tx: &mut Tx) {
+        quote::selection_changed(s, session, change, tx);
     }
     fn on_timeline_key(&mut self, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         crate::keys::timeline_key(self, ev, tx)

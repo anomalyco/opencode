@@ -12,9 +12,13 @@ pub use session_view::user_parts::comment_card as card;
 use super::{Pending, QuoteHost};
 
 /// The composer's comment cards, before its files (`editor.tsx`), each with a round remove
-/// button on hover.
-pub fn chips<H: QuoteHost + 'static>(s: &H, p: &Pal) -> Vec<El> {
-    s.quotes().items.iter().map(|item| chip::<H>(s, p, item)).collect()
+/// button on hover: side thread `thread`'s, else the session's.
+pub fn chips<H: QuoteHost + 'static>(s: &H, p: &Pal, thread: Option<&str>) -> Vec<El> {
+    let q = s.quotes();
+    match thread {
+        Some(id) => q.thread_items(id).map(|item| chip::<H>(s, p, item)).collect(),
+        None => q.items.iter().map(|item| chip::<H>(s, p, item)).collect(),
+    }
 }
 
 fn chip<H: QuoteHost + 'static>(s: &H, p: &Pal, item: &Pending) -> El {

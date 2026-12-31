@@ -24,6 +24,8 @@ pub enum Origin {
     /// The session's conversation timeline (`scroll-{session}`).
     #[default]
     Timeline,
+    /// A `/btw` side thread's own timeline, by its session: quotes go to that thread's composer.
+    Thread(String),
     /// A rendered Markdown file in the Files pane (`scroll_key`, workspace path `path`).
     MarkdownFile { path: String, scroll_key: String },
 }
