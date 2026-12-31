@@ -10739,6 +10739,21 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Permission.ClientReplyReason"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "Origin of the reply (`user` or `auto`). Defaults to `user` when omitted."
+                      }
+                    ]
                   }
                 },
                 "required": ["decision"],
@@ -27593,6 +27608,10 @@
         "required": ["token"],
         "additionalProperties": false
       },
+      "Permission.ClientReplyReason": {
+        "type": "string",
+        "enum": ["user", "auto"]
+      },
       "Permission.Effect": {
         "type": "string",
         "enum": ["allow", "deny", "ask"]
@@ -27604,6 +27623,10 @@
       "Permission.Reply": {
         "type": "string",
         "enum": ["once", "always", "reject"]
+      },
+      "Permission.ReplyReason": {
+        "type": "string",
+        "enum": ["user", "auto", "batch", "saved", "cancelled"]
       },
       "Permission.Request": {
         "type": "object",
@@ -34464,6 +34487,9 @@
               },
               "reply": {
                 "$ref": "#/components/schemas/Permission.Reply"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/Permission.ReplyReason"
               }
             },
             "required": ["sessionID", "requestID", "reply"],
