@@ -344,6 +344,9 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
 
 /// Toggles the right-hand side region from the header/strip panel toggle button itself.
 pub fn press_side_toggle(host: &mut dyn PanelsHost, tx: &mut Tx) {
+    if host.toggle_panel_layout(true, tx) {
+        return;
+    }
     toggle_side_region_inner(host, tx, true);
 }
 
