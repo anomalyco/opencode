@@ -135,7 +135,10 @@ export function buildLocationServiceMap(
       }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
-      const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void>; projectID?: ProjectID }>()
+      const builds = MutableHashMap.empty<
+        Key,
+        { close?: Effect.Effect<void>; projectID?: ProjectID; hasVcs?: boolean }
+      >()
       // Every RcMap entry scope until it closes, including ones invalidation detached while a borrower holds them.
       // Tracking RcMap's own scope (not a child) ensures shutdown also cancels held-warning timers and interrupts
       // detached in-flight builds.
@@ -148,7 +151,7 @@ export function buildLocationServiceMap(
       const inner: LayerMap.LayerMap<Key, LocationServices, Instance.Error> = yield* LayerMap.make(
         (key: Key) => {
           for (const listener of listeners) listener(key.ref)
-          const build: { close?: Effect.Effect<void>; projectID?: ProjectID } = {}
+          const build: { close?: Effect.Effect<void>; projectID?: ProjectID; hasVcs?: boolean } = {}
           MutableHashMap.set(builds, key, build)
           const tracked = entryScope(key)
           return Layer.fromBuild((memoMap, scope) =>
@@ -172,7 +175,9 @@ export function buildLocationServiceMap(
                       if (Option.getOrUndefined(MutableHashMap.get(builds, key)) !== build)
                         return yield* lifecycle.shutdown
                       build.close = lifecycle.shutdown
-                      build.projectID = Context.get(exit.value, Location.Service).project.id
+                      const location = Context.get(exit.value, Location.Service)
+                      build.projectID = location.project.id
+                      build.hasVcs = location.vcs !== undefined
                     })
                   }
                   // An explicitly invalidated build must not evict its replacement.
@@ -250,17 +255,26 @@ export function buildLocationServiceMap(
           // Skip remote workspaces, in-flight boots (which resolve the fresh identity),
           // and Locations already on the resolved project ID.
           if (key.ref.workspaceID !== undefined || build.close === undefined || build.projectID === undefined) return []
-          if (build.projectID === data.projectID) return []
+          // A plain folder and an unborn repo share the same directory-hash ID, so `git init`
+          // without a commit keeps projectID equal while adding vcs.
+          const gainedVcs = build.projectID === data.projectID && !build.hasVcs
           // Match SessionProjector's candidates so nested sub-repos keep their own cache.
-          if (
-            build.projectID !== data.previous &&
-            build.projectID !== ProjectID.global &&
-            !data.adopted?.includes(build.projectID)
-          )
-            return []
+          const migrated =
+            build.projectID !== data.projectID &&
+            (build.projectID === data.previous ||
+              build.projectID === ProjectID.global ||
+              data.adopted?.includes(build.projectID) === true)
+          if (!gainedVcs && !migrated) return []
           return FSUtil.contains(data.directory, key.ref.directory) ? [key] : []
         })
-        return stale.length === 0 ? Effect.void : evictAll(stale)
+        if (stale.length === 0) return Effect.void
+        // Fork each eviction into `owner` with `startImmediately` so routing detaches before
+        // `bus.publish` returns, without deadlocking when the publisher lives in the evicted scope.
+        return Effect.forEach(
+          stale,
+          (key) => evict(key).pipe(Effect.uninterruptible, Effect.forkIn(owner, { startImmediately: true })),
+          { discard: true },
+        )
       }
       const map: LocationServiceMap.Interface = {
         get: (ref) => get(at(ref)),
