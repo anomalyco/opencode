@@ -38,7 +38,7 @@ import type { Device } from "@opencode/schema/device"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Option, Schedule, Schema, Scope, Stream } from "effect"
+import { Context, Effect, Layer, Option, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import type { HttpServerRequest } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { ServerAuth } from "../auth"
@@ -297,6 +297,9 @@ export namespace DeviceP2p {
         let handle: P2p.EndpointHandle | undefined
         let pairTable: PairTable | undefined
         let configuredRelays: ReadonlyArray<string> | false | undefined
+        let canBind = false
+        let ensureBound: Effect.Effect<void> | undefined
+        const bindLock = Semaphore.makeUnsafe(1)
         const byPairId = new Map<bigint, ActiveP2pPairing>()
         const byInvitationId = new Map<string, ActiveP2pPairing>()
 
@@ -329,6 +332,8 @@ export namespace DeviceP2p {
           const table = pairTable
           handle = undefined
           pairTable = undefined
+          canBind = false
+          ensureBound = undefined
           clearPairingEntries()
           if (table) {
             try {
@@ -534,8 +539,21 @@ export namespace DeviceP2p {
             handle = bound
           })
 
-          if (isOn && deniedMsg === undefined) {
-            yield* bindIfAllowed
+          const bindSerialized = bindLock.withPermits(1)(bindIfAllowed)
+          ensureBound = bindSerialized
+          canBind = isOn && deniedMsg === undefined
+
+          const hasPairedP2pDevices = Effect.gen(function* () {
+            const pairedMachines = yield* machines.list().pipe(Effect.orElseSucceed(() => []))
+            if (pairedMachines.length > 0) return true
+            const pairedDevices = yield* devices.list().pipe(Effect.orElseSucceed(() => []))
+            return pairedDevices.some((device) => device.kind !== "legacy")
+          })
+
+          // Bind eagerly only when this server already has paired P2P workers/clients; otherwise bind lazily
+          // on the first pairing code so unused servers don't create state files or hold idle relay sockets.
+          if (canBind && (yield* hasPairedP2pDevices)) {
+            yield* bindSerialized
           }
 
           // Watch live config changes for managed policy (`experimental.server.pair: deny`) and relay updates.
@@ -544,6 +562,7 @@ export namespace DeviceP2p {
               Effect.gen(function* () {
                 const denied = yield* policyDenied
                 if (denied !== undefined) {
+                  canBind = false
                   yield* pairing.cancelAll("policy")
                   streamTracker.revokeAllPaired()
                   if (handle) {
@@ -565,11 +584,13 @@ export namespace DeviceP2p {
                 }
                 const nextRelays = yield* relaysConfig
                 configuredRelays = nextRelays
+                const nowEnabled = yield* enabled
+                canBind = nowEnabled
                 if (handle && Array.isArray(nextRelays)) {
                   yield* handle.updateRelays(nextRelays)
                 }
-                if (!handle && (yield* enabled)) {
-                  yield* bindIfAllowed
+                if (!handle && nowEnabled && (yield* hasPairedP2pDevices)) {
+                  yield* bindSerialized
                 }
               }).pipe(Effect.ignore),
             ),
@@ -584,6 +605,9 @@ export namespace DeviceP2p {
           readonly workerName?: string
           readonly waitForPublish?: boolean
         }): Effect.fn.Return<ServerPairing.PublishHook> {
+          if (!handle && ensureBound) {
+            yield* ensureBound
+          }
           const current = handle
           const table = pairTable
           if (!current || !table) return {}
@@ -645,7 +669,7 @@ export namespace DeviceP2p {
         })
 
         return Service.of({
-          isAvailable: () => handle !== undefined,
+          isAvailable: () => handle !== undefined || canBind,
           relays: currentRelays,
           activeConnections: (deviceId) => handle?.activeConnections(deviceId) ?? 0,
           registerPairing,
