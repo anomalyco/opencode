@@ -16,6 +16,16 @@ describe("util.filetype", () => {
     expect(parsers.parsers.some((parser) => languages.every((language) => language === parser.filetype))).toBe(true)
   })
 
+  test("maps basenames and uppercase extensions", () => {
+    expect(filetype("Makefile")).toBe("makefile")
+    expect(filetype("src/Makefile")).toBe("makefile")
+    expect(filetype("Dockerfile")).toBe("dockerfile")
+    expect(filetype(".gitcommit")).toBe("git-commit")
+    expect(filetype("main.PY")).toBe("python")
+    expect(filetype("README.MD")).toBe("markdown")
+    expect(filetype("component.TSX")).toBe("typescript")
+  })
+
   test("uses none for missing filenames", () => {
     expect(filetype()).toBe("none")
     expect(filetype("")).toBe("none")

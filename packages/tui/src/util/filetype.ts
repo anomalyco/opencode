@@ -129,7 +129,13 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
 
 export function filetype(input?: string) {
   if (!input) return "none"
-  const language = LANGUAGE_EXTENSIONS[path.extname(input)]
+  const base = path.basename(input)
+  const ext = path.extname(base)
+  const language =
+    LANGUAGE_EXTENSIONS[ext] ??
+    LANGUAGE_EXTENSIONS[ext.toLowerCase()] ??
+    LANGUAGE_EXTENSIONS[base.toLowerCase()] ??
+    LANGUAGE_EXTENSIONS[`.${base.toLowerCase()}`]
   if (["typescriptreact", "javascriptreact", "javascript"].includes(language)) return "typescript"
   return language
 }

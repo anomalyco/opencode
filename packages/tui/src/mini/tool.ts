@@ -15,7 +15,7 @@ import os from "os"
 import path from "path"
 import stripAnsi from "strip-ansi"
 import type { SessionMessageAssistantTool } from "@opencode/client/promise"
-import { LANGUAGE_EXTENSIONS } from "../util/filetype"
+import { filetype } from "../util/filetype"
 import { Locale } from "../util/locale"
 import {
   canonicalToolName,
@@ -1380,15 +1380,5 @@ export function toolEntryBody(
 }
 
 export function toolFiletype(input?: string): string | undefined {
-  if (!input) {
-    return undefined
-  }
-
-  const ext = path.extname(input)
-  const lang = LANGUAGE_EXTENSIONS[ext]
-  if (["typescriptreact", "javascriptreact", "javascript"].includes(lang)) {
-    return "typescript"
-  }
-
-  return lang
+  return input ? filetype(input) : undefined
 }
