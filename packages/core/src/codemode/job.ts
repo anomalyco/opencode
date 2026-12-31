@@ -258,6 +258,13 @@ export const make = Effect.fnUntraced(function* (
             id,
             execute({
               ...context,
+              // A stop belongs to the step that made the call, so it no longer reaches a script in the background.
+              cancel: context.cancel
+                ? Effect.raceFirst(
+                    Effect.as(context.cancel, true),
+                    Deferred.await(detached).pipe(Effect.as(false)),
+                  ).pipe(Effect.flatMap((stopped) => (stopped ? Effect.void : Effect.never)))
+                : undefined,
               progress: (update) =>
                 progress.withPermit(
                   Deferred.isDone(detached).pipe(

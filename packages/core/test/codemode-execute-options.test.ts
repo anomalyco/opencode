@@ -12,6 +12,7 @@ import type { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { makeCancel } from "@opencode/core/session/runner/step"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -194,6 +195,40 @@ describe("execute timeout and background", () => {
       yield* TestClock.adjust("600 millis")
       yield* Deferred.await(h.notified)
       expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
+    }),
+  )
+
+  it.effect("a stop of the calling step reaches a foreground script but not one in the background", () =>
+    Effect.gen(function* () {
+      // Like the shell tool, ends on the call's `cancel` instead of being interrupted.
+      const cooperative = (ctx: Tool.Context) =>
+        Effect.raceFirst(
+          script(600)(),
+          ctx.cancel!.pipe(Effect.andThen(Effect.fail(new Tool.Error({ message: "stopped" })))),
+        )
+      for (const item of [
+        { id: "ses_stop_bg", options: { background: true }, moves: true },
+        { id: "ses_stop_moved", options: { timeout: 150 }, moves: true },
+        { id: "ses_stop_fg", options: undefined, moves: false },
+      ]) {
+        const h = yield* harness
+        const cancel = makeCancel()
+        const fiber = yield* h
+          .run({ ...context(item.id), cancel: cancel.effect }, cooperative, item.options)
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        if (!item.options?.background) yield* Deferred.await(h.blocking)
+        if (!item.moves) {
+          expect(cancel.trigger()).toBe(true)
+          expect((yield* Fiber.join(fiber).pipe(Effect.flip)).message).toBe("stopped")
+          continue
+        }
+        yield* TestClock.adjust("150 millis")
+        yield* Fiber.join(fiber)
+        expect(cancel.trigger()).toBe(false)
+        yield* TestClock.adjust("600 millis")
+        yield* Deferred.await(h.notified)
+        expect(h.notices.map((notice) => notice.metadata?.state)).toEqual(["completed"])
+      }
     }),
   )
 
