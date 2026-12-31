@@ -1501,6 +1501,7 @@ describe("ShellTool", () => {
             sessionID,
             ...toolIdentity,
             id: CallID.make("call-durable-shell-retained"),
+            codemode: true,
             progress: () => Effect.void,
             tool: noToolCalls,
           }
@@ -2909,8 +2910,8 @@ describe("ShellTool", () => {
     }),
   )
 
-  // Without full_codemode a call never waits across a restart, so its command is not kept past the exited cap.
-  fakeDaemonIt.live("does not retain a shell the shell tool starts without full_codemode", () =>
+  // A direct shell call never waits across a restart via durable execute, so it is not kept past the exited cap.
+  fakeDaemonIt.live("does not retain a direct shell the shell tool starts", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
