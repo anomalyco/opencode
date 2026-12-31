@@ -55,6 +55,10 @@ pub struct VideoMeter {
 
 /// Input/output modality meter flow attached to [`Usage`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct UsageFlow<T> {
     /// Input payload or arguments.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -948,6 +952,23 @@ pub struct CompactionCheckpointResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+}
+
+impl CompactionCheckpointResponse {
+    /// Create a new `CompactionCheckpointResponse`.
+    pub fn new(checkpoint: CompactionPart, response_id: impl Into<String>) -> Self {
+        Self {
+            checkpoint,
+            response_id: response_id.into(),
+            usage: None,
+        }
+    }
+
+    /// Attach usage reported for the compaction call.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
 }
 
 /// Provider-neutral stream of [`StreamEvent`] items with convenience folding methods.

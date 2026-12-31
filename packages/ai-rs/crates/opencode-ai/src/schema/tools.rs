@@ -115,6 +115,7 @@ pub enum ToolResultContentPart {
 /// Value returned by a tool invocation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ToolResultValue {
     /// Arbitrary JSON value result.
     Json {
@@ -321,6 +322,10 @@ impl ToolDefinition {
 
 /// Mid-conversation tool declaration additions and removals carried by a system message.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ToolChanges {
     /// Add.
     #[serde(default)]
@@ -394,6 +399,7 @@ impl ToolNamespace {
 /// Entry in a request's `tools` list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ToolEntry {
     /// Tool variant.
     Tool(Box<ToolDefinition>),
