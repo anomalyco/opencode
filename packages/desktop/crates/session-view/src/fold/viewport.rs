@@ -14,6 +14,7 @@ pub(super) mod ops {
         fn fold_user_messages(&self) -> bool;
         fn wrap_code_blocks(&self) -> bool;
         fn timeline_frame(&self) -> Option<&'static str>;
+        fn is_primary_session(&self, session: &str) -> bool;
     }
 
     const _: Option<&dyn FoldViewportOps> = None;
@@ -30,6 +31,10 @@ pub(super) mod ops {
         fn timeline_frame(&self) -> Option<&'static str> {
             <S as TimelineHost>::timeline_frame(self)
         }
+
+        fn is_primary_session(&self, session: &str) -> bool {
+            crate::genui::is_primary_session(self, Some(session))
+        }
     }
 }
 
@@ -44,6 +49,9 @@ fn read_timeline_width<T: PartialEq + 'static>(
     session: &str,
     f: impl Fn([f32; 4]) -> T + Copy + 'static,
 ) -> Option<T> {
+    if !s.is_primary_session(session) {
+        return with_prefixed_key("scroll-", session, |key| rune::memo::layout_with(key, f));
+    }
     if let Some(held_w) = crate::timeline::held_width() {
         if !crate::timeline::keep_layout_rect("timeline") {
             match s.timeline_frame() {

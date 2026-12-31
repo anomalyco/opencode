@@ -19,14 +19,24 @@ import {
 } from "./shared"
 
 const integrationPriority = new Map([
-  ["opencode-go", 0],
-  ["opencode", 1],
+  ["opencode", 0],
+  ["opencode-go", 1],
   ["google-ai-plan", 2],
   ["openai", 3],
   ["anthropic", 4],
   ["claude-agent", 5],
   ["github-copilot", 6],
   ["google", 7],
+])
+
+const categoryPriority = new Map<IntegrationChoice["category"], number>([
+  ["Popular", 0],
+  ["MCP", 1],
+  ["Services", 2],
+])
+
+const integrationKeywords = new Map<string, ReadonlyArray<string>>([
+  ["opencode", ["console", "go", "zen", "plus", "account"]],
 ])
 
 export default Runtime.handler(
@@ -64,7 +74,9 @@ const findIntegration = Effect.fn("cli.auth.login.integration")(function* (clien
     if (protocol === "http:" || protocol === "https:") {
       const progress = spinner()
       progress.start("Discovering authentication provider...")
-      yield* request((signal) => client.experimental.integration.wellknown.add({ url: target, location }, { signal })).pipe(
+      yield* request((signal) =>
+        client.experimental.integration.wellknown.add({ url: target, location }, { signal }),
+      ).pipe(
         Effect.tap(() => Effect.sync(() => progress.stop("Authentication provider discovered"))),
         Effect.tapCause(() => Effect.sync(() => progress.stop("Discovery failed", 1))),
       )
@@ -89,23 +101,29 @@ export function loginChoices(integrations: IntegrationInfo[]): IntegrationChoice
     )
     .toSorted(
       (a, b) =>
-        Number(b.metadata?.source === "mcp") - Number(a.metadata?.source === "mcp") ||
+        (categoryPriority.get(integrationCategory(a)) ?? categoryPriority.size) -
+          (categoryPriority.get(integrationCategory(b)) ?? categoryPriority.size) ||
         (integrationPriority.get(a.id) ?? integrationPriority.size) -
           (integrationPriority.get(b.id) ?? integrationPriority.size) ||
         a.name.localeCompare(b.name) ||
         a.id.localeCompare(b.id),
     )
-    .map((integration) => ({
-      value: integration.id,
-      label: integration.name,
-      category:
-        integration.metadata?.source === "mcp"
-          ? "MCP"
-          : integrationPriority.has(integration.id)
-            ? "Popular"
-            : "Services",
-      connected: integration.connections.length > 0,
-    }))
+    .map((integration) => {
+      const keywords = integrationKeywords.get(integration.id)
+      return {
+        value: integration.id,
+        label: integration.name,
+        category: integrationCategory(integration),
+        connected: integration.connections.length > 0,
+        ...(keywords ? { keywords } : {}),
+      }
+    })
+}
+
+function integrationCategory(integration: IntegrationInfo): IntegrationChoice["category"] {
+  if (integration.metadata?.source === "mcp") return "MCP"
+  if (integrationPriority.has(integration.id)) return "Popular"
+  return "Services"
 }
 
 const chooseMethod = Effect.fn("cli.auth.login.method")(function* (methods: ConnectMethod[], target?: string) {
@@ -149,10 +167,8 @@ const externalLogin = Effect.fn("cli.auth.login.external")(function* (
       { integrationID: integration.id, methodID: method.id, answer, location },
       { signal },
     ),
-  ).pipe(
-    Effect.tap(() => Effect.sync(() => progress.stop(`Connected to ${integration.name}`))),
-    Effect.tapCause(() => Effect.sync(() => progress.stop("Authentication failed", 1))),
-  )
+  ).pipe(Effect.tapCause(() => Effect.sync(() => progress.stop("Authentication failed", 1))))
+  progress.stop(yield* connectedMessage(client, integration))
 })
 
 const keyLogin = Effect.fn("cli.auth.login.key")(function* (
@@ -161,15 +177,16 @@ const keyLogin = Effect.fn("cli.auth.login.key")(function* (
   method: Extract<ConnectMethod, { type: "key" }>,
   answer?: FormAnswer,
 ) {
+  if (integration.id === "opencode") {
+    log.info("Create an API key at https://opencode.ai/console. For interactive use, choose OpenCode account instead.")
+  }
   const key = yield* secret(method.label ?? `Enter your ${integration.name} API key`)
   const progress = spinner()
   progress.start("Saving credential...")
   yield* request((signal) =>
     client.integration.connect.key({ integrationID: integration.id, key, answer, location }, { signal }),
-  ).pipe(
-    Effect.tap(() => Effect.sync(() => progress.stop(`Connected to ${integration.name}`))),
-    Effect.tapCause(() => Effect.sync(() => progress.stop("Authentication failed", 1))),
-  )
+  ).pipe(Effect.tapCause(() => Effect.sync(() => progress.stop("Authentication failed", 1))))
+  progress.stop(yield* connectedMessage(client, integration))
 })
 
 export const oauthLogin = Effect.fn("cli.auth.login.oauth")(function* (
@@ -200,7 +217,10 @@ export const oauthLogin = Effect.fn("cli.auth.login.oauth")(function* (
   log.info(attempt.instructions)
   if (attempt.notice) log.info(attempt.notice)
   log.info(attempt.url)
-  if (process.stdin.isTTY && process.stdout.isTTY) yield* openUrl(attempt.url)
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    const opened = yield* openUrl(attempt.url)
+    if (!opened) log.warn("Could not open your browser automatically. Open the URL above manually.")
+  }
 
   if (attempt.mode === "code") {
     yield* requireInteractive("This login requires an interactive terminal to enter the authorization code")
@@ -214,10 +234,8 @@ export const oauthLogin = Effect.fn("cli.auth.login.oauth")(function* (
         { integrationID: integration.id, attemptID: attempt.attemptID, code, location },
         { signal },
       ),
-    ).pipe(
-      Effect.tap(() => Effect.sync(() => completing.stop(`Connected to ${integration.name}`))),
-      Effect.tapCause(() => Effect.sync(() => completing.stop("Authentication failed", 1))),
-    )
+    ).pipe(Effect.tapCause(() => Effect.sync(() => completing.stop("Authentication failed", 1))))
+    completing.stop(yield* connectedMessage(client, integration))
     return
   }
 
@@ -233,7 +251,7 @@ export const oauthLogin = Effect.fn("cli.auth.login.oauth")(function* (
         )
       : yield* wait
   if (status.status === "complete") {
-    log.success(`Connected to ${integration.name}`)
+    log.success(yield* connectedMessage(client, integration))
     return
   }
   if (status.status === "failed") yield* Effect.fail(new Error(status.message))
@@ -274,11 +292,29 @@ const commandLogin = Effect.fn("cli.auth.login.command")(function* (
     if (output) log.message(output)
   })
   if (status.status === "complete") {
-    log.success(`Connected to ${integration.name}`)
+    log.success(yield* connectedMessage(client, integration))
     return
   }
   if (status.status === "failed") yield* Effect.fail(new Error(status.message))
   yield* Effect.fail(new Error("Authentication expired"))
+})
+
+export const connectedMessage = Effect.fn("cli.auth.login.connected")(function* (
+  client: OpenCodeClient,
+  integration: IntegrationInfo,
+) {
+  const updated = yield* request((signal) =>
+    client.integration.get({ integrationID: integration.id, location }, { signal }),
+  ).pipe(
+    Effect.timeout("500 millis"),
+    Effect.map((response) => response.data),
+    Effect.orElseSucceed(() => undefined),
+  )
+  const credential = updated?.connections.find((connection) => connection.type === "credential")
+  if (!credential?.label || credential.label === "default" || credential.label === integration.name) {
+    return `Connected to ${integration.name}`
+  }
+  return `Connected to ${integration.name} (${credential.label})`
 })
 
 // Hands the redirect URL to the attempt, which still settles through its status; a rejected paste asks again.

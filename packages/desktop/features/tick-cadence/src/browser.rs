@@ -1,5 +1,5 @@
 //! Untracked O(1) idle gate helpers and explicit [`BrowserDormancy`] certificate for
-//! `"browser.poll"` (`SKIP_BROWSER_IDLE`) and `"browser_rpc.poll"` (`SKIP_BROWSER_RPC_QUIET`).
+//! `"browser.poll"` (`SKIP_BROWSER_IDLE`).
 //!
 //! When the embedded browser engine is disconnected and zero browser tabs exist, certifies
 //! dormancy on `(browser_ver, embeds_ver, pdf_ver, prompts_ver, status_seq, host_inbox_mail_seq,

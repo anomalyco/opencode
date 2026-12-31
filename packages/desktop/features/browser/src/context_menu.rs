@@ -488,7 +488,7 @@ fn build_extension_submenu(
 }
 
 fn log_diagnostics(app: &dyn BrowserSurfaceHost, records: Vec<PageDiagnostic>) {
-    super::rpc::diag_log::log_page_diagnostics(app.persists(), records);
+    super::diag_log::log_page_diagnostics(app.persists(), records);
 }
 
 /// Routes host-bridged browser text copies/cuts (`EngineMsg::CopiedText`) and Copy image

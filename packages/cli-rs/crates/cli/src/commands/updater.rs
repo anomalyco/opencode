@@ -463,19 +463,7 @@ async fn fetch_latest(kind: InstallKind) -> Result<Release, String> {
         return fetch_winget().await;
     }
     let core = kind == InstallKind::HomebrewCore;
-    let url = if core {
-        opencode_api::js::parse_url("https://formulae.brew.sh/api/formula/opencode.json")
-    } else {
-        let distribution = if kind == InstallKind::HomebrewTap { "homebrew" } else { "npm" };
-        let channel = sanitize_channel(CHANNEL);
-        opencode_api::js::parse_url("https://opencode.ai/update/api").map(|mut url| {
-            url.path_segments_mut().expect("update URL is a base").extend([channel.as_str(), ARTIFACT, distribution]);
-            url.query_pairs_mut().append_pair("current", VERSION);
-            url
-        })
-    }
-    .map_err(|error| error.to_string())?;
-    let request = http_client().get(url).header(reqwest::header::USER_AGENT, format!("opencode-native/{VERSION}"));
+    let request = release_request(kind)?;
     let body: ReleaseBody = tokio::time::timeout(CHECK_TIMEOUT, async {
         let response =
             fetch(request).await.map_err(|error| format!("Could not check for OpenCode updates: {error}"))?;
@@ -495,6 +483,20 @@ async fn fetch_latest(kind: InstallKind) -> Result<Release, String> {
         (Some(version), Some(package)) => Ok(Release { version, package }),
         _ => Err("Could not read the OpenCode update information: incomplete release information.".to_owned()),
     }
+}
+
+fn release_request(kind: InstallKind) -> Result<reqwest::RequestBuilder, String> {
+    if kind == InstallKind::HomebrewCore {
+        let url = opencode_api::js::parse_url("https://formulae.brew.sh/api/formula/opencode.json")
+            .map_err(|error| error.to_string())?;
+        return Ok(http_client().get(url));
+    }
+    let distribution = if kind == InstallKind::HomebrewTap { "homebrew" } else { "npm" };
+    let channel = sanitize_channel(CHANNEL);
+    let mut url = opencode_api::js::parse_url("https://opencode.ai/update/api").map_err(|error| error.to_string())?;
+    url.path_segments_mut().expect("update URL is a base").extend([channel.as_str(), ARTIFACT, distribution]);
+    url.query_pairs_mut().append_pair("current", VERSION);
+    Ok(http_client().get(url).header(reqwest::header::USER_AGENT, format!("opencode/{channel}/{VERSION}/{ARTIFACT}")))
 }
 
 async fn fetch_winget() -> Result<Release, String> {
@@ -710,5 +712,13 @@ mod tests {
             Availability::Unavailable(SOURCE_MSG)
         );
         assert_eq!(availability_for("2.0.0", "latest", None, dir, None, false), Availability::Unavailable(UNKNOWN_MSG));
+    }
+
+    #[test]
+    fn sends_user_agent_only_to_update_api() {
+        let req = |kind| release_request(kind).unwrap().build().unwrap();
+        assert!(!req(InstallKind::HomebrewCore).headers().contains_key(reqwest::header::USER_AGENT));
+        let want = format!("opencode/{}/{VERSION}/{ARTIFACT}", sanitize_channel(CHANNEL));
+        assert_eq!(req(InstallKind::Npm).headers()[reqwest::header::USER_AGENT], want.as_str());
     }
 }

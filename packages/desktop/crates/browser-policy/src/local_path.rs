@@ -88,7 +88,9 @@ fn is_raw_unc_href_inner(href: &str) -> bool {
     if has_unc_or_device_prefix(trimmed) || is_unc_file_uri(trimmed) {
         return true;
     }
-    let decoded = percent_decode_ascii(trimmed);
+    // RFC 6068 §5 writes `mailto:` body line breaks as `%0D%0A`, which `classify_app_link`
+    // allows; mask them for this decoded-control check only, so NUL/bidi/other controls still fail.
+    let decoded = percent_decode_ascii(&crate::app_links::mask_mailto_body_line_breaks(trimmed));
     if decoded != trimmed {
         if has_control_or_bidi(&decoded) {
             return true;

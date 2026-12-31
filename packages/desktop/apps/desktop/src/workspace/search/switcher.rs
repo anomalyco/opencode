@@ -605,8 +605,8 @@ impl SwitcherHost for App {
             .collect()
     }
 
-    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El {
-        crate::icons::session_avatar(self, p, project, name, open, unread)
+    fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, dot: Option<opencode_ui::style::Dot>) -> El {
+        crate::icons::session_avatar(self, p, project, name, open, dot)
     }
 
     fn avatar_memo_version(&self) -> u64 {

@@ -53,6 +53,87 @@ describe("hasConnectedProvider", () => {
       { integrations: [], providers: [{ id: "opencode" }], models: [ollama] },
       false,
     ],
+    [
+      "only an MCP integration connection",
+      {
+        integrations: [
+          {
+            metadata: { source: "mcp" },
+            connections: [{ type: "credential", method: "oauth", id: "cred_mcp", label: "Linear" }],
+          },
+        ],
+        providers: [],
+        models: [],
+      },
+      false,
+    ],
+    [
+      "only a credential needing re-authentication",
+      {
+        integrations: [
+          {
+            connections: [
+              {
+                type: "credential",
+                method: "oauth",
+                id: "cred_expired",
+                label: "Work",
+                status: { status: "needs_auth", message: "Sign in again" },
+              },
+            ],
+          },
+        ],
+        providers: [],
+        models: [],
+      },
+      false,
+    ],
+    [
+      "only an environment connection needing re-authentication",
+      {
+        integrations: [
+          {
+            connections: [
+              {
+                type: "env",
+                name: "OPENAI_API_KEY",
+                status: { status: "needs_auth", message: "Invalid key" },
+              },
+            ],
+          },
+        ],
+        providers: [],
+        models: [],
+      },
+      false,
+    ],
+    [
+      "a healthy credential alongside one needing re-authentication",
+      {
+        integrations: [
+          {
+            connections: [
+              {
+                type: "credential",
+                method: "oauth",
+                id: "cred_expired",
+                label: "Old",
+                status: { status: "needs_auth", message: "Sign in again" },
+              },
+              {
+                type: "credential",
+                method: "key",
+                id: "cred_ok",
+                label: "Work",
+              },
+            ],
+          },
+        ],
+        providers: [],
+        models: [],
+      },
+      true,
+    ],
   ])("%s", (_, input, expected) => {
     expect(hasConnectedProvider(input)).toBe(expected)
   })

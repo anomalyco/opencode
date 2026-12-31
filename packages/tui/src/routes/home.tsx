@@ -11,10 +11,12 @@ import { useLocation } from "../context/location"
 import { FormPrompt } from "./session/form"
 import { Slot } from "../plugin/render"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
+import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
 import { useUpdateNotification } from "../context/update-notification"
 import { useExit } from "../context/exit"
 import { FadeInText } from "../component/fade-in-text"
+import { hasConnectedProvider } from "../util/connected-provider"
 
 const placeholder = {
   normal: ["Fix a TODO in the codebase", "What is the tech stack of this project?", "Fix broken tests"],
@@ -104,6 +106,7 @@ export function Home() {
         <box width="100%" maxWidth={75} zIndex={1000} paddingTop={1} flexShrink={0} position="relative">
           <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
         </box>
+        <ConnectTip />
         <box flexGrow={1} minHeight={0} />
       </box>
       <box width="100%" flexShrink={0}>
@@ -122,6 +125,50 @@ export function Home() {
         }}
       </Show>
     </>
+  )
+}
+
+function ConnectTip() {
+  const data = useData()
+  const location = useLocation()
+  const keymap = Keymap.use()
+  const theme = useTheme()
+  const dimensions = useTerminalDimensions()
+  const show = createMemo(() => {
+    if (dimensions().height < 18) return false
+    const ref = location.ref ?? data.location.default()
+    const integrations = data.location.integration.list(ref)
+    const providers = data.location.provider.list(ref)
+    const models = data.location.model.list(ref)
+    if (!integrations || !providers || !models) return false
+    return !hasConnectedProvider({ integrations, providers, models })
+  })
+
+  return (
+    <Show when={show()}>
+      <box
+        width="100%"
+        maxWidth={75}
+        alignItems="center"
+        paddingTop={dimensions().height < 24 ? 1 : 3}
+        flexShrink={1}
+        minHeight={0}
+      >
+        <box
+          id="home.connect-tip"
+          flexDirection="row"
+          maxWidth="100%"
+          onMouseUp={() => keymap.dispatch("provider.connect")}
+        >
+          <text flexShrink={0} fg={theme.text.feedback.warning.base}>
+            ●{" "}
+          </text>
+          <text flexShrink={1} fg={theme.text.muted} wrapMode="word">
+            Run <span style={{ fg: theme.text.base }}>/connect</span> to add a provider and start coding
+          </text>
+        </box>
+      </box>
+    </Show>
   )
 }
 

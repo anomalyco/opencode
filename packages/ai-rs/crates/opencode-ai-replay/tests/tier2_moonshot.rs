@@ -214,7 +214,10 @@ async fn moonshot_honors_overlays_and_http_responses_execution() {
     client
         .generate(
             TextRequest::prompt(model, "Hello")
-                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
                 .http(HttpOptions::default().body(json!({
                     "reasoning": { "effort": "max" },
                     "future_option": true
@@ -263,12 +266,17 @@ fn moonshot_lowers_api_specific_reasoning_options() {
             .unwrap();
         let messages = client
             .compile_request(
-                &TextRequest::prompt(provider.messages("kimi-k3"), "Hello").reasoning(effort),
+                &TextRequest::prompt(provider.messages("kimi-k3"), "Hello").native(
+                    opencode_ai::providers::anthropic::AnthropicOptions::default().effort(effort),
+                ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &TextRequest::prompt(provider.responses("kimi-k3"), "Hello").reasoning(effort),
+                &TextRequest::prompt(provider.responses("kimi-k3"), "Hello").native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(effort),
+                ),
             )
             .unwrap();
         assert_eq!(chat.body["reasoning_effort"], effort);
@@ -443,7 +451,16 @@ async fn replays_all_moonshot_k3_effort_cassettes() {
             )
             .max_tokens(4096);
             if let Some(e) = effort {
-                req = req.reasoning(e);
+                req = match api {
+                    "messages" => req.native(
+                        opencode_ai::providers::anthropic::AnthropicOptions::default().effort(e),
+                    ),
+                    "responses" => req.native(
+                        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                            .reasoning_effort(e),
+                    ),
+                    _ => req.reasoning(e),
+                };
             }
             let (res, events) = collect_events(&client, req).await;
             assert!(

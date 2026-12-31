@@ -125,10 +125,10 @@ function message(dir, title, body) {
     ]);
 }
 
-// `Spend`: the status, a 1.125 pt dot, then the detail.
+// `Spend`: the status, and when `detail` is given, a 1.125 pt dot followed by the detail.
 function spend(dir, status, detail, isReached) {
     const ink = isReached ? "status-danger-strong" : "text-chrome";
-    return ui.row({ gap: 6, align: "center" }, [
+    const children = [
         ui.text(status, {
             ...LINE_MED,
             tabular: true,
@@ -138,9 +138,11 @@ function spend(dir, status, detail, isReached) {
             color: ink,
             dir,
         }),
-        ui.box(DOT_BOX, [ui.box(DOT)]),
-        line(dir, detail, LINE, "text-muted"),
-    ]);
+    ];
+    if (detail != null) {
+        children.push(ui.box(DOT_BOX, [ui.box(DOT)]), line(dir, detail, LINE, "text-muted"));
+    }
+    return ui.row({ gap: 6, align: "center" }, children);
 }
 
 // `Track`: an 8 pt bar on `surface-3`, filled to `fill` in `surface-inverse`, or the reached red.
@@ -235,31 +237,22 @@ function scopeText(I18n, r, workspace) {
 }
 
 function budgetRow(I18n, dir, r, workspace) {
-    let status;
-    let detail;
-    if (r.reached) {
-        status = I18n.T("usage.budget.reached");
-        detail = I18n.T("usage.budget.spentOf", {
-            spent: money(I18n, r.spent, false),
-            limit: money(I18n, r.limit, true),
-        });
-    } else {
-        status = I18n.T("usage.budget.left", { amount: money(I18n, r.left, false) });
-        detail = I18n.T("usage.budget.of", { limit: money(I18n, r.limit, true) });
-    }
+    const used = I18n.T("rune.usage.budget.used", { amount: money(I18n, r.spent, false) });
+    const status = r.reached ? I18n.T("usage.budget.reached") : used;
+    const detail = r.reached ? used : null;
     return ui.col(ITEM, [
-        ui.row({ w: "full", align: "start" }, [
-            ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
-                line(dir, budgetLabelText(I18n, r.label), LINE_MED, "text-chrome"),
-                ui.text(scopeText(I18n, r, workspace), {
-                    ...LINE,
-                    color: "text-muted",
-                    dir,
-                    wrap: true,
-                    w: "full",
-                }),
+        ui.col({ w: "full", gap: 2 }, [
+            ui.row({ w: "full", align: "center", gap: 12 }, [
+                line(dir, budgetLabelText(I18n, r.label), LINE_MED, "text-chrome", { grow: 1 }),
+                spend(dir, status, detail, r.reached),
             ]),
-            spend(dir, status, detail, r.reached),
+            ui.text(scopeText(I18n, r, workspace), {
+                ...LINE,
+                color: "text-muted",
+                dir,
+                wrap: true,
+                w: "full",
+            }),
         ]),
         track(r.fill, r.reached),
     ]);
@@ -435,10 +428,17 @@ function contentNode(I18n, dir, v, nowMs, onSwitch) {
     return ui.col({ key: "usage-content", w: "full", gap: 16 }, children);
 }
 
-function fallbackNode(I18n, dir, load, onRetry) {
+function fallbackNode(I18n, dir, load, onRetry, onSignIn) {
     if (load.status === "signed-out") {
-        return ui.col({ key: "usage-state", w: "full", px: 12, pb: 12 }, [
-            message(dir, I18n.T("usage.signedOut.title"), I18n.T("usage.signedOut.body")),
+        return ui.row({ key: "usage-state", w: "full", px: 16, pb: 16 }, [
+            ui.spacer({ grow: 1 }),
+            ui.button({
+                key: "usage-sign-in",
+                text: I18n.T("provider.connect.console.start.signIn"),
+                variant: "neutral",
+                size: "normal",
+                onPress: onSignIn,
+            }),
         ]);
     }
     let inner;
@@ -468,12 +468,14 @@ view.render = function (I18n, load, model, credits, nowMs, callbacks) {
         body = contentNode(I18n, dir, v, nowMs, callbacks.onSwitch);
         foot = footerRow(I18n, dir, v, callbacks.onDetails);
     } else {
-        body = fallbackNode(I18n, dir, load, callbacks.onRetry);
+        body = fallbackNode(I18n, dir, load, callbacks.onRetry, callbacks.onSignIn);
     }
 
+    const signedOut = load.status === "signed-out";
     return ui.col({ w: "full" }, [
         ui.dialogHeader({
-            title: I18n.T("usage.title"),
+            title: I18n.T(signedOut ? "usage.signedOut.title" : "usage.title"),
+            description: signedOut ? I18n.T("usage.signedOut.body") : null,
             closeLabel: I18n.T("ui.common.close"),
             wrapTitle: false,
         }),

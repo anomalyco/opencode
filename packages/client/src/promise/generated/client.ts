@@ -283,7 +283,10 @@ import type {
   ExperimentalBlobUpdateOutput,
   ExperimentalBlobRemoveInput,
   ExperimentalBlobRemoveOutput,
-  ExperimentalBrowserTunnelOutput,
+  ExperimentalBrowserTunnelTokenInput,
+  ExperimentalBrowserTunnelTokenOutput,
+  ExperimentalBrowserTunnelGrantInput,
+  ExperimentalBrowserTunnelGrantOutput,
   ExperimentalAutomationCreateInput,
   ExperimentalAutomationCreateOutput,
   ExperimentalAutomationListInput,
@@ -1436,17 +1439,33 @@ export function make(options: ClientOptions) {
           ),
       },
       browser: {
-        tunnel: (requestOptions?: RequestOptions) =>
-          request<ExperimentalBrowserTunnelOutput>(
-            {
-              method: "GET",
-              path: `/api/experimental/browser/tunnel`,
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403],
-              empty: false,
-            },
-            requestOptions,
-          ),
+        tunnel: {
+          token: (input: ExperimentalBrowserTunnelTokenInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalBrowserTunnelTokenOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/browser/tunnel/token`,
+                headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+                body: { connectionID: input["connectionID"], protocol: input["protocol"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 503],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          grant: (input: ExperimentalBrowserTunnelGrantInput, requestOptions?: RequestOptions) =>
+            request<ExperimentalBrowserTunnelGrantOutput>(
+              {
+                method: "POST",
+                path: `/api/experimental/browser/tunnel/grant`,
+                body: { connectionID: input["connectionID"], target: input["target"], ports: input["ports"] },
+                successStatus: 204,
+                declaredStatuses: [400, 401, 403],
+                empty: true,
+              },
+              requestOptions,
+            ),
+        },
       },
       automation: {
         create: (input: ExperimentalAutomationCreateInput, requestOptions?: RequestOptions) =>

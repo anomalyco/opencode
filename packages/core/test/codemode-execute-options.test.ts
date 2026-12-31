@@ -12,6 +12,7 @@ import type { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import { makeCancel } from "@opencode/core/session/runner/step"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -56,6 +57,10 @@ const script = (ms: number) => () =>
   Effect.sleep(ms).pipe(
     Effect.as<Tool.NormalizedResult>({ content: [{ type: "text", text: "done" }], output: "done", metadata: {} }),
   )
+
+// Like the shell tool, ends on the call's `cancel` instead of being interrupted.
+const stoppable = (ctx: Tool.Context) =>
+  Effect.raceFirst(script(600)(), ctx.cancel!.pipe(Effect.andThen(Effect.fail(new Tool.Error({ message: "stopped" })))))
 
 const harness = Effect.gen(function* () {
   const jobs = yield* Job.Service
@@ -194,6 +199,49 @@ describe("execute timeout and background", () => {
       yield* TestClock.adjust("600 millis")
       yield* Deferred.await(h.notified)
       expect(h.notices[0]?.metadata).toMatchObject({ jobID, state: "completed" })
+    }),
+  )
+
+  it.effect("a stop of the calling step ends a foreground script", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const cancel = makeCancel()
+      const fiber = yield* h
+        .run({ ...context("ses_stop_fg"), cancel: cancel.effect }, stoppable)
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(h.blocking)
+      expect(cancel.trigger()).toBe(true)
+      expect((yield* Fiber.join(fiber).pipe(Effect.flip)).message).toBe("stopped")
+    }),
+  )
+
+  it.effect("a stop of the calling step does not reach a script started in the background", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const cancel = makeCancel()
+      yield* h.run({ ...context("ses_stop_bg"), cancel: cancel.effect }, stoppable, { background: true })
+      yield* TestClock.adjust("150 millis")
+      expect(cancel.trigger()).toBe(false)
+      yield* TestClock.adjust("600 millis")
+      yield* Deferred.await(h.notified)
+      expect(h.notices.map((notice) => notice.metadata?.state)).toEqual(["completed"])
+    }),
+  )
+
+  it.effect("a stop of the calling step does not reach a script its timeout moved to the background", () =>
+    Effect.gen(function* () {
+      const h = yield* harness
+      const cancel = makeCancel()
+      const fiber = yield* h
+        .run({ ...context("ses_stop_moved"), cancel: cancel.effect }, stoppable, { timeout: 150 })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(h.blocking)
+      yield* TestClock.adjust("150 millis")
+      yield* Fiber.join(fiber)
+      expect(cancel.trigger()).toBe(false)
+      yield* TestClock.adjust("600 millis")
+      yield* Deferred.await(h.notified)
+      expect(h.notices.map((notice) => notice.metadata?.state)).toEqual(["completed"])
     }),
   )
 

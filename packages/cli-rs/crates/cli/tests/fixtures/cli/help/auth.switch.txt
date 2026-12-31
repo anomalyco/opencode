@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  switch the active account for an integration
+  Switch the active account for an integration
 
 [1mUSAGE[0m
   [36mopencode auth switch [flags] [<target>] [<credential>][0m

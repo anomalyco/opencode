@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Default-on retries:** added automatic retries (`max_retries = 2`, jittered 2s–10s backoff, `retry_after` honored, `max_delay = 60s`, timeout cap of 3, pre-first-event only for streams/loops, unexecuted-only for billed one-shot calls) via `RetryOptions`, `RetryEvent`, `RetryPolicy`, `ClientBuilder::retry` / `no_retry`, and per-call `.retry(...)` / `.no_retry()` on `RunOptions`, `LoopOptions`, and retryable call builders; marked permanent TLS certificate failures as non-retryable on `AiErrorReason::Network`.
 - **Gemini (Google provider):** mapped `CachePolicy::None` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
 - **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `FinishReason::ContentFilter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
@@ -34,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Portable `reasoning`:** enabling `TextRequest::reasoning` now also requests visible reasoning summaries (`thinking: { type: "adaptive", display: "summarized" }` on Anthropic Messages and Bedrock Converse Claude 4.6+/compatible models, `thinkingSummaries: "auto"` on Google Interactions, and `reasoningSummary: "auto"` with `include: ["reasoning.encrypted_content"]` on OpenAI, Open, OpenRouter, xAI, Meta, and Vercel AI Gateway Responses); `TextRequest::native` still overrides them.
 - **Breaking: Renamed `Collected` to `LoopResponse` and `loop_runner` to `agent_loop`:** renamed `pub mod loop_runner` to `pub mod agent_loop` (matching `ai::agent_loop` and `Client::agent_loop`) and `Collected` (including its crate-root re-export) to `LoopResponse`, with no aliases.
 - **Breaking: Renamed `apis::google_interactions` to `apis::interactions`:** aligned the public wire API constructor with `@opencode/ai/apis` (`Interactions`) and models.dev, with no alias.
 - **Breaking: Unified `*Options` suffixes:** renamed `CachePolicyObject` to `CacheOptions`, `PollConfig` to `PollOptions`, and `TimeoutConfig` to `TimeoutOptions` (including crate-root re-exports) with no aliases, matching `HttpOptions`, `JobOptions`, `RunOptions`, `AwaitOptions`, and `NativeOptions`.
@@ -61,6 +63,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
 - **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
 - **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, and ignore dotless and leading-dot filenames (as well as dots in parent directories) when resolving extensions.
