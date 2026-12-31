@@ -3077,3 +3077,223 @@ async fn alibaba_video_submit_poll_cancel_and_status_mapping() {
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 }
+
+#[cfg(feature = "alibaba")]
+#[test]
+fn alibaba_video_encodes_legacy_wan26_wan27_and_edit_wire_shapes() {
+    use crate::error::AiErrorReason;
+    use crate::media::protocol::VideoRouteProtocol;
+    use crate::media::video::VideoRequest;
+    use crate::protocols::alibaba_video::AlibabaVideoProtocol;
+    use crate::providers::alibaba::Alibaba;
+    use crate::schema::media::MediaAsset;
+    use crate::schema::options::{AspectRatio, Resolution};
+
+    let provider = Alibaba::region("ap-southeast-1").unwrap().api_key("test");
+    let encode = |req: VideoRequest| {
+        serde_json::Value::Object(
+            AlibabaVideoProtocol
+                .encode_start(&req)
+                .unwrap()
+                .json_object()
+                .unwrap()
+                .clone(),
+        )
+    };
+
+    // wan2.6-i2v-flash: img_url + audio_url, resolution only (no ratio).
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-i2v-flash"), "rap")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/rap.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9"))
+                .sound(true),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-i2v-flash",
+            "input": {
+                "prompt": "rap",
+                "img_url": "https://example.test/first.png",
+                "audio_url": "https://example.test/rap.mp3"
+            },
+            "parameters": { "resolution": "720P", "audio": true }
+        })
+    );
+
+    // wan2.6-r2v: reference_urls + size from resolution & aspect.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-r2v"), "duet")
+                .references([
+                    MediaAsset::url_opt("https://example.test/a.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt("https://example.test/b.png", Some("image/png"), None),
+                ])
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("9:16")),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-r2v",
+            "input": {
+                "prompt": "duet",
+                "reference_urls": ["https://example.test/a.mp4", "https://example.test/b.png"]
+            },
+            "parameters": { "size": "720*1280" }
+        })
+    );
+
+    // wan2.6-t2v: audio_url + default 1080P tier when only aspect is set, and explicit WxH normalization.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/bg.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .aspect(AspectRatio::from("1:1")),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-t2v",
+            "input": { "prompt": "fox", "audio_url": "https://example.test/bg.mp3" },
+            "parameters": { "size": "1440*1440" }
+        })
+    );
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .resolution(Resolution::Other("1280x720".to_owned())),
+        ),
+        serde_json::json!({
+            "model": "wan2.6-t2v",
+            "input": { "prompt": "fox" },
+            "parameters": { "size": "1280*720" }
+        })
+    );
+
+    // Unsupported legacy size fails typed.
+    let err = AlibabaVideoProtocol
+        .encode_start(
+            &VideoRequest::new(provider.video("wan2.6-t2v"), "fox")
+                .resolution(Resolution::K4)
+                .aspect(AspectRatio::from("16:9")),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::Unsupported { .. }));
+
+    // wan2.7-i2v: input.media with first_clip + driving_audio, no ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-i2v"), "continue")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .references([
+                    MediaAsset::url_opt("https://example.test/clip.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt("https://example.test/beat.wav", Some("audio/wav"), None),
+                ])
+                .resolution(Resolution::P1080)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-i2v",
+            "input": {
+                "prompt": "continue",
+                "media": [
+                    { "type": "first_frame", "url": "https://example.test/first.png" },
+                    { "type": "first_clip", "url": "https://example.test/clip.mp4" },
+                    { "type": "driving_audio", "url": "https://example.test/beat.wav" }
+                ]
+            },
+            "parameters": { "resolution": "1080P" }
+        })
+    );
+
+    // wan2.7-t2v: audio_url + resolution & ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-t2v"), "rain")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/rain.mp3",
+                    Some("audio/mpeg"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-t2v",
+            "input": { "prompt": "rain", "audio_url": "https://example.test/rain.mp3" },
+            "parameters": { "resolution": "720P", "ratio": "16:9" }
+        })
+    );
+
+    // Video-edit models: source video uses type "video"; happyhorse omits ratio, wan2.7-videoedit keeps it.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("happyhorse-1.0-video-edit"), "add sweater")
+                .references([
+                    MediaAsset::url_opt("https://example.test/src.mp4", Some("video/mp4"), None),
+                    MediaAsset::url_opt(
+                        "https://example.test/sweater.webp",
+                        Some("image/webp"),
+                        None,
+                    ),
+                ])
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "happyhorse-1.0-video-edit",
+            "input": {
+                "prompt": "add sweater",
+                "media": [
+                    { "type": "video", "url": "https://example.test/src.mp4" },
+                    { "type": "reference_image", "url": "https://example.test/sweater.webp" }
+                ]
+            },
+            "parameters": { "resolution": "720P" }
+        })
+    );
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("wan2.7-videoedit"), "restyle")
+                .reference(MediaAsset::url_opt(
+                    "https://example.test/src.mp4",
+                    Some("video/mp4"),
+                    None,
+                ))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("9:16")),
+        ),
+        serde_json::json!({
+            "model": "wan2.7-videoedit",
+            "input": {
+                "prompt": "restyle",
+                "media": [{ "type": "video", "url": "https://example.test/src.mp4" }]
+            },
+            "parameters": { "resolution": "720P", "ratio": "9:16" }
+        })
+    );
+
+    // happyhorse-1.1-i2v: omits ratio.
+    assert_eq!(
+        encode(
+            VideoRequest::new(provider.video("happyhorse-1.1-i2v"), "run")
+                .start(MediaAsset::from_url("https://example.test/first.png"))
+                .resolution(Resolution::P720)
+                .aspect(AspectRatio::from("16:9")),
+        ),
+        serde_json::json!({
+            "model": "happyhorse-1.1-i2v",
+            "input": {
+                "prompt": "run",
+                "media": [{ "type": "first_frame", "url": "https://example.test/first.png" }]
+            },
+            "parameters": { "resolution": "720P" }
+        })
+    );
+}

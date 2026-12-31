@@ -137,25 +137,119 @@ const nativeParameters = (options: AlibabaVideoOptions | undefined) => {
   }
 }
 
-const referenceType = (asset: Media.Asset) => {
-  if (asset.kind === "video") return "reference_video"
-  if (asset.kind === "audio") return "reference_audio"
-  return "reference_image"
+type InputShape =
+  | {
+      readonly kind: "media"
+      readonly video: "reference_video" | "video" | "first_clip"
+      readonly audio: "reference_audio" | "driving_audio"
+    }
+  | { readonly kind: "audio-url" }
+  | { readonly kind: "legacy-i2v" }
+  | { readonly kind: "legacy-r2v" }
+
+type Sizing = "resolution-ratio" | "resolution" | "size"
+
+type WireShape = {
+  readonly input: InputShape
+  readonly sizing: Sizing
 }
 
-const mediaItem = (asset: Media.Asset, type: string) =>
-  ProviderShared.mediaReference(asset, undefined, route.name).pipe(
-    Effect.map((reference) => ({ type, url: reference.value })),
-  )
+// Documented `parameters.size` values (`width*height`) for legacy Wan text-to-video and reference-to-video models
+// (`wan2.6` and earlier). `wan2.6-t2v` and `wan2.6-r2v*` default to `1920*1080` (1080P, 16:9).
+const LEGACY_SIZES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "480P": { "16:9": "832*480", "9:16": "480*832", "1:1": "624*624" },
+  "720P": { "16:9": "1280*720", "9:16": "720*1280", "1:1": "960*960", "4:3": "1088*832", "3:4": "832*1088" },
+  "1080P": { "16:9": "1920*1080", "9:16": "1080*1920", "1:1": "1440*1440", "4:3": "1632*1248", "3:4": "1248*1632" },
+}
 
-// `first_frame`/`last_frame` and `reference_*` cannot mix in one request; mixing them is sent as-is and rejected by
-// the provider.
-const fromRequest = Effect.fn("AlibabaVideo.fromRequest")(function* (request: Request) {
+const isLegacyWan = (id: string) => {
+  const match = /^wanx?(\d+)(?:\.(\d+))?(?=[.-]|$)/.exec(id)
+  if (match === null) return false
+  const major = Number(match[1])
+  const minor = Number(match[2] ?? 0)
+  return major < 2 || (major === 2 && minor < 7)
+}
+
+// Every DashScope video model shares `PATH` and `TASK_PATH`, but older families and edit/i2v models vary in `input`
+// layout and `parameters` sizing. Unrecognized IDs default to the modern all-in-one `input.media` shape.
+const wireShape = (id: string): WireShape => {
+  if (isLegacyWan(id)) {
+    if (id.includes("-i2v")) return { input: { kind: "legacy-i2v" }, sizing: "resolution" }
+    if (id.includes("-r2v")) return { input: { kind: "legacy-r2v" }, sizing: "size" }
+    return { input: { kind: "audio-url" }, sizing: "size" }
+  }
+  if (id.startsWith("wan2.7-i2v"))
+    return { input: { kind: "media", video: "first_clip", audio: "driving_audio" }, sizing: "resolution" }
+  if (id.startsWith("wan2.7-t2v")) return { input: { kind: "audio-url" }, sizing: "resolution-ratio" }
+  if (id.includes("video-edit") || id.includes("videoedit"))
+    return {
+      input: { kind: "media", video: "video", audio: "reference_audio" },
+      sizing: id.startsWith("happyhorse-") ? "resolution" : "resolution-ratio",
+    }
+  if (id.startsWith("happyhorse-") && id.includes("-i2v"))
+    return { input: { kind: "media", video: "reference_video", audio: "reference_audio" }, sizing: "resolution" }
+  return { input: { kind: "media", video: "reference_video", audio: "reference_audio" }, sizing: "resolution-ratio" }
+}
+
+const mediaUrl = (asset: Media.Asset) =>
+  ProviderShared.mediaReference(asset, undefined, route.name).pipe(Effect.map((reference) => reference.value))
+
+const mediaItem = (asset: Media.Asset, type: string) => mediaUrl(asset).pipe(Effect.map((url) => ({ type, url })))
+
+const encodeInputMedia = Effect.fn("AlibabaVideo.encodeInputMedia")(function* (shape: InputShape, request: Request) {
+  const references = request.references ?? []
+  if (shape.kind === "legacy-r2v") {
+    if (references.length === 0) return undefined
+    return { reference_urls: yield* Effect.forEach(references, mediaUrl) }
+  }
+  if (shape.kind === "audio-url" || shape.kind === "legacy-i2v") {
+    const audio = references.find((asset) => asset.kind === "audio")
+    return mergeJsonRecords(
+      shape.kind === "legacy-i2v" && request.start !== undefined ? { img_url: yield* mediaUrl(request.start) } : undefined,
+      audio === undefined ? undefined : { audio_url: yield* mediaUrl(audio) },
+    )
+  }
+  const refType = (asset: Media.Asset) => {
+    if (asset.kind === "video") return shape.video
+    if (asset.kind === "audio") return shape.audio
+    return "reference_image"
+  }
   const media = [
     ...(request.start === undefined ? [] : [yield* mediaItem(request.start, "first_frame")]),
     ...(request.end === undefined ? [] : [yield* mediaItem(request.end, "last_frame")]),
-    ...(yield* Effect.forEach(request.references ?? [], (asset) => mediaItem(asset, referenceType(asset)))),
+    ...(yield* Effect.forEach(references, (asset) => mediaItem(asset, refType(asset)))),
   ]
+  return media.length === 0 ? undefined : { media }
+})
+
+const encodeSizing = (sizing: Sizing, resolution: string | undefined, aspect: string | undefined) => {
+  const ratio = aspect === "auto" ? undefined : aspect
+  // DashScope spells resolution tiers in uppercase (`480P`, `720P`, `1080P`, `4K`).
+  if (sizing === "resolution") return Effect.succeed({ resolution: resolution?.toUpperCase() })
+  if (sizing === "resolution-ratio") {
+    // Omit `ratio` for `auto`: `happywan*` and `wan3.0-video*` default to `adaptive`, while `happyhorse-*`
+    // and `wan2.7-*` do not accept `adaptive`.
+    return Effect.succeed({ resolution: resolution?.toUpperCase(), ratio })
+  }
+  if (resolution === undefined && ratio === undefined) return Effect.succeed({})
+  if (resolution !== undefined && /^\d+[*xX]\d+$/.test(resolution))
+    return Effect.succeed({ size: resolution.replace(/[xX]/, "*") })
+  const tier = resolution?.toUpperCase() ?? "1080P"
+  const targetRatio = ratio ?? "16:9"
+  const size = Object.hasOwn(LEGACY_SIZES, tier) && Object.hasOwn(LEGACY_SIZES[tier], targetRatio)
+    ? LEGACY_SIZES[tier][targetRatio]
+    : undefined
+  if (size === undefined)
+    return Effect.fail(
+      route.unsupported("media.resolution", `${route.name} has no legacy size for ${tier} at ${targetRatio}`),
+    )
+  return Effect.succeed({ size })
+}
+
+// `first_frame`/`last_frame` and `reference_*` cannot mix on modern all-in-one models; mixing them is sent as-is and
+// rejected by the provider.
+const fromRequest = Effect.fn("AlibabaVideo.fromRequest")(function* (request: Request) {
+  const shape = wireShape(request.model.id)
   return MediaProtocol.json(
     mergeJsonRecords(
       {
@@ -164,15 +258,11 @@ const fromRequest = Effect.fn("AlibabaVideo.fromRequest")(function* (request: Re
           mergeJsonRecords(
             request.prompt === "" ? undefined : { prompt: request.prompt },
             request.native?.negativePrompt === undefined ? undefined : { negative_prompt: request.native.negativePrompt },
-            media.length === 0 ? undefined : { media },
+            yield* encodeInputMedia(shape.input, request),
           ) ?? {},
         parameters: mergeJsonRecords(
           {
-            // DashScope spells resolution tiers in uppercase (`480P`, `720P`, `1080P`, `4K`).
-            resolution: request.resolution?.toUpperCase(),
-            // Omit `ratio` for `auto`: `happywan*` and `wan3.0-video*` default to `adaptive`, while `happyhorse-*`
-            // and `wan2.7-*` do not accept `adaptive` (i2v follows the first frame when omitted).
-            ratio: request.aspect === "auto" ? undefined : request.aspect,
+            ...(yield* encodeSizing(shape.sizing, request.resolution, request.aspect)),
             duration: request.duration,
             audio: request.sound,
           },

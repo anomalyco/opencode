@@ -146,19 +146,269 @@ fn is_moderated(code: &str) -> bool {
         || code.contains("SensitiveContent")
 }
 
-fn media_item(asset: &MediaAsset, kind: &str) -> Result<Value> {
-    let url = match media_reference(asset, None, ROUTE.name)? {
-        MediaReference::DataUrl(u) | MediaReference::Url(u) | MediaReference::Ref(u) => u,
-    };
-    Ok(json!({ "type": kind, "url": url }))
+#[derive(Clone, Copy)]
+enum InputShape {
+    Media {
+        video: &'static str,
+        audio: &'static str,
+    },
+    AudioUrl,
+    LegacyI2v,
+    LegacyR2v,
 }
 
-fn reference_type(asset: &MediaAsset) -> &'static str {
-    match asset.kind() {
-        MediaKind::Video => "reference_video",
-        MediaKind::Audio => "reference_audio",
-        _ => "reference_image",
+#[derive(Clone, Copy)]
+enum Sizing {
+    ResolutionRatio,
+    Resolution,
+    Size,
+}
+
+#[derive(Clone, Copy)]
+struct WireShape {
+    input: InputShape,
+    sizing: Sizing,
+}
+
+// Documented `parameters.size` values (`width*height`) for legacy Wan text-to-video and reference-to-video models
+// (`wan2.6` and earlier). `wan2.6-t2v` and `wan2.6-r2v*` default to `1920*1080` (1080P, 16:9).
+const LEGACY_SIZES: &[(&str, &str, &str)] = &[
+    ("480P", "16:9", "832*480"),
+    ("480P", "9:16", "480*832"),
+    ("480P", "1:1", "624*624"),
+    ("720P", "16:9", "1280*720"),
+    ("720P", "9:16", "720*1280"),
+    ("720P", "1:1", "960*960"),
+    ("720P", "4:3", "1088*832"),
+    ("720P", "3:4", "832*1088"),
+    ("1080P", "16:9", "1920*1080"),
+    ("1080P", "9:16", "1080*1920"),
+    ("1080P", "1:1", "1440*1440"),
+    ("1080P", "4:3", "1632*1248"),
+    ("1080P", "3:4", "1248*1632"),
+];
+
+fn is_legacy_wan(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("wanx").or_else(|| id.strip_prefix("wan")) else {
+        return false;
+    };
+    let major_end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let Ok(major) = rest[..major_end].parse::<u32>() else {
+        return false;
+    };
+    let after_major = &rest[major_end..];
+    let (minor, tail) = match after_major.strip_prefix('.') {
+        Some(after_dot) => {
+            let minor_end = after_dot
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(after_dot.len());
+            match after_dot[..minor_end].parse::<u32>() {
+                Ok(m) => (m, &after_dot[minor_end..]),
+                Err(_) => return false,
+            }
+        }
+        None => (0, after_major),
+    };
+    (tail.is_empty() || tail.starts_with('-') || tail.starts_with('.'))
+        && (major < 2 || (major == 2 && minor < 7))
+}
+
+// Every DashScope video model shares `PATH` and `TASK_PATH`, but older families and edit/i2v models vary in `input`
+// layout and `parameters` sizing. Unrecognized IDs default to the modern all-in-one `input.media` shape.
+fn wire_shape(id: &str) -> WireShape {
+    if is_legacy_wan(id) {
+        if id.contains("-i2v") {
+            return WireShape {
+                input: InputShape::LegacyI2v,
+                sizing: Sizing::Resolution,
+            };
+        }
+        if id.contains("-r2v") {
+            return WireShape {
+                input: InputShape::LegacyR2v,
+                sizing: Sizing::Size,
+            };
+        }
+        return WireShape {
+            input: InputShape::AudioUrl,
+            sizing: Sizing::Size,
+        };
     }
+    if id.starts_with("wan2.7-i2v") {
+        return WireShape {
+            input: InputShape::Media {
+                video: "first_clip",
+                audio: "driving_audio",
+            },
+            sizing: Sizing::Resolution,
+        };
+    }
+    if id.starts_with("wan2.7-t2v") {
+        return WireShape {
+            input: InputShape::AudioUrl,
+            sizing: Sizing::ResolutionRatio,
+        };
+    }
+    if id.contains("video-edit") || id.contains("videoedit") {
+        return WireShape {
+            input: InputShape::Media {
+                video: "video",
+                audio: "reference_audio",
+            },
+            sizing: if id.starts_with("happyhorse-") {
+                Sizing::Resolution
+            } else {
+                Sizing::ResolutionRatio
+            },
+        };
+    }
+    let sizing = if id.starts_with("happyhorse-") && id.contains("-i2v") {
+        Sizing::Resolution
+    } else {
+        Sizing::ResolutionRatio
+    };
+    WireShape {
+        input: InputShape::Media {
+            video: "reference_video",
+            audio: "reference_audio",
+        },
+        sizing,
+    }
+}
+
+fn explicit_dimensions(value: &str) -> Option<String> {
+    let (w, h) = value.split_once(['*', 'x', 'X'])?;
+    (!w.is_empty()
+        && !h.is_empty()
+        && w.bytes().all(|b| b.is_ascii_digit())
+        && h.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| format!("{w}*{h}"))
+}
+
+fn media_url(asset: &MediaAsset) -> Result<String> {
+    match media_reference(asset, None, ROUTE.name)? {
+        MediaReference::DataUrl(u) | MediaReference::Url(u) | MediaReference::Ref(u) => Ok(u),
+    }
+}
+
+fn media_item(asset: &MediaAsset, kind: &str) -> Result<Value> {
+    Ok(json!({ "type": kind, "url": media_url(asset)? }))
+}
+
+fn encode_input_media(
+    shape: InputShape,
+    request: &VideoRequest,
+    input: &mut Map<String, Value>,
+) -> Result<()> {
+    match shape {
+        InputShape::LegacyR2v => {
+            if !request.references.is_empty() {
+                let urls = request
+                    .references
+                    .iter()
+                    .map(|asset| media_url(asset).map(Value::String))
+                    .collect::<Result<Vec<_>>>()?;
+                input.insert("reference_urls".into(), Value::Array(urls));
+            }
+        }
+        InputShape::AudioUrl | InputShape::LegacyI2v => {
+            if matches!(shape, InputShape::LegacyI2v)
+                && let Some(start) = &request.start
+            {
+                input.insert("img_url".into(), Value::String(media_url(start)?));
+            }
+            if let Some(audio) = request
+                .references
+                .iter()
+                .find(|asset| asset.kind() == MediaKind::Audio)
+            {
+                input.insert("audio_url".into(), Value::String(media_url(audio)?));
+            }
+        }
+        InputShape::Media { video, audio } => {
+            let media: Vec<Value> = request
+                .start
+                .iter()
+                .map(|asset| media_item(asset, "first_frame"))
+                .chain(
+                    request
+                        .end
+                        .iter()
+                        .map(|asset| media_item(asset, "last_frame")),
+                )
+                .chain(request.references.iter().map(|asset| {
+                    let kind = match asset.kind() {
+                        MediaKind::Video => video,
+                        MediaKind::Audio => audio,
+                        _ => "reference_image",
+                    };
+                    media_item(asset, kind)
+                }))
+                .collect::<Result<_>>()?;
+            if !media.is_empty() {
+                input.insert("media".into(), Value::Array(media));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_sizing(
+    sizing: Sizing,
+    request: &VideoRequest,
+    parameters: &mut Map<String, Value>,
+) -> Result<()> {
+    let ratio = request
+        .aspect
+        .as_ref()
+        .filter(|aspect| *aspect != "auto")
+        .map(|aspect| aspect.as_str());
+    match sizing {
+        Sizing::Resolution | Sizing::ResolutionRatio => {
+            if let Some(res) = &request.resolution {
+                // DashScope spells resolution tiers in uppercase (`480P`, `720P`, `1080P`, `4K`).
+                parameters.insert(
+                    "resolution".into(),
+                    Value::String(res.as_str().to_ascii_uppercase()),
+                );
+            }
+            // Omit `ratio` for `auto`: `happywan*` and `wan3.0-video*` default to `adaptive`, while
+            // `happyhorse-*` and `wan2.7-*` do not accept `adaptive`.
+            if matches!(sizing, Sizing::ResolutionRatio)
+                && let Some(ratio) = ratio
+            {
+                parameters.insert("ratio".into(), Value::String(ratio.to_owned()));
+            }
+        }
+        Sizing::Size => {
+            let res = request.resolution.as_ref().map(|r| r.as_str());
+            if res.is_none() && ratio.is_none() {
+                return Ok(());
+            }
+            if let Some(size) = res.and_then(explicit_dimensions) {
+                parameters.insert("size".into(), Value::String(size));
+                return Ok(());
+            }
+            let tier = res.map_or_else(|| "1080P".to_owned(), str::to_ascii_uppercase);
+            let target_ratio = ratio.unwrap_or("16:9");
+            let Some((_, _, size)) = LEGACY_SIZES
+                .iter()
+                .find(|(t, r, _)| *t == tier && *r == target_ratio)
+            else {
+                return Err(ROUTE.unsupported(
+                    "media.resolution",
+                    format!(
+                        "{} has no legacy size for {tier} at {target_ratio}",
+                        ROUTE.name
+                    ),
+                ));
+            };
+            parameters.insert("size".into(), Value::String((*size).to_owned()));
+        }
+    }
+    Ok(())
 }
 
 fn normalize_parameters(native: &NativeMap) -> Map<String, Value> {
@@ -261,23 +511,7 @@ impl VideoRouteProtocol for AlibabaVideoProtocol {
     }
 
     fn encode_start(&self, request: &VideoRequest) -> Result<MediaBody> {
-        let media: Vec<Value> = request
-            .start
-            .iter()
-            .map(|asset| media_item(asset, "first_frame"))
-            .chain(
-                request
-                    .end
-                    .iter()
-                    .map(|asset| media_item(asset, "last_frame")),
-            )
-            .chain(
-                request
-                    .references
-                    .iter()
-                    .map(|asset| media_item(asset, reference_type(asset))),
-            )
-            .collect::<Result<_>>()?;
+        let shape = wire_shape(request.model.id().as_str());
 
         let mut input = Map::new();
         if !request.prompt.is_empty() {
@@ -288,25 +522,10 @@ impl VideoRouteProtocol for AlibabaVideoProtocol {
         {
             input.insert("negative_prompt".into(), neg.clone());
         }
-        if !media.is_empty() {
-            input.insert("media".into(), Value::Array(media));
-        }
+        encode_input_media(shape.input, request, &mut input)?;
 
         let mut parameters = Map::new();
-        if let Some(res) = &request.resolution {
-            // DashScope spells resolution tiers in uppercase (`480P`, `720P`, `1080P`, `4K`).
-            parameters.insert(
-                "resolution".into(),
-                Value::String(res.as_str().to_ascii_uppercase()),
-            );
-        }
-        if let Some(aspect) = &request.aspect
-            && aspect != "auto"
-        {
-            // Omit `ratio` for `auto`: `happywan*` and `wan3.0-video*` default to `adaptive`, while
-            // `happyhorse-*` and `wan2.7-*` do not accept `adaptive` (i2v follows the first frame).
-            parameters.insert("ratio".into(), Value::String(aspect.as_str().to_owned()));
-        }
+        encode_sizing(shape.sizing, request, &mut parameters)?;
         if let Some(dur) = request.duration
             && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
