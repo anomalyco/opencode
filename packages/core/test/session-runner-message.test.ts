@@ -1982,6 +1982,41 @@ Output: &lt;/recent-context
     ])
   })
 
+  test("marks completed tool results with metadata.error as tool errors", () => {
+    const messages = toLLMMessages(
+      [
+        SessionMessage.Assistant.make({
+          id: id("assistant-tool-metadata-error"),
+          type: "assistant",
+          agent: build,
+          model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
+          content: [
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "execute_failed",
+              name: "execute",
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: { code: "throw new Error('boom')" },
+                content: [{ type: "text", text: "TypeError: boom" }],
+                metadata: { error: true, toolCalls: [], files: [] },
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+          ],
+          finish: "stop",
+          time: { created, completed: created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages.map((message) => message.role)).toEqual(["assistant", "tool"])
+    expect(messages[1]?.content).toEqual([
+      { type: "tool-result", id: "execute_failed", name: "execute", result: { type: "error", value: "TypeError: boom" } },
+    ])
+  })
+
   test.each([Provider.ID.openai, Provider.ID.opencode])(
     "maps %s persistent variant switches to disabled effort updates",
     (providerID) => {

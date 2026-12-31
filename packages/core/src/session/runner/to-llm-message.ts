@@ -216,9 +216,10 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
-const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
+const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean, error = false) => {
   const single = content.length === 1 ? content[0] : undefined
   if (single?.type !== "text") return { type: "content" as const, value: content }
+  if (error) return { type: "error" as const, value: single.text }
   if (jsonResult) {
     const parsed = decodeToolInput(single.text)
     if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
@@ -232,7 +233,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
-      result: completedResult(tool.state.content, jsonResult),
+      result: completedResult(tool.state.content, jsonResult, tool.state.metadata?.error === true),
       providerExecuted: tool.executed,
       native,
     })
