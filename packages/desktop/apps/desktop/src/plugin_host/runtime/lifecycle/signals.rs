@@ -12,6 +12,8 @@ use rune_psychoscript::{Data, JsVal};
 use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
+use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::plugin_host::native::terminal_streams::StreamPayload;
 
 use super::host::{
@@ -74,6 +76,27 @@ fn fire_stream(
             vals.push(size);
         }),
     }
+}
+
+/// Drains every plugin half's terminal streams on a poll tick. Streams carry no pending-work
+/// flag of their own — the plugin dispatch runs only when something wakes it — so the terminal
+/// poll, which ticks every frame the app draws, is where their events meet the plugin.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn poll_streams(app: &mut App) -> bool {
+    let mut ran = false;
+    for i in 0..app.plugins.list.len() {
+        let Some(vm) = app.plugins.list[i].script().and_then(|s| s.vm_id()) else {
+            continue;
+        };
+        let (events, more) = app.drain_streams(i, vm);
+        for (signal, payload) in events {
+            ran |= fire_stream(app, i, signal, payload);
+        }
+        if more {
+            app.run_ro(R::WakePlugin);
+        }
+    }
+    ran
 }
 
 /// Fires plugin `i`'s host signal `name` with `payload`, if its running VM made it.

@@ -468,6 +468,12 @@ pub(crate) fn poll_system(s: &mut App, tx: &mut Tx) -> bool {
     if let Some(m) = ready_module(s) {
         changed |= (m.poll_panel)(s, tx);
     }
+    // Plugin terminal streams have no pending-work flag of their own; this tick is where their
+    // events meet the plugin (see signals::poll_streams).
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        changed |= crate::plugin_host::runtime::lifecycle::signals::poll_streams(s);
+    }
     changed
 }
 
