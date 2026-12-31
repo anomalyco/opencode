@@ -391,7 +391,6 @@ impl PluginLifecycleHost for App {
             A::SetLifeDisabled(i) => self.plugins.list[i].life = Life::Disabled,
             A::CancelRestart(id) => self.plugins.restarts.due.retain(|(k, _)| k != id),
             A::RemovePlugin(i) => { self.plugins.list.remove(i); }
-            #[cfg(not(target_arch = "wasm32"))] A::NotifyBrowserPluginChanged(id) => if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(self); },
             A::ClearPrecompiledAt(i) => { let h: &mut PluginHost = &mut self.plugins; h.list[i].precompiled = None; h.dormant.precompile.clear(&h.list[i].manifest.id); }
             A::RequestPackageReloadAt(i) => { let p = &self.plugins.list[i]; let (id, dir) = (p.manifest.id.clone(), p.origin.dir().map(Path::to_path_buf)); sidecar::request_package_reload(self, &id, dir); }
             #[cfg(target_arch = "wasm32")] A::RequestEngineLoad => engine::request_load(self, None),

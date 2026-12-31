@@ -375,6 +375,26 @@ or transport's message. The reason classes are on `AIError` (`new AIError.Conten
 constructing failures of your own.
 Today `InvalidReasoning` covers one message, Anthropic's ``Invalid `signature` in `thinking` block``.
 
+### Retries
+
+Calls retry transient failures by default with `maxRetries: 2` and jittered exponential backoff (2s to 10s per gap,
+honoring `retryAfterMs` on `RateLimit` and `Provider` errors, capped at `maxDelay`, 60s by default). When retries are
+exhausted, the call fails with the last `AIError` directly. Permanent TLS certificate failures are not retryable, and
+the default predicate caps `Timeout` retries at 3.
+
+- Buffered calls (`generate`, `text`, `embed`, `compact`) retry on `error.isRetryable`.
+- `stream` and `loop` retry a step only before its first event is emitted, so streamed output is never duplicated; each
+  `loop` step gets its own budget.
+- Billed one-shot calls (`image`, `video`, `speech`, `transcription`, `decide`) retry only when the provider clearly
+  did not run the request (`RateLimit`, HTTP `503`/`529`, `x-should-retry`, or `Network` failures with
+  `delivery: "not-sent"` or `ECONNREFUSED`/`ENOTFOUND`/`EAI_AGAIN`; never `ContentFilter`). Queued media calls apply
+  `retry` only to submission (not polling or `cancel`); `status` and `result` keep their own transient-read retry.
+
+Pass `retry` as `boolean | RetryOptions` (`{ maxRetries?, maxDelay?, shouldRetry?, onRetry? }`) to `AI.make({ retry })`
+or per call in the second-argument options (`{ retry: false }` disables retries; `maxDelay` is milliseconds in
+`@opencode/ai` and a `Duration.Input` in `@opencode/ai/effect`). `@opencode/ai/effect` also exports
+`Retry.schedule(options?)` for composing the same backoff as an Effect `Schedule`.
+
 ### Raw provider events
 
 Set `includeRaw: true` on a request to also receive every provider frame as `{ type: "raw", data }`, in order and
@@ -2309,7 +2329,7 @@ const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bund
 
 Request options in order of stability:
 
-1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai/effect`), plus `reasoning?: ReasoningEffort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, or any provider string). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Unknown strings pass through unclamped; known values are clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field with precedence `model.options.native < reasoning < request.native`.
+1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai/effect`), plus `reasoning?: ReasoningEffort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, or any provider string). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Unknown strings pass through unclamped; known values are clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field (also enabling visible reasoning summaries on Anthropic Messages, Bedrock Converse Claude, Google Interactions, and Responses APIs, plus `reasoning.encrypted_content` on Responses APIs) with precedence `model.options.native < reasoning < request.native`.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`native: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing). Every API maps the keys it types to its own fields and sends any other key as written, so a parameter the API doesn't type yet still reaches the provider. A text request puts unknown keys at the top level of the body, except Gemini, which puts them in `generationConfig` with its other generation settings, and Bedrock Converse, which puts them in `additionalModelRequestFields`. A field the API maps from a typed key wins over the same field written directly, and a typed key the API has no field for, such as `reasoningSummary` on Chat Completions, isn't sent. Media routes put unknown keys where their provider takes parameters: the top level, `generationConfig`, `parameters`, the query or a multipart field. A language model's `model.api.nativeKeys` lists the keys its API types.
 4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; zero, negative, and non-finite values are rejected with `InvalidRequest` (matching `HttpTimeout`). `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.

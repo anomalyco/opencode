@@ -478,6 +478,8 @@ fn browser_step_frame(p: &Pal, slots: BrowserStepSlots) -> El {
     let has_buttons = slots.copy_btn.is_some() || slots.open_btn.is_some() || slots.submit_btn.is_some();
     let buttons = has_buttons.then(|| {
         row()
+            .shrink()
+            .min_w(0.0)
             .flex_wrap()
             .justify_end()
             .center_y()

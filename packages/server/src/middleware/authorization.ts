@@ -133,7 +133,7 @@ export const authorizationLayer = Layer.effect(
           if (ticket !== undefined && path !== undefined && ServerAuth.verifyFileTicket(ticket, path, config))
             return yield* effect
         }
-        // Browser stream tunnel upgrades authenticate with a short-lived, single-use attachment-bound ticket
+        // Browser stream tunnel upgrades authenticate with a short-lived, single-use connection-bound ticket
         // in the x-opencode-browser-ticket header, consumed atomically by the handler.
         if (route.route.path === BROWSER_TUNNEL_PATH && hasBrowserTunnelUpgrade(request)) return yield* effect
         if (yield* authorizedRequest(request, config)) return yield* effect

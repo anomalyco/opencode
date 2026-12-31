@@ -328,10 +328,7 @@ const layer = Layer.effect(
       // Only execute saves its run ID on the running part for a restarted server to wait on; any other durable call
       // runs the durable execute itself, which always cancels on failure.
       const runnable =
-        phases === undefined ||
-        tool.name !== "execute" ||
-        context.codemode === true ||
-        !flags.current().full_codemode.enabled
+        phases === undefined || tool.name !== "execute" || context.codemode === true
           ? tool
           : { ...tool, execute: (decoded: unknown, call: Tool.Context) => runDurable(phases, decoded, call) }
       const execution = yield* execute(runnable, input, { ...context, tool: calls(reachable, context) }).pipe(toResult)
@@ -725,7 +722,7 @@ const layer = Layer.effect(
                 initial,
                 input.call.input,
                 initialCodemode ? { ...context, codemode: true } : context,
-              )
+              ).pipe(Effect.provideService(CodeModeTool.DirectOffers, (id) => direct.has(id)))
               const requested = input.definitions?.get(event.tool)
               // Preserve session context removal and alias resolution, now after the repair hook.
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
@@ -766,10 +763,7 @@ const layer = Layer.effect(
                     context,
                     run,
                     // Repair strips `background` against shell's Code Mode schema, so read the original call input.
-                    mode.full &&
-                      found.id === "shell" &&
-                      isRecord(input.call.input) &&
-                      input.call.input.background === true
+                    found.id === "shell" && isRecord(input.call.input) && input.call.input.background === true
                       ? { background: true }
                       : undefined,
                   )

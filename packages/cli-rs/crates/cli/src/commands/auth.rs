@@ -3,8 +3,10 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::io::{IsTerminal, Read};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -15,8 +17,8 @@ use opencode_api::generated::{
     ExperimentalIntegrationWellknownAddInput, FormAnswer, FormField, FormValue, FormWhen, FormWhenOp, FormWhenValue,
     IntegrationAttemptMode, IntegrationAttemptStatus, IntegrationCommandAttemptStatus, IntegrationCommandCancelInput,
     IntegrationCommandConnectInput, IntegrationCommandStatusInput, IntegrationConnectExternalInput,
-    IntegrationConnectKeyInput, IntegrationInfo, IntegrationListInput, IntegrationMethod, IntegrationOAuthMethod,
-    IntegrationOauthCancelInput, IntegrationOauthCompleteInput, IntegrationOauthConnectInput,
+    IntegrationConnectKeyInput, IntegrationGetInput, IntegrationInfo, IntegrationListInput, IntegrationMethod,
+    IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput, IntegrationOauthConnectInput,
     IntegrationOauthStatusInput, LocationQueryInput, SessionMessageShellExit,
 };
 use opencode_api::js::{UrlError, number_to_string, parse_number, parse_url};
@@ -84,6 +86,30 @@ pub(super) fn require_interactive(message: &str) -> error::Result<()> {
     bail!("{message}")
 }
 
+/// `openUrl`: opens an http(s) URL in the system browser and reports whether launching it succeeded.
+/// Waits up to 500 ms for an immediate opener failure (such as a headless `xdg-open`); a child still running
+/// after that counts as opened and is reaped on the background thread.
+fn open_url(url: &str) -> bool {
+    let Ok(target) = opencode_tui_ui::open::web_url(url) else { return false };
+    run_opener(opencode_tui_ui::open::command(&target))
+}
+
+fn run_opener(mut command: Command) -> bool {
+    let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        return false;
+    };
+    let (tx, rx) = sync_channel(1);
+    std::thread::spawn(move || {
+        let ok = child.wait().is_ok_and(|status| status.code() == Some(0));
+        let _ = tx.send(ok);
+    });
+    match rx.recv_timeout(Duration::from_millis(500)) {
+        Ok(ok) => ok,
+        Err(RecvTimeoutError::Timeout) => true,
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
+}
+
 /// A connection and the runtime its requests run on. Prompts block the main thread between requests,
 /// so the runtime has a worker of its own that keeps the connection's I/O going.
 pub(super) struct Server {
@@ -141,29 +167,66 @@ fn list(context: &Context, args: &AuthListArgs) -> error::Result<()> {
             .collect();
         return print(&pretty(&Value::Array(items))?);
     }
-    let rows: Vec<(&str, &str, &str)> = integrations
+    print(&opencode_tui_ui::terminal_text(&(format_connections(&integrations) + "\n")))
+}
+
+fn format_connections(integrations: &[IntegrationInfo]) -> String {
+    let rows: Vec<(&str, &str, String)> = integrations
         .iter()
         .flat_map(|integration| {
-            integration.connections.iter().map(|connection| match connection {
-                ConnectionInfo::Credential(credential) => {
-                    (integration.name.as_str(), credential.label.as_str(), "stored")
+            let stored = credentials(integration);
+            let active_id = (stored.len() > 1).then(|| stored[0].0);
+            integration.connections.iter().map(move |connection| {
+                let (source, base, is_active, status) = match connection {
+                    ConnectionInfo::Credential(credential) => (
+                        credential.label.as_str(),
+                        "stored",
+                        active_id == Some(credential.id.as_str()),
+                        credential.status.as_ref().map(|status| (status.status.as_str(), status.message.as_str())),
+                    ),
+                    ConnectionInfo::Env(env) => (
+                        env.name.as_str(),
+                        "environment",
+                        false,
+                        env.status.as_ref().map(|status| (status.status.as_str(), status.message.as_str())),
+                    ),
+                    ConnectionInfo::Unknown(value) => (
+                        value["name"].as_str().unwrap_or("undefined"),
+                        "environment",
+                        false,
+                        value["status"]["status"]
+                            .as_str()
+                            .map(|status| (status, value["status"]["message"].as_str().unwrap_or(""))),
+                    ),
+                };
+                let mut details = Vec::new();
+                if is_active {
+                    details.push("active".to_owned());
                 }
-                ConnectionInfo::Env(env) => (integration.name.as_str(), env.name.as_str(), "environment"),
-                ConnectionInfo::Unknown(value) => {
-                    (integration.name.as_str(), value["name"].as_str().unwrap_or("undefined"), "environment")
+                if let Some(("needs_auth", message)) = status {
+                    details.push(if message.is_empty() {
+                        "re-auth required".to_owned()
+                    } else {
+                        format!("re-auth required: {message}")
+                    });
                 }
+                let kind =
+                    if details.is_empty() { base.to_owned() } else { format!("{base} ({})", details.join(", ")) };
+                (integration.name.as_str(), source, kind)
             })
         })
         .collect();
     if rows.is_empty() {
-        return print("No authenticated integrations\n");
+        return "No authenticated integrations".to_owned();
     }
     let width = rows.iter().map(|row| js_length(row.0)).max().unwrap_or(0) + 2;
-    let lines: Vec<String> = rows
-        .iter()
-        .map(|(integration, source, kind)| format!("{}{}{kind}", pad_end(integration, width), pad_end(source, 28)))
-        .collect();
-    print(&opencode_tui_ui::terminal_text(&(lines.join("\n") + "\n")))
+    let source_width = rows.iter().map(|row| js_length(row.1) + 2).max().unwrap_or(0).max(28);
+    rows.iter()
+        .map(|(integration, source, kind)| {
+            format!("{}{}{kind}", pad_end(integration, width), pad_end(source, source_width))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn export(context: &Context, args: &AuthExportArgs) -> error::Result<()> {
@@ -417,7 +480,11 @@ fn account(context: &Context, args: &AuthAccountArgs, action: Action) -> error::
             "Failed to remove credential",
         ),
         Action::Switch => {
-            ("Switching account...", format!("Switched account for {}", integration.name), "Failed to switch account")
+            let label = credentials(integration)
+                .into_iter()
+                .find(|(id, _)| *id == credential)
+                .map_or(credential.as_str(), |(_, label)| label);
+            ("Switching account...", format!("Switched {} to {label}", integration.name), "Failed to switch account")
         }
     };
     progress.start(start);
@@ -546,7 +613,9 @@ fn credentials(integration: &IntegrationInfo) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// `resolveIntegration`: by ID (without trailing slashes), else by a unique name, ignoring case.
+const ALIASES: [(&str, &str); 3] = [("console", "opencode"), ("zen", "opencode"), ("go", "opencode")];
+
+/// `resolveIntegration`: by ID (without trailing slashes), else by a unique name ignoring case, else by alias.
 pub(super) fn resolve_integration<'a>(
     integrations: &'a [IntegrationInfo],
     target: &str,
@@ -555,13 +624,19 @@ pub(super) fn resolve_integration<'a>(
     if let Some(integration) = integrations.iter().find(|integration| integration.id.as_str() == normalized) {
         return Ok(integration);
     }
-    let matches: Vec<&IntegrationInfo> = integrations
-        .iter()
-        .filter(|integration| integration.name.to_lowercase() == normalized.to_lowercase())
-        .collect();
+    let lower = normalized.to_lowercase();
+    let matches: Vec<&IntegrationInfo> =
+        integrations.iter().filter(|integration| integration.name.to_lowercase() == lower).collect();
     match matches.as_slice() {
         [integration] => Ok(integration),
-        [] => bail!("Integration not found: {target}"),
+        [] => {
+            if let Some((_, alias)) = ALIASES.iter().find(|(name, _)| *name == lower)
+                && let Some(integration) = integrations.iter().find(|integration| integration.id.as_str() == *alias)
+            {
+                return Ok(integration);
+            }
+            bail!("Integration not found: {target}")
+        }
         _ => {
             let ids: Vec<&str> = matches.iter().map(|integration| integration.id.as_str()).collect();
             bail!("Integration name \"{target}\" is ambiguous: {}", ids.join(", "))
@@ -575,7 +650,9 @@ pub(super) fn resolve_integration<'a>(
 
 // Picker order under “Popular”.
 const PRIORITY: [&str; 8] =
-    ["opencode-go", "opencode", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+    ["opencode", "opencode-go", "google-ai-plan", "openai", "anthropic", "claude-agent", "github-copilot", "google"];
+const CATEGORIES: [&str; 3] = ["Popular", "MCP", "Services"];
+const KEYWORDS: [(&str, &[&str]); 1] = [("opencode", &["console", "go", "zen", "plus", "account"])];
 
 fn login(context: &Context, args: &AuthLoginArgs) -> error::Result<()> {
     if args.target.is_none() {
@@ -648,8 +725,9 @@ fn is_web_url(target: &str) -> error::Result<bool> {
 
 // OpenCode Go connects through OpenCode, so it's only offered to people who already saved a Go key.
 fn login_choices(integrations: &[IntegrationInfo]) -> Vec<IntegrationChoice> {
-    let mcp = |integration: &IntegrationInfo| {
-        integration.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(Value::as_str) == Some("mcp")
+    let category_rank = |integration: &IntegrationInfo| {
+        let category = integration_category(integration);
+        CATEGORIES.iter().position(|name| *name == category).unwrap_or(CATEGORIES.len())
     };
     let priority = |integration: &IntegrationInfo| {
         PRIORITY.iter().position(|id| *id == integration.id.as_str()).unwrap_or(PRIORITY.len())
@@ -663,8 +741,8 @@ fn login_choices(integrations: &[IntegrationInfo]) -> Vec<IntegrationChoice> {
         })
         .collect();
     choices.sort_by(|a, b| {
-        mcp(b)
-            .cmp(&mcp(a))
+        category_rank(a)
+            .cmp(&category_rank(b))
             .then_with(|| priority(a).cmp(&priority(b)))
             .then_with(|| locale_compare(&a.name, &b.name))
             .then_with(|| locale_compare(a.id.as_str(), b.id.as_str()))
@@ -674,17 +752,26 @@ fn login_choices(integrations: &[IntegrationInfo]) -> Vec<IntegrationChoice> {
         .map(|integration| IntegrationChoice {
             value: integration.id.to_string(),
             label: integration.name.clone(),
-            category: if mcp(integration) {
-                "MCP"
-            } else if priority(integration) < PRIORITY.len() {
-                "Popular"
-            } else {
-                "Services"
-            },
+            category: integration_category(integration),
             connected: !integration.connections.is_empty(),
             hint: None,
+            keywords: KEYWORDS
+                .iter()
+                .find(|(id, _)| *id == integration.id.as_str())
+                .map_or(&[], |(_, keywords)| *keywords),
         })
         .collect()
+}
+
+fn integration_category(integration: &IntegrationInfo) -> &'static str {
+    if integration.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(Value::as_str) == Some("mcp")
+    {
+        return "MCP";
+    }
+    if PRIORITY.contains(&integration.id.as_str()) {
+        return "Popular";
+    }
+    "Services"
 }
 
 /// The methods a person can log in with (all but environment variables), API keys last.
@@ -763,17 +850,17 @@ fn resolve_method<'a>(methods: &[&'a IntegrationMethod], target: &str) -> error:
     }
 }
 
-/// Runs `request` under a spinner that ends with `done` or, on failure, with `Authentication failed`.
+/// Runs `request` under a spinner that ends with `done()` or, on failure, with `Authentication failed`.
 fn saving<T, E: Into<error::Error>>(
     start: &str,
-    done: &str,
+    done: impl FnOnce() -> String,
     request: impl FnOnce() -> Result<T, E>,
 ) -> error::Result<T> {
     let mut progress = prompt::spinner();
     progress.start(start);
     match request() {
         Ok(value) => {
-            progress.stop(done);
+            progress.stop(&done());
             Ok(value)
         }
         Err(error) => {
@@ -789,6 +876,11 @@ fn key_login(
     label: Option<&str>,
     answer: Option<FormAnswer>,
 ) -> error::Result<()> {
+    if integration.id.as_str() == "opencode" {
+        prompt::log::info(
+            "Create an API key at https://opencode.ai/console. For interactive use, choose OpenCode account instead.",
+        );
+    }
     require_interactive("API key input requires an interactive terminal")?;
     let message = label.map(str::to_owned).unwrap_or_else(|| format!("Enter your {} API key", integration.name));
     let key = prompt::password(message).validate(required).prompt()?;
@@ -799,9 +891,11 @@ fn key_login(
         answer,
         label: None,
     };
-    saving("Saving credential...", &format!("Connected to {}", integration.name), || {
-        server.run(server.client().integration_connect_key(&input))
-    })
+    saving(
+        "Saving credential...",
+        || connected_message(server, integration),
+        || server.run(server.client().integration_connect_key(&input)),
+    )
 }
 
 fn external_login(
@@ -817,9 +911,11 @@ fn external_login(
         answer,
         label: None,
     };
-    saving("Saving credential...", &format!("Connected to {}", integration.name), || {
-        server.run(server.client().integration_connect_external(&input))
-    })
+    saving(
+        "Saving credential...",
+        || connected_message(server, integration),
+        || server.run(server.client().integration_connect_external(&input)),
+    )
 }
 
 /// The attempt's cancel request, sent when the login ends however it ends (the TS finalizer), and from the
@@ -896,11 +992,9 @@ pub(super) fn oauth_login(
         prompt::log::info(notice);
     }
     prompt::log::info(&attempt.url);
-    if prompt::is_interactive() {
-        // Best effort: without a browser opener, the URL is printed above.
-        let _ = opencode_tui::features::links::open_url(&attempt.url);
+    if prompt::is_interactive() && !open_url(&attempt.url) {
+        prompt::log::warn("Could not open your browser automatically. Open the URL above manually.");
     }
-    let connected = format!("Connected to {}", integration.name);
     if attempt.mode == IntegrationAttemptMode::Code {
         require_interactive("This login requires an interactive terminal to enter the authorization code")?;
         let code = prompt::text("Paste the authorization code").validate(required).prompt()?;
@@ -910,9 +1004,11 @@ pub(super) fn oauth_login(
             location,
             code: Some(code),
         };
-        saving("Completing authorization...", &connected, || {
-            server.run(server.client().integration_oauth_complete(&input))
-        })?;
+        saving(
+            "Completing authorization...",
+            || connected_message(server, integration),
+            || server.run(server.client().integration_oauth_complete(&input)),
+        )?;
         return Ok(guard);
     }
     // Waits that can last minutes use log lines, not a spinner, so Ctrl+C reaches the signal teardown,
@@ -952,7 +1048,7 @@ pub(super) fn oauth_login(
     }
     match status? {
         IntegrationAttemptStatus::Complete(_) => {
-            prompt::log::success(&connected);
+            prompt::log::success(&connected_message(server, integration));
             Ok(guard)
         }
         IntegrationAttemptStatus::Failed(failed) => bail!("{}", failed.message),
@@ -1057,11 +1153,35 @@ fn command_login(server: &Server, integration: &IntegrationInfo, method: &str) -
     })?;
     match status {
         IntegrationCommandAttemptStatus::Complete(_) => {
-            prompt::log::success(&format!("Connected to {}", integration.name));
+            prompt::log::success(&connected_message(server, integration));
             Ok(guard)
         }
         IntegrationCommandAttemptStatus::Failed(failed) => bail!("{}", failed.message),
         _ => bail!("Authentication expired"),
+    }
+}
+
+const CONNECTED_LABEL_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn connected_message(server: &Server, integration: &IntegrationInfo) -> String {
+    let updated = location().ok().and_then(|location| {
+        let input = IntegrationGetInput { integration_id: integration.id.clone(), location };
+        server
+            .run(async { tokio::time::timeout(CONNECTED_LABEL_TIMEOUT, server.client().integration_get(&input)).await })
+            .ok()?
+            .ok()
+            .map(|response| response.data)
+    });
+    format_connected(&integration.name, updated.as_ref())
+}
+
+fn format_connected(name: &str, updated: Option<&IntegrationInfo>) -> String {
+    let label = updated.and_then(|integration| credentials(integration).into_iter().next().map(|(_, label)| label));
+    match label {
+        Some(label) if !label.is_empty() && label != "default" && label != name => {
+            format!("Connected to {name} ({label})")
+        }
+        _ => format!("Connected to {name}"),
     }
 }
 
@@ -1237,7 +1357,7 @@ fn answer_field(field: &FormField) -> error::Result<Option<FormValue>> {
     match field {
         FormField::External(external) => {
             prompt::log::info(&external.url);
-            let _ = opencode_tui::features::links::open_url(&external.url);
+            let _ = open_url(&external.url);
             let question =
                 if message.is_empty() { "Continue after completing this step?".to_owned() } else { message.clone() };
             if !prompt::confirm(question).initial_value(true).prompt()? {
@@ -1462,6 +1582,7 @@ pub(super) struct IntegrationChoice {
     pub category: &'static str,
     pub connected: bool,
     pub hint: Option<String>,
+    pub keywords: &'static [&'static str],
 }
 
 impl std::fmt::Display for IntegrationChoice {
@@ -1470,8 +1591,16 @@ impl std::fmt::Display for IntegrationChoice {
     }
 }
 
+fn matches_integration(search: &str, choice: &IntegrationChoice) -> bool {
+    let query = search.to_lowercase();
+    [choice.label.as_str(), choice.value.as_str(), choice.category]
+        .into_iter()
+        .chain(choice.keywords.iter().copied())
+        .any(|value| value.to_lowercase().contains(&query))
+}
+
 /// `selectIntegration`: an autocomplete grouped by category, sized to the terminal, that matches the
-/// label, ID, or category. Enter on an empty match asks again.
+/// label, ID, category, or keywords. Enter on an empty match asks again.
 pub(super) fn select_integration(choices: Vec<IntegrationChoice>, kind: &str) -> error::Result<String> {
     // `render_picker` draws the labels and hints itself, so they lose their control characters here.
     let clean = |text: &str| opencode_tui_ui::terminal_text(text).into_owned();
@@ -1485,12 +1614,7 @@ pub(super) fn select_integration(choices: Vec<IntegrationChoice>, kind: &str) ->
         .map(|choice| Choice::new(choice.clone(), choice.label.clone()))
         .collect();
     let result = prompt::autocomplete("", options)
-        .filter(|search, choice| {
-            let search = search.to_lowercase();
-            [&choice.value.label, &choice.value.value, choice.value.category]
-                .iter()
-                .any(|value| value.to_lowercase().contains(&search))
-        })
+        .filter(|search, choice| matches_integration(search, &choice.value))
         .validate(|value| value.is_none().then(|| format!("Select an {kind}")))
         .render(|view| render_picker(view, kind))
         .prompt()?;
@@ -1685,15 +1809,16 @@ mod tests {
         assert_eq!(entries[0].value.to_string(), r#"{"type":"key","key":"k","metadata":{"a":1,"b":3}}"#);
     }
 
+    fn integration(id: &str, name: &str, metadata: Option<&str>, connections: &str) -> IntegrationInfo {
+        let metadata = metadata.map(|value| format!(r#","metadata":{value}"#)).unwrap_or_default();
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","name":"{name}"{metadata},"methods":[{{"type":"key"}}],"connections":[{connections}]}}"#
+        ))
+        .unwrap()
+    }
+
     #[test]
-    fn login_choices_group_and_order_like_connect() {
-        let integration = |id: &str, name: &str, metadata: Option<&str>, connection: &str| -> IntegrationInfo {
-            let metadata = metadata.map(|value| format!(r#","metadata":{value}"#)).unwrap_or_default();
-            serde_json::from_str(&format!(
-                r#"{{"id":"{id}","name":"{name}"{metadata},"methods":[{{"type":"key"}}],"connections":[{connection}]}}"#
-            ))
-            .unwrap()
-        };
+    fn login_choices_rank_opencode_first_and_match_keywords() {
         let go = r#"{"type":"credential","id":"go","label":"Go","method":"key"}"#;
         let choices = login_choices(&[
             integration("mistral", "Mistral", None, ""),
@@ -1705,7 +1830,7 @@ mod tests {
             integration("google-ai-plan", "Google AI Ultra plan", None, ""),
             integration("linear", "Linear", Some(r#"{"source":"mcp"}"#), ""),
             integration("github", "GitHub", Some(r#"{"source":"mcp"}"#), ""),
-            integration("opencode", "OpenCode Console", None, ""),
+            integration("opencode", "OpenCode", None, ""),
             integration("opencode-go", "OpenCode Go", None, go),
         ]);
         let actual: Vec<(&str, &str, bool)> =
@@ -1713,40 +1838,95 @@ mod tests {
         assert_eq!(
             actual,
             [
-                ("github", "MCP", false),
-                ("linear", "MCP", false),
-                ("opencode-go", "Popular", true),
                 ("opencode", "Popular", false),
+                ("opencode-go", "Popular", true),
                 ("google-ai-plan", "Popular", false),
                 ("openai", "Popular", false),
                 ("anthropic", "Popular", false),
                 ("claude-agent", "Popular", false),
                 ("github-copilot", "Popular", false),
                 ("google", "Popular", false),
+                ("github", "MCP", false),
+                ("linear", "MCP", false),
                 ("mistral", "Services", false),
             ]
         );
+        for term in ["console", "go", "zen", "plus", "account", "CONSOLE"] {
+            assert!(matches_integration(term, &choices[0]), "{term}");
+        }
+        assert!(!matches_integration("unrelated", &choices[0]));
     }
 
     #[test]
     fn login_choices_hide_opencode_go_until_a_go_key_is_saved() {
-        let integration = |id: &str, connection: &str| -> IntegrationInfo {
-            serde_json::from_str(&format!(
-                r#"{{"id":"{id}","name":"{id}","methods":[{{"type":"key"}}],"connections":[{connection}]}}"#
-            ))
-            .unwrap()
-        };
         let values = |connection: &str| -> Vec<String> {
-            login_choices(&[integration("opencode", ""), integration("opencode-go", connection)])
-                .into_iter()
-                .map(|choice| choice.value)
-                .collect()
+            login_choices(&[
+                integration("opencode", "OpenCode", None, ""),
+                integration("opencode-go", "OpenCode Go", None, connection),
+            ])
+            .into_iter()
+            .map(|choice| choice.value)
+            .collect()
         };
         assert_eq!(values(r#"{"type":"env","name":"OPENCODE_API_KEY"}"#), ["opencode"]);
         assert_eq!(
             values(r#"{"type":"credential","id":"go","label":"Go","method":"key"}"#),
-            ["opencode-go", "opencode"]
+            ["opencode", "opencode-go"]
         );
+    }
+
+    #[test]
+    fn resolves_opencode_aliases_without_overriding_exact_matches() {
+        let mut list =
+            vec![integration("opencode", "OpenCode", None, ""), integration("opencode-go", "OpenCode Go", None, "")];
+        for target in ["console", "zen", "go", "Console"] {
+            assert_eq!(resolve_integration(&list, target).unwrap().id.as_str(), "opencode");
+        }
+        assert_eq!(resolve_integration(&list, "opencode-go").unwrap().id.as_str(), "opencode-go");
+        list.push(integration("mcp_console", "console", Some(r#"{"source":"mcp"}"#), ""));
+        assert_eq!(resolve_integration(&list, "console").unwrap().id.as_str(), "mcp_console");
+    }
+
+    #[test]
+    fn formats_connections_and_connected_labels() {
+        let long = "a".repeat(30);
+        let oc = integration(
+            "opencode",
+            "OpenCode",
+            None,
+            &format!(
+                r#"{{"type":"credential","id":"c1","label":"Acme","method":"oauth"}},{{"type":"credential","id":"c2","label":"{long}","method":"oauth","status":{{"status":"needs_auth","message":"Session expired"}}}},{{"type":"env","name":"OC_KEY","status":{{"status":"needs_auth","message":""}}}}"#
+            ),
+        );
+        let single = integration(
+            "anthropic",
+            "Anthropic",
+            None,
+            r#"{"type":"credential","id":"c3","label":"Anthropic","method":"key"}"#,
+        );
+        let out = format_connections(&[oc.clone(), single.clone()]);
+        let lines: Vec<&str> = out.split('\n').collect();
+        assert_eq!(lines[0], format!("OpenCode   {}stored (active)", pad_end("Acme", 32)));
+        assert_eq!(lines[1], format!("OpenCode   {long}  stored (re-auth required: Session expired)"));
+        assert_eq!(lines[2], format!("OpenCode   {}environment (re-auth required)", pad_end("OC_KEY", 32)));
+        assert_eq!(lines[3], format!("Anthropic  {}stored", pad_end("Anthropic", 32)));
+        assert_eq!(format_connections(&[]), "No authenticated integrations");
+        assert_eq!(format_connected("OpenCode", Some(&oc)), "Connected to OpenCode (Acme)");
+        assert_eq!(format_connected("Anthropic", Some(&single)), "Connected to Anthropic");
+        let default = integration("x", "X", None, r#"{"type":"credential","id":"c","label":"default","method":"key"}"#);
+        assert_eq!(format_connected("X", Some(&default)), "Connected to X");
+        assert_eq!(format_connected("X", None), "Connected to X");
+    }
+
+    #[test]
+    fn open_url_rejects_invalid_urls_and_failed_openers() {
+        assert!(!open_url("not-a-browser-url"));
+        assert!(!run_opener(Command::new("opencode-nonexistent-opener")));
+        #[cfg(unix)]
+        {
+            assert!(run_opener(Command::new("true")));
+            assert!(!run_opener(Command::new("false")));
+        }
     }
 
     #[test]

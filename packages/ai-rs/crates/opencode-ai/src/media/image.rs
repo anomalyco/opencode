@@ -351,37 +351,63 @@ impl<'a> ImageClient<'a> {
         validate_image_request(&request)?;
         match protocol.kind() {
             MediaProtocolKind::Inline => {
-                let (resolved, body, response) = self
-                    .submit_request(request, &protocol, MediaMode::Generate, &run_options)
-                    .await?;
-                protocol
-                    .decode_inline(
-                        response,
-                        DecodeContext {
-                            request: resolved,
-                            body,
-                            mode: MediaMode::Generate,
-                            clock: self.client.clock().clone(),
-                        },
-                    )
-                    .await
+                crate::retry::retry_future(
+                    self.client.retry_for(&run_options),
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().as_ref(),
+                    || async {
+                        let (resolved, body, response) = self
+                            .submit_request(
+                                request.clone(),
+                                &protocol,
+                                MediaMode::Generate,
+                                &run_options,
+                            )
+                            .await?;
+                        protocol
+                            .decode_inline(
+                                response,
+                                DecodeContext {
+                                    request: resolved,
+                                    body,
+                                    mode: MediaMode::Generate,
+                                    clock: self.client.clock().clone(),
+                                },
+                            )
+                            .await
+                    },
+                )
+                .await
             }
             MediaProtocolKind::Stream => {
-                let (resolved, body, response) = self
-                    .submit_request(request, &protocol, MediaMode::Generate, &run_options)
-                    .await?;
-                protocol
-                    .decode_stream(
-                        response,
-                        DecodeContext {
-                            request: resolved,
-                            body,
-                            mode: MediaMode::Generate,
-                            clock: self.client.clock().clone(),
-                        },
-                    )
-                    .collect_response()
-                    .await
+                crate::retry::retry_future(
+                    self.client.retry_for(&run_options),
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().as_ref(),
+                    || async {
+                        let (resolved, body, response) = self
+                            .submit_request(
+                                request.clone(),
+                                &protocol,
+                                MediaMode::Generate,
+                                &run_options,
+                            )
+                            .await?;
+                        protocol
+                            .decode_stream(
+                                response,
+                                DecodeContext {
+                                    request: resolved,
+                                    body,
+                                    mode: MediaMode::Generate,
+                                    clock: self.client.clock().clone(),
+                                },
+                            )
+                            .collect_response()
+                            .await
+                    },
+                )
+                .await
             }
             MediaProtocolKind::Queued => {
                 let poll = await_options.resolved_poll();
@@ -411,18 +437,35 @@ impl<'a> ImageClient<'a> {
         validate_image_request(&request)?;
         match protocol.kind() {
             MediaProtocolKind::Stream => {
-                let (resolved, body, response) = self
-                    .submit_request(request, &protocol, MediaMode::Stream, &run_options)
-                    .await?;
-                Ok(protocol.decode_stream(
-                    response,
-                    DecodeContext {
-                        request: resolved,
-                        body,
-                        mode: MediaMode::Stream,
-                        clock: self.client.clock().clone(),
+                let client = self.client.clone();
+                let retry = self.client.retry_for(&run_options).clone();
+                let stream = crate::retry::retry_stream(
+                    &retry,
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().clone(),
+                    move || {
+                        let client = client.clone();
+                        let request = request.clone();
+                        let protocol = protocol.clone();
+                        let run_options = run_options.clone();
+                        async move {
+                            let (resolved, body, response) = ImageClient::new(&client)
+                                .submit_request(request, &protocol, MediaMode::Stream, &run_options)
+                                .await?;
+                            Ok(protocol.decode_stream(
+                                response,
+                                DecodeContext {
+                                    request: resolved,
+                                    body,
+                                    mode: MediaMode::Stream,
+                                    clock: client.clock().clone(),
+                                },
+                            ))
+                        }
                     },
-                ))
+                )
+                .await?;
+                Ok(ImageEventStream::new(stream))
             }
             MediaProtocolKind::Inline => {
                 let response = self.run_generate(request, await_options).await?;
@@ -598,20 +641,28 @@ impl<'a> ImageClient<'a> {
         )?);
         let body = protocol.encode_request(&request, MediaMode::Generate)?;
         let path = protocol.path(&request, MediaMode::Generate);
-        let response =
-            submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
         let model = request.model.clone();
-        let started = protocol
-            .decode_start(
-                response,
-                DecodeContext {
-                    request,
-                    body,
-                    mode: MediaMode::Generate,
-                    clock: self.client.clock().clone(),
-                },
-            )
-            .await?;
+        let started = crate::retry::retry_future(
+            self.client.retry_for(run_options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                let response =
+                    submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
+                protocol
+                    .decode_start(
+                        response,
+                        DecodeContext {
+                            request: request.clone(),
+                            body: body.clone(),
+                            mode: MediaMode::Generate,
+                            clock: self.client.clock().clone(),
+                        },
+                    )
+                    .await
+            },
+        )
+        .await?;
         let route = build_image_generation_route(
             self.client.clone(),
             model,

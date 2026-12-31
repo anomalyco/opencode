@@ -176,7 +176,7 @@ fn output_at<'m, Id>(
 /// Between a patch group and whatever is beside it (`--timeline-gap-s`, `timeline-next.css`).
 pub const CARD_GAP: f32 = 16.0;
 
-/// Where each script's Output row goes under `full_codemode` (`scriptOutputLayout`).
+/// Where each script's Output row goes in the flat `Execute` layout (`scriptOutputLayout`).
 #[derive(Default)]
 pub struct OutputPlacement<'a> {
     pub after_changes: std::collections::HashSet<&'a str>,

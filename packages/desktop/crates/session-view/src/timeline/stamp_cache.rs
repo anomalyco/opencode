@@ -123,11 +123,10 @@ pub(super) struct TimelineRowCtx {
     pub(super) look: LookStamp,
     pub(super) geom: [u32; 2],
     pub(super) detail: crate::detail::Detail,
-    pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
     pub(super) fold: [u32; 4],
     pub(super) fold_bounce_bits: u32,
-    pub(super) turn_flags: [bool; 7],
+    pub(super) turn_flags: [bool; 6],
     pub(super) tile_knobs: u16,
     pub(super) working_shimmer_knobs: u64,
     pub(super) experiments_ver: (bool, u32, u32),
@@ -184,7 +183,6 @@ impl TimelineRowCtx {
                 tiles: s.timeline_tiles(),
                 source_id: s.transcript_source_id(),
                 detail: s.timeline_detail(),
-                script_diffs: s.full_codemode(session),
                 flatten_cm: s.flatten_code_mode(),
                 wrap_code: s.wrap_code_blocks(),
                 fold_user: s.fold_user_messages(),
@@ -238,7 +236,7 @@ impl TimelineRowCtx {
 
     #[inline]
     pub(super) fn tiles(&self) -> bool {
-        self.turn_flags[5]
+        self.turn_flags[4]
     }
 }
 

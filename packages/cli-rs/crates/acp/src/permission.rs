@@ -158,11 +158,7 @@ async fn completed_diff(file: &FileDiff, hunks: &[patch::Hunk], cwd: &str) -> Op
         })
         .collect();
     let rebuilt = patch::derive(from, &reversed, &new_text).ok()?;
-    (unified::structured_ranges(&rebuilt, &new_text) == unified::ranges(&recorded)).then_some(Diff {
-        path,
-        old_text: Some(rebuilt),
-        new_text,
-    })
+    unified::matches(&recorded, &rebuilt, &new_text).then_some(Diff { path, old_text: Some(rebuilt), new_text })
 }
 
 // A plugin's permission hook can explain why it asks; show that reason above any previews.

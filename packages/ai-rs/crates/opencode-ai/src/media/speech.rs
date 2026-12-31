@@ -425,10 +425,18 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechResponse> {
         self.client.ensure_not_disposed()?;
-        self.run_mode(request, MediaMode::Generate, options)
-            .await?
-            .collect_response()
-            .await
+        crate::retry::retry_future(
+            self.client.retry_for(&options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                self.run_mode(request.clone(), MediaMode::Generate, options.clone())
+                    .await?
+                    .collect_response()
+                    .await
+            },
+        )
+        .await
     }
 
     /// Stream incremental speech audio chunks and timestamps.
@@ -446,7 +454,25 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechEventStream> {
         self.client.ensure_not_disposed()?;
-        self.run_mode(request, MediaMode::Stream, options).await
+        let client = self.client.clone();
+        let retry = self.client.retry_for(&options).clone();
+        let stream = crate::retry::retry_stream(
+            &retry,
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().clone(),
+            move || {
+                let client = client.clone();
+                let request = request.clone();
+                let options = options.clone();
+                async move {
+                    SpeechClient::new(&client)
+                        .run_mode(request, MediaMode::Stream, options)
+                        .await
+                }
+            },
+        )
+        .await?;
+        Ok(SpeechEventStream::new(stream))
     }
 
     async fn run_mode(

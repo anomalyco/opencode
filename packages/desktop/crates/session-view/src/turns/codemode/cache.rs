@@ -10,8 +10,8 @@ use opencode_kit::model::{Attachment, ToolPayload, ToolStatus};
 use super::SyntheticTool;
 
 crate::timeline::lru::borrowed_tuple_key! {
-    struct OwnedKey(String, bool, bool);
-    trait KeyRef -> (&str, bool, bool) { |k| (&k.0, k.1, k.2) }
+    struct OwnedKey(String, bool);
+    trait KeyRef -> (&str, bool) { |k| (&k.0, k.1) }
 }
 
 type Parts = Option<Rc<[Rc<SyntheticTool>]>>;
@@ -163,7 +163,7 @@ impl Cache {
 
 pub(in crate::turns) fn flatten(
     id: &str, status: &ToolStatus, payload: &ToolPayload, files: &[Attachment],
-    script_diffs: bool, execute_block: bool,
+    execute_block: bool,
 ) -> Parts {
     if execute_block || *status == ToolStatus::Pending { return None; }
     let mut h = std::hash::DefaultHasher::new();
@@ -174,14 +174,14 @@ pub(in crate::turns) fn flatten(
         (&file.mime, &file.name, &file.media, inline).hash(&mut h);
     }
     let version = h.finish();
-    let lookup = (id, script_diffs, execute_block);
+    let lookup = (id, execute_block);
     CACHE.with_borrow_mut(|cache| {
         if let Some(part) = cache.parts.get(&lookup as &dyn KeyRef)
             && part.version == version
         {
             return part.parts.clone();
         }
-        let parts = super::flatten_execute_parts(id, status, payload, files, script_diffs, execute_block)
+        let parts = super::flatten_execute_parts(id, status, payload, files, execute_block)
             .map(|parts| parts.into_iter().map(Rc::new).collect::<Rc<[_]>>());
         let (payload_bytes, attachment_bytes) = parts_weight(&parts);
         let weight = payload_bytes.saturating_add(attachment_bytes);
@@ -213,7 +213,7 @@ pub(in crate::turns) fn flatten(
         } else {
             ensure_rest_hook();
             cache.evict_for(weight, KEPT, 0);
-            let key = OwnedKey(id.to_owned(), script_diffs, execute_block);
+            let key = OwnedKey(id.to_owned(), execute_block);
             cache.order.push_back(key.clone());
             cache.parts.insert(key, Part { version, payload_bytes, weight, parts: parts.clone() });
             cache.total_payload_bytes = cache.total_payload_bytes.saturating_add(payload_bytes);

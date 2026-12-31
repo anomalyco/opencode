@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 /// Past this many tracked frames every frame is unavailable until the main frame commits again.
 const MAX_FRAMES: usize = 1024;
+/// Maximum simultaneously attached non-extension dedicated worker sessions per tab.
+const MAX_WORKERS: usize = 256;
 /// Remote objects from the engine's own verified `DOM.resolveNode` replies.
 const MAX_OBJECTS: usize = 512;
 /// Engine-sent message ids start here, far above the app's ids (CEF refuses negative ids).
@@ -33,10 +35,16 @@ pub enum Post {
     None,
     /// The frame must still be usable when the reply arrives (`chromium.ts:1623-1625`).
     Frame(String),
-    /// As `Frame`, and the returned `objectId` becomes usable on this session.
+    /// As `Frame`, and the returned `object.objectId` becomes usable on this session.
     Resolve(String),
+    /// As `Frame`, and the returned `result.objectId` (if any) becomes usable on this session.
+    Eval(String),
+    /// `Page.createIsolatedWorld`: record the returned `executionContextId` for the verified frame.
+    IsolatedWorld(String),
     /// `DOM.getNodeForLocation`: the hit frame must be usable.
     Hit,
+    /// `Page.captureScreenshot` with `captureBeyondViewport` or `clip`: re-sync CEF OSR viewport.
+    RestoreViewport,
     /// `Page.getFrameTree`: ingest, then remove excluded subtrees before the app sees it.
     Tree,
 }
@@ -121,6 +129,9 @@ pub struct EngineCdpLedger {
     overflow: bool,
     main_frame: Option<String>,
     web_sessions: HashMap<String, WebTarget>,
+    /// Dedicated web workers spawned from verified non-extension pages/frames, kept attached for
+    /// offline emulation and console capture with a minimal per-session CDP allow-list.
+    worker_sessions: HashMap<String, WebTarget>,
     extension_targets: HashMap<String, String>,
     extension_contexts: HashSet<String>,
     contexts: HashMap<(i64, Option<String>), String>,
@@ -217,7 +228,10 @@ impl EngineCdpLedger {
     /// reaches every frame of its session (READER-12 #451 critical 1).
     pub fn reach(&self, method: &str, session: Option<&str>, frame_id: Option<&str>, params: &Value) -> Reach {
         // A screenshot captures every frame's pixels, out-of-process ones included.
-        if method.starts_with("Input.") || method == "Page.captureScreenshot" || params.get("uniqueContextId").is_some() {
+        if method.starts_with("Input.")
+            || matches!(method, "Page.captureScreenshot" | "Page.printToPDF" | "Page.startScreencast")
+            || params.get("uniqueContextId").is_some()
+        {
             return Reach::WholeTab;
         }
         let sess = session.map(str::to_owned);
@@ -464,6 +478,21 @@ impl EngineCdpLedger {
         if let Some(s) = session
             && !self.web_sessions.contains_key(s)
         {
+            if self.worker_sessions.get(s).is_some_and(|w| w.announced) {
+                return match method {
+                    "Network.emulateNetworkConditionsByRule"
+                    | "Network.emulateNetworkConditions"
+                    | "Network.enable"
+                    | "Network.disable"
+                    | "Emulation.setUserAgentOverride"
+                    | "Runtime.enable"
+                    | "Runtime.disable"
+                    | "Runtime.discardConsoleEntries"
+                    | "Log.enable"
+                    | "Log.disable" => Ok(Dispatch::Send(Post::None)),
+                    _ => Err(format!("DevTools method '{method}' is not permitted on a dedicated worker session.")),
+                };
+            }
             return Err("TypedCdpCall sessionId is not an engine-verified non-extension iframe session.".into());
         }
         let node_frame = || frame_id.map(str::to_owned).or_else(|| self.session_root(session));
@@ -504,7 +533,7 @@ impl EngineCdpLedger {
             | "DOM.querySelector"
             | "DOM.querySelectorAll"
             | "Accessibility.getPartialAXTree" => {
-                let fid = if let Some(oid) = params.get("objectId").and_then(Value::as_str) {
+                let mut fid = if let Some(oid) = params.get("objectId").and_then(Value::as_str) {
                     let Some((osid, ofid)) = self.objects.get(oid).cloned() else {
                         return Err("TypedCdpCall objectId was not produced by an engine-verified DOM.resolveNode.".into());
                     };
@@ -519,72 +548,126 @@ impl EngineCdpLedger {
                     node_frame().ok_or(UNAVAILABLE_FRAME)?
                 };
                 self.check_frame(&fid, session)?;
+                if method == "DOM.resolveNode"
+                    && let Some(cid) = params.get("executionContextId").filter(|v| !v.is_null())
+                {
+                    let Some(cid) = cid.as_i64() else {
+                        return Err("TypedCdpCall executionContextId must be an integer.".into());
+                    };
+                    let Some(ctx_fid) = self.contexts.get(&(cid, session.map(str::to_owned))).cloned() else {
+                        return Err("TypedCdpCall executionContextId is not an engine-verified execution context.".into());
+                    };
+                    self.check_frame(&ctx_fid, session)?;
+                    fid = ctx_fid;
+                }
                 Ok(Dispatch::Send(if method == "DOM.resolveNode" { Post::Resolve(fid) } else { Post::Frame(fid) }))
             }
-            "Runtime.callFunctionOn" | "Runtime.releaseObject" => {
+            "Page.createIsolatedWorld" => {
+                let fid = params.get("frameId").and_then(Value::as_str).ok_or(UNAVAILABLE_FRAME)?.to_owned();
+                self.check_frame(&fid, session)?;
+                Ok(Dispatch::Send(Post::IsolatedWorld(fid)))
+            }
+            "Runtime.releaseObject" => {
                 let oid = params.get("objectId").and_then(Value::as_str).unwrap_or("");
-                let Some((osid, fid)) = self.objects.get(oid).cloned() else {
-                    return Err("TypedCdpCall objectId was not produced by an engine-verified DOM.resolveNode.".into());
+                let Some((osid, _)) = self.objects.get(oid) else {
+                    return Err("TypedCdpCall objectId was not produced by an engine-verified call.".into());
                 };
                 if osid.as_deref() != session {
                     return Err("TypedCdpCall objectId belongs to another session.".into());
                 }
-                if method == "Runtime.releaseObject" {
-                    self.objects.remove(oid);
-                    return Ok(Dispatch::Send(Post::None));
-                }
+                self.objects.remove(oid);
+                Ok(Dispatch::Send(Post::None))
+            }
+            "Runtime.callFunctionOn" => {
+                let fid = if let Some(oid) = params.get("objectId").and_then(Value::as_str) {
+                    let Some((osid, fid)) = self.objects.get(oid).cloned() else {
+                        return Err("TypedCdpCall objectId was not produced by an engine-verified call.".into());
+                    };
+                    if osid.as_deref() != session {
+                        return Err("TypedCdpCall objectId belongs to another session.".into());
+                    }
+                    fid
+                } else if let Some(cid) = params.get("executionContextId").and_then(Value::as_i64) {
+                    let Some(fid) = self.contexts.get(&(cid, session.map(str::to_owned))).cloned() else {
+                        return Err("TypedCdpCall executionContextId is not an engine-verified execution context.".into());
+                    };
+                    fid
+                } else {
+                    return Err("TypedCdpCall Runtime.callFunctionOn requires a verified objectId or executionContextId.".into());
+                };
                 let foreign = params["arguments"].as_array().is_some_and(|args| {
                     args.iter().filter_map(|a| a.get("objectId").and_then(Value::as_str)).any(|a| {
                         self.objects.get(a).is_none_or(|(s, f)| s.as_deref() != session || self.post_check(f).is_err())
                     })
                 });
                 if foreign {
-                    return Err("TypedCdpCall argument objectId was not produced by an engine-verified DOM.resolveNode.".into());
+                    return Err("TypedCdpCall argument objectId was not produced by an engine-verified call.".into());
                 }
                 self.post_check(&fid)?;
-                Ok(Dispatch::Send(Post::Frame(fid)))
+                Ok(Dispatch::Send(Post::Eval(fid)))
             }
             "Runtime.evaluate" => {
                 let Some(cid) = params.get("contextId").and_then(Value::as_i64) else {
                     return Err("TypedCdpCall Runtime.evaluate requires a verified integer contextId.".into());
                 };
                 let Some(fid) = self.contexts.get(&(cid, session.map(str::to_owned))).cloned() else {
-                    return Err("TypedCdpCall contextId is not an engine-verified main-world execution context.".into());
+                    return Err("TypedCdpCall contextId is not an engine-verified execution context.".into());
                 };
                 self.post_check(&fid)?;
-                Ok(Dispatch::Send(Post::Frame(fid)))
+                Ok(Dispatch::Send(Post::Eval(fid)))
             }
             "DOM.getNodeForLocation" => Ok(Dispatch::Send(Post::Hit)),
             "Page.getFrameTree" => Ok(Dispatch::Send(Post::Tree)),
+            "Page.captureScreenshot"
+                if params.get("captureBeyondViewport") == Some(&Value::Bool(true))
+                    || params.get("clip").is_some_and(|v| !v.is_null()) =>
+            {
+                Ok(Dispatch::Send(Post::RestoreViewport))
+            }
             _ => Ok(Dispatch::Send(Post::None)),
         }
+    }
+
+    fn record_object(&mut self, fid: &str, session: Option<&str>, oid: Option<&str>) -> Result<(), String> {
+        if let Err(err) = self.post_check(fid) {
+            if let Some(oid) = oid {
+                let release = self.msg("Runtime.releaseObject", json!({ "objectId": oid }), session, None);
+                self.outbox.push(release);
+            }
+            return Err(err);
+        }
+        if let Some(oid) = oid {
+            if self.objects.len() >= MAX_OBJECTS
+                && let Some(old) = self.object_order.pop_front()
+            {
+                self.objects.remove(&old);
+            }
+            // Tagged with the frame of the context the object really lives in: a node id is
+            // the renderer's, so the resolved node can be in another same-process frame.
+            let tag = self.object_context_frame(oid, session).unwrap_or_else(|| fid.to_owned());
+            self.objects.insert(oid.to_owned(), (session.map(str::to_owned), tag));
+            self.object_order.push_back(oid.to_owned());
+        }
+        Ok(())
     }
 
     /// Checks a successful typed reply again and rewrites what the app may see.
     pub fn finish_typed(&mut self, post: &Post, session: Option<&str>, result: &mut Value) -> Result<(), String> {
         match post {
-            Post::None => Ok(()),
+            Post::None | Post::RestoreViewport => Ok(()),
             Post::Frame(fid) => self.post_check(fid),
             Post::Resolve(fid) => {
                 let oid = result.get("object").and_then(|o| o.get("objectId")).and_then(Value::as_str);
-                if let Err(err) = self.post_check(fid) {
-                    if let Some(oid) = oid {
-                        let release = self.msg("Runtime.releaseObject", json!({ "objectId": oid }), session, None);
-                        self.outbox.push(release);
-                    }
-                    return Err(err);
-                }
-                if let Some(oid) = oid {
-                    if self.objects.len() >= MAX_OBJECTS
-                        && let Some(old) = self.object_order.pop_front()
-                    {
-                        self.objects.remove(&old);
-                    }
-                    // Tagged with the frame of the context the object really lives in: a node id is
-                    // the renderer's, so the resolved node can be in another same-process frame.
-                    let tag = self.object_context_frame(oid, session).unwrap_or_else(|| fid.clone());
-                    self.objects.insert(oid.to_owned(), (session.map(str::to_owned), tag));
-                    self.object_order.push_back(oid.to_owned());
+                self.record_object(fid, session, oid)
+            }
+            Post::Eval(fid) => {
+                let oid = result.get("result").and_then(|o| o.get("objectId")).and_then(Value::as_str);
+                self.record_object(fid, session, oid)
+            }
+            Post::IsolatedWorld(fid) => {
+                self.post_check(fid)?;
+                if let Some(cid) = result.get("executionContextId").and_then(Value::as_i64) {
+                    self.contexts.insert((cid, session.map(str::to_owned)), fid.clone());
                 }
                 Ok(())
             }
@@ -693,6 +776,24 @@ impl EngineCdpLedger {
             obs.send.push(self.msg("Page.disable", json!({}), Some(sid), None));
             let tree = Some(Internal::Tree { session: Some(sid.to_owned()) });
             obs.send.push(self.msg("Page.getFrameTree", json!({}), Some(sid), tree));
+            self.detach_child_workers(sid, obs);
+        }
+    }
+
+    fn detach_child_workers(&mut self, parent_sid: &str, obs: &mut Observed) {
+        let mut queue = vec![parent_sid.to_owned()];
+        while let Some(parent) = queue.pop() {
+            let children: Vec<String> = self
+                .worker_sessions
+                .iter()
+                .filter(|(_, w)| w.parent_session.as_deref() == Some(parent.as_str()))
+                .map(|(s, _)| s.clone())
+                .collect();
+            for child in children {
+                self.worker_sessions.remove(&child);
+                obs.send.push(self.msg("Target.detachFromTarget", json!({ "sessionId": child }), Some(&parent), None));
+                queue.push(child);
+            }
         }
     }
 
@@ -722,6 +823,7 @@ impl EngineCdpLedger {
         let mut obs = Observed::default();
         let from_extension = session.is_some_and(|s| self.extension_targets.contains_key(s));
         let known = session.is_none_or(|s| self.web_sessions.get(s).is_some_and(|w| w.announced));
+        let from_worker = session.is_some_and(|s| self.worker_sessions.get(s).is_some_and(|w| w.announced));
         match method {
             "Target.attachedToTarget" => {
                 self.on_attached(params, session, &mut obs);
@@ -743,6 +845,10 @@ impl EngineCdpLedger {
                     if self.web_sessions.remove(sid).is_some_and(|w| w.announced) {
                         obs.forward = true;
                     }
+                    if self.worker_sessions.remove(sid).is_some_and(|w| w.announced) {
+                        obs.forward = true;
+                    }
+                    self.worker_sessions.retain(|_, w| w.parent_session.as_deref() != Some(sid));
                     if self.extension_targets.remove(sid).is_some() {
                         self.exclusion_revision = self.exclusion_revision.wrapping_add(1);
                     }
@@ -762,6 +868,27 @@ impl EngineCdpLedger {
                     } else {
                         self.announce_web_session(&sid, url, &mut obs);
                         obs.forward = self.web_sessions.get(&sid).is_some_and(|w| w.announced);
+                    }
+                    return obs;
+                }
+                let wsid = self.worker_sessions.iter().find(|(_, w)| w.target == target).map(|(s, _)| s.clone());
+                if let Some(wsid) = wsid {
+                    if extension_origin(url) || (!url.is_empty() && !input_document(url, "")) {
+                        if let Some(w) = self.worker_sessions.remove(&wsid) {
+                            let detach = self.msg("Target.detachFromTarget", json!({ "sessionId": wsid }), w.parent_session.as_deref(), None);
+                            obs.send.push(detach);
+                            self.detach_child_workers(&wsid, &mut obs);
+                        }
+                    } else if !url.is_empty()
+                        && let Some(w) = self.worker_sessions.get_mut(&wsid)
+                    {
+                        if let Some(info) = w.attach.get_mut("targetInfo").and_then(Value::as_object_mut) {
+                            info.insert("url".into(), json!(url));
+                        }
+                        if !w.announced {
+                            w.announced = true;
+                            obs.announce.push((w.attach.clone(), w.parent_session.clone()));
+                        }
                     }
                 }
                 return obs;
@@ -818,22 +945,23 @@ impl EngineCdpLedger {
             }
             "Runtime.consoleAPICalled" => {
                 let cid = params.get("executionContextId").and_then(Value::as_i64);
-                obs.forward = known && !from_extension && self.page_context(cid, session) && !extension_stack(&params["stackTrace"]);
+                obs.forward = (from_worker || (known && self.page_context(cid, session)))
+                    && !from_extension
+                    && !extension_stack(&params["stackTrace"]);
                 return obs;
             }
             "Runtime.exceptionThrown" => {
                 let details = &params["exceptionDetails"];
                 let cid = details.get("executionContextId").and_then(Value::as_i64);
-                obs.forward = known
+                obs.forward = (from_worker || (known && self.page_context(cid, session)))
                     && !from_extension
-                    && self.page_context(cid, session)
                     && !details.get("url").and_then(Value::as_str).is_some_and(extension_origin)
                     && !extension_stack(&details["stackTrace"]);
                 return obs;
             }
             "Log.entryAdded" => {
                 let entry = &params["entry"];
-                obs.forward = known
+                obs.forward = (from_worker || known)
                     && !from_extension
                     && !entry.get("url").and_then(Value::as_str).is_some_and(extension_origin)
                     && !extension_stack(&entry["stackTrace"]);
@@ -912,10 +1040,35 @@ impl EngineCdpLedger {
                 obs.send.push(detach);
                 return;
             }
-            // A web worker opens no chooser and asks for no device: let it run and leave its session
-            // (`child-targets.ts:22-29`). Its errors never matter.
             let worker = Some(Internal::Resume { session: child.to_owned(), worker: true });
             let resume = self.msg("Runtime.runIfWaitingForDebugger", json!({}), Some(child), worker);
+            // Keep dedicated workers spawned by a verified non-extension page/frame attached so
+            // `browse` can propagate offline emulation (`Network.emulateNetworkConditionsByRule`)
+            // and capture worker console output. Other non-iframe targets resume and detach.
+            let parent_ok = match parent {
+                None => self.main_frame.as_deref().is_none_or(|mf| !self.excluded(mf)),
+                Some(p) => self.web_sessions.contains_key(p) || self.worker_sessions.contains_key(p),
+            };
+            let parent_frame_ok = info
+                .get("parentFrameId")
+                .and_then(Value::as_str)
+                .is_none_or(|pf| !self.excluded(pf));
+            if ty == "worker"
+                && self.worker_sessions.len() < MAX_WORKERS
+                && parent_ok
+                && parent_frame_ok
+                && !extension_origin(url)
+                && (url.is_empty() || input_document(url, ""))
+            {
+                let announced = !url.is_empty();
+                self.worker_sessions.insert(
+                    child.to_owned(),
+                    WebTarget { target, parent_session: parent.map(str::to_owned), attach: params.clone(), announced },
+                );
+                obs.send.push(resume);
+                obs.forward = announced;
+                return;
+            }
             obs.send.extend([resume, detach]);
             return;
         }
@@ -1100,7 +1253,13 @@ impl EngineCdpLedger {
         self.internal.clear();
         self.guarded_ext_frames.clear();
         self.guard_waiters.clear();
-        let sessions: Vec<String> = self.web_sessions.keys().chain(self.extension_targets.keys()).cloned().collect();
+        let sessions: Vec<String> = self
+            .web_sessions
+            .keys()
+            .chain(self.worker_sessions.keys())
+            .chain(self.extension_targets.keys())
+            .cloned()
+            .collect();
         let mut out: Vec<String> = sessions
             .iter()
             .map(|s| self.msg("Runtime.runIfWaitingForDebugger", json!({}), Some(s), None))
@@ -1114,6 +1273,15 @@ impl EngineCdpLedger {
     /// An internal `Runtime.disable` on `session`, sent before the app's own `Runtime.enable`.
     pub fn runtime_disable(&mut self, session: Option<&str>) -> String {
         self.msg("Runtime.disable", json!({}), session, None)
+    }
+
+    /// An internal `Network.enable` on a verified dedicated worker session, sent before
+    /// `Network.emulateNetworkConditionsByRule` when going offline so Chromium's worker
+    /// `NetworkHandler` applies the throttling rule (worker `Network.*` events stay unforwarded).
+    pub fn worker_network_enable(&mut self, session: &str) -> Option<String> {
+        self.worker_sessions
+            .contains_key(session)
+            .then(|| self.msg("Network.enable", json!({}), Some(session), None))
     }
 
     /// Returns announced web OOPIFs ordered parents-before-children so nested clean OOPIFs attach
@@ -1138,6 +1306,16 @@ impl EngineCdpLedger {
             }
         }
         for (sid, w) in &self.web_sessions {
+            if w.announced && emitted.insert(sid.as_str()) {
+                out.push((w.attach.clone(), w.parent_session.clone()));
+            }
+        }
+        for (sid, w) in &self.worker_sessions {
+            if w.announced && w.parent_session.as_deref().is_none_or(|p| emitted.contains(p)) && emitted.insert(sid.as_str()) {
+                out.push((w.attach.clone(), w.parent_session.clone()));
+            }
+        }
+        for (sid, w) in &self.worker_sessions {
             if w.announced && emitted.insert(sid.as_str()) {
                 out.push((w.attach.clone(), w.parent_session.clone()));
             }
