@@ -10,17 +10,20 @@ opencode issue #50814: after an automatic compaction, the `<recent-context>` blo
 
 `~/.config/opencode/plugins/phantom-guard/` — a context hook that rewrites every known pseudo-call form into narrative prose with no `identifier(` call pattern, so there is nothing for the model to imitate. A system instruction reinforces structured tool calls.
 
-**20 rewrite rules**, in three families:
+**44 rewrite rules**, in six families:
 
-- **9 literal forms** — `[Assistant tool call]: name(...)`, `history> called name(...)`, `(name — call this tool):`, and the result/error variants (`[Tool result]:`, `(tool returned:)`, `history> output:`, `[Tool error]:`, `(tool failed:)`, `history> error:`).
-- **2 bracket pseudo-labels** — from opencode#72699: `[Tool call: name(` and `[Tool call: name]`.
-- **9 raw-XML-markup rules** — function openers (bare, quoted, name-attr, bare-name), parameter openers (same variants), value pairs (`<path>`, `<content>`, `<code>`), lone tags, and wrapper tags (bare, double-slash, unicode-filler, `function_calls`, `antml:*` wildcard with attribute tolerance).
+- **Literal forms** — `[Assistant tool call]: name(...)`, `history> called name(...)`, `(name — call this tool):`, and the result/error variants (`[Tool result]:`, `(tool returned:)`, `history> output:`, `[Tool error]:`, `(tool failed:)`, `history> error:`), plus case-insensitive and space-tolerant variants and fragment forms without the paren call shape.
+- **Bracket pseudo-labels** — from opencode#72699: `[Tool call: name(` and `[Tool call: name]`, generalized with case-insensitivity and backslash tolerance.
+- **Raw-XML-markup rules** — function openers (bare, quoted, name-attr, bare-name), parameter openers (same variants), value pairs (`<path>`, `<content>`, `<code>`), suffix-tolerant lone tags (covering thinking, code_changes, parameters, paths, **review**), truncated openers, and wrapper tags (bare, double-slash, unicode-filler, `function_calls`, `antml:*` wildcard with attribute tolerance, embedded-name variants, content-after-name variants, pipe-wrapper style).
+- **Malformed wrapper openers** — observed leak forms missing the leading `<`, such as `think>` and `/tool>`; ordinary prose comparisons like `a < b` are untouched.
+- **Historical transcript headers and field labels** — exact plain-text records of prior tool calls and their field labels (`path:`, `oldString:`, `newString:`, `description:`, `code:`) become ordinary prose with no colon; their argument and code text remain byte-identical.
+- **Invisible-whitespace normalization** — ZWSP and NBSP collapse to regular spaces before rules run.
 
 Rewrites apply to **text and reasoning** parts (the thread confirms pseudo-calls land in reasoning; Qwen4 replays thinking into resends so leaks compound) and to checkpoint messages, which carry content as a joined string rather than an array.
 
 Hardening since the first pass:
 
-- **Fast-bail prefilter** — if a string contains none of `< > [ (`, it skips the rule loop entirely. Zero behavior change, measurable speedup on large contexts.
+- **Fast-bail prefilter** — if a string contains none of `< > [ (`, newline, em-dash, or colon, it skips the rule loop entirely. Zero behavior change, measurable speedup on large contexts.
 - **Named exports** (`REWRITES`, `rewriteText`) — test suites import the real code instead of regex-extracting it from source.
 - **Guards** — non-array `event.messages`, missing `event.system`, and double `setup()` calls are all tolerated without throwing or duplicating the instruction.
 
@@ -41,17 +44,17 @@ Install procedure (both steps required):
 ],
 ```
 
-3. **Restart** opencode — config changes do NOT hot-reload.
+3. **Load the change** — plugin file edits hot-reload through OpenCode's file watcher; restart after `opencode.jsonc` registration changes unless a live log proves the config revision reloaded.
 4. **Verify** registration is live:
    - `grep -A2 '"plugins"' ~/.config/opencode/opencode.jsonc` — expect the absolute path
    - `node --input-type=module -e "import('<plugin-dir>/index.js').then(m=>console.log('OK', m.default.id))"` — expect `OK phantom-guard`
 
-**Never-break checklist** (run after any install or config change): plugin dir exists at the registered path → `"plugins"` key present → module loads → opencode restarted since the config change. See `HANDOFF.md` for the cross-machine push procedure and the full checklist.
+**Never-break checklist** (run after any install or config change): plugin dir exists at the registered path → `"plugins"` key present → module loads → plugin-file reload or service restart is confirmed from live logs. See `HANDOFF.md` for the cross-machine push procedure and the full checklist.
 
 ## Test suites
 
-- `pg-audit.mjs` — 54 checks: all rule categories, edge cases (empty, prose, code, CRLF, unrelated tags), hook resilience (string/array/null content, missing system, image-part skip, reasoning rewrite), and system-instruction coverage.
-- `pg-trigger.mjs` — 29 deliberate triggers pushed through the real hook, plus negative controls (prose and code must pass through byte-identical).
+- `pg-audit.mjs` — 100 checks: all rule categories, edge cases (empty, prose, code, CRLF, unrelated tags, prose comparisons, malformed openers, exact field labels), hook resilience (string/array/null content, null message/part entries, throwing messages, missing system, image-part skip, reasoning rewrite), and system-instruction coverage.
+- `pg-trigger.mjs` — 30 deliberate triggers pushed through the real hook, plus negative controls (prose and code must pass through byte-identical; historical records preserve their argument text).
 - `pg-probe.mjs` — read-only probe over the captured leak files (`leak-54428.txt`, `leak-66896.txt`); reports structural-keyword and call-pattern residue.
 
 Every markup token in these scripts is built from char codes, so no raw angle-bracket text appears in any literal — the harness cannot misparse the tests themselves.

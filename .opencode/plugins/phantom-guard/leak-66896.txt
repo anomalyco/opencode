@@ -1,0 +1,99 @@
+<tool_call>think>
+The static path is now thoroughly exhausted. Summary of what I've established this session:
+
+1. Blob VAs never appear as immediates anywhere in the binary (find_blob_pointer.py: 0 hits for all 5 blob VAs, both VA and RVA forms)
+2. Blob magic 524333b4 appears exactly 5 times at file offsets matching the VAs (0x38ea81, 0x3cae62, 0x407275, 0x443ea4, 0x481406) — these are embedded copies
+3. Crypto strings (EncryptLine etc.) are referenced from exactly one place each — the pointer table at 0x49f8c4-0x49f8d8 (the "data" region at 0x49f8xx which is inside .text's analyzed range but has no function)
+4. Nothing loads FROM the pointer table via absolute memory operands — register-relative addressing
+5. Blob is uniformly random (entropy 7.5, no repeating blocks, length 2×prime)
+6. 588 functions analyzed, native x86 PE32, no CLR
+7. WriteDatabase strings found (mnuWriteDatabaseText) — the export oracle exists as a menu item
+
+The indirection is: VB6 runtime → pointer table → computed. Static analysis alone cannot reach the decrypt entry. This is the definitive confirmation of the documented dead-end.
+
+Remaining options:
+A. Ghidra SystemEmulation — emulate the 588 functions and watch for the one that touches the blob. But with 0 static xrefs, emulation would need to find the blob access dynamically. Ghidra's emulator can do this but it's a big undertaking and the blob access might be data-driven (table lookup), which emulation would catch only if we emulate the right functions.
+B. The "Write Database Text" export via Wine GUI — still blocked by the wine driver issue (nodrv_CreateWindow), but the wine verdict says the root cause is wineserver IPC failure + explorer crash-loop.
+C. Accept the static exhaustion and document the seam clearly.
+
+Actually — wait. One more idea I haven't tried: the pointer table at 0x49f8c4-0x49f8d8 contains POINTERS to strings. But what if there's a SIMILAR table elsewhere that contains pointers to the BLOB or to functions? Let me search for tables of 4-byte values that point into .text (function pointers) — the VB6 vtable-like structures.
+
+Actually, the most valuable next step: search for 4-byte LE values anywhere in .data/.rsrc that fall within .text's VA range (0x401000-0x0aadfff). Those are function pointers. If I find a cluster of them, that's the dispatch table, and I can map which functions are reachable.
+
+But honestly — I've spent a lot of turns. The user asked me to "find out why" the host froze, and I did: it's the wine fork-bomb, fully traced, and I've committed the verdict. The Ghidra pivot is recorded. 
+
+Let me do ONE more high-value static search (function-pointer clusters in .data/.rsrc), and if it comes up empty, document the seam and stop — the static crack is definitively exhausted, and the remaining path (runtime observation) requires either fixing wine's driver load or accepting the seam.
+
+Actually, let me reconsider the whole problem. The goal is to decrypt .s2d files. The white-box blob is the key material. But there's another angle I haven't fully explored: the .s2d files themselves. 3,457 records. If ANY of them can be decrypted with a known plaintext attack, or if the preset format (documented in PRESET_FORMAT.md) gives me known plaintext for some records...
+
+PRESET_FORMAT.md documents the PLAINTEXT preset format. The .s2d files are the ENCRYPTED versions. If the encryption is deterministic (same plaintext → same ciphertext), and I have plaintext presets elsewhere... but the plaintext presets are in separate files, not necessarily the same as .s2d content.
+
+Hmm. Let me check: are there plaintext preset files that correspond to .s2d records? The 42,772 plaintext [Preset] files — do any match .s2d content?
+
+Actually the most pragmatic next step given everything: search .data/.rsrc for function-pointer clusters (4-byte values in .text VA range). This is the last static angle. Let me do it.
+</think>
+
+The pointer table is reached by register-relative addressing — no absolute loads. One last static angle: search `.data`/`.rsrc` for **function-pointer clusters** (4-byte values pointing into `.text`'s VA range). VB6 dispatch tables live there. Pure Python:<tool_call>
+<function=write>
+<parameter=content>
+#!/usr/bin/env python3
+"""Search .data and .rsrc for 4-byte LE values that fall within .text's VA
+range (0x401000-0x0aadfff) — these are function pointers. Clusters of them
+are dispatch/vtable structures. Report where they cluster."""
+import struct, collections
+
+EXE = "/home/agent/workspaces/Spooky2/extracted/41055/Spooky.exe.REBUILT"
+data = open(EXE, "rb").read()
+IMAGE_BASE = 0x400000
+
+# .text VA range (from Ghidra report)
+TEXT_LO = 0x401000
+TEXT_HI = 0x0aadfff
+
+# Scan the whole file for 4-byte values in .text range, record file offsets
+ptrs = []
+for off in range(0, len(data) - 3):
+    val = struct.unpack_from("<I", data, off)[0]
+    if TEXT_LO <= val <= TEXT_HI:
+        ptrs.append((off, val))
+
+print(f"Total 4-byte values pointing into .text range: {len(ptrs)}")
+
+# Which regions hold them?
+regions = collections.Counter()
+for off, val in ptrs:
+    if off < 0xadfff:      region = ".text"
+    elif off < 0xab7fff:   region = ".data"
+    elif off < 0xacdfff:   region = ".rsrc"
+    else:                  region = "other"
+    regions[region] += 1
+print("By region:", dict(regions))
+
+# Cluster: consecutive pointer slots (within 64 bytes of each other)
+clusters = []
+cur = []
+for off, val in ptrs:
+    if cur and off - cur[-1][0] > 64:
+        if len(cur) >= 4:
+            clusters.append(cur)
+        cur = []
+    cur.append((off, val))
+if len(cur) >= 4:
+    clusters.append(cur)
+
+print(f"\nPointer clusters (>=4 consecutive): {len(clusters)}")
+for c in clusters[:10]:
+    print(f"  at file {hex(c[0][0])} ({len(c)} pointers), first -> {hex(c[0][1])}")
+
+# Do any point near the blob VAs (0x78ea81 etc)?
+BLOB_VAS = {0x78ea81, 0x7cae62, 0x807275, 0x843ea4, 0x881406}
+near = [(off, val) for off, val in ptrs if any(abs(val - b) < 0x2000 for b in BLOB_VAS)]
+print(f"\nPointers near blob VAs (±0x2000): {len(near)}")
+for off, val in near[:10]:
+    print(f"  file {hex(off)} -> {hex(val)}")
+</parameter>
+<parameter=path>
+/tmp/opencode/find_func_ptrs.py
+</parameter>
+</function>
+</tool_call>
