@@ -394,6 +394,7 @@ export function Session(props: {
           sessionID: request.sessionID,
           decision: "once",
           requestID: request.id,
+          reason: "auto",
         })
         .catch((error) => {
           autoApproved.delete(request.id)
