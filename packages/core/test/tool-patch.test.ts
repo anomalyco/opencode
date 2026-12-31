@@ -165,7 +165,7 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              const definitions = yield* toolDefinitions(registry)
+              const definitions = yield* toolDefinitions(registry, undefined, { tools: { direct: new Set(["patch"]) } })
               expect(definitions.map((tool) => tool.name)).toEqual(["patch", "execute"])
               expect(definitions[0]?.outputSchema).toEqual({ type: "object", additionalProperties: false })
               expect(definitions[0]?.freeform).toEqual({
