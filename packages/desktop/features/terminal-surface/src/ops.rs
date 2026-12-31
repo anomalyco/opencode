@@ -511,6 +511,39 @@ pub fn insert_stream_terminal(
     insert_stream_with(host, ws_key, id, title, title_number, config, restore, initial_bytes, TabBackend::Stream)
 }
 
+/// A tab fed by a byte-stream backend: the shared shape of both stream inserts (session
+/// terminals and plugin streams), so the two tabs cannot drift apart.
+fn stream_tab(
+    id: &str,
+    title: &str,
+    title_number: usize,
+    session: TerminalSession,
+    backend: TabBackend,
+    connection: u32,
+    directory: String,
+) -> TerminalTab {
+    TerminalTab {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        title_number,
+        custom_title: false,
+        session: TabSession::attached(session),
+        backend,
+        scroll_px_accum: Cell::new(0.0),
+        drag: Cell::new(mount::TextDrag::Idle),
+        edge_scroll: Cell::new(None),
+        mount: mount::Mount::Live { connection },
+        fit: Cell::new(mount::Fit::Unmeasured),
+        preedit: None,
+        cwd: directory,
+        find: None,
+        focused: Cell::new(false),
+        hover: Cell::new(HoverLink::None),
+        quote_source: Cell::new(None),
+        retained: crate::retained::TabRetained::default(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_stream_with(
     host: &mut dyn TerminalSurfaceHost,
@@ -536,26 +569,7 @@ fn insert_stream_with(
         .workspaces
         .entry(ws_key.to_owned())
         .or_insert_with(|| TerminalWorkspace { directory: directory.clone(), ..TerminalWorkspace::default() });
-    ws.tabs.push(TerminalTab {
-        id: id.to_owned(),
-        title: title.to_owned(),
-        title_number,
-        custom_title: false,
-        session: TabSession::attached(session),
-        backend: wrap(handle),
-        scroll_px_accum: Cell::new(0.0),
-        drag: Cell::new(mount::TextDrag::Idle),
-        edge_scroll: Cell::new(None),
-        mount: mount::Mount::Live { connection },
-        fit: Cell::new(mount::Fit::Unmeasured),
-        preedit: None,
-        cwd: directory,
-        find: None,
-        focused: Cell::new(false),
-        hover: Cell::new(HoverLink::None),
-        quote_source: Cell::new(None),
-        retained: crate::retained::TabRetained::default(),
-    });
+    ws.tabs.push(stream_tab(id, title, title_number, session, wrap(handle), connection, directory));
     #[cfg(target_arch = "wasm32")]
     if ws.active.as_deref() != Some(id) {
         crate::split_bridge::cancel_on_tab_change(ws_key);
@@ -591,26 +605,7 @@ pub fn insert_plugin_stream_tab(
     if ws.tabs.iter().any(|t| t.id == id) {
         return Some(id.to_owned());
     }
-    ws.tabs.push(TerminalTab {
-        id: id.to_owned(),
-        title: title.to_owned(),
-        title_number: 0,
-        custom_title: false,
-        session: TabSession::attached(session),
-        backend: TabBackend::Stream(handle),
-        scroll_px_accum: Cell::new(0.0),
-        drag: Cell::new(mount::TextDrag::Idle),
-        edge_scroll: Cell::new(None),
-        mount: mount::Mount::Live { connection },
-        fit: Cell::new(mount::Fit::Unmeasured),
-        preedit: None,
-        cwd: directory,
-        find: None,
-        focused: Cell::new(false),
-        hover: Cell::new(HoverLink::None),
-        quote_source: Cell::new(None),
-        retained: crate::retained::TabRetained::default(),
-    });
+    ws.tabs.push(stream_tab(id, title, 0, session, TabBackend::Stream(handle), connection, directory));
     ws.active = Some(id.to_owned());
     Some(id.to_owned())
 }

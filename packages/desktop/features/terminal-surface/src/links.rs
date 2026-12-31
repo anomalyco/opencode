@@ -592,6 +592,26 @@ pub(crate) fn resolve_at(
     })
 }
 
+/// The OSC 8 confirm question for a followed link: the modal on either platform, but code
+/// already inside `terminal_overlays` (wasm) skips the overlay-load request (`ask_loaded`).
+fn ask_osc8(
+    host: &mut dyn TerminalSurfaceHost,
+    wk: &str,
+    sid: &str,
+    visible: String,
+    url: String,
+    shift: bool,
+    tx: &mut Tx,
+) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = tx;
+        crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid: sid.to_owned(), visible, url, shift });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid: sid.to_owned(), visible, url, shift }, tx);
+}
+
 pub(crate) fn follow_with_flags(
     host: &mut dyn TerminalSurfaceHost,
     wk: &str,
@@ -626,20 +646,14 @@ pub(crate) fn follow_with_flags(
         let is_file = url.trim().get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"));
         if is_file {
             if browser_policy::osc8_needs_confirm(&visible, &url) {
-                #[cfg(target_arch = "wasm32")]
-                crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift });
-                #[cfg(not(target_arch = "wasm32"))]
-                crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
+                ask_osc8(host, wk, &sid, visible, url, shift, tx);
             } else {
                 host.open_link(&sid, &url, tx);
             }
             return;
         }
         if browser_policy::osc8_needs_confirm(&visible, &url) {
-            #[cfg(target_arch = "wasm32")]
-            crate::osc8::ask_loaded(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift });
-            #[cfg(not(target_arch = "wasm32"))]
-            crate::osc8::ask(host, crate::osc8::Pending { ws: wk.to_owned(), sid, visible, url, shift }, tx);
+            ask_osc8(host, wk, &sid, visible, url, shift, tx);
             return;
         }
         host.open_web_link(&sid, &url, shift, tx);
