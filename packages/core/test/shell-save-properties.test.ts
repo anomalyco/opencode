@@ -21,7 +21,16 @@ const args = gen.array(
 const posix = gen
   .record({
     lead: gen.constantFrom("", "", "FOO=1 ", "FOO='a b' ", "2>/dev/null "),
-    wrapper: gen.constantFrom("", "", "env A=1 ", "timeout -k 2 5 ", "sudo -u root ", "xargs -n 1 ", "/usr/bin/nice "),
+    wrapper: gen.constantFrom(
+      "",
+      "",
+      "env A=1 ",
+      "env -i ",
+      "timeout -k 2 5 ",
+      "sudo -u root ",
+      "xargs -n 1 ",
+      "/usr/bin/nice ",
+    ),
     program: gen.constantFrom("git", '"git"', "npm", "gh", "rm", "env", "timeout 5"),
     args,
     gap: gen.constantFrom(" ", " ", "  ", "\t", " > mid "),
@@ -54,6 +63,9 @@ propTest(
         expect(Wildcard.match(resource, save), `${resource} => ${save}`).toBe(true)
         const stem = save.endsWith("*") ? save.slice(0, -1) : save
         expect(stem).not.toMatch(/[*?]/)
+        expect(stem).not.toMatch(/(?:^|\s)(?:FOO|A)=/)
+        if (shell !== "pwsh" && save.endsWith("*") && /^(?:env|timeout|sudo|xargs|\/usr\/bin\/nice) /.test(save))
+          expect(stem).not.toMatch(/\$V\s*$/)
         const item = scanned.commands.find((candidate) => candidate.resource === resource)
         if (!item || item.redirectPrefixEnd !== undefined) continue
         const before = legacy(item.rawWords.slice(0, item.redirectWordCount))

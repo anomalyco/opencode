@@ -37,11 +37,13 @@ describe("ShellParse", () => {
 
   test.each([
     ["bash", "timeout -k 2 5 git status --short", "timeout -k 2 5 git status *"],
-    ["bash", "sudo -u root /usr/bin/env A=1 git push", "sudo -u root /usr/bin/env A=1 git push *"],
+    ["bash", "sudo -u root /usr/bin/env -i git push", "sudo -u root /usr/bin/env -i git push *"],
+    ["bash", "env A=1 git push", undefined],
+    ["bash", 'nice "$@" --flag', undefined],
     ["bash", "xargs -0n 1 rm -f", "xargs -0n 1 rm *"],
     ["bash", "git -C repo --no-pager log -5", "git -C repo --no-pager log *"],
     ["bash", "git -C repo --version", "git -C repo --version"],
-    ["bash", "FOO=1 git  push origin", "FOO=1 git  push *"],
+    ["bash", "git  push origin", "git  push *"],
     ["bash", "env", "env"],
     ["bash", "gh api 'repos?per_page=5'", undefined],
     ["pwsh", "& 'git' -C repo status -s", "& 'git' -C repo status *"],

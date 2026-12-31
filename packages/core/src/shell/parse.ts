@@ -217,6 +217,18 @@ export function scan(
         if (directoryCommand === parts && resolved.complete) continue
       }
       const length = prefix(item.words, words.length, powershell)
+      const last = item.rawWords[(length ?? 0) - 1] ?? ""
+      // Text before the command is usually assignments, whose values can be secrets. A prefix extended to end in a
+      // variable, such as `nice "$@" *`, doesn't name what runs.
+      if (
+        length === null ||
+        (!powershell && (item.wordEnds?.[0] ?? item.rawWords[0].length) > item.rawWords[0].length) ||
+        ((length ?? 0) > arity(item.words[0] ?? "", item.words[1]) &&
+          (powershell ? /[$`(@]/.test(last) : !isStaticBashWord(last)))
+      ) {
+        output.commands.push({ resource: item.resource, save: undefined })
+        continue
+      }
       if (length === undefined) {
         output.commands.push({ resource: item.resource, save: literal(item.resource, item.resource, item.resource) })
         continue
@@ -686,7 +698,7 @@ function literal(resource: string, save: string, copied = save.slice(0, -1)) {
 
 /**
  * How many leading words name what a command does: `timeout 5 git status`, `git -C repo status`. Undefined when that
- * can't be found before `limit`, where a redirect interrupts the words.
+ * can't be found before `limit`, where a redirect interrupts the words, and null when a wrapper sets variables.
  */
 function prefix(tokens: readonly string[], limit: number, powershell: boolean) {
   let start = 0
@@ -702,11 +714,13 @@ function prefix(tokens: readonly string[], limit: number, powershell: boolean) {
     // `command -v git` only looks git up.
     if (name === "command" && /^-p*[vV]/.test(tokens[start + 1] ?? "")) return Math.min(start + 2, limit)
     if (valued !== undefined) {
-      start = skipOptions(tokens, start + 1, valued, true) + (name === "timeout" || name === "gtimeout" ? 1 : 0)
+      const next = skipOptions(tokens, start + 1, valued)
+      if (tokens[next]?.includes("=")) return null
+      start = next + (name === "timeout" || name === "gtimeout" ? 1 : 0)
       if (start >= limit) return undefined
       continue
     }
-    const subcommand = head === "git" ? skipOptions(tokens, start + 1, GIT_VALUED, false) : start + 1
+    const subcommand = head === "git" ? skipOptions(tokens, start + 1, GIT_VALUED) : start + 1
     // Without a subcommand, `git -C *` would approve every subcommand.
     if (subcommand > start + 1) {
       const length = subcommand + arity(head, tokens[subcommand]) - 1
@@ -716,13 +730,13 @@ function prefix(tokens: readonly string[], limit: number, powershell: boolean) {
   }
 }
 
-function skipOptions(tokens: readonly string[], start: number, valued: string, assignments: boolean) {
+function skipOptions(tokens: readonly string[], start: number, valued: string) {
   let index = start
   while (index < tokens.length) {
     const token = tokens[index]
     if (token === "--") return index + 1
     if (token.startsWith("-") && takesNext(token, valued)) index += 2
-    else if (token.startsWith("-") || (assignments && /^[A-Za-z_]\w*=/.test(token))) index++
+    else if (token.startsWith("-")) index++
     else break
   }
   return index

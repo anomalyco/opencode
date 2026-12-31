@@ -102,7 +102,7 @@ describe("portable shell parser compatibility", () => {
       "bash",
       "FOO=bar git status",
       {},
-      { commands: [{ resource: "FOO=bar git status", save: "FOO=bar git status *" }], directories: [] },
+      { commands: [{ resource: "FOO=bar git status", save: undefined }], directories: [] },
     ],
     [
       "bash",

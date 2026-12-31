@@ -156,7 +156,7 @@ describe("Bash redirect resource oracle", () => {
     const parsed = await Effect.runPromise(ShellParse.scan(source, "/bin/bash", "/workspace"))
     expect(parsed.commands).toEqual([
       { resource: "printf ok", save: "printf *" },
-      { resource: "FOO=bar >output git status 3>tail", save: "FOO=bar >output git status *" },
+      { resource: "FOO=bar >output git status 3>tail", save: undefined },
     ])
   })
 
