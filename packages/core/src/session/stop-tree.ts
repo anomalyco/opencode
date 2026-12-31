@@ -3,10 +3,28 @@ export * as SessionStopTree from "./stop-tree.js"
 import { Effect } from "effect"
 import { CodeModeAgents } from "../codemode/agents.js"
 import type { Job } from "../job.js"
-import type { Session } from "../session.js"
+import type { NotFoundError } from "./error.js"
+import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 
-export const make = (sessions: Session.Interface, jobs: Job.Interface) => {
+export type Sessions = {
+  readonly inbox: (
+    sessionID: SessionSchema.ID,
+  ) => Effect.Effect<ReadonlyArray<{ readonly id: SessionMessage.ID }>, unknown>
+  readonly cancelInbox: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly inboxID: SessionMessage.ID
+  }) => Effect.Effect<void, unknown>
+  readonly list: (input: {
+    readonly parentID: SessionSchema.ID
+    readonly limit: number
+  }) => Effect.Effect<{ readonly data: ReadonlyArray<{ readonly id: SessionSchema.ID }> }, unknown>
+  readonly interrupt: (sessionID: SessionSchema.ID) => Effect.Effect<unknown>
+  readonly wait: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
+  readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+}
+
+export const make = (sessions: Sessions, jobs: Job.Interface) => {
   const cancelPendingInbox = (sessionID: SessionSchema.ID) =>
     Effect.gen(function* () {
       const pending = yield* sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => []))
