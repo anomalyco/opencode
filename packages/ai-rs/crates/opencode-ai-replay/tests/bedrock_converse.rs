@@ -60,12 +60,11 @@ use opencode_ai::provider::ModelDefinition;
 use opencode_ai::schema::options::{CacheTarget, ExplicitCacheCapability};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CachePolicy,
-    CachePolicyObject, Capabilities, Client, FinishDetails, FinishReason, HttpOptions, MediaAsset,
-    MediaPart, Message, NativeMetadata, ProviderProblem, ReasoningEffort, ReasoningPart,
-    StreamEvent, SystemPart, TextPart, TextRequest, Timeout, TimeoutConfig, ToolCallPart,
-    ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue,
-    UserContentPart,
+    AiErrorReason, AssistantContentPart, AssistantMessage, CacheHint, CacheOptions, CachePolicy,
+    Capabilities, Client, FinishDetails, FinishReason, HttpOptions, MediaAsset, MediaPart, Message,
+    NativeMetadata, ProviderProblem, ReasoningEffort, ReasoningPart, StreamEvent, SystemPart,
+    TextPart, TextRequest, Timeout, TimeoutOptions, ToolCallPart, ToolChoice, ToolDefinition,
+    ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, RedactOptions, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -81,6 +80,7 @@ fn client_for(cassette: &str, options: ReplayOptions) -> (Client, CassetteTransp
     let transport = CassetteTransport::load(cassette, options).expect("cassette loads");
     let client = Client::builder()
         .transport(Arc::new(transport.clone()))
+        .no_retry()
         .build()
         .unwrap();
     (client, transport)
@@ -107,16 +107,17 @@ fn static_bytes_client(bytes: Vec<u8>, chunk_size: Option<usize>) -> Client {
                 "application/vnd.amazon.eventstream".into(),
             );
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(chunks)),
-                })
+                    Box::pin(futures_util::stream::iter(chunks)),
+                ))
             })
         }
     }
     Client::builder()
         .transport(Arc::new(FixedBytes { bytes, chunk_size }))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -136,11 +137,11 @@ fn capture_client(response_bytes: Vec<u8>) -> (Client, Arc<std::sync::Mutex<Vec<
                 "application/vnd.amazon.eventstream".into(),
             );
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
-                })
+                    Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
+                ))
             })
         }
     }
@@ -150,6 +151,7 @@ fn capture_client(response_bytes: Vec<u8>) -> (Client, Arc<std::sync::Mutex<Vec<
             seen: seen.clone(),
             body: response_bytes,
         }))
+        .no_retry()
         .build()
         .unwrap();
     (client, seen)
@@ -998,6 +1000,30 @@ fn maps_effort_per_model_family_fits_thinking_budget_and_omits_nova2_high_max_to
         )["additionalModelRequestFields"],
         json!({ "reasoning": { "effort": "low" } })
     );
+    assert_eq!(
+        fields(
+            "us.amazon.ergo-1.0",
+            BedrockConverseOptions::new().effort(ReasoningEffort::Low),
+            64
+        )["additionalModelRequestFields"],
+        json!({ "reasoning": { "effort": "low" } })
+    );
+    for id in [
+        "us.moonshotai.kimi-k3.1",
+        "us.zai.glm-5.3",
+        "deepseek.v3.2",
+        "qwen.qwen3-32b-v1:0",
+    ] {
+        assert_eq!(
+            fields(
+                id,
+                BedrockConverseOptions::new().effort(ReasoningEffort::High),
+                64
+            )["additionalModelRequestFields"],
+            json!({ "reasoning_effort": "high" }),
+            "{id}"
+        );
+    }
     let nova_med = fields(
         "us.amazon.nova-2-lite-v1:0",
         BedrockConverseOptions::new().effort(ReasoningEffort::Medium),
@@ -1127,10 +1153,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
     let arn_enabled = test_model_with(
         arn,
-        ModelDefinition::default().capabilities(Capabilities {
-            reasoning_block_binding: Some(true),
-            ..Capabilities::default()
-        }),
+        ModelDefinition::default().capabilities(Capabilities::new().reasoning_block_binding(true)),
     );
     assert_eq!(
         client
@@ -1144,10 +1167,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     );
     let claude_disabled = test_model_with(
         "global.anthropic.claude-fable-5-1",
-        ModelDefinition::default().capabilities(Capabilities {
-            reasoning_block_binding: Some(false),
-            ..Capabilities::default()
-        }),
+        ModelDefinition::default().capabilities(Capabilities::new().reasoning_block_binding(false)),
     );
     assert!(
         client
@@ -1253,10 +1273,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                 &TextRequest::prompt(test_model(id), "Question")
                     .system("System")
                     .tools([weather_tool()])
-                    .cache(CachePolicy::Custom(CachePolicyObject {
-                        ttl: Some(std::time::Duration::from_secs(3600)),
-                        ..CachePolicyObject::default()
-                    })),
+                    .cache(CachePolicy::Custom(
+                        CacheOptions::new().ttl(std::time::Duration::from_secs(3600)),
+                    )),
             )
             .unwrap()
             .body;
@@ -1274,10 +1293,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                 "Question",
             )
             .system("System")
-            .cache(CachePolicy::Custom(CachePolicyObject {
-                ttl: Some(std::time::Duration::from_secs(3600)),
-                ..CachePolicyObject::default()
-            })),
+            .cache(CachePolicy::Custom(
+                CacheOptions::new().ttl(std::time::Duration::from_secs(3600)),
+            )),
         )
         .unwrap()
         .body;
@@ -1294,10 +1312,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             )
             .system_parts([SystemPart::new("Agent"), SystemPart::new("Project")])
             .tools([weather_tool()])
-            .cache(CachePolicy::Custom(CachePolicyObject {
-                ttl: Some(std::time::Duration::from_secs(3600)),
-                ..CachePolicyObject::default()
-            })),
+            .cache(CachePolicy::Custom(
+                CacheOptions::new().ttl(std::time::Duration::from_secs(3600)),
+            )),
         )
         .unwrap()
         .body;
@@ -1312,17 +1329,16 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
     let arn_anthropic = test_model_with(
         arn,
-        ModelDefinition::default().capabilities(Capabilities {
-            explicit_cache: Some(ExplicitCacheCapability::Configured {
+        ModelDefinition::default().capabilities(Capabilities::new().explicit_cache(
+            ExplicitCacheCapability::Configured {
                 max_breakpoints: None,
                 targets: Some(vec![
                     CacheTarget::Tools,
                     CacheTarget::System,
                     CacheTarget::Messages,
                 ]),
-            }),
-            ..Capabilities::default()
-        }),
+            },
+        )),
     );
     assert!(
         serde_json::to_string(
@@ -1336,13 +1352,12 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     );
     let arn_qwen = test_model_with(
         arn,
-        ModelDefinition::default().capabilities(Capabilities {
-            explicit_cache: Some(ExplicitCacheCapability::Configured {
+        ModelDefinition::default().capabilities(Capabilities::new().explicit_cache(
+            ExplicitCacheCapability::Configured {
                 max_breakpoints: None,
                 targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
-            }),
-            ..Capabilities::default()
-        }),
+            },
+        )),
     );
     assert!(
         !serde_json::to_string(
@@ -1756,12 +1771,9 @@ fn drops_unsigned_and_foreign_reasoning_and_inserts_missing_tool_result() {
         vec![
             Message::user("Think"),
             Message::assistant(AssistantMessage::new(vec![
-                AssistantContentPart::Reasoning(ReasoningPart {
-                    text: "Partial".into(),
-                    encrypted: None,
-                    cache: Some(CacheHint::ephemeral()),
-                    native: None,
-                }),
+                AssistantContentPart::Reasoning(
+                    ReasoningPart::new("Partial").cache(CacheHint::ephemeral()),
+                ),
             ])),
             Message::user("Continue"),
         ],
@@ -1803,30 +1815,10 @@ fn drops_unsigned_and_foreign_reasoning_and_inserts_missing_tool_result() {
     let req2 = TextRequest::messages(
         model,
         vec![Message::assistant(AssistantMessage::new(vec![
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: "Foreign".into(),
-                encrypted: None,
-                cache: None,
-                native: Some(foreign),
-            }),
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: "Signed".into(),
-                encrypted: None,
-                cache: None,
-                native: Some(signed),
-            }),
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: String::new(),
-                encrypted: Some("sig_2".into()),
-                cache: None,
-                native: None,
-            }),
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: String::new(),
-                encrypted: None,
-                cache: None,
-                native: Some(redacted),
-            }),
+            AssistantContentPart::Reasoning(ReasoningPart::new("Foreign").native(foreign)),
+            AssistantContentPart::Reasoning(ReasoningPart::new("Signed").native(signed)),
+            AssistantContentPart::Reasoning(ReasoningPart::new("").encrypted("sig_2")),
+            AssistantContentPart::Reasoning(ReasoningPart::new("").native(redacted)),
             AssistantContentPart::Text(TextPart::new("Checking")),
             AssistantContentPart::ToolCall(ToolCallPart::new("call_1", "lookup", json!({}))),
         ]))],
@@ -2424,23 +2416,22 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
             Box::pin(async move {
                 let pending_stream =
                     futures_util::stream::pending::<Result<Bytes, TransportError>>();
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(pending_stream),
-                })
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::new(),
+                    Box::pin(pending_stream),
+                ))
             })
         }
     }
     let client = Client::builder()
         .transport(Arc::new(HangingChunkTransport))
+        .no_retry()
         .build()
         .unwrap();
     let req = TextRequest::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
-        HttpOptions::default().timeout(TimeoutConfig {
-            chunk: Some(Timeout::Duration(Duration::from_millis(1))),
-            ..TimeoutConfig::default()
-        }),
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().chunk(Timeout::Duration(Duration::from_millis(1)))),
     );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(
@@ -2770,6 +2761,7 @@ async fn replays_bedrock_mantle_responses_streams_text() {
             .expect("cassette loads");
     let client = Client::builder()
         .transport(Arc::new(transport.clone()))
+        .no_retry()
         .build()
         .unwrap();
     let model = amazon_bedrock::AmazonBedrock::builder()

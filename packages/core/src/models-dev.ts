@@ -546,11 +546,11 @@ const COMPATIBLE = new Set(["@opencode/ai/providers/openai-compatible", "@openco
 const zero = Money.USDPerMillionTokens.zero
 
 // Only per-token text prices are kept: per-image, per-second and similar prices have
-// no place in opencode's cost yet. Context overrides become tiers; other conditions
-// (service tier, time of day…) are left out.
+// no place in opencode's cost yet, so models without them stay unpriced. Context
+// overrides become tiers; other conditions (service tier, time of day…) are left out.
 function cost(input: SourceCost | undefined): Model.Info["cost"] {
   const text = perTokenText(input)
-  if (!text) return [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
+  if (!text) return []
   const textInput = text.input
   const textOutput = text.output
   const base = {
@@ -645,7 +645,10 @@ function modeCost(
   dateCosts?: DateCost[],
 ): Priced {
   const [baseDefault, ...baseTiers] = base
-  if (mode.cost) return { cost: [cost(mode.cost)[0], ...baseTiers] }
+  if (mode.cost) {
+    const first = cost(mode.cost)[0]
+    return { cost: first ? [first, ...baseTiers] : [] }
+  }
   if (!baseDefault) return { cost: base }
   const tier = mode.service_tier ?? name
   // A tier's multiplier may only hold for some dates (an introductory price); the one for today is used.
@@ -743,7 +746,7 @@ function tierPrices(source: SourceCost | undefined, base: Model.Info["cost"][num
       (!base.tier || (context?.gt ?? context?.gte) === base.tier.size)
     )
   }
-  // The base is free when its prices aren't per token, and so is every tier.
+  // Non-token prices are left unpriced, so keep the base entry as is.
   const text = perTokenText(source)
   if (!text) return base
   const input = text.input.overrides?.find((override) => matches(override.when))
@@ -943,19 +946,33 @@ const defaultSource = "https://models.opencode.ai"
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
+// Memoized per snapshot and flag pair so cross-Location WeakMap caches keep reference identity.
+const views = new WeakMap<readonly Snapshot[], Map<number, readonly Snapshot[]>>()
+
 /**
  * One cached catalog serves every view: with `speeds`, a provider's models are the list that offers its service tiers
  * as speeds of a model; without `promotions`, no model says it is on offer.
  */
-export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] =>
-  snapshots.map(({ speeds: models, ...snapshot }) => {
+export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] => {
+  const key = (speeds ? 1 : 0) | (promotions ? 2 : 0)
+  const entries = views.get(snapshots) ?? new Map<number, readonly Snapshot[]>()
+  const cached = entries.get(key)
+  if (cached) return cached
+  const result = snapshots.map(({ speeds: models, ...snapshot }) => {
     const listed = speeds && models ? models : snapshot.models
 
     return {
       ...snapshot,
-      models: promotions ? listed : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
+      models:
+        promotions || !listed.some((model) => model.experimental?.promotion)
+          ? listed
+          : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
     }
   })
+  entries.set(key, result)
+  views.set(snapshots, entries)
+  return result
+}
 
 const unpromoted = (model: Model.Info): Model.Info => {
   const experimental = promoted(model.experimental, undefined)
@@ -1068,9 +1085,10 @@ const bundledSnapshot = Effect.suspend(() => {
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
 // realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
-// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts.
+// v7 only stored subscription model IDs, v8 omitted declared effort defaults, v9 omitted API-specific efforts,
+// v10 stored zero cost instead of an empty list for models without per-token text pricing.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v10:catalog" : `models-dev:v10:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v11:catalog" : `models-dev:v11:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
@@ -1111,8 +1129,8 @@ export const layer = (options?: Options) =>
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:"].map((version) =>
-          key.replace("models-dev:v10:", `models-dev:${version}`),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:", "v8:", "v9:", "v10:"].map((version) =>
+          key.replace("models-dev:v11:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },

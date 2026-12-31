@@ -179,6 +179,15 @@ const TABLE_INIT: &[Entry] = &[
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
     // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
     direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
+    direct(Bind::PanelChatOnly, Phase::Global, true, |s, tx| {
+        set_panel_layout(s, crate::shell::focus_mode::PanelLayout::Closed, tx)
+    }),
+    direct(Bind::PanelSplit, Phase::Global, true, |s, tx| {
+        set_panel_layout(s, crate::shell::focus_mode::PanelLayout::Split, tx)
+    }),
+    direct(Bind::PanelFull, Phase::Global, true, |s, tx| {
+        set_panel_layout(s, crate::shell::focus_mode::PanelLayout::Expanded, tx)
+    }),
     // Toggles Home, focusing its search on the way in.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
         if s.toggle_home(tx) {
@@ -202,6 +211,14 @@ const _: () = {
         i += 1;
     }
 };
+
+fn set_panel_layout(s: &mut App, layout: crate::shell::focus_mode::PanelLayout, tx: &mut Tx) -> bool {
+    if !rune::Tracked::untracked(&s.settings).full_panel() || s.narrow() || s.settings_open() || !matches!(&*s.route, crate::Route::Session { .. }) {
+        return false;
+    }
+    crate::shell::focus_mode::set_panel_layout(s, layout, tx);
+    true
+}
 
 fn dispatch(s: &mut App, entry: Entry, tx: &mut Tx) -> bool {
     match entry.target {
@@ -341,6 +358,8 @@ pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
         || TABLE.iter().any(|e| {
             matches!(e.phase, Phase::WindowAccelerator | Phase::Global)
                 && e.claims_from_browser
+                && (!matches!(e.bind, Bind::PanelChatOnly | Bind::PanelSplit | Bind::PanelFull)
+                    || opencode_ui::keymap::panel_layout_enabled())
                 && e.bind.matches_tx(ev, tx)
         })
 }

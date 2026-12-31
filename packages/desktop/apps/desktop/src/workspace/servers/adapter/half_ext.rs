@@ -507,14 +507,6 @@ impl Checkout {
         xor
     }
 
-    /// Whether any parked server currently has running sessions or pending human permission/form
-    /// prompts in `requests` (untracked, zero checkout swaps). Browser RPC dormancy keeps counting
-    /// pending prompts for safety.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn has_parked_active_work(&self) -> bool {
-        self.has_parked_work_where(|_, _| true, true)
-    }
-
     /// Whether any parked server matching `include` currently has unblocked running sessions for
     /// keep-awake (untracked, zero checkout swaps). Excludes pending human permission/form prompts
     /// in `requests` and sessions blocked on them.

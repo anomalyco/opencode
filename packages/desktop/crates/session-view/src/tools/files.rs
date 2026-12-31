@@ -613,9 +613,17 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
         .child(marks)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct TailFoldState {
+    pub(super) rising_bottom: bool,
+    pub(super) rising_tail: bool,
+    pub(super) settling_tail: bool,
+    pub(super) feather: f32,
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
+fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring, tail: TailFoldState) -> (El, Option<El>) {
     // Only attach `sticky_top` (and track it for `sticky_fade`) while open or closing; a
     // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
     let view_right = if actions.is_some() { 61.0 } else { 31.0 };
@@ -637,8 +645,12 @@ fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body
     out = out.children(head_anchor).child(header);
     if let Some(views) = views {
         let corner = if shape.last && errors.is_none() { RADIUS } else { 0.0 };
-        let body = col().key("body").w_full().child(readable(p, views));
-        let section = stacked_section(p, "content", p.layer1, corner, body, corner > 0.0)
+        let inner_tail = col().key("tail").w_full();
+        let inner_tail = if tail.rising_bottom { inner_tail.ride_bottom(f32::NEG_INFINITY) } else { inner_tail };
+        let inner_tail = if tail.settling_tail { inner_tail.instant_changes() } else { inner_tail };
+        let body = col().key("body").w_full().child(inner_tail.child(readable(p, views)));
+        let top_feather = if tail.rising_tail && !tail.settling_tail { tail.feather } else { 0.0 };
+        let section = stacked_section(p, "content", p.layer1, corner, body, corner > 0.0, top_feather)
             .transition(rune::Transition::none());
         let section = if closing { section.inert() } else { section };
         out = out.child(crate::disclosure::body_slot(section, closing));
@@ -649,8 +661,9 @@ fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body
         let err_r = if shape.last { RADIUS } else { 0.0 };
         let err_inner = (err_r - 1.0).max(0.0);
         let errors = if err_inner > 0.0 { errors.corners([0.0, 0.0, err_inner, err_inner]) } else { errors };
-        with_replaced_key("err-", shown, b"/\\", b':', |ek| stacked_section(p, ek, p.bg_base, err_r, errors, false))
+        with_replaced_key("err-", shown, b"/\\", b':', |ek| stacked_section(p, ek, p.bg_base, err_r, errors, false, 0.0))
     });
+    let fold = if tail.settling_tail { rune::Spring::NONE } else { fold };
     let out = out.fold_glide(fold).fold_feather(0.0);
     (if closing { out.clip_soft(0.0) } else { out }, err_row)
 }
@@ -658,10 +671,11 @@ fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body
 // Axis-aligned `clip_soft(0.0)` keeps multi-hundred-line diffs off ancestor `clip_corners`, while
 // bottom-most leaf rows round themselves to `corner - 1` so the outer corner area stays transparent
 // over highlighted timeline rows (`row_build.rs:119`).
-fn stacked_section(p: &Pal, key: &str, fill: rune::Color, corner: f32, body: El, clamp_bottom: bool) -> El {
+fn stacked_section(p: &Pal, key: &str, fill: rune::Color, corner: f32, body: El, clamp_bottom: bool, top_feather: f32) -> El {
     let mut out = col().key(key).w_full().mt(-1.0).fill(fill).corners([0.0, 0.0, corner, corner]).clip_soft(0.0); // motion-check: ok
+    let clip_body = |el: El| if top_feather > 0.0 { el.clip_fade_linear(0.0, top_feather, 0.0, 0.0) } else { el.clip_soft(0.0) };
     if corner > 0.0 {
-        let mut inner = body.clip_soft(0.0);
+        let mut inner = clip_body(body);
         let mut border = el().key("border").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .corners([0.0, 0.0, corner, corner]).border(1.0, p.border).a11y_hidden();
         if clamp_bottom {
@@ -671,7 +685,7 @@ fn stacked_section(p: &Pal, key: &str, fill: rune::Color, corner: f32, body: El,
         }
         out = out.padding(1.0).child(inner).child(border);
     } else {
-        out = out.border(1.0, p.border).border_layout().child(body.clip_soft(0.0));
+        out = out.border(1.0, p.border).border_layout().child(clip_body(body));
     }
     out
 }

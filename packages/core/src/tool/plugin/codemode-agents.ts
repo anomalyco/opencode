@@ -353,6 +353,11 @@ export const Plugin = {
         }
         yield* stopTree(childID).pipe(Effect.ignore)
         repl.forget(childID)
+        if (database !== undefined) {
+          yield* database.db
+            .transaction((tx) => repl.releaseSession(tx as unknown as Database.Interface["db"], childID))
+            .pipe(Effect.orDie)
+        }
       })
 
     // Only inspects assistant messages created after `afterID`, so a later ask() never reads a prior turn's output.
@@ -455,7 +460,11 @@ export const Plugin = {
       const output = input.output
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
-      const taskVariants = [task, frame(input.prompt, output !== undefined, true)]
+      const taskVariants = [
+        task,
+        frame(input.prompt, output !== undefined, "none"),
+        frame(input.prompt, output !== undefined, "legacy"),
+      ]
       // A pre-graduation durable call may resume with the legacy task prompt in its history.
       const isTaskPrompt = (text: string) => taskVariants.some((variant) => variant === text)
 
@@ -578,6 +587,7 @@ export const Plugin = {
         childID: id,
         structured: output !== undefined,
         kind: "worker",
+        ...(closed === true || execution.runID === undefined ? {} : { runID: execution.runID }),
         ...(output === undefined ? {} : { schema: output.json as Schema.Json, wrapped: output.wrapped }),
         ...(closed === true ? { closed: true } : {}),
       })
@@ -881,15 +891,21 @@ const title = (prompt: string) => {
 const followUpStructured = (message: string) =>
   `${message}\n\nWhen you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
 
-const frame = (prompt: string, structured: boolean, legacy = false) =>
+const BACKGROUND_BULLET = {
+  current: [
+    "- If background work is still running, end your turn to wait; you will be woken when it finishes, and the script waits until then.",
+  ],
+  none: [],
+  legacy: [
+    "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
+  ],
+} as const
+
+const frame = (prompt: string, structured: boolean, background: "current" | "none" | "legacy" = "current") =>
   [
     "You are a subagent started by a Code Mode script. The script reads your response as data as soon as you stop; no person reads it.",
     "- Do the task below, and only that task.",
-    ...(legacy
-      ? [
-          "- If a background script or shell command is running and your answer depends on it, wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
-        ]
-      : []),
+    ...BACKGROUND_BULLET[background],
     structured
       ? `- When you are done, call the \`${OUTPUT_TOOL}\` tool once with your result. Its input schema is the shape the script needs; your turn ends as soon as it is accepted. Do not put the result in a text reply.`
       : "- End with the result itself as your final message: no greetings, confirmations or summary of what you did. If asked for JSON, reply with only the JSON, with no code fence.",

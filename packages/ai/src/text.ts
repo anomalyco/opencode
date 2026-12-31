@@ -1,5 +1,6 @@
 import { Effect, Stream } from "effect"
 import { tryRequest } from "./media-model.js"
+import type { Model } from "./model.js"
 import { AI } from "./ai.js"
 import {
   canCompact,
@@ -18,7 +19,6 @@ import {
   type ToolInputErrorEvent,
   ResponseFold,
   Message,
-  type LanguageModel,
   SystemPart,
   type BaseRequest,
   type CachePolicy,
@@ -50,18 +50,18 @@ import { foldTools } from "./tool-updates.js"
 
 /** Input accepted by `ai.request`, `ai.generate`, `ai.stream` and `ai.compact`. A `TextRequest` is also a valid input. */
 export type TextRequestInput<
-  Model extends LanguageModel = LanguageModel,
+  M extends Model = Model,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
   MessageInput = Message.Input,
-> = TextRequestFields<Model, Tools, Choice> & PromptOrMessages<MessageInput>
+> = TextRequestFields<M, Tools, Choice> & PromptOrMessages<MessageInput>
 
 /**
  * What `text` takes: plain input without `tools` or `toolChoice`, never a built `TextRequest` (which always carries
  * `tools`). Callers with a built request use `generate`, `stream` or `loop`.
  */
-export type TextInput<Model extends LanguageModel = LanguageModel, MessageInput = Message.Input> = Omit<
-  TextRequestFields<Model>,
+export type TextInput<M extends Model = Model, MessageInput = Message.Input> = Omit<
+  TextRequestFields<M>,
   "tools" | "toolChoice"
 > & {
   readonly tools?: never
@@ -112,10 +112,10 @@ export type PromptOrMessages<MessageInput = Message.Input> =
   | { readonly messages: ReadonlyArray<Message | MessageInput>; readonly prompt?: never }
 
 interface TextRequestFields<
-  Model extends LanguageModel,
+  M extends Model,
   Tools extends RequestTools = RequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>>,
+> extends BaseRequest<M, NoInfer<NativeOptionsOf<M>>>,
     GenerationOptionsFields {
   readonly system?: string | SystemPart | ReadonlyArray<SystemPart>
   /**
@@ -136,11 +136,11 @@ interface TextRequestFields<
 
 /** Run one model call and return its assistant `message`, `usage` and `finish`. */
 export const generate = <
-  const Model extends LanguageModel,
+  const M extends Model,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: TextRequestInput<Model, Tools, Choice>,
+  input: TextRequestInput<M, Tools, Choice>,
   options?: StreamOptions,
 ): Effect.Effect<TextResponse, AIError, AI.Service> =>
   prepare(input).pipe(Effect.flatMap((built) => AI.Service.use((ai) => ai.generate(built, options))))
@@ -150,7 +150,7 @@ export const generate = <
  * which may be empty. Only a complete answer (`finish.reason` `"stop"`) returns; any other stop fails with an
  * `AIError` whose `partial` holds what arrived. Callers with a built request use `generate`, `stream` or `loop`.
  */
-export const text = <const Model extends LanguageModel>(input: TextInput<Model>, options?: StreamOptions) =>
+export const text = <const M extends Model>(input: TextInput<M>, options?: StreamOptions) =>
   validatePlainInput(input).pipe(
     Effect.flatMap(() => generate(input, options)),
     Effect.flatMap((response) => {
@@ -184,11 +184,11 @@ const validatePlainInput = (input: {
 
 /** Stream one model call. The `finish` event carries the assistant `message` and `usage`. */
 export const stream = <
-  const Model extends LanguageModel,
+  const M extends Model,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: TextRequestInput<Model, Tools, Choice>,
+  input: TextRequestInput<M, Tools, Choice>,
   options?: StreamOptions,
 ): Stream.Stream<StreamEvent, AIError, AI.Service> =>
   Stream.unwrap(
@@ -202,11 +202,11 @@ export const stream = <
   )
 
 export type LoopInput<
-  Model extends LanguageModel = LanguageModel,
+  M extends Model = Model,
   Tools extends LoopTools = LoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
   MessageInput = Message.Input,
-> = Omit<TextRequestFields<Model, Tools, Choice>, "tools"> &
+> = Omit<TextRequestFields<M, Tools, Choice>, "tools"> &
   PromptOrMessages<MessageInput> & {
     readonly tools: Tools
     /**
@@ -224,11 +224,11 @@ export type LoopInput<
  * `message` and the usage summed across steps.
  */
 export const loop = <
-  const Model extends LanguageModel,
+  const M extends Model,
   Tools extends LoopTools = LoopTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: LoopInput<Model, Tools, Choice>,
+  input: LoopInput<M, Tools, Choice>,
   options?: StreamOptions,
 ): Stream.Stream<StreamEvent, AIError, AI.Service> => {
   const { tools, until, ...rest } = input
@@ -258,7 +258,7 @@ const runnableTools = (tools: LoopTools, messages: ReadonlyArray<Message | Messa
     )
     .filter(isTool)
 
-export { collect, type Collected } from "./loop.js"
+export { collect, type LoopResponse } from "./loop.js"
 
 interface Step {
   readonly response: TextResponse
@@ -377,12 +377,12 @@ const incompleteAnswer = (response: TextResponse) => {
 
 /** Normalize text request input into a plain `TextRequest`, with `prompt` turned into the one user message. */
 export const request = <
-  const Model extends LanguageModel,
+  const M extends Model,
   Tools extends RequestTools = RequestTools,
   const Choice extends ToolChoice.Input = ToolChoice.Input,
 >(
-  input: TextRequestInput<Model, Tools, Choice>,
-): TextRequest<Model> => {
+  input: TextRequestInput<M, Tools, Choice>,
+): TextRequest<M> => {
   if ((input.prompt === undefined) === (input.messages === undefined))
     throw new AIError({
       reason: new AIError.InvalidRequest({
@@ -438,7 +438,7 @@ const toolChoice = (input: ToolChoice.Input): ToolChoice => {
   })
 }
 
-const systemParts = (input: TextRequestFields<LanguageModel>["system"]): ReadonlyArray<SystemPart> => {
+const systemParts = (input: TextRequestFields<Model>["system"]): ReadonlyArray<SystemPart> => {
   if (input === undefined) return []
   if (typeof input === "string") return [SystemPart.make(input)]
   return "type" in input ? [input] : [...input]
@@ -457,7 +457,7 @@ export function compact(
   input: CheckpointRequest | CompactionRequest,
   options?: EndpointCompactOptions | TriggerCompactOptions,
 ) {
-  return tryRequest(() => request<LanguageModel>(input)).pipe(
+  return tryRequest(() => request<Model>(input)).pipe(
     Effect.flatMap((normalized) => compactRequest(normalized, options)),
   )
 }

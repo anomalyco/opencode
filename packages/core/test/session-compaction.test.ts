@@ -1,4 +1,4 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { expect, test } from "bun:test"
 import { AIError, StreamEvent, Message, ToolDefinition, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"

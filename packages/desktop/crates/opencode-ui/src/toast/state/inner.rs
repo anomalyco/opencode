@@ -624,11 +624,12 @@ pub(super) fn waiting(s: &mut dyn ToastOps, title: &str) -> u64 {
 }
 
 #[inline(never)]
-pub(super) fn fail(s: &mut dyn ToastOps, title: String, description: String) {
+pub(super) fn fail(s: &mut dyn ToastOps, title: String, description: String) -> u64 {
     let (title, description) = noted(s, title, description);
-    s.show_plain(PlainToast::new(title, description, true), None);
+    let id = s.show_plain(PlainToast::new(title, description, true), None);
     // A failure interrupts what a reader is saying (`role="alert"`).
     s.announce_urgent();
+    id
 }
 
 #[inline(never)]

@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde::de::{
     self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
@@ -28,10 +27,11 @@ use crate::protocols::shared::{
     tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage, UsageCost, UsageCostSource,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage, UsageCost, UsageCostSource,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::MediaAsset;
@@ -43,7 +43,7 @@ use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMeta
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
@@ -151,7 +151,11 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache().is_some())
+        || request
+            .model
+            .capabilities()
+            .effective_explicit_cache()
+            .is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(
@@ -237,110 +241,43 @@ pub fn encode_request_with_hooks(
     Ok(body)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
+impl JsonStreamMachine for ParserState {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        Some(self.step_str_into(raw_str, out))
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        self.finalize()
+    }
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
 pub fn decode_chat_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
-    let include_raw = request.include_raw;
-    let state = ParserState::from_request(request);
-    let sse = SseStream::new(
+    drive_json_sse(
         response.body,
         SseOptions {
             include_done: true,
             allowed_events: None,
         },
-    );
-
-    let stream = futures_util::stream::unfold(
-        (
-            sse,
-            state,
-            VecDeque::<StreamEvent>::new(),
-            DecodePhase::Reading,
-            include_raw,
-        ),
-        |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
-                }
-                if phase == DecodePhase::Done {
-                    return None;
-                }
-                match sse.next().await {
-                    Some(Ok(frame)) => {
-                        if frame.data == "[DONE]" {
-                            sse.drain_in_background();
-                            phase = DecodePhase::Done;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                            continue;
-                        }
-                        if include_raw {
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            };
-                            match state.step(&raw_json, &frame.data) {
-                                Ok(events) => {
-                                    pending
-                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        } else if let Err(err) = state.step_str_into(&frame.data, &mut pending) {
-                            pending.clear();
-                            phase = DecodePhase::Done;
-                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                        }
-                    }
-                    Some(Err(err)) => {
-                        phase = DecodePhase::Done;
-                        return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                    }
-                    None => {
-                        phase = DecodePhase::Done;
-                        match state.finalize() {
-                            Ok(events) => pending.extend(events),
-                            Err(err) => {
-                                return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    );
-
-    EventStream::new(stream)
+        ParserState::from_request(request),
+        request.include_raw,
+    )
 }
 
 impl LanguageProtocol for OpenAiChatProtocol {
@@ -1452,7 +1389,7 @@ fn append_reasoning_details(acc: &mut Vec<Value>, incoming: &[Value]) {
     }
 }
 
-fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
+fn detail_text(details: &[Value]) -> Option<String> {
     let mut buf = String::new();
     for d in details {
         let Some(obj) = d.as_object() else {
@@ -1466,14 +1403,7 @@ fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
                     buf.push_str(t);
                 }
             }
-            Some("reasoning.summary") => {
-                if let Some(s) = obj.get("summary").and_then(Value::as_str)
-                    && !s.is_empty()
-                {
-                    buf.push_str(s);
-                }
-            }
-            Some("summary") if !hide_kimi_summary => {
+            Some("reasoning.summary" | "summary") => {
                 if let Some(s) = obj.get("summary").and_then(Value::as_str)
                     && !s.is_empty()
                 {
@@ -2450,11 +2380,15 @@ impl ParserState {
                 self.reasoning_opaque = Some(op.into_owned());
             }
 
-            let reasoning_text = detail_delta
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .and_then(|d| detail_text(d, self.reasoning_text == ReasoningTextState::Seen))
-                .or_else(|| scalar.map(Cow::into_owned));
+            // Prefer scalar reasoning and only fall back to `reasoning_details` before any
+            // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
+            // Kimi `summary` entries do not duplicate it.
+            let reasoning_text = scalar.map(Cow::into_owned).or_else(|| {
+                (self.reasoning_text == ReasoningTextState::Unseen)
+                    .then_some(detail_delta.as_deref()?)
+                    .filter(|d| !d.is_empty())
+                    .and_then(detail_text)
+            });
 
             let has_visible_or_tool = delta.content.as_deref().is_some_and(|s| !s.is_empty())
                 || delta.refusal.as_deref().is_some_and(|s| !s.is_empty())
@@ -3529,6 +3463,57 @@ there"));
                 _ => None,
             });
             assert_eq!(end_field, Some("thought"));
+        }
+    }
+
+    #[test]
+    fn skips_trailing_reasoning_detail_text_after_scalar_reasoning() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"Think "}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"hard."}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"Think hard.","signature":"sig-abc","format":"anthropic-claude-v1","index":0}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let reasoning: String = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some(d.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, "Think hard.");
+
+            let details = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("openai"))
+                    .and_then(|m| m.get("reasoningDetails")),
+                _ => None,
+            });
+            assert_eq!(
+                details,
+                Some(&json!([{
+                    "type": "reasoning.text",
+                    "text": "Think hard.",
+                    "signature": "sig-abc",
+                    "format": "anthropic-claude-v1",
+                    "index": 0,
+                }]))
+            );
         }
     }
 

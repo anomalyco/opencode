@@ -52,6 +52,17 @@ impl EngineManager {
             HostMsg::HibernateTab { tab_id } => self.handle_hibernate_tab(tab_id),
             HostMsg::DropHiddenFrame { tab_id } => self.handle_drop_hidden_frame(tab_id),
             HostMsg::Navigate { tab_id, url } => self.handle_navigate(tab_id, url),
+            HostMsg::NavigatePreview { tab_id, request_id, spec } => {
+                self.ensure_tab_unfrozen(tab_id);
+                self.set_user_reclaimed(tab_id, false);
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    t.prompts.agent_command(false);
+                    let not_ready = self.tab_not_ready(tab_id);
+                    crate::cdp_ledger::handle_navigate_preview(
+                        tab_id, request_id, not_ready, t, &self.next_cdp_id, &self.out_tx, &spec,
+                    );
+                }
+            }
             HostMsg::Back { tab_id } => self.handle_history_nav(tab_id, -1),
             HostMsg::Forward { tab_id } => self.handle_history_nav(tab_id, 1),
             HostMsg::Reload { tab_id, ignore_cache } => self.handle_reload(tab_id, ignore_cache),

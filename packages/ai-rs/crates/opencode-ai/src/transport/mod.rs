@@ -27,7 +27,7 @@ use crate::classify::{
 use crate::error::{
     AiError, AiErrorReason, HttpContext, Result, TimeoutScope, TransportOperation, TransportType,
 };
-use crate::schema::options::{RequestEncoding, TimeoutConfig};
+use crate::schema::options::{RequestEncoding, TimeoutOptions};
 
 #[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub(crate) use continuation::ChannelCheckpoint;
@@ -52,6 +52,7 @@ mod tls {
     use rustls::{DigitallySignedStruct, SignatureScheme};
 
     pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
+        #[allow(clippy::expect_used, reason = "one-time default TLS config bootstrap")]
         static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
             // Match packages/cli-rs: ring avoids CMake/NASM build requirements of aws-lc-sys.
             #[allow(deprecated)]
@@ -147,6 +148,7 @@ pub type BodyStream =
 /// Low-level transport failure before or during an HTTP exchange.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
+#[non_exhaustive]
 pub struct TransportError {
     /// Human-readable message.
     pub message: String,
@@ -184,6 +186,7 @@ impl TransportError {
 
 /// How a [`Transport`] treats `3xx` responses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum RedirectMode {
     /// Follow redirects inside the transport.
     #[default]
@@ -360,6 +363,7 @@ impl std::fmt::Debug for HttpRequest {
 }
 
 /// Streaming HTTP response returned by a [`Transport`].
+#[non_exhaustive]
 pub struct HttpResponse {
     /// HTTP status code or job state.
     pub status: u16,
@@ -370,6 +374,15 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
+    /// Create a new `HttpResponse`.
+    pub fn new(status: u16, headers: BTreeMap<String, String>, body: BodyStream) -> Self {
+        Self {
+            status,
+            headers,
+            body,
+        }
+    }
+
     /// Return header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
@@ -543,7 +556,7 @@ impl RequestExecutor {
     pub async fn execute(
         &self,
         request: HttpRequest,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         call_middlewares: &[Arc<dyn HttpMiddleware>],
     ) -> Result<ExecutedResponse> {
         timeouts.validate()?;
@@ -916,11 +929,11 @@ mod tests {
             }),
             vec![mw],
         );
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             headers: Some(crate::schema::options::Timeout::Duration(
                 Duration::from_millis(20),
             )),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         };
         let err = exec
             .execute(
@@ -949,9 +962,9 @@ mod tests {
             }),
             vec![],
         );
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
-            ..TimeoutConfig::default()
+            ..TimeoutOptions::default()
         };
         let resp = exec
             .execute(
@@ -991,7 +1004,7 @@ mod tests {
         }
 
         let exec = RequestExecutor::new(Arc::new(PendingOnceTransport), vec![]);
-        let timeouts = TimeoutConfig {
+        let timeouts = TimeoutOptions {
             headers: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
             chunk: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
             total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
@@ -1019,14 +1032,14 @@ mod tests {
             vec![],
         );
         let cases = [
-            TimeoutConfig::total(Duration::ZERO),
-            TimeoutConfig {
+            TimeoutOptions::new().total(Duration::ZERO),
+            TimeoutOptions {
                 headers: Some(Timeout::Duration(Duration::ZERO)),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             },
-            TimeoutConfig {
+            TimeoutOptions {
                 chunk: Some(Timeout::Duration(Duration::ZERO)),
-                ..TimeoutConfig::default()
+                ..TimeoutOptions::default()
             },
         ];
         for timeouts in cases {
@@ -1040,7 +1053,7 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
         }
-        assert!(TimeoutConfig::disabled().validate().is_ok());
+        assert!(TimeoutOptions::disabled().validate().is_ok());
     }
 
     fn json_post(body: &[u8]) -> HttpRequest {

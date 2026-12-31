@@ -23,6 +23,7 @@ use crate::protocols::shared::{
     reported_billing, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
     total_tokens,
 };
+use crate::protocols::stream_driver::{StreamMachine, drive_frames};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
     ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
@@ -275,7 +276,7 @@ impl LanguageProtocol for OpenResponsesProtocol {
     }
 
     fn supports_effort_updates(&self, request: &TextRequest) -> bool {
-        request.model.capabilities().reasoning_updates() == Some(true)
+        request.model.capabilities().effective_reasoning_updates() == Some(true)
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
@@ -2872,12 +2873,6 @@ fn incomplete_stream_error() -> AiError {
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StreamPhase {
-    Reading,
-    Done,
-}
-
 /// Decode an Open Responses WebSocket frame stream using `adapter`, committing the channel
 /// checkpoint only after protocol parsing reaches a terminal finish event.
 #[cfg(any(feature = "openai-responses", feature = "xai"))]
@@ -2997,6 +2992,61 @@ fn step_frame_with_dialect(
     Ok(events)
 }
 
+struct OpenResponsesMachine {
+    parser: ParserState,
+    #[cfg(any(feature = "alibaba", feature = "meta"))]
+    dialect: Option<Arc<dyn DialectAdapter>>,
+    commit: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl StreamMachine for OpenResponsesMachine {
+    type Frame = String;
+
+    fn step(
+        &mut self,
+        frame: String,
+        include_raw: bool,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Result<()> {
+        #[cfg(any(feature = "alibaba", feature = "meta"))]
+        let events = if let Some(ref d) = self.dialect
+            && d.has_stream_hooks()
+        {
+            step_frame_with_dialect(&mut self.parser, d.as_ref(), &frame, include_raw)?
+        } else {
+            self.parser.step_frame(&frame, include_raw)?
+        };
+        #[cfg(not(any(feature = "alibaba", feature = "meta")))]
+        let events = self.parser.step_frame(&frame, include_raw)?;
+
+        out.extend(events);
+        Ok(())
+    }
+
+    fn finish(&mut self, _out: &mut VecDeque<StreamEvent>) -> Result<()> {
+        if !self.parser.finished {
+            return Err(incomplete_stream_error());
+        }
+        Ok(())
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.parser.finished
+    }
+
+    fn on_complete(&mut self) {
+        // Commit checkpoint ONLY once protocol parsing reached finish.
+        if let Some(commit) = self.commit.take() {
+            commit();
+        }
+    }
+
+    fn on_error(&mut self) {
+        // Drop commit without calling it so invalid frames never commit.
+        self.commit.take();
+    }
+}
+
 fn decode_frames<S>(
     request: &TextRequest,
     frames: S,
@@ -3008,91 +3058,13 @@ fn decode_frames<S>(
 where
     S: futures_core::Stream<Item = Result<String>> + Unpin + Send + 'static,
 {
-    struct DecodeState<S> {
-        frames: S,
-        parser: ParserState,
-        #[cfg(any(feature = "alibaba", feature = "meta"))]
-        dialect: Option<Arc<dyn DialectAdapter>>,
-        pending: VecDeque<StreamEvent>,
-        commit: Option<Box<dyn FnOnce() + Send>>,
-        on_terminal: fn(&mut S),
-        phase: StreamPhase,
-        include_raw: bool,
-    }
-
-    let initial = DecodeState {
-        frames,
+    let machine = OpenResponsesMachine {
         parser: ParserState::new(request, adapter),
         #[cfg(any(feature = "alibaba", feature = "meta"))]
         dialect,
-        pending: VecDeque::new(),
         commit,
-        on_terminal,
-        phase: StreamPhase::Reading,
-        include_raw: request.include_raw,
     };
-
-    let stream = futures_util::stream::unfold(initial, |mut st| async move {
-        loop {
-            if let Some(ev) = st.pending.pop_front() {
-                return Some((Ok(ev), st));
-            }
-            if st.phase == StreamPhase::Done {
-                return None;
-            }
-            match st.frames.next().await {
-                Some(Ok(frame)) => {
-                    #[cfg(any(feature = "alibaba", feature = "meta"))]
-                    let step_result = if let Some(ref d) = st.dialect
-                        && d.has_stream_hooks()
-                    {
-                        step_frame_with_dialect(&mut st.parser, d.as_ref(), &frame, st.include_raw)
-                    } else {
-                        st.parser.step_frame(&frame, st.include_raw)
-                    };
-                    #[cfg(not(any(feature = "alibaba", feature = "meta")))]
-                    let step_result = st.parser.step_frame(&frame, st.include_raw);
-
-                    match step_result {
-                        Ok(events) => {
-                            st.pending.extend(events);
-                            if st.parser.finished {
-                                (st.on_terminal)(&mut st.frames);
-                                st.phase = StreamPhase::Done;
-                                // Commit checkpoint ONLY once protocol parsing reached finish.
-                                if let Some(commit) = st.commit.take() {
-                                    commit();
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            st.phase = StreamPhase::Done;
-                            // Drop commit without calling it so invalid frames never commit.
-                            st.commit.take();
-                            return Some((Err(err), st));
-                        }
-                    }
-                }
-                Some(Err(err)) => {
-                    st.phase = StreamPhase::Done;
-                    st.commit.take();
-                    return Some((Err(err), st));
-                }
-                None => {
-                    st.phase = StreamPhase::Done;
-                    if !st.parser.finished {
-                        st.commit.take();
-                        return Some((Err(incomplete_stream_error()), st));
-                    }
-                    if let Some(commit) = st.commit.take() {
-                        commit();
-                    }
-                }
-            }
-        }
-    });
-
-    EventStream::new(stream)
+    drive_frames(frames, machine, request.include_raw, on_terminal)
 }
 
 fn map_finish_reason(

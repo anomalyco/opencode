@@ -591,6 +591,8 @@ pub fn missing_on_server(
     } else {
         crate::servers::runtime::with_server_no_snap(s, srv, |s| prune_stub(s, id)).unwrap_or(false)
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::restore::copies::meta::forget_copies(s, srv, &[id.to_owned()]);
     let effects = s
         .services
         .session_states

@@ -75,7 +75,7 @@ impl ReadState {
 
 /// The reads of one session, in its record.
 #[derive(Default)]
-pub(crate) struct SessionReads([ReadState; 5]);
+pub(crate) struct SessionReads([ReadState; 6]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SessionRead {
@@ -87,6 +87,8 @@ pub(crate) enum SessionRead {
     Messages,
     /// The running jobs of the tree under the session.
     Jobs,
+    /// Whether a forked session is a `/btw` side thread.
+    Side,
 }
 
 impl SessionReads {

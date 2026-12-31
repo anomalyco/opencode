@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
 import {
@@ -11,7 +12,6 @@ import {
   type FinishReason,
   type FinishDetails,
   type TextRequest,
-  type LanguageModel,
   type NativeMetadata,
   type NativeOptions,
   type ReasoningPart,
@@ -437,7 +437,7 @@ const lowerSystem = (breakpoints: BedrockCache.Breakpoints, system: ReadonlyArra
 
 // Nova 2 rejects `maxTokens` at high reasoning effort, where its output can exceed the field's maximum. Other models
 // that take `reasoningConfig`, such as Grok on Bedrock, accept it.
-const isNova2 = (model: LanguageModel) => /\bamazon\.nova-2-/.test(model.id)
+const isNova2 = (model: Model) => /\bamazon\.nova-2-/.test(model.id)
 const isHighReasoningEffort = Schema.is(
   Schema.Struct({
     additionalModelRequestFields: Schema.Struct({
@@ -447,14 +447,19 @@ const isHighReasoningEffort = Schema.is(
 )
 
 // Claude 4.6+ pairs effort with adaptive thinking; earlier Claude models take effort beside a manual budget.
-const supportsAdaptiveThinking = (model: LanguageModel) => claudeAtLeast(model.id, 4, 6)
+const supportsAdaptiveThinking = (model: Model) => claudeAtLeast(model.id, 4, 6)
 
-const effortFields = (model: LanguageModel, effort: string) => {
+const effortFields = (model: Model, effort: string) => {
   if (model.id.includes("anthropic")) return { output_config: { effort } }
-  // gpt-oss takes the flat chat-completions spelling; newer OpenAI and xAI models take the Responses one.
-  if (model.id.includes("openai.gpt-oss")) return { reasoning_effort: effort }
-  if (model.id.includes("openai.") || model.id.includes("xai.")) return { reasoning: { effort } }
-  return { reasoningConfig: { type: "enabled", maxReasoningEffort: effort } }
+  if (model.id.includes("amazon.nova")) return { reasoningConfig: { type: "enabled", maxReasoningEffort: effort } }
+  // Newer OpenAI (excluding gpt-oss), xAI, and Amazon Ergo take the Responses spelling; others take flat reasoning_effort.
+  if (
+    (model.id.includes("openai.") && !model.id.includes("openai.gpt-oss")) ||
+    model.id.includes("xai.") ||
+    model.id.includes("amazon.ergo")
+  )
+    return { reasoning: { effort } }
+  return { reasoning_effort: effort }
 }
 
 const Options = Schema.Struct({
@@ -978,7 +983,7 @@ export const api = Api.http({
   protocol,
   path,
   framing,
-  capabilities: { cache: { explicit: true } },
+  capabilities: (modelID) => (BedrockCache.supported(modelID) ? { cache: { explicit: true } } : {}),
 })
 
 export * as BedrockConverse from "./bedrock-converse.js"

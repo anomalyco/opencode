@@ -200,7 +200,7 @@ impl crate::Settings {
     }
 
     /// Experimental › New Code Mode timeline (`general.newCodeModeTimeline`, `opencode#67515`):
-    /// flatten Code Mode scripts into native timeline rows even when `full_codemode` is on (on by
+    /// flatten Code Mode scripts into native timeline rows instead of flat `Execute` blocks (on by
     /// default unless turned off).
     pub fn new_code_mode_timeline(&self) -> bool {
         self.new_code_mode_timeline.unwrap_or(true)
@@ -241,10 +241,21 @@ impl crate::Settings {
         self.unified_search.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 
+    /// Experimental › Project and model mentions affects discovery only. Saved pills always resolve.
+    pub fn catalog_mentions(&self) -> bool {
+        self.catalog_mentions.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
     /// Experimental › Home folder (`homeFolder`): Home pinned in the project picker and the default
     /// for new sessions. On by default in dev builds, off in stable and beta until it graduates.
     pub fn home_folder(&self) -> bool {
         self.home_folder.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
+    /// Experimental › Full panel (`fullPanel`): the side panel fills the session row with a
+    /// floating composer. On by default in dev builds, off in stable and beta until it graduates.
+    pub fn full_panel(&self) -> bool {
+        self.full_panel.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 }
 

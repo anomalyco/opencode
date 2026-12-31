@@ -20,7 +20,7 @@ const LANGUAGE: &str = "language";
 const FOLD_USER_DEFAULT_ON: &str = "foldUserMessagesDefaultOn";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-static SHARED: [(&str, &str, &str); 25] = [
+static SHARED: [(&str, &str, &str); 24] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
     ("foldUserMessages", "general", "foldUserMessages"),
@@ -39,7 +39,6 @@ static SHARED: [(&str, &str, &str); 25] = [
     ("uiFont", "appearance", "sans"),
     ("codeFont", "appearance", "mono"),
     ("terminalFontName", "appearance", "terminal"),
-    ("fontSize", "appearance", "fontSize"),
     ("keybinds", "", "keybinds"),
     ("workspaces", "", "workspaces"),
     ("notifications", "", "notifications"),

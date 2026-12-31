@@ -76,7 +76,7 @@ fn card() -> Node {
         ])
         .justify(Justify::SpaceBetween),
         muted("OpenCode includes free models so you can start immediately."),
-        muted("Connect from 75+ providers to use other models, including Claude, GPT, Gemini etc"),
+        muted("Connect from 75+ providers to use other models, including Claude, GPT, Gemini etc."),
         Node::row(vec![
             Node::text([Span::new("Connect provider").fg("text.base")]),
             Node::text([Span::new("/connect").fg("text.muted")]),

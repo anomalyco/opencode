@@ -1,8 +1,10 @@
 // The pairing page (Desktop's `machine.ts`): the remote access setting, the Pair a device
-// dialog that turns it on, and the display sleep setting. One transition owns them, so the dialog
-// follows every change of remote access in the same event. `issued` is the last attempt handed
-// out; each request and timer carries its attempt, and a stale one changes nothing. `step`
-// changes the state and returns the effects.
+// dialog, and the display sleep setting. When the `devices` flag is off, Pair a device turns
+// remote access on automatically (legacy behavior). When `devices` is on, Pair a device never
+// auto-enables remote access: it mirrors the CLI layout (ordered URLs, QR, four words), cancels
+// superseded or closed pairing invitations, and transitions cleanly on `paired` or `guess_limit`
+// without auto-regenerating burned codes. `issued` is the last attempt handed out; each request
+// and timer carries its attempt, and a stale one changes nothing.
 
 const machine = {};
 
@@ -21,6 +23,7 @@ machine.SERVER_WAIT_RETRIES = 30;
 machine.SERVER_WAIT_DELAY = 1;
 machine.STALE_CODE_RETRIES = 3;
 machine.ALIVE_CHECK_INTERVAL = 2;
+machine.PAIR_POLL_INTERVAL = 2;
 machine.CODE_TIMEOUT = 15;
 machine.SCREEN_TIMEOUT = 15;
 
@@ -29,10 +32,107 @@ machine.readDelay = function (failures) {
     return Math.min(2 ** Math.min(failures, 5), 30);
 };
 
-machine.create = function (server, address) {
+function stripTrailingSlash(url) {
+    return typeof url === "string" ? url.trim().replace(/\/+$/, "") : "";
+}
+
+function parseUrlHost(url) {
+    if (typeof url !== "string") {
+        return "";
+    }
+    const m = url.trim().match(/^https?:\/\/([^/?#]+)/i);
+    if (!m) {
+        return "";
+    }
+    const authority = m[1];
+    if (authority.startsWith("[")) {
+        const end = authority.indexOf("]");
+        return end > 0 ? authority.slice(0, end + 1).toLowerCase() : "";
+    }
+    const colon = authority.lastIndexOf(":");
+    return (colon >= 0 ? authority.slice(0, colon) : authority).toLowerCase();
+}
+
+machine.isLoopbackUrl = function (url) {
+    const host = parseUrlHost(url);
+    if (!host) {
+        return false;
+    }
+    if (host === "localhost" || host === "[::1]" || host === "::1" || host === "0.0.0.0") {
+        return true;
+    }
+    return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+};
+
+machine.isTunnelUrl = function (url) {
+    return typeof url === "string" && /^https:\/\//i.test(url.trim()) && !machine.isLoopbackUrl(url);
+};
+
+// Orders pairing base URLs to mirror the CLI: custom address (if any), then tunnel (HTTPS),
+// then LAN (reachable HTTP), then loopback. Deduplicates and trims trailing slashes.
+machine.orderUrls = function (urls, customAddress) {
+    const seen = new Set();
+    const tunnel = [];
+    const lan = [];
+    const loopback = [];
+    const custom = stripTrailingSlash(customAddress);
+    if (custom) {
+        seen.add(custom);
+    }
+    if (Array.isArray(urls)) {
+        for (const raw of urls) {
+            const clean = stripTrailingSlash(raw);
+            if (!clean || seen.has(clean)) {
+                continue;
+            }
+            seen.add(clean);
+            if (machine.isLoopbackUrl(clean)) {
+                loopback.push(clean);
+            } else if (machine.isTunnelUrl(clean)) {
+                tunnel.push(clean);
+            } else {
+                lan.push(clean);
+            }
+        }
+    }
+    const ordered = [];
+    if (custom) {
+        ordered.push(custom);
+    }
+    for (const u of tunnel) ordered.push(u);
+    for (const u of lan) ordered.push(u);
+    for (const u of loopback) ordered.push(u);
+    return ordered;
+};
+
+// QR URLs: reachable (non-loopback) URLs when any exist, otherwise loopback URLs.
+machine.qrUrls = function (orderedUrls) {
+    if (!Array.isArray(orderedUrls) || orderedUrls.length === 0) {
+        return [];
+    }
+    const reachable = orderedUrls.filter((u) => !machine.isLoopbackUrl(u));
+    return reachable.length > 0 ? reachable : orderedUrls.slice();
+};
+
+machine.isLoopbackOnly = function (orderedUrls) {
+    if (!Array.isArray(orderedUrls) || orderedUrls.length === 0) {
+        return true;
+    }
+    return orderedUrls.every((u) => machine.isLoopbackUrl(u));
+};
+
+machine.formatLinks = function (orderedUrls, code) {
+    if (!Array.isArray(orderedUrls) || typeof code !== "string" || code.length === 0) {
+        return [];
+    }
+    return orderedUrls.map((base) => `${stripTrailingSlash(base)}/auth/connect/${code}`);
+};
+
+machine.create = function (server, address, devices) {
     return {
         issued: 0,
         server,
+        devices: devices === true,
         restarting: false,
         restartingEnabling: false,
         restartEpoch: 0,
@@ -62,6 +162,13 @@ function abortDialog(s, out) {
     const a = attemptOf(s.dialog);
     if (a != null) {
         out.push({ type: "abort", attempt: a });
+    }
+}
+
+function cancelActivePair(s, out) {
+    const d = s.dialog;
+    if (s.devices && d.status === "ready" && typeof d.id === "string" && d.id.length > 0) {
+        out.push({ type: "cancel-pair", id: d.id });
     }
 }
 
@@ -150,8 +257,16 @@ function change(s, out, enabled, restart) {
 function fetchCode(s, out, address, pid, tunnel, staleRetries) {
     abortDialog(s, out);
     const attempt = nextAttempt(s);
-    s.dialog = { status: "code", attempt, address, pid: pid ?? null, staleRetries: staleRetries ?? 0 };
-    out.push({ type: "fetch-code", attempt, address, pid: pid ?? null, tunnel, timeout: machine.CODE_TIMEOUT });
+    s.dialog = { status: "code", attempt, address: address || "", pid: pid ?? null, staleRetries: staleRetries ?? 0 };
+    out.push({
+        type: "fetch-code",
+        attempt,
+        address: address || "",
+        pid: pid ?? null,
+        tunnel: s.devices ? false : tunnel,
+        devices: s.devices,
+        timeout: machine.CODE_TIMEOUT,
+    });
     return out;
 }
 
@@ -177,14 +292,30 @@ function settle(s, out) {
     if (d.status === "closed") {
         return out;
     }
-    // Codes and the tunnel address come from the local server.
+    // Codes and URLs come from the local server.
     if (!s.server) {
+        cancelActivePair(s, out);
         return toDialog(s, out, { status: "unavailable" });
     }
     // Changing remote access restarts the local background service and drops its in-memory
     // pairing codes, so never show or mint a code while a change is in flight.
     if (isServiceChanging(s)) {
+        cancelActivePair(s, out);
         return waitForChange(s, out);
+    }
+    // With the `devices` flag on, pairing never auto-enables remote access or waits for a tunnel.
+    if (s.devices) {
+        if (
+            d.status === "waiting" ||
+            d.status === "code" ||
+            d.status === "ready" ||
+            d.status === "paired" ||
+            d.status === "cancelled" ||
+            d.status === "code-error"
+        ) {
+            return out;
+        }
+        return fetchCode(s, out, s.address ?? "", null, false, 0);
     }
     if (
         d.status === "tunnel" ||
@@ -230,20 +361,32 @@ function invalidateDialog(s, out, delayed, staleRetries, nextPid) {
         d.status === "unavailable" ||
         d.status === "turning-on" ||
         d.status === "restarting" ||
-        d.status === "failed"
+        d.status === "failed" ||
+        d.status === "paired" ||
+        d.status === "cancelled"
     ) {
         return settle(s, out);
     }
     if (!s.server) {
+        cancelActivePair(s, out);
         return toDialog(s, out, { status: "unavailable" });
     }
     if (isServiceChanging(s)) {
+        cancelActivePair(s, out);
         return waitForChange(s, out);
     }
     const stale = staleRetries ?? 0;
     if (stale >= machine.STALE_CODE_RETRIES) {
         s.recheckRemote = false;
-        return toDialog(s, out, { status: "code-error", address: s.address ?? addressOf(s) });
+        cancelActivePair(s, out);
+        return toDialog(s, out, { status: "code-error", address: s.address ?? addressOf(s), message: null, statusCode: 0 });
+    }
+    if (s.devices) {
+        cancelActivePair(s, out);
+        if (nextPid != null) {
+            return fetchCode(s, out, s.address ?? "", nextPid, false, stale);
+        }
+        return startWait(s, out, s.address ?? "", delayed === true, stale);
     }
     if (s.address != null) {
         if (nextPid != null) {
@@ -278,18 +421,22 @@ machine.remaining = remaining;
 
 function refresh(s) {
     const d = s.dialog;
+    const out = [];
+    if (s.devices && d.status === "ready" && typeof d.id === "string" && d.id.length > 0) {
+        out.push({ type: "cancel-pair", id: d.id });
+    }
     const attempt = nextAttempt(s);
     d.refreshing = attempt;
-    return [
-        {
-            type: "fetch-code",
-            attempt,
-            address: d.address,
-            pid: d.pid ?? null,
-            tunnel: s.address == null,
-            timeout: machine.CODE_TIMEOUT,
-        },
-    ];
+    out.push({
+        type: "fetch-code",
+        attempt,
+        address: s.devices ? (s.address ?? "") : d.address,
+        pid: d.pid ?? null,
+        tunnel: s.devices ? false : s.address == null,
+        devices: s.devices,
+        timeout: machine.CODE_TIMEOUT,
+    });
+    return out;
 }
 
 function currentCode(s, attempt) {
@@ -317,7 +464,14 @@ function readDone(s, which, attempt, enabled) {
         s[which] = { status: "ready", enabled };
         // A post-restart recheck finding remote access off stops tunnel polling instead of
         // silently re-enabling what another window or CLI command just turned off.
-        if (which === "remote" && set.recheck && !enabled && s.address == null && s.dialog.status !== "closed") {
+        if (
+            !s.devices &&
+            which === "remote" &&
+            set.recheck &&
+            !enabled &&
+            s.address == null &&
+            s.dialog.status !== "closed"
+        ) {
             return toDialog(s, out, { status: "failed", tunnelFailed: false });
         }
     } else if (set.failures >= machine.REMOTE_READ_RETRIES) {
@@ -351,7 +505,14 @@ function read(s, which, failures, out, recheck) {
 machine.step = function (s, e) {
     const t = e.type;
     const d = s.dialog;
-    if (t === "main.changed") {
+    if (t === "devices.flag") {
+        const enabled = e.enabled === true;
+        if (s.devices === enabled) {
+            return [];
+        }
+        s.devices = enabled;
+        return settle(s, []);
+    } else if (t === "main.changed") {
         // Both settings are read afresh from each app half that answers.
         const out = [];
         abortSetting(s.remote, out);
@@ -404,6 +565,7 @@ machine.step = function (s, e) {
             s.recheckRemote = false;
         }
         const turnedOff =
+            !s.devices &&
             !e.initial &&
             !restarting &&
             s.address == null &&
@@ -415,7 +577,7 @@ machine.step = function (s, e) {
         }
         return bumped ? invalidateDialog(s, out, false, 0, null) : settle(s, out);
     } else if (t === "service.restarted") {
-        if (d.status === "code-error") {
+        if (d.status === "code-error" || d.status === "paired" || d.status === "cancelled") {
             return [];
         }
         const out = [];
@@ -424,7 +586,7 @@ machine.step = function (s, e) {
             if (nextPid != null && s.remote.status === "ready") {
                 s.recheckRemote = false;
                 read(s, "remote", 0, out, true);
-            } else if (nextPid == null && s.address == null) {
+            } else if (!s.devices && nextPid == null && s.address == null) {
                 s.recheckRemote = true;
             }
         }
@@ -492,8 +654,13 @@ machine.step = function (s, e) {
         if (d.status !== "closed") {
             return [];
         }
-        s.dialog = { status: "turning-on" };
         const out = [{ type: "open-dialog" }];
+        if (s.devices) {
+            // Never auto-enable Remote access when `devices` is on.
+            s.dialog = { status: "restarting" };
+            return settle(s, out);
+        }
+        s.dialog = { status: "turning-on" };
         // Pairing through remote access tries it again after a failure; a chosen address never touches it.
         if (s.remote.status === "failed" && s.address == null) {
             change(s, out, true, false);
@@ -501,7 +668,9 @@ machine.step = function (s, e) {
         return settle(s, out);
     } else if (t === "dialog.closed") {
         s.recheckRemote = false;
-        return toDialog(s, [], { status: "closed" });
+        const out = [];
+        cancelActivePair(s, out);
+        return toDialog(s, out, { status: "closed" });
     } else if (t === "address.saved") {
         if (d.status === "closed") {
             return [];
@@ -512,10 +681,11 @@ machine.step = function (s, e) {
             return [];
         }
         const out = [];
+        cancelActivePair(s, out);
         abortDialog(s, out);
         out.push({ type: "store-address", address: next });
         s.address = next;
-        s.dialog = { status: "turning-on" };
+        s.dialog = { status: s.devices ? "restarting" : "turning-on" };
         return settle(s, out);
     } else if (t === "retry") {
         if (d.status !== "failed") {
@@ -525,7 +695,7 @@ machine.step = function (s, e) {
         s.dialog = { status: "turning-on" };
         const out = [];
         // A tunnel that never connected comes back when the service starts it again.
-        if (s.remote.status === "ready" || s.remote.status === "failed") {
+        if (!s.devices && (s.remote.status === "ready" || s.remote.status === "failed")) {
             change(s, out, true, tunnelFailed);
         }
         return settle(s, out);
@@ -570,7 +740,7 @@ machine.step = function (s, e) {
             return [];
         }
         if (d.retries >= machine.SERVER_WAIT_RETRIES) {
-            s.dialog = { status: "code-error", address: d.address };
+            s.dialog = { status: "code-error", address: d.address, message: null, statusCode: 0 };
             return [{ type: "abort", attempt: e.attempt }];
         }
         const a = nextAttempt(s);
@@ -625,7 +795,7 @@ machine.step = function (s, e) {
         }
         const nextPid = e.pid ?? null;
         const stale = (d.staleRetries ?? 0) + 1;
-        if (s.address == null && !isServiceChanging(s) && stale < machine.STALE_CODE_RETRIES) {
+        if (!s.devices && s.address == null && !isServiceChanging(s) && stale < machine.STALE_CODE_RETRIES) {
             s.recheckRemote = true;
         }
         return invalidateDialog(s, [], nextPid == null, stale, nextPid);
@@ -635,14 +805,27 @@ machine.step = function (s, e) {
         }
         const address = addressOf(s);
         if (t === "code.failed") {
-            s.dialog = { status: "code-error", address };
+            s.dialog = {
+                status: "code-error",
+                address,
+                message: typeof e.message === "string" && e.message.length > 0 ? e.message : null,
+                statusCode: typeof e.status === "number" ? e.status : 0,
+            };
         } else {
-            const base = address.replace(/\/+$/, "");
+            const rawUrls = Array.isArray(e.urls) ? e.urls : address ? [address] : [];
+            const orderedUrls = s.devices ? machine.orderUrls(rawUrls, s.address) : address ? [stripTrailingSlash(address)] : [];
+            const primary = orderedUrls[0] || stripTrailingSlash(address);
+            const links = orderedUrls.length > 0 ? machine.formatLinks(orderedUrls, e.code) : primary ? [`${primary}/auth/connect/${e.code}`] : [];
             s.dialog = {
                 status: "ready",
-                address,
+                id: typeof e.id === "string" && e.id.length > 0 ? e.id : null,
+                words: e.words === true,
+                address: primary,
+                urls: orderedUrls,
+                links,
+                hostname: typeof e.hostname === "string" && e.hostname.length > 0 ? e.hostname : null,
                 code: e.code,
-                url: `${base}/auth/connect/${e.code}`,
+                url: links[0] || `${primary}/auth/connect/${e.code}`,
                 expiresIn: e.expiresIn,
                 loadedAt: e.now,
                 pid: e.pid ?? null,
@@ -651,15 +834,55 @@ machine.step = function (s, e) {
             };
         }
         return [{ type: "abort", attempt: e.attempt }];
+    } else if (t === "pair.completed") {
+        if (d.status !== "ready" || (e.id != null && d.id != null && d.id !== e.id)) {
+            return [];
+        }
+        const out = [];
+        abortDialog(s, out);
+        s.dialog = {
+            status: "paired",
+            device: e.device && typeof e.device === "object" ? e.device : null,
+        };
+        out.push({ type: "devices.refresh" });
+        return out;
+    } else if (t === "pair.cancelled") {
+        if (d.status !== "ready" || (e.id != null && d.id != null && d.id !== e.id)) {
+            return [];
+        }
+        if (e.reason === "expired") {
+            if (d.refreshing == null) {
+                return refresh(s);
+            }
+            return [];
+        }
+        const out = [];
+        abortDialog(s, out);
+        if (e.reason === "policy") {
+            s.dialog = {
+                status: "code-error",
+                address: addressOf(s),
+                message: typeof e.message === "string" && e.message.length > 0 ? e.message : null,
+                statusCode: 403,
+            };
+        } else {
+            // Guess limit or cancellation: NEVER auto-regenerate; wait for explicit Refresh click.
+            s.dialog = {
+                status: "cancelled",
+                reason: typeof e.reason === "string" && e.reason.length > 0 ? e.reason : "guess_limit",
+            };
+        }
+        return out;
     } else if (t === "code.refresh") {
-        if (d.status === "code-error") {
-            return fetchCode(s, [], d.address, null, s.address == null, 0);
+        if (d.status === "code-error" || d.status === "paired" || d.status === "cancelled") {
+            return fetchCode(s, [], s.devices ? (s.address ?? "") : (d.address || ""), null, s.devices ? false : s.address == null, 0);
         } else if (d.status === "ready" && d.refreshing == null) {
             return refresh(s);
         }
         return [];
     } else if (t === "tick") {
         // Codes are single-use, so the link is replaced as soon as the server forgets the code.
+        // Never auto-refresh `cancelled` (burned), `paired`, or `code-error` states.
         if (d.status === "ready" && d.refreshing == null && remaining(s, e.now) === 0) {
             return refresh(s);
         }
@@ -680,8 +903,11 @@ machine.page = function (s) {
         );
     }
     return {
+        devicesEnabled: s.devices === true,
         mainActive,
-        pairDisabled: !mainActive || !s.server || (r.status === "changing" && !r.enabled),
+        pairDisabled: s.devices
+            ? !s.server || isServiceChanging(s)
+            : !mainActive || !s.server || (r.status === "changing" && !r.enabled),
         // A change shows its target; a failed one shows the setting it left.
         remoteChecked: checked(r),
         remoteDisabled: r.status !== "ready" && r.status !== "failed",
@@ -690,7 +916,7 @@ machine.page = function (s) {
         // A failed read or change keeps the switch enabled, so flipping it tries again.
         screenDisabled: c.status !== "ready" && c.status !== "failed",
         screenError: c.status === "failed",
-        unavailable: r.status === "inactive" || !s.server,
+        unavailable: s.devices ? !s.server : r.status === "inactive" || !s.server,
     };
 };
 

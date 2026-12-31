@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, Message, tool, type TextRequest, type ToolCallPart } from "../../src/effect.js"
+import { ai, type Model, Message, tool, type TextRequest, type ToolCallPart } from "../../src/effect.js"
 import * as OpenAI from "../../src/providers/openai.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
@@ -49,7 +49,7 @@ const running = (step: Message): ReadonlyArray<Message> =>
 
 const late = (call: ToolCallPart) => Message.tool({ id: call.id, name: call.name, result: RESULT, resultType: "text" })
 
-const request = (messages: ReadonlyArray<Message>, target: LanguageModel = model) =>
+const request = (messages: ReadonlyArray<Message>, target: Model = model) =>
   ai.request({ model: target, system, messages, tools: [weather], maxTokens: 2048, native })
 
 const bodyOf = (input: TextRequest) =>

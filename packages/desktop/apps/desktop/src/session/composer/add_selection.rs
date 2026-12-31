@@ -67,7 +67,7 @@ fn chip(p: &Pal, f: &ContextFile) -> El {
     } else {
         write!(label, ":{}-{}", f.start, f.end).ok();
     }
-    let card = session_view::composer::attachments::context_card(p, name, icon(rune_theme_opencode::file_icons::file(&f.path), 12.0), label).help(f.path.clone());
+    let card = session_view::composer::attachments::context_card(p, name, icon(rune_theme_opencode::file_icons::file(&f.path), 12.0).color(p.text), label).help(f.path.clone());
     let gone = f.clone();
     let remove = remove_button(p, name, 160.0, move |s: &mut App| s.composer_ext.attach.context.retain(|c| *c != gone));
     let (mut start_buf, mut end_buf) = ([0u8; 20], [0u8; 20]);

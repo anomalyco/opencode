@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use crate::protocols::stream_driver::{StreamMachine, drive_frames};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -36,7 +36,8 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMap, NativeMetadata, ReasoningEffort,
+    CacheCapabilities, CacheHint, CacheTarget, Capabilities, ExplicitCacheCapability, NativeMap,
+    NativeMetadata, ReasoningEffort,
 };
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
@@ -74,6 +75,12 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
 
+fn is_supported_claude(model_id: &str) -> bool {
+    model_id.contains("anthropic.claude-")
+        && (CLAUDE_5M.iter().any(|id| model_id.contains(id))
+            || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id)))
+}
+
 use crate::protocols::shared::MistralIdNormalizer;
 
 // =============================================================================
@@ -83,6 +90,7 @@ use crate::protocols::shared::MistralIdNormalizer;
 /// Claude thinking configuration for Bedrock Converse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum BedrockThinking {
     /// Enabled variant.
     Enabled {
@@ -126,6 +134,7 @@ impl BedrockThinking {
 
 /// JSON schema structured output constraint for Bedrock Converse (`outputConfig.textFormat`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockOutputFormat {
     /// Format type.
     #[serde(rename = "type")]
@@ -166,6 +175,7 @@ impl BedrockOutputFormat {
 
 /// Guardrail configuration for Bedrock Converse (`guardrailConfig`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockGuardrail {
     /// Identifier.
     pub identifier: String,
@@ -292,7 +302,10 @@ pub struct BedrockConverseProtocol;
 /// Construct the canonical `converse` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("converse", Arc::new(BedrockConverseProtocol)).with(|o| {
-        o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
+        o.model_capabilities = Some(Arc::new(|model_id: &str| Capabilities {
+            explicit_cache: is_supported_claude(model_id).then_some(ExplicitCacheCapability::All),
+            ..Capabilities::default()
+        }));
     })
 }
 
@@ -318,7 +331,6 @@ impl LanguageProtocol for BedrockConverseProtocol {
     }
 
     fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
         let http = HttpContext {
             url: response.url.clone(),
             status: response.status,
@@ -326,76 +338,39 @@ impl LanguageProtocol for BedrockConverseProtocol {
         };
         let state = ParserState::new(request.model.metadata_key().to_owned(), http.clone());
         let event_stream = TypedAwsEventStream::new(response.body, ADAPTER, Some(http));
+        drive_frames(event_stream, state, request.include_raw, |_| {})
+    }
+}
 
-        let stream = futures_util::stream::unfold(
-            (
-                event_stream,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                DecodePhase::Reading,
-                include_raw,
-            ),
-            |(mut frames, mut state, mut pending, mut phase, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (frames, state, pending, phase, include_raw)));
-                    }
-                    if phase == DecodePhase::Done {
-                        return None;
-                    }
-                    match frames.next().await {
-                        Some(Ok(frame)) => {
-                            let raw_data = if include_raw {
-                                match frame.to_wrapped_json() {
-                                    Ok(data) => Some(data),
-                                    Err(err) => {
-                                        phase = DecodePhase::Done;
-                                        return Some((
-                                            Err(state.invalid_payload_err(&frame, &err.to_string())),
-                                            (frames, state, pending, phase, include_raw),
-                                        ));
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            match state.step_frame(&frame) {
-                                Ok(events) => {
-                                    if let Some(data) = raw_data {
-                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
-                                    }
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (frames, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            phase = DecodePhase::Done;
-                            return Some((Err(err), (frames, state, pending, phase, include_raw)));
-                        }
-                        None => {
-                            phase = DecodePhase::Done;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (frames, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        EventStream::new(stream)
+impl StreamMachine for ParserState {
+    type Frame = TypedEventStreamFrame;
+
+    fn step(
+        &mut self,
+        frame: TypedEventStreamFrame,
+        include_raw: bool,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Result<()> {
+        let raw_data = if include_raw {
+            Some(
+                frame
+                    .to_wrapped_json()
+                    .map_err(|err| self.invalid_payload_err(&frame, &err.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let events = self.step_frame(&frame)?;
+        if let Some(data) = raw_data {
+            out.push_back(StreamEvent::Raw(RawEvent { data }));
+        }
+        out.extend(events);
+        Ok(())
+    }
+
+    fn finish(&mut self, out: &mut VecDeque<StreamEvent>) -> Result<()> {
+        out.extend(self.finalize()?);
+        Ok(())
     }
 }
 
@@ -451,16 +426,19 @@ fn effort_fields(model_id: &str, effort: &str) -> (String, Value) {
     if model_id.contains("anthropic") {
         return ("output_config".into(), json!({ "effort": effort }));
     }
-    if model_id.contains("openai.gpt-oss") {
-        return ("reasoning_effort".into(), Value::String(effort.to_owned()));
+    if model_id.contains("amazon.nova") {
+        return (
+            "reasoningConfig".into(),
+            json!({ "type": "enabled", "maxReasoningEffort": effort }),
+        );
     }
-    if model_id.contains("openai.") || model_id.contains("xai.") {
+    if (model_id.contains("openai.") && !model_id.contains("openai.gpt-oss"))
+        || model_id.contains("xai.")
+        || model_id.contains("amazon.ergo")
+    {
         return ("reasoning".into(), json!({ "effort": effort }));
     }
-    (
-        "reasoningConfig".into(),
-        json!({ "type": "enabled", "maxReasoningEffort": effort }),
-    )
+    ("reasoning_effort".into(), Value::String(effort.to_owned()))
 }
 
 // =============================================================================
@@ -477,14 +455,14 @@ impl BedrockBreakpoints {
     fn for_request(request: &TextRequest) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
+        let caps = request.model.capabilities();
         let declared_tools = matches!(
-            request.model.capabilities().explicit_cache(),
+            caps.effective_explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
-        let supported = declared_tools
-            || (model_id.contains("anthropic.claude-")
-                && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))));
+        let supported = !matches!(caps.cache, Some(CacheCapabilities::Enabled(false)))
+            && (declared_tools || is_supported_claude(model_id));
         Self {
             remaining: BEDROCK_BREAKPOINT_CAP,
             supported,
@@ -818,6 +796,10 @@ fn encode_converse_request(request: &TextRequest) -> Result<Map<String, Value>> 
     }
     if let Some(t) = thinking {
         additional.insert("thinking".into(), Value::Object(t));
+    }
+    // Forward lowered Nova toggle config before `effort_fields` so an explicit `effort` wins.
+    if let Some(cfg) = request.native_raw.get("reasoningConfig") {
+        additional.insert("reasoningConfig".into(), cfg.clone());
     }
     if let Some(effort) = effort_str {
         let (k, v) = effort_fields(request.model.id(), effort);
@@ -1282,12 +1264,6 @@ fn lower_messages(
 // =============================================================================
 // Stream Parser State Machine
 // =============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
-}
 
 #[derive(Debug, Deserialize)]
 struct WireContentBlockStart {
@@ -1893,6 +1869,74 @@ mod tests {
     }
 
     #[test]
+    fn advertises_explicit_cache_only_for_supported_claude_models() {
+        use crate::provider::ModelDefinition;
+        use crate::providers::AmazonBedrock;
+        use crate::schema::options::{CacheCapabilities, Capabilities};
+
+        let provider = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock");
+        assert!(
+            provider
+                .model("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+                .capabilities()
+                .explicit_cache
+                .is_some()
+        );
+        for id in [
+            "meta.llama3-3-70b-instruct-v1:0",
+            "amazon.nova-lite-v1:0",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+        ] {
+            assert!(provider.model(id).capabilities().explicit_cache.is_none());
+        }
+
+        let request = |model| {
+            TextRequest::prompt(model, "Question").tools(vec![
+                ToolDefinition::new("lookup", "Lookup", json!({"type": "object"}))
+                    .cache(CacheHint::ephemeral()),
+            ])
+        };
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let opaque = provider
+            .model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::Configured {
+                        max_breakpoints: None,
+                        targets: Some(vec![CacheTarget::Tools]),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .expect("opaque model");
+        let body = encode_converse_request(&request(opaque)).expect("body");
+        assert!(
+            serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+
+        let disabled = provider.model_with(
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ModelDefinition::default().capabilities(Capabilities {
+                cache: Some(CacheCapabilities::Enabled(false)),
+                ..Capabilities::default()
+            }),
+        );
+        let body =
+            encode_converse_request(&request(disabled.expect("disabled model"))).expect("body");
+        assert!(
+            !serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+    }
+
+    #[test]
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
         use crate::protocols::shared::{hash_mistral_tool_id, is_valid_mistral_tool_id};
         let h1 = hash_mistral_tool_id("a");
@@ -2025,7 +2069,7 @@ mod tests {
             !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
         );
 
-        // Recognized Claude IDs retain manual hint support even when cache: false (matching TS).
+        // cache: false disables cache points even for recognized Claude IDs (matching TS).
         let claude_disabled = provider
             .try_model_with(
                 "us.anthropic.claude-sonnet-4-6",
@@ -2036,7 +2080,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
         );
     }
 

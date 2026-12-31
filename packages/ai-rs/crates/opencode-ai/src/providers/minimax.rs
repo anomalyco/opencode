@@ -8,10 +8,11 @@ use serde_json::{Map, Value};
 
 use crate::api::{Api, LanguageProtocol};
 use crate::error::{AiError, Result};
-use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
+use crate::protocols::regional_shared::{parse_opt_obj, parse_opt_str};
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
+use crate::schema::native_options::deserialize_options;
 use crate::schema::options::{Capabilities, Compatibility, ExplicitCacheCapability};
 use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
@@ -25,29 +26,6 @@ pub use crate::protocols::minimax_images::MiniMaxImageOptions;
 pub use crate::protocols::minimax_video::MiniMaxVideoOptions;
 pub use crate::schema::native_options::MiniMaxChatOptions;
 
-struct ParsedMiniMaxChatOptions<'a> {
-    thinking_type: Option<&'a str>,
-    reasoning_split: bool,
-}
-
-impl<'a> ParsedMiniMaxChatOptions<'a> {
-    fn parse(native: &'a Map<String, Value>) -> Result<Self> {
-        let thinking_type = parse_opt_obj(native, "thinking")?
-            .map(|obj| {
-                parse_opt_str(obj, "type")?.ok_or_else(|| {
-                    AiError::invalid_request("Invalid option `thinking.type`: expected string")
-                })
-            })
-            .transpose()?;
-        // MiniMax otherwise embeds <think> tags in ordinary assistant text.
-        let reasoning_split = parse_opt_bool(native, "reasoningSplit")?.unwrap_or(true);
-        Ok(Self {
-            thinking_type,
-            reasoning_split,
-        })
-    }
-}
-
 struct MiniMaxChatProtocol;
 
 impl LanguageProtocol for MiniMaxChatProtocol {
@@ -60,9 +38,16 @@ impl LanguageProtocol for MiniMaxChatProtocol {
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
-        let opts = ParsedMiniMaxChatOptions::parse(&request.native_raw)?;
+        let opts: MiniMaxChatOptions = deserialize_options(&request.native_raw, "MiniMax Chat")?;
+        let thinking_type = parse_opt_obj(&request.native_raw, "thinking")?
+            .map(|obj| {
+                parse_opt_str(obj, "type")?.ok_or_else(|| {
+                    AiError::invalid_request("Invalid option `thinking.type`: expected string")
+                })
+            })
+            .transpose()?;
         let mut body = openai_chat::encode_request(request)?;
-        if let Some(ty) = opts.thinking_type {
+        if let Some(ty) = thinking_type {
             body.insert(
                 "thinking".into(),
                 Value::Object(
@@ -70,7 +55,11 @@ impl LanguageProtocol for MiniMaxChatProtocol {
                 ),
             );
         }
-        body.insert("reasoning_split".into(), Value::Bool(opts.reasoning_split));
+        // MiniMax otherwise embeds <think> tags in ordinary assistant text.
+        body.insert(
+            "reasoning_split".into(),
+            Value::Bool(opts.reasoning_split.unwrap_or(true)),
+        );
         Ok(body)
     }
 

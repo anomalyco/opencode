@@ -3,16 +3,19 @@ export * as CodeModeRepl from "./repl.js"
 import { createHash } from "node:crypto"
 import { CodeMode, type Extension } from "@opencode/codemode"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { and, eq, inArray, notExists, sql } from "drizzle-orm"
-import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Semaphore } from "effect"
+import { and, eq, inArray, isNull, notExists, sql } from "drizzle-orm"
+import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Schedule, Semaphore } from "effect"
 import { DatabaseBatch } from "../database/batch.js"
-import type { Database } from "../database/database.js"
+import { Database } from "../database/database.js"
+import { EnvironmentHost } from "../environment/host.js"
+import { JobTable } from "../job/sql.js"
 import type { Location } from "../location.js"
 import { LocationServiceMap } from "../location-service-map.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
-import { SessionMessageTable } from "../session/sql.js"
+import { SessionMessageTable, SessionTable } from "../session/sql.js"
 import { Zstd } from "#zstd"
+import { CodeModeAgents } from "./agents.js"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "./sql.js"
 
 type DB = Database.Interface["db"]
@@ -25,6 +28,11 @@ export const MAX_WARM_BYTES = 256 * 1024 * 1024
 export const IDLE_TTL_MS = 30 * 60_000
 /** Idle time before a subagent session's warm interpreter is evicted back to SQLite. */
 export const SUBAGENT_IDLE_TTL_MS = 5 * 60_000
+/** Idle time before a top-level session's persisted REPL snapshot is pruned from SQLite. */
+export const PERSISTED_TTL_MS = 7 * 24 * 60 * 60_000
+/** Idle time before a subagent session's persisted REPL snapshot is pruned from SQLite. */
+export const SUBAGENT_PERSISTED_TTL_MS = 24 * 60 * 60_000
+const SWEEP_YIELD_EVERY = 25
 
 // Approximate JSC heap per idle interpreter with built-ins initialized (~38 MiB across 64 empty sessions).
 const WARM_SESSION_OVERHEAD_BYTES = 600 * 1024
@@ -201,6 +209,8 @@ export interface Interface {
   readonly activeRuns: (sessionID: SessionSchema.ID, runID?: string) => ReadonlyArray<string>
   /** Evicts idle warm interpreters whose inactivity TTL elapsed without touching SQLite state. */
   readonly sweepIdle: (now?: number) => number
+  /** Deletes dead or expired persisted REPL snapshots and their exclusively owned blobs. */
+  readonly sweepPersisted: (db: DB, now?: number) => Effect.Effect<number>
   /** Whether `sessionID` currently has a live interpreter cached in memory. */
   readonly isWarm: (sessionID: SessionSchema.ID) => boolean
 }
@@ -1014,6 +1024,91 @@ export const make = Effect.gen(function* () {
     yield* deletePersistedInTx(db, sessionID)
   })
 
+  const sweepPersisted = Effect.fnUntraced(function* (db: DB, now?: number) {
+    const runningJob = (conn: DB, sessionID: typeof CodeModeReplSessionTable.session_id | SessionSchema.ID) =>
+      conn
+        .select({ one: sql`1` })
+        .from(JobTable)
+        .where(and(eq(JobTable.session_id, sessionID), eq(JobTable.kind, "codemode"), eq(JobTable.status, "running")))
+    const isBusy = (sessionID: SessionSchema.ID) => {
+      if (warm.has(sessionID)) return true
+      const lock = locks.get(sessionID)
+      return lock !== undefined && (lock.acquiring > 0 || lock.liveEntries.size > 0)
+    }
+
+    // Select only lightweight columns (never root_blob) so scanning large tables stays cheap.
+    const rows = yield* db
+      .select({
+        sessionID: CodeModeReplSessionTable.session_id,
+        metadata: CodeModeReplSessionTable.metadata,
+        timeUpdated: CodeModeReplSessionTable.time_updated,
+        parentID: SessionTable.parent_id,
+        sessionMetadata: SessionTable.metadata,
+      })
+      .from(CodeModeReplSessionTable)
+      .leftJoin(SessionTable, eq(SessionTable.id, CodeModeReplSessionTable.session_id))
+      .where(and(isNull(SessionTable.time_suspended), notExists(runningJob(db, CodeModeReplSessionTable.session_id))))
+      .all()
+      .pipe(Effect.orDie)
+    if (rows.length === 0) return 0
+
+    const cutoffNow = now ?? nowMs()
+    let deleted = 0
+    let attempted = 0
+    for (const row of rows) {
+      if (isBusy(row.sessionID)) continue
+      const ttl = row.parentID === null ? PERSISTED_TTL_MS : SUBAGENT_PERSISTED_TTL_MS
+      // Wait 24h (well past IDLE_TTL_MS) before pruning another build's row so a still-running
+      // older process sharing this database cannot lose blobs under a warm interpreter.
+      const eligible =
+        CodeModeAgents.isClosedWorker(row.sessionID, row.sessionMetadata ?? undefined) ||
+        row.timeUpdated < cutoffNow - ttl ||
+        (row.timeUpdated < cutoffNow - SUBAGENT_PERSISTED_TTL_MS &&
+          (row.metadata === null || row.metadata.build !== currentBuildId()))
+      if (!eligible) continue
+
+      const removed = yield* db
+        .transaction((tx) =>
+          Effect.gen(function* () {
+            const txDb = tx as unknown as DB
+            if (isBusy(row.sessionID)) return false
+            const current = yield* txDb
+              .select({
+                metadata: CodeModeReplSessionTable.metadata,
+                timeUpdated: CodeModeReplSessionTable.time_updated,
+              })
+              .from(CodeModeReplSessionTable)
+              .leftJoin(SessionTable, eq(SessionTable.id, CodeModeReplSessionTable.session_id))
+              .where(
+                and(
+                  eq(CodeModeReplSessionTable.session_id, row.sessionID),
+                  isNull(SessionTable.time_suspended),
+                  notExists(runningJob(txDb, row.sessionID)),
+                ),
+              )
+              .get()
+              .pipe(Effect.orDie)
+            if (current === undefined || isBusy(row.sessionID) || current.timeUpdated !== row.timeUpdated) return false
+            const sameMetadata =
+              current.metadata === null
+                ? row.metadata === null
+                : row.metadata !== null &&
+                  current.metadata.build === row.metadata.build &&
+                  current.metadata.mode === row.metadata.mode
+            if (!sameMetadata) return false
+            yield* deletePersistedInTx(txDb, row.sessionID)
+            return true
+          }),
+        )
+        .pipe(Effect.orDie)
+      if (removed) deleted++
+      attempted++
+      // Yield to the event loop between batches so large first-boot sweeps do not stall I/O.
+      if (attempted % SWEEP_YIELD_EVERY === 0) yield* Effect.sleep(Duration.millis(1))
+    }
+    return deleted
+  })
+
   const releaseFrom = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, seq: number) {
     forget(sessionID)
     const row = yield* db
@@ -1556,6 +1651,7 @@ export const make = Effect.gen(function* () {
     backgroundRuns,
     activeRuns,
     sweepIdle,
+    sweepPersisted,
     isWarm: (sessionID) => warm.has(sessionID),
   })
 })
@@ -1563,3 +1659,24 @@ export const make = Effect.gen(function* () {
 export const layer = Layer.effect(Service, make)
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [] })
+
+/** Boots one persisted-REPL sweep and repeats it hourly, once per process. */
+export const sweepNode = makeGlobalNode({
+  name: "codemode-repl-sweep",
+  layer: Layer.effectDiscard(
+    Effect.gen(function* () {
+      // Runtimes without a local execution plane (such as workerd) must not hold an idle periodic timer open.
+      const host = yield* EnvironmentHost.Service
+      if (!host.available) return
+      const database = yield* Database.Service
+      const repl = yield* Service
+      yield* repl.sweepPersisted(database.db).pipe(
+        // A database defect must not take the cleanup fiber down for good.
+        Effect.catchDefect((defect) => Effect.logWarning("failed to sweep persisted Code Mode REPL state", { defect })),
+        Effect.repeat(Schedule.spaced(Duration.hours(1))),
+        Effect.forkScoped,
+      )
+    }),
+  ),
+  deps: [EnvironmentHost.node, Database.node, node],
+})

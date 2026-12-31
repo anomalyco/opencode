@@ -700,7 +700,8 @@ impl App {
         if !joined || self.projects.is_empty() {
             let mut projects = commit_projects(f.projects);
             crate::projects::preserve_project_activity(rune::Tracked::untracked(&self.projects), &mut projects);
-            *self.projects = projects;
+            let prior = std::mem::replace(&mut *self.projects, projects);
+            self.migrate_closed_from_prior(&prior);
         }
         if let Some(mut active) = f.active.filter(|_| !joined) {
             active.retain(|id| !self.stops.pending(id));

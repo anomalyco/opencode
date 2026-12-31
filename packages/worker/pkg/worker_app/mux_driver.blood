@@ -1,0 +1,345 @@
+/// Live wire-v4 (`mux-v1`) + wire-v3 fallback driver over an authenticated `FramedSession`.
+///
+/// Structurally linear: owns active `BulkReader` and `BulkWriter` handles so every file
+/// descriptor and `.tmp` file is guaranteed to be closed/cleaned up on disconnect or reset.
+namespace worker_app
+
+pub struct ActiveBulkRead {
+    pub channel_id: u32,
+    pub reader: worker_engine.BulkReader,
+}
+
+pub struct ActiveBulkWrite {
+    pub channel_id: u32,
+    pub writer: worker_engine.BulkWriter,
+}
+
+pub struct MuxDriver {
+    pub v3_fallback: bool,
+    pub mux: worker_proto.MuxSession,
+    pub readers: Vec<ActiveBulkRead>,
+    pub writers: Vec<ActiveBulkWrite>,
+}
+
+pub fn MuxDriver.new(is_p2p: bool) -> MuxDriver {
+    let link_kind = if is_p2p {
+        worker_proto.MuxLinkKind.DirectP2p
+    } else {
+        worker_proto.MuxLinkKind.DirectWs
+    }
+    let cfg = worker_proto.MuxConfig.default_worker(link_kind)
+    MuxDriver {
+        v3_fallback: false,
+        mux: worker_proto.MuxSession.new(cfg),
+        readers: Vec.new<ActiveBulkRead>(),
+        writers: Vec.new<ActiveBulkWrite>(),
+    }
+}
+
+pub fn MuxDriver.close(move d: MuxDriver) needs { std.sys.Fs } {
+    let MuxDriver { readers, writers, .. } = move d
+    for r in move readers {
+        let ActiveBulkRead { reader, .. } = move r
+        worker_engine.BulkReader.close(move reader)
+    }
+    for w in move writers {
+        let ActiveBulkWrite { writer, .. } = move w
+        worker_engine.BulkWriter.abort(move writer)
+    }
+}
+
+/// Queue a JSON `FromWorker` message onto `MuxSession` (v4) or encrypt directly (v3).
+pub fn MuxDriver.queue_from_worker(
+    mut d: MuxDriver,
+    mut sess: worker_proto.FramedSession,
+    msg: worker_proto.FromWorker,
+    mut out_frames: Vec<Vec<u8>>,
+) fails { worker_proto.FrameError, worker_proto.MuxError } {
+    let raw = worker_proto.encode_from_worker(msg)
+    if d.v3_fallback {
+        let frames = sess.encode(raw.view_of())?
+        for i: u64 in 0u64..frames.len() {
+            out_frames.push(frames[i].clone())
+        }
+        return ()
+    }
+    d.mux.send_control(raw)?
+    d.flush_mux(mut sess, mut out_frames)?
+}
+
+/// Flush all queued outgoing `MuxSession` frames as encrypted Noise transport frames.
+pub fn MuxDriver.flush_mux(
+    mut d: MuxDriver,
+    mut sess: worker_proto.FramedSession,
+    mut out_frames: Vec<Vec<u8>>,
+) fails { worker_proto.FrameError, worker_proto.MuxError } {
+    if d.v3_fallback { return () }
+    while d.mux.poll_out_plaintext()? is .Some(plain) {
+        let ct = sess.encrypt_raw(plain.view_of())?
+        out_frames.push(move ct)
+    }
+}
+
+priv fn find_reader(readers: Vec<ActiveBulkRead>, ch: u32) -> Option<u64> {
+    for i: u64 in 0u64..readers.len() {
+        if readers[i].channel_id == ch { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_writer(writers: Vec<ActiveBulkWrite>, ch: u32) -> Option<u64> {
+    for i: u64 in 0u64..writers.len() {
+        if writers[i].channel_id == ch { return .Some(i) }
+    }
+    .None
+}
+
+priv fn drop_channel_io(mut d: MuxDriver, ch: u32) needs { std.sys.Fs } {
+    if find_reader(d.readers, ch) is .Some(idx) {
+        let removed: Option<ActiveBulkRead> = try { Option.Some(std.Vec.remove(mut d.readers, idx)?) } catch { std.NotFound => Option.None }
+        match move removed {
+            .Some(ar) => {
+                let ActiveBulkRead { reader, .. } = move ar
+                worker_engine.BulkReader.close(move reader)
+            }
+            .None => (),
+        }
+    }
+    if find_writer(d.writers, ch) is .Some(idx) {
+        let removed: Option<ActiveBulkWrite> = try { Option.Some(std.Vec.remove(mut d.writers, idx)?) } catch { std.NotFound => Option.None }
+        match move removed {
+            .Some(aw) => {
+                let ActiveBulkWrite { writer, .. } = move aw
+                worker_engine.BulkWriter.abort(move writer)
+            }
+            .None => (),
+        }
+    }
+}
+
+/// Pump active `bulk-read` channels while they have send credit.
+pub fn MuxDriver.pump_bulk_reads(
+    mut d: MuxDriver,
+    mut sess: worker_proto.FramedSession,
+    mut out_frames: Vec<Vec<u8>>,
+) needs { std.sys.Fs } fails { worker_proto.FrameError, worker_proto.MuxError } {
+    if d.v3_fallback || d.readers.is_empty() { return () }
+    let max_chunk = d.mux.effective_max_bulk_payload()
+    let kept = Vec.with_capacity<ActiveBulkRead>(d.readers.len())
+    let loop_err: Option<worker_proto.MuxError> = Option.None
+    while !d.readers.is_empty() {
+        let popped: Option<ActiveBulkRead> = try { Option.Some(std.Vec.pop(mut d.readers)?) } catch { std.NotFound => Option.None }
+        match move popped {
+            .None => break,
+            .Some(ar) => {
+                let ActiveBulkRead { channel_id, reader } = move ar
+                let keep = true
+                // Send up to 4 chunks per pump round per channel for fair interleaving
+                for _burst: u64 in 0u64..4u64 {
+                    let credit_opt = d.mux.channel_send_credit(channel_id)
+                    let .Some(credit) = credit_opt else { keep = false; break }
+                    if credit == 0u32 { break }
+                    let want = if credit.to_u64() < max_chunk { credit.to_u64() } else { max_chunk }
+                    let chunk_res: Result<Option<Vec<u8>>, worker_proto.FsError> = try {
+                        Result.Ok(reader.read_next(want)?)
+                    } catch {
+                        e => Result.Err(e)
+                    }
+                    let step_err: Option<worker_proto.MuxError> = match chunk_res {
+                        .Ok(.Some(bytes)) => try {
+                            d.mux.send_bulk_data(channel_id, bytes, worker_proto.BULK_FLAGS_DATA)?
+                            Option.None
+                        } catch { me => Option.Some(me) },
+                        .Ok(.None) => {
+                            keep = false
+                            try {
+                                d.mux.send_bulk_data(channel_id, Vec.new<u8>(), worker_proto.BULK_FLAGS_FIN)?
+                                Option.None
+                            } catch { me => Option.Some(me) }
+                        }
+                        .Err(fe) => {
+                            keep = false
+                            try {
+                                d.mux.reset_channel(channel_id, worker_proto.ResetCode.IoError, .Some(fe.message))?
+                                Option.None
+                            } catch { me => Option.Some(me) }
+                        }
+                    }
+                    if step_err is .Some(me) {
+                        loop_err = Option.Some(me)
+                        keep = false
+                        break
+                    }
+                    if !keep { break }
+                }
+                if keep {
+                    kept.push(ActiveBulkRead { channel_id, reader })
+                } else {
+                    worker_engine.BulkReader.close(move reader)
+                }
+            }
+        }
+    }
+    for kr in move kept {
+        d.readers.push(move kr)
+    }
+    if loop_err is .Some(me) { fail me }
+    d.flush_mux(mut sess, mut out_frames)?
+}
+
+/// Process one incoming encrypted Noise transport frame (auto-detects v4 `mux-v1` vs v3 framed JSON).
+pub fn MuxDriver.on_encrypted_frame(
+    mut d: MuxDriver,
+    mut sess: worker_proto.FramedSession,
+    mut pm: worker_engine.ProcessManager,
+    ct: [u8],
+    mut out_frames: Vec<Vec<u8>>,
+) needs { std.sys.Process, std.sys.Fs } fails { worker_proto.FrameError, worker_proto.MuxError } {
+    let pt = sess.decrypt_raw(ct)?
+    if d.v3_fallback || !worker_proto.is_mux_frame(pt.view_of()) {
+        d.v3_fallback = true
+        let msg_opt = sess.push_plaintext(pt.view_of())?
+        if msg_opt is .Some(raw_msg) {
+            let txt_res: Result<str, std.Malformed> = try { Result.Ok(std.text.from_utf8(raw_msg)?) } catch { e => Result.Err(e) }
+            if txt_res is .Ok(txt) {
+                let parsed: Option<worker_proto.ToWorker> = try { Option.Some(worker_proto.decode_to_worker(txt)?) } catch { worker_proto.WireError.BadJson | worker_proto.WireError.UnknownType | worker_proto.WireError.MissingField | worker_proto.WireError.BadField => Option.None }
+                if parsed is .Some(cmd) {
+                    let replies = dispatch_to_worker(mut pm, cmd, worker_proto.FRAME_MAX_MESSAGE)
+                    for ri: u64 in 0u64..replies.len() {
+                        d.queue_from_worker(mut sess, replies[ri].clone(), mut out_frames)?
+                    }
+                }
+            }
+        }
+        return ()
+    }
+
+    let events = d.mux.on_plaintext(pt.view_of())?
+    for ei: u64 in 0u64..events.len() {
+        match events[ei].clone() {
+            .PeerSettings { .. } => ()
+            .ControlMessage { data } => {
+                let txt_res: Result<str, std.Malformed> = try { Result.Ok(std.text.from_utf8(data)?) } catch { e => Result.Err(e) }
+                if txt_res is .Ok(txt) {
+                    let parsed: Option<worker_proto.ToWorker> = try { Option.Some(worker_proto.decode_to_worker(txt)?) } catch { worker_proto.WireError.BadJson | worker_proto.WireError.UnknownType | worker_proto.WireError.MissingField | worker_proto.WireError.BadField => Option.None }
+                    if parsed is .Some(cmd) {
+                        let replies = dispatch_to_worker(mut pm, cmd, worker_proto.MUX_MAX_CONTROL_MESSAGE)
+                        for ri: u64 in 0u64..replies.len() {
+                            d.queue_from_worker(mut sess, replies[ri].clone(), mut out_frames)?
+                        }
+                    }
+                }
+            }
+            .OpenBulkRead { channel_id, path, range, .. } => {
+                let opened: Result<worker_engine.BulkReader, worker_proto.FsError> = try {
+                    Result.Ok(worker_engine.BulkReader.open(path, range)?)
+                } catch {
+                    fe => Result.Err(fe)
+                }
+                match move opened {
+                    .Ok(reader) => {
+                        let info = reader.info()
+                        let acc_err: Option<worker_proto.MuxError> = try {
+                            d.mux.accept_bulk_read(channel_id, .Some(info))?
+                            Option.None
+                        } catch { me => Option.Some(me) }
+                        if acc_err is .Some(me) {
+                            worker_engine.BulkReader.close(move reader)
+                            fail me
+                        }
+                        d.readers.push(ActiveBulkRead { channel_id, reader })
+                    }
+                    .Err(fe) => {
+                        d.mux.reject_open(channel_id, worker_proto.ResetCode.IoError, fe.message.clone(), .Some(fe))?
+                    }
+                }
+            }
+            .OpenBulkWrite { channel_id, path, mode, initial_credit } => {
+                let opened: Result<worker_engine.BulkWriter, worker_proto.FsError> = try {
+                    Result.Ok(worker_engine.BulkWriter.open(path, mode)?)
+                } catch {
+                    fe => Result.Err(fe)
+                }
+                match move opened {
+                    .Ok(writer) => {
+                        let acc_err: Option<worker_proto.MuxError> = try {
+                            let _ = d.mux.accept_bulk_write(channel_id, initial_credit)?
+                            Option.None
+                        } catch { me => Option.Some(me) }
+                        if acc_err is .Some(me) {
+                            worker_engine.BulkWriter.abort(move writer)
+                            fail me
+                        }
+                        d.writers.push(ActiveBulkWrite { channel_id, writer })
+                    }
+                    .Err(fe) => {
+                        d.mux.reject_open(channel_id, worker_proto.ResetCode.IoError, fe.message.clone(), .Some(fe))?
+                    }
+                }
+            }
+            .BulkData { channel_id, data, fin, .. } => {
+                if find_writer(d.writers, channel_id) is .Some(idx) {
+                    let removed: Option<ActiveBulkWrite> = try { Option.Some(std.Vec.remove(mut d.writers, idx)?) } catch { std.NotFound => Option.None }
+                    match move removed {
+                        .None => (),
+                        .Some(aw) => {
+                            let ActiveBulkWrite { channel_id: wid, writer } = move aw
+                            let dlen = data.len()
+                            let w_err: Option<worker_proto.FsError> = if dlen > 0u64 {
+                                try {
+                                    writer.write_chunk(data.view_of())?
+                                    Option.None
+                                } catch {
+                                    fe => Option.Some(fe)
+                                }
+                            } else {
+                                Option.None
+                            }
+                            if w_err is .Some(fe) {
+                                worker_engine.BulkWriter.abort(move writer)
+                                let outcome = worker_proto.encode_bulk_write_outcome(false, .Some(fe))
+                                d.mux.send_bulk_data(wid, outcome, worker_proto.BULK_FLAGS_OUTCOME)?
+                            } else {
+                                let cons_err: Option<worker_proto.MuxError> = if dlen > 0u64 {
+                                    try {
+                                        d.mux.consume_bulk(wid, dlen.to_u32())?
+                                        Option.None
+                                    } catch {
+                                        me => Option.Some(me)
+                                    }
+                                } else {
+                                    Option.None
+                                }
+                                if cons_err is .Some(me) {
+                                    worker_engine.BulkWriter.abort(move writer)
+                                    fail me
+                                }
+                                if fin {
+                                    let commit_err: Option<worker_proto.FsError> = try {
+                                        let _ = worker_engine.BulkWriter.commit(move writer)?
+                                        Option.None
+                                    } catch {
+                                        fe => Option.Some(fe)
+                                    }
+                                    let outcome = match commit_err {
+                                        .None => worker_proto.encode_bulk_write_outcome(true, .None),
+                                        .Some(fe) => worker_proto.encode_bulk_write_outcome(false, .Some(fe)),
+                                    }
+                                    d.mux.send_bulk_data(wid, outcome, worker_proto.BULK_FLAGS_OUTCOME)?
+                                } else {
+                                    d.writers.push(ActiveBulkWrite { channel_id: wid, writer })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .ChannelReset { channel_id, .. } => {
+                drop_channel_io(mut d, channel_id)
+            }
+            .GoAway { .. } | .OpenAck { .. } => ()
+        }
+    }
+    d.pump_bulk_reads(mut sess, mut out_frames)?
+    d.flush_mux(mut sess, mut out_frames)?
+}

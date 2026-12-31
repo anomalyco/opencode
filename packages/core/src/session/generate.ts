@@ -81,7 +81,6 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     const transcript = SessionModelRequest.baseTranscript({
       agent: selection.agent.info,
       model,
-      tools: selection.tools,
       initial: history.initial,
       messages: history.messages,
       attachmentPaths,
@@ -103,6 +102,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       tools: selection.tools,
       system: transcript.system,
       messages: [...transcript.messages, ...added],
+      messageSeqs: history.messageSeqs,
       inputTokens: {
         measured: estimate.measured,
         estimated:
@@ -118,7 +118,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
       providerID: model.ref.providerID,
       modelID: model.ref.id,
     })
-    const response = yield* llm.generate(prepared.request, prepared.options).pipe(ModelRetry.retry)
+    const response = yield* llm.generate(prepared.request, { ...prepared.options, retry: false }).pipe(ModelRetry.retry)
     const usage = SessionUsage.record(response.usage, model.cost)
     yield* bus.publish(SessionEvent.UsageRecorded, { sessionID: session.id, source: "generate", ...usage })
     return { text: Message.text(response.message), ...usage }

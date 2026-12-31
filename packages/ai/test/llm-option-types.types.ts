@@ -2,7 +2,7 @@ import { Effect, Stream } from "effect"
 import {
   ai,
   Message,
-  type LanguageModel,
+  type Model,
   type NativeOptionsOf,
   type NativeOptions,
   type RequestOptions,
@@ -54,9 +54,9 @@ ai.generate({ model, prompt: "Hello", native: { mode: "slow" } })
 // @ts-expect-error Stream input keeps the selected model's provider option types.
 ai.stream({ model, prompt: "Hello", native: { mode: "slow" } })
 
-const collectEvents = PromiseAPI.ai.stream({ model, prompt: "Hello" })
-// @ts-expect-error `collect` makes no request, so it takes no middleware; the call that made `events` takes it.
-void PromiseAPI.ai.collect(collectEvents, { middleware: undefined })
+const loopEvents = PromiseAPI.ai.loop({ model, prompt: "Hello", tools: [] })
+// @ts-expect-error `collect` makes no request, so it takes no middleware; `loop` takes it.
+void loopEvents.collect({ middleware: undefined })
 
 // @ts-expect-error A tool call is never a text answer, so `text` takes no tools.
 void ai.text({ model, prompt: "Hello", tools: [] })
@@ -77,7 +77,7 @@ void PromiseAPI.ai.text(promiseBuiltRequest)
 // @ts-expect-error spreading a Promise built `TextRequest` keeps `tools`, so `text` rejects it too.
 void PromiseAPI.ai.text({ ...promiseBuiltRequest, messages: promiseBuiltRequest.messages })
 
-declare const generic: LanguageModel
+declare const generic: Model
 ai.request({ model: generic, prompt: "Hello", native: { arbitrary: { option: true } } })
 
 const options: NativeOptionsOf<typeof model> = { mode: "fast" }

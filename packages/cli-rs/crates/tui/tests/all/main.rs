@@ -22,6 +22,7 @@ mod drive;
 mod editor;
 mod find;
 mod form;
+mod go_upsell;
 mod home_footer;
 mod hover_pointer;
 mod integrations;

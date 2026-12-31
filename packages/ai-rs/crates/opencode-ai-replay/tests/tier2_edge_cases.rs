@@ -17,7 +17,7 @@ use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
     HttpOptions, MediaAsset, MediaPart, Message, StreamEvent, TextPart, TextRequest, Timeout,
-    TimeoutConfig, ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    TimeoutOptions, ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart,
     ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
@@ -37,11 +37,7 @@ impl Transport for FixedSseTransport {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             let stream = futures_util::stream::iter(vec![Ok(Bytes::from(body))]);
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body: Box::pin(stream),
-            })
+            Ok(HttpResponse::new(200, headers, Box::pin(stream)))
         })
     }
 }
@@ -51,6 +47,7 @@ fn client_with_sse(body: &str) -> Client {
         .transport(Arc::new(FixedSseTransport {
             body: body.to_owned(),
         }))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -282,11 +279,12 @@ async fn meta_and_alibaba_responses_web_search_null_action_and_meta_assistant_na
     native.insert("meta".into(), inner);
     let assistant = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("done"))])
         .native(native);
-    let compiled = opencode_ai::testing::compile_request(&TextRequest::messages(
-        meta_model,
-        [Message::Assistant(assistant)],
-    ))
-    .unwrap();
+    let compiled = Client::default()
+        .compile_request(&TextRequest::messages(
+            meta_model,
+            [Message::Assistant(assistant)],
+        ))
+        .unwrap();
     assert_eq!(compiled.body["input"][0]["id"], "msg_a1");
     assert_eq!(compiled.body["input"][0]["phase"], "final_answer");
 }
@@ -312,15 +310,14 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingHeaders))
+        .no_retry()
         .build()
         .unwrap();
     let model = zai::Zai::from_env().api_key("fixture").model("glm-5.3");
-    let req =
-        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutConfig {
-            headers: Some(Timeout::Duration(Duration::from_secs(2))),
-            chunk: None,
-            total: None,
-        }));
+    let req = TextRequest::prompt(model, "hi").http(
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().headers(Timeout::Duration(Duration::from_secs(2)))),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
     assert!(err.is_retryable());
@@ -347,28 +344,26 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
                         None
                     }
                 });
-                Ok(HttpResponse {
-                    status: 200,
-                    headers,
-                    body: Box::pin(stream),
-                })
+                Ok(HttpResponse::new(200, headers, Box::pin(stream)))
             })
         }
     }
 
     let client = Client::builder()
         .transport(Arc::new(HangingChunk))
+        .no_retry()
         .build()
         .unwrap();
     let model = minimax::MiniMax::from_env()
         .api_key("fixture")
         .model("MiniMax-M3");
-    let req =
-        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutConfig {
-            headers: Some(Timeout::Duration(Duration::from_secs(5))),
-            chunk: Some(Timeout::Duration(Duration::from_secs(3))),
-            total: None,
-        }));
+    let req = TextRequest::prompt(model, "hi").http(
+        HttpOptions::default().timeout(
+            TimeoutOptions::new()
+                .headers(Timeout::Duration(Duration::from_secs(5)))
+                .chunk(Timeout::Duration(Duration::from_secs(3))),
+        ),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
 }
@@ -403,11 +398,7 @@ async fn dropping_stream_cancels_underlying_body_stream() {
                         g,
                     ))
                 });
-                Ok(HttpResponse {
-                    status: 200,
-                    headers,
-                    body: Box::pin(stream),
-                })
+                Ok(HttpResponse::new(200, headers, Box::pin(stream)))
             })
         }
     }
@@ -961,7 +952,10 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
                 .max_tokens(1024),
             )
             .await

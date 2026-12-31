@@ -20,20 +20,32 @@ interface Namespace {
 }
 
 export class Home {
-  private handler: Promise<ServerWorkerd.Handler> | undefined
+  private booted: Promise<{ readonly handler: ServerWorkerd.Handler; readonly machines: Machines.Interface }> | undefined
   constructor(private readonly state: State) {}
 
-  fetch(request: Request) {
-    const machines = request.headers.get("x-machines") === "on"
-    this.handler ??= Effect.runPromise(
-      ServerWorkerd.create({
-        storage: this.state.storage,
-        app: { version: "workerd-machine-link" },
-        password: "secret",
-        config: { content: JSON.stringify({ experimental: { machines } }) },
-      }).pipe(Scope.provide(Scope.makeUnsafe())),
+  async fetch(request: Request) {
+    const devices = request.headers.get("x-machines") === "on"
+    this.booted ??= Effect.runPromise(
+      Effect.gen(function* (this: Home) {
+        const options = {
+          storage: this.state.storage,
+          app: { version: "workerd-machine-link" },
+          password: "secret",
+          config: { content: JSON.stringify({ experimental: { devices } }) },
+        }
+        const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
+        const handler = yield* ServerWorkerd.serve(context, {})
+        return { handler, machines: Context.get(context, Machines.Service) }
+      }.bind(this)).pipe(Scope.provide(Scope.makeUnsafe())),
     )
-    return this.handler.then((handler) => handler(request))
+    const { handler, machines } = await this.booted
+    if (new URL(request.url).pathname === "/__probe/invite") {
+      const join = await Effect.runPromise(
+        Effect.flatMap(machines.add("gpu"), (id) => machines.invite(id, { reach: [] })),
+      )
+      return Response.json({ data: { join } })
+    }
+    return handler(request)
   }
 }
 
@@ -67,7 +79,7 @@ export class HibernatingHome {
       } satisfies WorkerdMachineLink.State,
       app: { version: "workerd-machine-link" },
       password: "secret",
-      config: { content: JSON.stringify({ experimental: { machines: true } }) },
+      config: { content: JSON.stringify({ experimental: { devices: true } }) },
     }
     return Effect.runPromise(
       Effect.gen(function* () {
@@ -87,6 +99,12 @@ export class HibernatingHome {
     }
     if (path === "/__probe/abort") this.ctx.abort("probe")
     const wake = await this.wake
+    if (path === "/__probe/invite") {
+      const join = await Effect.runPromise(
+        Effect.flatMap(wake.machines.add("gpu"), (id) => wake.machines.invite(id, { reach: [] })),
+      )
+      return Response.json({ data: { join } })
+    }
     const gpu = Environment.ID.make("gpu")
     if (path === "/__probe/spawn") {
       await Effect.runPromise(

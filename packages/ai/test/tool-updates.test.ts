@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
-  type LanguageModel,
   StreamEvent,
   Message,
   tool,
@@ -15,7 +14,7 @@ import {
 import { toDefinitions } from "../src/tool.js"
 import { PromiseAPI } from "./lib/promise-api.js"
 import { Gemini } from "../src/protocols/gemini.js"
-import { TestLLM } from "../src/testing.js"
+import { TestLLM } from "./lib/testing.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest, prepareTransport } from "../src/route/client.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"

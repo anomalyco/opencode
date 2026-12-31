@@ -25,7 +25,6 @@ import {
   xai,
   zai,
 } from "@opencode/ai/providers"
-import { TestLLM } from "@opencode/ai/testing"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
@@ -55,6 +54,7 @@ describe("public exports", () => {
   test("package exports no protocol modules", () => {
     expect(Object.keys(manifest.exports).filter((path) => path.startsWith("./protocols"))).toEqual([])
     expect(manifest.exports["./apis"]).toBe("./src/apis.ts")
+    expect("./testing" in manifest.exports).toBe(false)
   })
 
   test("root exposes app-facing runtime APIs", async () => {
@@ -87,8 +87,6 @@ describe("public exports", () => {
     expect(Object.keys(experimental).filter((name) => /^(Speech|Transcription)/.test(name))).toEqual([])
     expect(experimental.Realtime).toBeDefined()
     expect(experimental.Extraction).toBeDefined()
-    expect(TestLLM.layer).toBeFunction()
-    expect(TestLLM.Test.of).toBeFunction()
     expect(ai.decide).toBeFunction()
     expect(ai.embed).toBeFunction()
     expect(promise.ai.decide).toBeFunction()
@@ -277,7 +275,7 @@ describe("public exports", () => {
     )
     const gemini = google({ apiKey: "fixture" })
     expect(gemini.image("imagen-4.0-generate-001", { api: "google-images" }).api.name).toBe("google-images")
-    expect(gemini.image("paper-volcano-eap", { api: "interactions-images" }).api.name).toBe("interactions-images")
+    expect(gemini.image("gemini-nano-banana-3", { api: "interactions-images" }).api.name).toBe("interactions-images")
     expect(gemini.speech("gemini-2.5-flash-preview-tts", { api: "google-speech" }).api.name).toBe("google-speech")
     expect(
       internal(gemini.transcription("gemini-3.5-transcribe", { api: "google-transcription" }).api).protocol.kind,

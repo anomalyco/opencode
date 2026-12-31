@@ -38,6 +38,7 @@ const STATUS_TABLE: &[(&str, StatusState)] = &[
 
 /// Typed native options for OpenRouter Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenRouterVideoOptions {
     /// Canonical provider identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +61,55 @@ pub struct OpenRouterVideoOptions {
     /// Session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+}
+
+impl OpenRouterVideoOptions {
+    /// Create a new `OpenRouterVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set provider.
+    pub fn provider(mut self, provider: Value) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    /// Set previous job id.
+    pub fn previous_job_id(mut self, previous_job_id: impl Into<String>) -> Self {
+        self.previous_job_id = Some(previous_job_id.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
+
+    /// Set user.
+    pub fn user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+
+    /// Set session id.
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
 }
 
 impl From<OpenRouterVideoOptions> for NativeMap {

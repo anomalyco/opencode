@@ -21,6 +21,8 @@ export interface Input {
   readonly tools: ReadonlyArray<ToolDefinition.Input>
   readonly messages: ReadonlyArray<Message>
   readonly seqs: ReadonlyMap<string, number>
+  /** False replays the recorded tools without saving a new baseline or diff, for requests beside the session's steps. */
+  readonly persist: boolean
 }
 
 export interface Applied {
@@ -32,7 +34,8 @@ export interface Applied {
 
 /**
  * Keeps the session's leading tool list fixed across steps and appends `Message.tools` markers for later
- * additions, removals, and replacements. Writes to SQLite only when starting a baseline or recording a diff.
+ * additions, removals, and replacements. Writes to SQLite only when starting a baseline or recording a diff, and only
+ * with `persist`.
  */
 export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effect.fn.Return<Applied> {
   const anchors = findAnchors(input.messages, input.seqs)
@@ -50,13 +53,14 @@ export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effe
   })
 
   const reset = Effect.fnUntraced(function* () {
-    yield* save(input.db, currentBlobs, {
-      session_id: input.sessionID,
-      model: input.model,
-      epoch_start: anchors.first,
-      baseline: current,
-      changes: [],
-    })
+    if (input.persist)
+      yield* save(input.db, currentBlobs, {
+        session_id: input.sessionID,
+        model: input.model,
+        epoch_start: anchors.first,
+        baseline: current,
+        changes: [],
+      })
     return { tools: current.map(([, hash]) => currentBlobs.get(hash)!), messages: input.messages, replayed: false }
   })
 
@@ -90,7 +94,7 @@ export const apply = Effect.fn("ToolState.apply")(function* (input: Input): Effe
     return yield* reset()
   }
 
-  if (changed && !hasTail) {
+  if (input.persist && changed && !hasTail) {
     const added = new Map<string, ToolDefinitionInput>()
     const tail = nextChanges.at(-1)
     for (const [, hash] of tail?.after === anchors.last ? tail.add : []) {

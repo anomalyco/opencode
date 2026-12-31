@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Barrier;
 
+use crate::agent_loop::{add_usage, next_request, pending_calls};
 use crate::api::LanguageProtocol;
 use crate::async_tools::{apply_async_tools, async_tools_enabled};
-use crate::loop_runner::{add_usage, next_request, pending_calls};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::{normalize_tool_history, plan_tool_updates};
 use crate::protocols::shared::{
@@ -494,22 +494,6 @@ async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work(
     assert!(!rl.is_timeout());
     assert_eq!(rl.retry_after(), Some(std::time::Duration::from_secs(2)));
     assert_eq!(rl.code(), Some("rate_limit"));
-
-    #[cfg(feature = "testing")]
-    {
-        let llm = crate::testing::TestLlm::builder()
-            .fallback(crate::testing::TestLlm::text("hello from builder"))
-            .build();
-        let out = llm
-            .client()
-            .text(crate::TextRequest::prompt(
-                crate::providers::openai::OpenAi::from_env().model("gpt-4.1-mini"),
-                "hi",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(out, "hello from builder");
-    }
 }
 
 // =============================================================================

@@ -163,30 +163,30 @@ const holidays = tool({
   execute: async () => ["2026-12-25"],
 })
 
-const answer = await ai.collect(
-  ai.loop({
+const answer = await ai
+  .loop({
     model: openai().model("gpt-4.1-mini"),
     prompt: "Convert 100 USD to EUR.",
     tools: [convert, rate, holidays],
-  }),
-)
+  })
+  .collect()
 ```
 
 The terminal `finish` carries the final assistant `message`, `usage`, and why the model stopped: `reason` (`stop`,
 `length`, `tool-calls`, `content-filter`, `error` or `unknown`), an optional human-readable `detail` such as why a
 content filter blocked the response, and the provider's `raw` finish reason. A provider's structured refusal (OpenAI's
 `refusal` field, Anthropic's `refusal` stop reason) finishes as `content-filter` with `raw: "refusal"`, its text kept
-as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.collect` folds a
-stream from `stream` or `loop` into one result: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
+as ordinary text; a model that just writes "I can't help with that" as its answer finishes with `stop`. To skip the events, `ai.loop(...).collect()` (or `StreamEvent.collect` in `@opencode/ai/effect`) folds a
+loop into one `LoopResponse`: the final step's `message`, `steps` (one `{ message, usage?, finish }` per call),
 `messages` (each step's assistant message and its tool results, ready to append to the next request), the total
 `usage`, and `finish` (`{ reason, detail?, raw? }`).
 
 <!-- example: tools/loop#loop-collect -->
 
 ```ts
-const result = await ai.collect(
-  ai.loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] }),
-)
+const result = await ai
+  .loop({ model: openai().model("gpt-4.1-mini"), prompt: "How warm is Paris?", tools: [weather] })
+  .collect()
 result.messages // each step's assistant message and tool results, ready to append to the next request
 ```
 
@@ -374,6 +374,26 @@ and `http` (URL, status and headers) when there was one. `error.status`, `error.
 or transport's message. The reason classes are on `AIError` (`new AIError.ContentFilter({ message })`) for
 constructing failures of your own.
 Today `InvalidReasoning` covers one message, Anthropic's ``Invalid `signature` in `thinking` block``.
+
+### Retries
+
+Calls retry transient failures by default with `maxRetries: 2` and jittered exponential backoff (2s to 10s per gap,
+honoring `retryAfterMs` on `RateLimit` and `Provider` errors, capped at `maxDelay`, 60s by default). When retries are
+exhausted, the call fails with the last `AIError` directly. Permanent TLS certificate failures are not retryable, and
+the default predicate caps `Timeout` retries at 3.
+
+- Buffered calls (`generate`, `text`, `embed`, `compact`) retry on `error.isRetryable`.
+- `stream` and `loop` retry a step only before its first event is emitted, so streamed output is never duplicated; each
+  `loop` step gets its own budget.
+- Billed one-shot calls (`image`, `video`, `speech`, `transcription`, `decide`) retry only when the provider clearly
+  did not run the request (`RateLimit`, HTTP `503`/`529`, `x-should-retry`, or `Network` failures with
+  `delivery: "not-sent"` or `ECONNREFUSED`/`ENOTFOUND`/`EAI_AGAIN`; never `ContentFilter`). Queued media calls apply
+  `retry` only to submission (not polling or `cancel`); `status` and `result` keep their own transient-read retry.
+
+Pass `retry` as `boolean | RetryOptions` (`{ maxRetries?, maxDelay?, shouldRetry?, onRetry? }`) to `AI.make({ retry })`
+or per call in the second-argument options (`{ retry: false }` disables retries; `maxDelay` is milliseconds in
+`@opencode/ai` and a `Duration.Input` in `@opencode/ai/effect`). `@opencode/ai/effect` also exports
+`Retry.schedule(options?)` for composing the same backoff as an Effect `Schedule`.
 
 ### Raw provider events
 
@@ -1309,8 +1329,8 @@ their mapped aliases, and `http.body` is the final deep overlay. The selected mo
 
 Select `{ api: "interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
 `/v1beta1/.../interactions` endpoint, or `@opencode/ai/providers/google/interactions-images`) to run Google image
-models on the Interactions API (`/v1beta/interactions`), including Interactions-only models such as
-`paper-volcano-eap` and GA models such as `gemini-nano-banana-3`. Providers with bundled catalogs (see
+models on the Interactions API (`/v1beta/interactions`), including Interactions-only models and GA models such as
+`gemini-nano-banana-3`. Providers with bundled catalogs (see
 [Bundled models](#bundled-models)) select a model's catalog-recommended image API automatically when `{ api }` is
 omitted. Requests send `background: true` and `store: true` by default so long 4K/8K or multi-layer generations
 return headers immediately without hitting HTTP header timeouts: `ai.image.generate` and `ai.image.stream` poll
@@ -1635,11 +1655,8 @@ export const program = Effect.gen(function* () {
   const response = yield* ai.speech.generate({
     model,
     text: "Hello from OpenCode.",
-    voice: "coral",
-    format: "mp3",
-    instructions: "Warm and unhurried.",
   })
-  const received = yield* ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }).pipe(
+  const received = yield* ai.speech.stream({ model, text: "Hello from OpenCode.", format: "pcm" }).pipe(
     Stream.runFold(
       () => 0,
       (total, event) => (event.type === "audio-delta" ? total + event.chunk.byteLength : total),
@@ -1657,9 +1674,10 @@ produce fails as `Unsupported`. Streams buffer every chunk so `finish` can carry
 
 Provider notes:
 
-- **OpenAI** streams over SSE (`stream_format: "sse"`), which is also the only place it reports token usage; `tts-1`
-  and `tts-1-hd` do not support SSE and stream the raw audio body instead. `pcm` is 24 kHz 16-bit mono. `language`
-  and `timestamps` are not supported.
+- **OpenAI** shuts down `gpt-4o-mini-tts`, `tts-1`, and `tts-1-hd` on January 6, 2027. It streams over SSE
+  (`stream_format: "sse"`), which is also the only place it reports token usage; `tts-1` and `tts-1-hd` do not support
+  SSE and stream the raw audio body instead. `pcm` is 24 kHz 16-bit mono. `language` and `timestamps` are not
+  supported.
 - **Gemini TTS** returns the provider's default output: WAV for Gemini 3.8 TTS `generate`, raw 16-bit PCM
   (`audio/L16;codec=pcm;rate=24000`) otherwise. `pcm` is the only explicit `format` it accepts, and it fails typed on
   Gemini 3.8 `generate`; the route never wraps PCM as WAV. Style is directed in the text, so `instructions` and
@@ -1686,19 +1704,16 @@ The promise client mirrors the Effect API; `ai.speech.stream` is an `AsyncIterab
 <!-- example: media/speech#speech -->
 
 ```ts
-// The whole file.
+// The whole file, MP3 unless `format` says otherwise.
 const response = await ai.speech.generate({
   model,
   text: "Hello from OpenCode.",
-  voice: "coral",
-  format: "mp3",
-  instructions: "Warm and unhurried.",
 })
 response.audio // a Media.Asset; save it with ai.media.write(response.audio, "hello.mp3")
 
 // Chunks as they arrive, then one finish with the assembled clip.
 let received = 0
-for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }))
+for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", format: "pcm" }))
   if (event.type === "audio-delta") received += event.chunk.byteLength
 ```
 
@@ -1789,8 +1804,8 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.request({...})`** — build a provider-neutral `TextRequest`, a plain object. Accepts ergonomic inputs (`system: string`, `prompt: string`) and normalizes them into `system`, `messages` and `tools` arrays. Edit it with a spread, or pass the edited object back to `ai.request`.
 - **`ai.generate` / `ai.stream`** — run direct input or a `TextRequest` through the `AI` service for one-import use.
 - **`ai.text`** — run one model call from plain input (no `tools`, never a built `TextRequest`; use `ai.generate`, `ai.stream` or `ai.loop` for built requests) and return only a complete text answer; see [Outcomes](#outcomes).
-- **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools.
-- **`ai.collect`** — fold a stream from `ai.stream` or `ai.loop` into its final result (`message`, `steps`, `messages`, `usage`, and `finish`).
+- **`ai.loop`** — stream model calls, running `tool(...)` tools between them until the model stops calling tools. On `@opencode/ai`, the returned `LoopStream` adds `.collect()` to fold the loop into a `LoopResponse`.
+- **`StreamEvent.collect`** — fold a `Stream<StreamEvent>` from `ai.stream` or `ai.loop` into a `LoopResponse` (`message`, `steps`, `messages`, `usage`, and `finish`).
 - **`Message.user(...)` / `Message.assistant(...)` / `Message.tool(...)`** — message constructors from the canonical schema model. `Message.tool(...)` takes one result or an array of results; string results default to text and other values to JSON unless `resultType` is set.
 - **`provider.model(id)`** — the one way to get a language model: from a provider (`openai(...)`, a package path's `model`, or your own `Provider.make(...)`). The model is a plain record; change it with a spread.
 - **`ToolCallPart.make(...)` / `ToolResultPart.make(...)` / `ToolDefinition.make(...)`** — tool-related constructors from the canonical schema model.
@@ -1803,7 +1818,7 @@ Everything below is exported from `@opencode/ai/effect` unless noted.
 - **`ai.decide`** — typed predicate, choice, and score questions over text, JSON, and media input.
 - **`ai.embed`** — one vector per text or media value, with optional `dimensions` and `inputType`.
 - **`AI`** — one Effect service for every operation: `stream`, `generate`, `compact`, `decide` and `embed` at the top level, and media grouped as `image`, `video`, `speech` and `transcription`. `ai.*` from `@opencode/ai/effect` runs through it. `AI.layer` requires Effect's `HttpClient.HttpClient`; `AI.layerWith(http)` and `AI.layerFetch` provide `AI` and the client in one layer. `AI.layerMiddleware` and `AI.withMiddleware` hook HTTP for every call or for one Effect or Stream, and `AI.CurrentTls` carries a request's client certificate to the `HttpClient`.
-- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `collect`, `compact`, `canCompact`), `decide` and `embed` at the top level, `image`, `video`, `speech` and `transcription` as Promise / `AsyncIterable` APIs, and `media` (`file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize`) for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a disposable client (`dispose()` / `await using`) with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool; calling a disposed client fails with `AIError` (`InvalidRequest`). The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
+- **`@opencode/ai`** (Promise root) — a default `ai` with the text calls (`request`, `generate`, `text`, `stream`, `loop`, `compact`, `canCompact`), `decide` and `embed` at the top level, `image`, `video`, `speech` and `transcription` as Promise / `AsyncIterable` APIs, and `media` (`file`, `write`, `bytes`, `base64`, `dataUrl`, `chunks`, and `materialize`) for assets. `AI.make({ fetch?, middleware?, webSocket? })` builds a disposable client (`dispose()` / `await using`) with its own `fetch`, client-wide `middleware` and [WebSocket](#websocket-mode) pool; calling a disposed client fails with `AIError` (`InvalidRequest`). The same `ai` from `@opencode/ai/effect` returns `Effect` and `Stream`.
 - **`@opencode/ai/experimental`** — APIs that may change without compatibility guarantees: `Extraction` and `Realtime`. See [Experimental](#experimental).
 
 ## Experimental
@@ -1849,99 +1864,8 @@ not supported yet.
 
 ## Testing
 
-Use the deterministic test client from `@opencode/ai/testing` to script provider-neutral responses and inspect
-the requests sent by code under test:
-
-<!-- example: testing/test-llm.effect#test-llm -->
-
-```ts
-import { Effect } from "effect"
-import { ai, Message } from "@opencode/ai/effect"
-import { openai } from "@opencode/ai/providers"
-import { TestLLM } from "@opencode/ai/testing"
-
-const model = openai().model("gpt-4.1-mini")
-
-// Code under test: it only needs `AI`.
-const greet = (name: string) =>
-  ai.generate({ model, prompt: `Greet ${name}.` }).pipe(Effect.map((response) => Message.text(response.message)))
-
-// A scripted `AI` for tests: queue responses, then inspect the requests the code sent.
-const greetings = Effect.gen(function* () {
-  const test = yield* TestLLM.Test
-  yield* test.push(TestLLM.text("Hello, Ada!", "text-1"))
-  yield* test.always(TestLLM.textWithUsage("Hello again!", "text-2", 12)) // after the queue runs out
-
-  const first = yield* greet("Ada")
-  const second = yield* greet("Grace")
-  const requests = yield* test.requests()
-  return { first, second, prompts: requests.map((request) => Message.text(request.messages[0])) }
-}).pipe(Effect.provide(TestLLM.layer()))
-```
-
-`TestLLM.layer()` provides its text operations under `AI.Service` and the full object under `TestLLM.Test`. Production
-consumes the normal service; tests use the additional controls. Each layer build has fresh state. The `AI` it provides
-implements text only; media calls fail as not implemented.
-
-- `test.push(...)` queues one-shot responses in execution order. Each argument is one response.
-- `test.always(response)` installs a repeatable fallback. The layer's `fallback` option sets its initial value.
-- `test.serve(request => response)` installs a request-dependent fallback. `always` and `serve` replace each
-  other without changing queued replies; queued replies take precedence.
-- `test.requests()` returns an array snapshot. `transformRequest` changes only the recorded observation;
-  `serve` receives the original canonical request.
-- `test.wait(count)` waits for request arrivals, not output or completion, and supports concurrent waiters.
-- `test.gate()` returns a scoped gate with countable `started` notifications and a `release` Effect. Release
-  unblocks all requests captured by that gate; closing its scope also releases it. Effect-aware test runners
-  already provide Scope.
-
-Constructing `stream()` or `generate()` does not record a request, invoke a responder, or consume a script.
-Each execution does. An exhausted queue without a fallback defects immediately rather than waiting for a
-future reply.
-
-Generation responses remain canonical event arrays or arbitrary `Stream<StreamEvent, AIError>` values. The client consumes
-supplied streams directly, preserving failure identity, finalizers, incomplete output, and post-finish tails;
-it does not repair or truncate them.
-
-For explicit compaction, script a `CompactionResponse` through `push`, `always`, or `serve`. Its `replacement` contains the next context window, including retained user messages. The client returns that result and usage directly, with the same lazy request recording and gates. Generation and compaction reject fixtures for the wrong operation instead of converting between response shapes.
-
-For `compact(request, { mechanism: "trigger" })`, script a `CompactionCheckpointResponse` instead. It carries `checkpoint`, `responseID`, and optional `usage`. Endpoint and trigger calls reject each other's fixtures; both share the same queue, gates, lazy recording, and fallback controls.
-
-Response helpers build common event arrays: `TestLLM.text(value, id)`, `textWithUsage(value, id, inputTokens)`,
-`toolCall(id, name, input)`, `stop(...events)`, `toolCalls(...events)`, and
-`complete({ reason, usage?, native? }, ...events)`. `failAfter(error, ...events)` and `hangAfter(...events)`
-return streams that fail or never finish after the given events.
-
-`compileRequest`, also from `@opencode/ai/testing`, compiles a `TextRequest` through its route without sending it, so
-tests can assert the provider payload.
-
-To stub individual operations instead, `TestAI.layer` builds a full `AI` service from the parts you pass, text
-operations or members of any media group. A `stream` without a `generate` serves both, so `ai.text`,
-`ai.generate` and `ai.loop` all run on it. Anything else fails with an "AI.<operation> is not implemented in this test"
-defect when called:
-
-<!-- example: testing/test-ai.effect#test-ai -->
-
-```ts
-// Stub only the operations a test needs; anything else fails as not implemented.
-const layer = TestAI.layer({
-  stream: () => Stream.fromIterable(TestLLM.text("Hello", "text-1")),
-  image: { generate: () => Effect.succeed({ images: [Media.bytes(new Uint8Array([1, 2, 3]), "image/png")] }) },
-})
-
-export const program = Effect.gen(function* () {
-  // A stubbed `stream` serves `ai.text` and `ai.generate` too.
-  const text = yield* ai.text({ model: openai().model("gpt-4.1-mini"), prompt: "Hi" })
-  const image = yield* ai.image.generate({ model: openai().image("gpt-image-2"), prompt: "A dot" })
-  // Compile a request through its route without sending it, to check the provider payload.
-  const compiled = yield* compileRequest(ai.request({ model: openai().model("gpt-4.1-mini"), prompt: "Hi" }))
-  return { text, images: image.images.length, body: compiled.body }
-}).pipe(Effect.provide(layer))
-```
-
-`TestAI.make(implementation)` returns the same service value without a layer.
-
-Other modalities and the Promise client have no scripted test double. Test them with a `fetch` that answers the HTTP
-requests: `AI.layerWith(http)` for the Effect API, `AI.make({ fetch })` for the Promise API:
+Test calls with a transport that answers the HTTP requests: `AI.layerWith(http)` for the Effect API, or
+`AI.make({ fetch })` for the Promise API:
 
 <!-- example: testing/fake-fetch#fake-fetch -->
 ```ts
@@ -2190,7 +2114,7 @@ Provider references: [OpenAI](https://developers.openai.com/api/docs/guides/comp
 
 ## Caching
 
-Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there).
+Prompt caching is **on by default**. Every `TextRequest` resolves to `cache: "auto"` unless the caller opts out with `cache: "none"`. Each protocol translates `CacheHint`s to its wire format (`cache_control` on Anthropic, `cachePoint` on Bedrock; OpenAI and Gemini do implicit caching server-side and don't need inline markers — auto is a no-op there; on the `google` provider, `cache: "none"` sends top-level `cacheControl: { mode: "OFF" }` for `generate-content` and `cache_control: { mode: "off" }` for `interactions`).
 
 ### Auto placement
 
@@ -2405,7 +2329,7 @@ const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bund
 
 Request options in order of stability:
 
-1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`), plus `reasoning?: ReasoningEffort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, or any provider string). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Unknown strings pass through unclamped; known values are clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field with precedence `model.options.native < reasoning < request.native`.
+1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request (defined by the `GenerationOptions` schema, exported from `@opencode/ai/effect`), plus `reasoning?: ReasoningEffort` (`"none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, or any provider string). Omitting `reasoning` keeps the provider default; non-reasoning models (`capabilities.reasoning.supported === false`) ignore it. Unknown strings pass through unclamped; known values are clamped to `model.capabilities.reasoning` (searching up, then down; `"none"` clamps up on always-on models, and toggle-only / budget-only models map to enable/disable or default token budgets clamped to `[min, max]`) and lowered to the protocol's `native` field (also enabling visible reasoning summaries on Anthropic Messages, Bedrock Converse Claude, Google Interactions, and Responses APIs, plus `reasoning.encrypted_content` on Responses APIs) with precedence `model.options.native < reasoning < request.native`.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`native: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing). Every API maps the keys it types to its own fields and sends any other key as written, so a parameter the API doesn't type yet still reaches the provider. A text request puts unknown keys at the top level of the body, except Gemini, which puts them in `generationConfig` with its other generation settings, and Bedrock Converse, which puts them in `additionalModelRequestFields`. A field the API maps from a typed key wins over the same field written directly, and a typed key the API has no field for, such as `reasoningSummary` on Chat Completions, isn't sent. Media routes put unknown keys where their provider takes parameters: the top level, `generationConfig`, `parameters`, the query or a multipart field. A language model's `model.api.nativeKeys` lists the keys its API types.
 4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; zero, negative, and non-finite values are rejected with `InvalidRequest` (matching `HttpTimeout`). `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.

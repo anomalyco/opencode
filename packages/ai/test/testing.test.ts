@@ -14,7 +14,7 @@ import {
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { TestAI, TestLLM } from "../src/testing.js"
+import { TestAI, TestLLM } from "./lib/testing.js"
 import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
 import { testEffect } from "./lib/effect.js"
 import { languageModel } from "./lib/model.js"
@@ -399,7 +399,7 @@ describe("TestAI", () => {
       const input = { model: request.model, prompt: "Say hello" }
       expect(yield* ai.text(input)).toBe("mocked")
       expect(Message.text((yield* ai.generate(input)).message)).toBe("mocked")
-      expect(Message.text((yield* ai.collect(ai.loop({ ...input, tools: [] }))).message)).toBe("mocked")
+      expect(Message.text((yield* ai.loop({ ...input, tools: [] }).pipe(StreamEvent.collect)).message)).toBe("mocked")
     }).pipe(
       Effect.provide(
         TestAI.layer({

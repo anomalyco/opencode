@@ -380,7 +380,7 @@ fn bottom_dock_inner(
         .key("bottom-dock")
         .w_full()
         .clip_soft(0.0)
-        .motion(if opencode_ui::style::settled_software() {
+        .motion(if host.reduced_motion() || opencode_ui::style::settled_software() {
             rune::Spring::NONE
         } else {
             SIDE_SPRING

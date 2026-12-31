@@ -1,0 +1,176 @@
+/// Framed Noise transport messages after the handshake completes (wire v3 & v4 transport layer).
+///
+/// Each carrier message is one Noise transport message whose plaintext starts with:
+/// - `0x00` FINAL or `0x01` MORE for wire v3 framed messages, or
+/// - `0x10..=0x7F` for wire v4 (`mux-v1`) binary channel frames.
+/// Each direction rekeys after every `REKEY_INTERVAL` (`2^20`) transport messages.
+namespace worker_proto
+
+pub const FRAME_TAG_FINAL: u8 = 0x00u8
+pub const FRAME_TAG_MORE: u8 = 0x01u8
+pub const FRAME_MAX_PIECE: u64 = NOISE_MAX_MESSAGE - NOISE_TAGLEN - 1u64 // 65,518
+/// Max carrier frame on `blood-p2p` (`PeerStream` carrier limit = 65,497 B).
+pub const P2P_MAX_CARRIER: u64 = 65497u64
+pub const FRAME_MAX_PIECE_P2P: u64 = P2P_MAX_CARRIER - NOISE_TAGLEN - 1u64 // 65,480
+pub const FRAME_MAX_MESSAGE: u64 = 160u64 * 1024u64 * 1024u64
+pub const FRAME_REKEY_INTERVAL: u64 = 1u64 << 20
+
+@derive(std.Eq, std.Show, Copy)
+pub enum FrameError {
+    Closed,
+    TooLong,
+    BadFrame,
+    Decrypt,
+    Encrypt,
+}
+
+pub struct FramedSession {
+    pub machine: str,
+    pub closed: bool,
+    pub transport: NoiseTransport,
+    pub sent: u64,
+    pub received: u64,
+    pub rekey_interval: u64,
+    pub max_piece: u64,
+    pub max_message: u64,
+    pub pending: std.bytes.Bytes,
+}
+
+pub fn FramedSession.new(
+    move machine: str,
+    move transport: NoiseTransport,
+    received: u64,
+    rekey_interval: u64,
+    max_piece: u64,
+) -> FramedSession {
+    FramedSession {
+        machine,
+        closed: false,
+        transport,
+        sent: 0u64,
+        received,
+        rekey_interval,
+        max_piece,
+        max_message: FRAME_MAX_MESSAGE,
+        pending: std.bytes.Bytes.new(),
+    }
+}
+
+pub fn FramedSession.close(mut s: FramedSession) {
+    s.closed = true
+    s.transport.wipe()
+    s.pending.clear()
+}
+
+/// Encrypt one raw Noise transport plaintext (used by v4 `mux-v1` frames) with automatic rekey.
+pub fn FramedSession.encrypt_raw(mut s: FramedSession, plain: [u8]) -> Vec<u8> fails { FrameError } {
+    if s.closed { fail FrameError.Closed }
+    let ct = try {
+        s.transport.encrypt(plain)?
+    } catch {
+        _ => {
+            s.close()
+            fail FrameError.Encrypt
+        }
+    }
+    s.sent += 1u64
+    if s.rekey_interval > 0u64 && (s.sent % s.rekey_interval) == 0u64 {
+        try { s.transport.rekey_send()? } catch { _ => { s.close(); fail FrameError.Encrypt } }
+    }
+    ct
+}
+
+/// Decrypt one raw Noise transport ciphertext (used by v4 `mux-v1` or v3 frame dispatch) with automatic rekey.
+pub fn FramedSession.decrypt_raw(mut s: FramedSession, ct: [u8]) -> Vec<u8> fails { FrameError } {
+    if s.closed { fail FrameError.Closed }
+    if ct.len < NOISE_TAGLEN || ct.len > NOISE_MAX_MESSAGE {
+        s.close()
+        fail FrameError.BadFrame
+    }
+    let pt = try {
+        s.transport.decrypt(ct)?
+    } catch {
+        _ => {
+            s.close()
+            fail FrameError.Decrypt
+        }
+    }
+    s.received += 1u64
+    if s.rekey_interval > 0u64 && (s.received % s.rekey_interval) == 0u64 {
+        try { s.transport.rekey_recv()? } catch { _ => { s.close(); fail FrameError.Decrypt } }
+    }
+    pt
+}
+
+/// Encode one v3 application message into one or more ordered Noise carrier frames.
+pub fn FramedSession.encode(mut s: FramedSession, msg: [u8]) -> Vec<Vec<u8>> fails { FrameError } {
+    if s.closed { fail FrameError.Closed }
+    if msg.len > s.max_message {
+        s.close()
+        fail FrameError.TooLong
+    }
+    let frames = Vec.new<Vec<u8>>()
+    let offset: u64 = 0u64
+    let piece_cap = if s.max_piece == 0u64 { FRAME_MAX_PIECE } else { s.max_piece }
+    while true {
+        let rem = msg.len - offset
+        let take = if rem > piece_cap { piece_cap } else { rem }
+        let is_last = (offset + take) == msg.len
+        let plain = std.bytes.Bytes.with_capacity(1u64 + take)
+        plain.push_byte(if is_last { FRAME_TAG_FINAL } else { FRAME_TAG_MORE })
+        if take > 0u64 {
+            plain.push_bytes(msg[offset..(offset + take)])
+        }
+        let ct = s.encrypt_raw(plain.view_of())?
+        frames.push(move ct)
+        offset += take
+        if is_last { break }
+    }
+    frames
+}
+
+/// Push one decrypted v3 plaintext frame (`0x00` FINAL or `0x01` MORE).
+/// Returns `.Some(complete_message)` on FINAL, `.None` on MORE.
+pub fn FramedSession.push_plaintext(mut s: FramedSession, pt: [u8]) -> Option<Vec<u8>> fails { FrameError } {
+    if s.closed { fail FrameError.Closed }
+    if pt.len == 0u64 {
+        s.close()
+        fail FrameError.BadFrame
+    }
+    let tag = pt[0]
+    let body = pt[1..pt.len]
+    if tag == FRAME_TAG_MORE {
+        if body.len != FRAME_MAX_PIECE && body.len != FRAME_MAX_PIECE_P2P {
+            s.close()
+            fail FrameError.BadFrame
+        }
+        if s.pending.len() + body.len > s.max_message {
+            s.close()
+            fail FrameError.TooLong
+        }
+        s.pending.push_bytes(body)
+        return .None
+    }
+    if tag == FRAME_TAG_FINAL {
+        if s.pending.len() + body.len > s.max_message {
+            s.close()
+            fail FrameError.TooLong
+        }
+        if s.pending.is_empty() {
+            let out = Vec.with_capacity<u8>(body.len)
+            for i: u64 in 0u64..body.len { out.push(body[i]) }
+            return .Some(out)
+        }
+        s.pending.push_bytes(body)
+        let taken = std.mem.replace(mut s.pending, std.bytes.Bytes.new())
+        return .Some(std.bytes.Bytes.into_vec(move taken))
+    }
+    s.close()
+    fail FrameError.BadFrame
+}
+
+/// Push one encrypted v3 carrier frame, returning `.Some(complete_message)` when FINAL arrives.
+pub fn FramedSession.push(mut s: FramedSession, ct: [u8]) -> Option<Vec<u8>> fails { FrameError } {
+    let pt = s.decrypt_raw(ct)?
+    s.push_plaintext(pt.view_of())?
+}

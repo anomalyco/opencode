@@ -263,9 +263,17 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 // Kept in `models.rs` to match `scripts/cursor-allow.txt`; called only from `models::view` so it
 // still links exclusively into `settings_models` on split web builds.
 #[inline(never)]
-fn model_row_frame(p: &Pal, name: &str, switch: El) -> El {
+fn model_row_frame(p: &Pal, name: &str, latest: bool, switch: El) -> El {
+    let title = text(name.to_owned()).font(NAME_REGULAR).color(p.text).shrink().min_w(0.0).truncate().help_when_truncated(name.to_owned()).help_above();
+    let lead = if latest {
+        row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
+            .child(title)
+            .child(opencode_ui::widgets::badge(p, t!("model.tag.latest")))
+    } else {
+        title.grow(1.0)
+    };
     row().w_full().py(16.0).gap(16.0).center_y().cursor(Cursor::Pointer)
-        .child(text(name.to_owned()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(name.to_owned()).help_above())
+        .child(lead)
         .child(switch)
 }
 

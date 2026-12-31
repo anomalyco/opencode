@@ -1,17 +1,13 @@
 import { ConfigProvider, Context, Effect, Layer, ManagedRuntime, Stream, Struct } from "effect"
 import { layerFetch, layerMiddleware, layerWith, withMiddleware, type Services } from "./ai.js"
-import {
-  Decision,
-  type DecisionModel,
-  type DecisionRequest,
-  type DecisionQuestions,
-  type DecisionRequestInput,
-} from "./decision.js"
-import { Embedding, type EmbeddingModel, type EmbeddingRequest, type EmbeddingRequestInput } from "./embedding.js"
+import { CurrentRetry, type RetryEvent, type RetryOptions } from "./retry.js"
+import { Decision, type DecisionRequest, type DecisionQuestions, type DecisionRequestInput } from "./decision.js"
+import { Embedding, type EmbeddingRequest, type EmbeddingRequestInput } from "./embedding.js"
 import { type HttpMiddleware, fromFetch } from "./fetch-middleware.js"
 import type { AwaitOptions, JobOptions, Status } from "./generation.js"
-import { Image, type ImageModel, type ImageRequest, type ImageRequestInput } from "./image.js"
+import { Image, type ImageRequest, type ImageRequestInput } from "./image.js"
 import { MediaIO } from "./media-io.js"
+import type { Model } from "./model.js"
 import { PromiseAIError, type PromiseAIErrorReason } from "./promise-error.js"
 import { Media } from "./promise-media.js"
 import type { PromiseMessageInput } from "./promise-schema.js"
@@ -28,7 +24,6 @@ import { RequestExecutor } from "./route/executor.js"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
 import {
   AIError,
-  type LanguageModel,
   type TextResponse,
   type BaseRequest,
   type CompactionCheckpointResponse,
@@ -40,16 +35,19 @@ import {
   type StreamEvent,
   type ToolChoice,
 } from "./schema/index.js"
-import type { LoopInput, TextRequestInput, PromiseLoopTools, PromiseRequestTools, TextInput } from "./text.js"
+import type {
+  LoopInput,
+  LoopResponse,
+  TextRequestInput,
+  PromiseLoopTools,
+  PromiseRequestTools,
+  TextInput,
+} from "./text.js"
 import { Text } from "./text.js"
-import { Speech, type SpeechModel, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
-import {
-  Transcription,
-  type TranscriptionModel,
-  type TranscriptionRequest,
-  type TranscriptionRequestInput,
-} from "./transcription.js"
+import { Speech, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
+import { Transcription, type TranscriptionRequest, type TranscriptionRequestInput } from "./transcription.js"
 import { build } from "./tool.js"
+import { CallerSignal } from "./tool-runtime.js"
 import type {
   NoExecute,
   PromiseToolExecute,
@@ -62,7 +60,7 @@ import type {
   ToolSchema,
 } from "./tool.js"
 import { fileMediaType } from "./utils/media-type.js"
-import { Video, type VideoModel, type VideoRequest, type VideoRequestInput } from "./video.js"
+import { Video, type VideoRequest, type VideoRequestInput } from "./video.js"
 
 /**
  * Promise-first entrypoint for scripts and non-Effect callers. One `ManagedRuntime` hosts the text, image, video, speech,
@@ -75,6 +73,8 @@ export interface ClientOptions {
   readonly fetch?: typeof globalThis.fetch
   /** Runs on every request the client makes, outside any per-call `middleware`. */
   readonly middleware?: HttpMiddleware
+  /** Default retry policy for calls on this client. Enabled by default (`maxRetries: 2`); pass `false` to disable. */
+  readonly retry?: boolean | PromiseRetryOptions
   /**
    * Where calls with `webSocket: { session }` connect. `true` gives the client its own pool, whose sockets stay open
    * until `dispose()` (or `await using`); a `WebSocket.pool(...)` is shared and lets you close a session; a connector
@@ -90,18 +90,20 @@ export interface RunOptions {
    * cancels included.
    */
   readonly middleware?: HttpMiddleware
+  /** Retry policy for this call, overriding the client's `retry` option. Pass `false` to disable. */
+  readonly retry?: boolean | PromiseRetryOptions
 }
 
 /** Options of an Effect API call, without its Effect-typed `http` and with `webSocket` times in milliseconds, plus `RunOptions`. */
 type PromiseOptions<Options> = Options extends unknown
-  ? Omit<Options, "http" | "webSocket"> &
+  ? Omit<Options, "http" | "webSocket" | "retry"> &
       RunOptions &
       (Options extends { readonly webSocket?: never } ? unknown : { readonly webSocket?: WebSocket.Options })
   : never
 
 type MillisecondHttp = HttpOptionTypes<number>
 /** Per-phase time limits in milliseconds, each `false` to disable it. */
-export type TimeoutConfig = MillisecondHttp["timeoutConfig"]
+export type TimeoutOptions = MillisecondHttp["timeoutOptions"]
 /** Milliseconds for the whole request, `false` to disable it, or per-phase limits. */
 export type RequestTimeout = MillisecondHttp["timeout"]
 /** HTTP settings shared by requests, models and routes, with time limits in milliseconds. */
@@ -110,44 +112,42 @@ export type HttpOptions = MillisecondHttp["options"]
 export type RequestHttpOptions = MillisecondHttp["request"]
 
 // The Effect API's request types, as `@opencode/ai` exports them: with `http` time limits in milliseconds.
-type PromiseBaseRequest<Model, Options = NativeOptions> = PromiseRequest<BaseRequest<Model, Options>>
-type PromiseTextRequest<Model extends LanguageModel = LanguageModel> = PromiseRequest<TextRequest<Model>>
-type PromiseTextInput<Model extends LanguageModel = LanguageModel> = PromiseRequest<
-  TextInput<Model, PromiseMessageInput>
->
+type PromiseBaseRequest<M, Options = NativeOptions> = PromiseRequest<BaseRequest<M, Options>>
+type PromiseTextRequest<M extends Model = Model> = PromiseRequest<TextRequest<M>>
+type PromiseTextInput<M extends Model = Model> = PromiseRequest<TextInput<M, PromiseMessageInput>>
 type PromiseTextRequestInput<
-  Model extends LanguageModel = LanguageModel,
+  M extends Model = Model,
   Tools extends PromiseRequestTools = PromiseRequestTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<TextRequestInput<Model, Tools, Choice, PromiseMessageInput>>
+> = PromiseRequest<TextRequestInput<M, Tools, Choice, PromiseMessageInput>>
 type PromiseLoopInput<
-  Model extends LanguageModel = LanguageModel,
+  M extends Model = Model,
   Tools extends PromiseLoopTools = PromiseLoopTools,
   Choice extends ToolChoice.Input = ToolChoice.Input,
-> = PromiseRequest<LoopInput<Model, Tools, Choice, PromiseMessageInput>>
-type PromiseImageRequest<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequest<Model>>
-type PromiseImageRequestInput<Model extends ImageModel = ImageModel> = PromiseRequest<ImageRequestInput<Model>>
-type PromiseVideoRequest<Model extends VideoModel = VideoModel> = PromiseRequest<VideoRequest<Model>>
-type PromiseVideoRequestInput<Model extends VideoModel = VideoModel> = PromiseRequest<VideoRequestInput<Model>>
-type PromiseSpeechRequest<Model extends SpeechModel = SpeechModel> = PromiseRequest<SpeechRequest<Model>>
-type PromiseSpeechRequestInput<Model extends SpeechModel = SpeechModel> = PromiseRequest<SpeechRequestInput<Model>>
-type PromiseTranscriptionRequest<Model extends TranscriptionModel = TranscriptionModel> = PromiseRequest<
-  TranscriptionRequest<Model>
+> = PromiseRequest<LoopInput<M, Tools, Choice, PromiseMessageInput>>
+type PromiseImageRequest<M extends Model<"image"> = Model<"image">> = PromiseRequest<ImageRequest<M>>
+type PromiseImageRequestInput<M extends Model<"image"> = Model<"image">> = PromiseRequest<ImageRequestInput<M>>
+type PromiseVideoRequest<M extends Model<"video"> = Model<"video">> = PromiseRequest<VideoRequest<M>>
+type PromiseVideoRequestInput<M extends Model<"video"> = Model<"video">> = PromiseRequest<VideoRequestInput<M>>
+type PromiseSpeechRequest<M extends Model<"speech"> = Model<"speech">> = PromiseRequest<SpeechRequest<M>>
+type PromiseSpeechRequestInput<M extends Model<"speech"> = Model<"speech">> = PromiseRequest<SpeechRequestInput<M>>
+type PromiseTranscriptionRequest<M extends Model<"transcription"> = Model<"transcription">> = PromiseRequest<
+  TranscriptionRequest<M>
 >
-type PromiseTranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = PromiseRequest<
-  TranscriptionRequestInput<Model>
+type PromiseTranscriptionRequestInput<M extends Model<"transcription"> = Model<"transcription">> = PromiseRequest<
+  TranscriptionRequestInput<M>
 >
 type PromiseDecisionRequest<
-  Model extends DecisionModel = DecisionModel,
+  M extends Model<"decision"> = Model<"decision">,
   Questions extends DecisionQuestions = DecisionQuestions,
-> = PromiseRequest<DecisionRequest<Model, Questions>>
+> = PromiseRequest<DecisionRequest<M, Questions>>
 type PromiseDecisionRequestInput<
-  Model extends DecisionModel = DecisionModel,
+  M extends Model<"decision"> = Model<"decision">,
   Questions extends DecisionQuestions = DecisionQuestions,
-> = PromiseRequest<DecisionRequestInput<Model, Questions>>
-type PromiseEmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel> = PromiseRequest<EmbeddingRequest<Model>>
-type PromiseEmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel> = PromiseRequest<
-  EmbeddingRequestInput<Model>
+> = PromiseRequest<DecisionRequestInput<M, Questions>>
+type PromiseEmbeddingRequest<M extends Model<"embedding"> = Model<"embedding">> = PromiseRequest<EmbeddingRequest<M>>
+type PromiseEmbeddingRequestInput<M extends Model<"embedding"> = Model<"embedding">> = PromiseRequest<
+  EmbeddingRequestInput<M>
 >
 export type {
   PromiseBaseRequest as BaseRequest,
@@ -170,10 +170,25 @@ export type {
 }
 
 /** How a queued generation is polled, in milliseconds. */
-export type GenerationAwaitOptions = AwaitOptions<number>
-export type Poll = NonNullable<GenerationAwaitOptions["poll"]>
+type PromiseAwaitOptions = AwaitOptions<number>
+export type { PromiseAwaitOptions as AwaitOptions }
+export type PollOptions = NonNullable<PromiseAwaitOptions["poll"]>
 /** One status read of a submitted generation, with Promise-typed `AIError`. */
 export type JobStatus = Status<PromiseAIError>
+/** Details passed to `RetryOptions.onRetry` before each retry wait, with Promise-typed `AIError`. */
+type PromiseRetryEvent = RetryEvent<PromiseAIError>
+/** Retry policy options, with `maxDelay` in milliseconds and Promise-typed `AIError`. */
+type PromiseRetryOptions = RetryOptions<number, PromiseAIError>
+export type { PromiseRetryEvent as RetryEvent, PromiseRetryOptions as RetryOptions }
+
+/** A stream of events from `ai.loop`, with `collect()` to fold it into a `LoopResponse`. */
+export interface LoopStream extends AsyncIterable<StreamEvent> {
+  /**
+   * Read the loop to the end and fold its events into the final result. It makes no request of its own: the stream
+   * already carries the `middleware` of the `ai.loop` call that made it.
+   */
+  readonly collect: (options?: Omit<RunOptions, "middleware" | "retry">) => Promise<LoopResponse>
+}
 
 // Fails with `signal.reason` so aborted calls reject and aborted streams throw like `fetch`: an `AbortError` by default.
 const abortEffect = (signal: AbortSignal) =>
@@ -212,11 +227,13 @@ const make = (options: ClientOptions = {}) => {
     return disposing
   }
 
+  const clientRetry = options.retry
+
   const run = <A, E>(effect: Effect.Effect<A, E, Services>, options?: RunOptions) =>
     disposed
       ? Promise.reject(disposedError())
       : runtime().runPromise(
-          abortable(scoped(effect, options?.middleware), options?.signal).pipe(
+          abortable(scoped(effect, options?.middleware, options?.retry ?? clientRetry), options?.signal).pipe(
             Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
           ),
         )
@@ -227,11 +244,14 @@ const make = (options: ClientOptions = {}) => {
         Effect.suspend(() => (disposed ? Effect.fail(disposedError()) : runtime().contextEffect)).pipe(
           Effect.map((context): Stream.Stream<A, unknown> => {
             const signal = options?.signal
-            const events = scoped(stream, options?.middleware)
+            const events = scoped(stream, options?.middleware, options?.retry ?? clientRetry)
             const provided = Context.add(context, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())
             if (signal === undefined) return events.pipe(Stream.provideContext(provided))
             if (signal.aborted) return Stream.fail(signal.reason)
-            return events.pipe(Stream.interruptWhen(abortEffect(signal)), Stream.provideContext(provided))
+            return events.pipe(
+              Stream.interruptWhen(abortEffect(signal)),
+              Stream.provideContext(Context.add(provided, CallerSignal, signal)),
+            )
           }),
         ),
       ),
@@ -239,38 +259,38 @@ const make = (options: ClientOptions = {}) => {
 
   // `run` and `iterate` apply `middleware` around the whole call, so the LLM call gets none of its own.
   const generate = <
-    const Model extends LanguageModel,
+    const M extends Model,
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseTextRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): Promise<TextResponse> => run(Text.generate(input, { ...options, http: undefined }), options)
 
   const stream = <
-    const Model extends LanguageModel,
+    const M extends Model,
     Tools extends PromiseRequestTools = PromiseRequestTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseTextRequestInput<Model, Tools, Choice>,
+    input: PromiseTextRequestInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
   ): AsyncIterable<StreamEvent> => iterate(Text.stream(input, { ...options, http: undefined }), options)
 
   const loop = <
-    const Model extends LanguageModel,
+    const M extends Model,
     Tools extends PromiseLoopTools = PromiseLoopTools,
     const Choice extends ToolChoice.Input = ToolChoice.Input,
   >(
-    input: PromiseLoopInput<Model, Tools, Choice>,
+    input: PromiseLoopInput<M, Tools, Choice>,
     options?: PromiseOptions<StreamOptions>,
-  ): AsyncIterable<StreamEvent> => iterate(Text.loop(input, { ...options, http: undefined }), options)
-
-  /**
-   * Read `events` from `stream` or `loop` to the end and fold them into the final result. It makes no request of its
-   * own: `events` already carries the middleware of the call that made it.
-   */
-  const collect = (events: AsyncIterable<StreamEvent>, options?: Omit<RunOptions, "middleware">) =>
-    run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), options)
+  ): LoopStream => {
+    const events = iterate(Text.loop(input, { ...options, http: undefined }), options)
+    return {
+      [Symbol.asyncIterator]: () => events[Symbol.asyncIterator](),
+      collect: (collectOptions) =>
+        run(Text.collect(Stream.fromAsyncIterable(events, (error) => error)), collectOptions),
+    }
+  }
 
   function compact(
     request: PromiseRequest<CheckpointRequest>,
@@ -346,124 +366,117 @@ const make = (options: ClientOptions = {}) => {
     },
     /** `request` from `@opencode/ai/effect`, typed with the input's millisecond `http`. */
     request: <
-      const Model extends LanguageModel,
+      const M extends Model,
       Tools extends PromiseRequestTools = PromiseRequestTools,
       const Choice extends ToolChoice.Input = ToolChoice.Input,
     >(
-      input: PromiseTextRequestInput<Model, Tools, Choice>,
-    ): PromiseRequest<TextRequest<Model>> => ({ ...Text.request(input), http: input.http }),
+      input: PromiseTextRequestInput<M, Tools, Choice>,
+    ): PromiseRequest<TextRequest<M>> => ({ ...Text.request(input), http: input.http }),
     generate,
     /**
      * Run one model call from plain input (no `tools`, never a built `TextRequest`) and return the text of its answer,
      * which may be empty. Any stop but `"stop"` rejects with an `AIError` whose `partial` holds what arrived.
      */
-    text: <const Model extends LanguageModel>(
-      input: PromiseTextInput<Model>,
-      options?: PromiseOptions<StreamOptions>,
-    ) => run(Text.text(input, { ...options, http: undefined }), options),
+    text: <const M extends Model>(input: PromiseTextInput<M>, options?: PromiseOptions<StreamOptions>) =>
+      run(Text.text(input, { ...options, http: undefined }), options),
 
     stream,
     /** Stream model calls, running their tool calls, until the model stops calling tools or `until` is true. */
     loop,
-    collect,
     /** Compact a Responses request: a replacement window, or a checkpoint with `mechanism: "trigger"`. */
     compact,
     canCompact: Text.canCompact,
     image: {
-      request: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>>,
-      ): PromiseRequest<ImageRequest<Model>> => ({ ...Image.request(input), http: input.http }),
-      generate: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      request: <const M extends Model<"image">>(
+        input: PromiseRequest<ImageRequestInput<M>>,
+      ): PromiseRequest<ImageRequest<M>> => ({ ...Image.request(input), http: input.http }),
+      generate: <const M extends Model<"image">>(
+        input: PromiseRequest<ImageRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Image.generate(input, options), options),
-      stream: <const Model extends ImageModel>(
-        input: PromiseRequest<ImageRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      stream: <const M extends Model<"image">>(
+        input: PromiseRequest<ImageRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Image.stream(input, options), options),
       /** Submit a generation on a queued route and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends ImageModel>(input: PromiseRequest<ImageRequestInput<Model>>, options?: RunOptions) =>
+      start: <const M extends Model<"image">>(input: PromiseRequest<ImageRequestInput<M>>, options?: RunOptions) =>
         run(Image.start(input), options),
       /** One status read for a job ID. */
-      status: (model: ImageModel, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+      status: (model: Model<"image">, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
         run(Image.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished images; fails while the job is still running. */
-      result: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+      result: (model: Model<"image">, id: string, options?: RunOptions & JobOptions) =>
         run(Image.result(model, id, options), options),
-      cancel: (model: ImageModel, id: string, options?: RunOptions & JobOptions) =>
+      cancel: (model: Model<"image">, id: string, options?: RunOptions & JobOptions) =>
         run(Image.cancel(model, id, options), options),
     },
-    decide: <const Model extends DecisionModel, const Questions extends DecisionQuestions>(
-      input: PromiseRequest<DecisionRequestInput<Model, Questions>>,
+    decide: <const M extends Model<"decision">, const Questions extends DecisionQuestions>(
+      input: PromiseRequest<DecisionRequestInput<M, Questions>>,
       options?: RunOptions,
     ) => run(Decision.generate(input), options),
-    embed: <const Model extends EmbeddingModel>(
-      input: PromiseRequest<EmbeddingRequestInput<Model>>,
+    embed: <const M extends Model<"embedding">>(
+      input: PromiseRequest<EmbeddingRequestInput<M>>,
       options?: RunOptions,
     ) => run(Embedding.generate(input), options),
     video: {
-      request: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>>,
-      ): PromiseRequest<VideoRequest<Model>> => ({ ...Video.request(input), http: input.http }),
+      request: <const M extends Model<"video">>(
+        input: PromiseRequest<VideoRequestInput<M>>,
+      ): PromiseRequest<VideoRequest<M>> => ({ ...Video.request(input), http: input.http }),
       /** Submit a generation, poll it until it finishes, and return the videos. */
-      generate: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      generate: <const M extends Model<"video">>(
+        input: PromiseRequest<VideoRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Video.generate(input, { poll: options?.poll }), options),
       /** Submit a generation and stream its progress, then each video and `finish`. */
-      stream: <const Model extends VideoModel>(
-        input: PromiseRequest<VideoRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      stream: <const M extends Model<"video">>(
+        input: PromiseRequest<VideoRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Video.stream(input, { poll: options?.poll }), options),
       /** Submit a generation and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends VideoModel>(input: PromiseRequest<VideoRequestInput<Model>>, options?: RunOptions) =>
+      start: <const M extends Model<"video">>(input: PromiseRequest<VideoRequestInput<M>>, options?: RunOptions) =>
         run(Video.start(input), options),
       /** One status read for a job ID. */
-      status: (model: VideoModel, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+      status: (model: Model<"video">, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
         run(Video.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished videos; fails while the job is still running. */
-      result: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+      result: (model: Model<"video">, id: string, options?: RunOptions & JobOptions) =>
         run(Video.result(model, id, options), options),
-      cancel: (model: VideoModel, id: string, options?: RunOptions & JobOptions) =>
+      cancel: (model: Model<"video">, id: string, options?: RunOptions & JobOptions) =>
         run(Video.cancel(model, id, options), options),
     },
     speech: {
-      request: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>>,
-      ): PromiseRequest<SpeechRequest<Model>> => ({ ...Speech.request(input), http: input.http }),
-      generate: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>>,
-        options?: RunOptions,
-      ) => run(Speech.generate(input), options),
-      stream: <const Model extends SpeechModel>(
-        input: PromiseRequest<SpeechRequestInput<Model>>,
-        options?: RunOptions,
-      ) => iterate(Speech.stream(input), options),
+      request: <const M extends Model<"speech">>(
+        input: PromiseRequest<SpeechRequestInput<M>>,
+      ): PromiseRequest<SpeechRequest<M>> => ({ ...Speech.request(input), http: input.http }),
+      generate: <const M extends Model<"speech">>(input: PromiseRequest<SpeechRequestInput<M>>, options?: RunOptions) =>
+        run(Speech.generate(input), options),
+      stream: <const M extends Model<"speech">>(input: PromiseRequest<SpeechRequestInput<M>>, options?: RunOptions) =>
+        iterate(Speech.stream(input), options),
     },
     transcription: {
-      request: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
-      ): PromiseRequest<TranscriptionRequest<Model>> => ({ ...Transcription.request(input), http: input.http }),
-      generate: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      request: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
+      ): PromiseRequest<TranscriptionRequest<M>> => ({ ...Transcription.request(input), http: input.http }),
+      generate: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => run(Transcription.generate(input, { poll: options?.poll }), options),
-      stream: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
-        options?: GenerationAwaitOptions & RunOptions,
+      stream: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
+        options?: PromiseAwaitOptions & RunOptions,
       ) => iterate(Transcription.stream(input, { poll: options?.poll }), options),
       /** Submit a transcription on a queued route and return its `{ id }` at once; nothing polls. */
-      start: <const Model extends TranscriptionModel>(
-        input: PromiseRequest<TranscriptionRequestInput<Model>>,
+      start: <const M extends Model<"transcription">>(
+        input: PromiseRequest<TranscriptionRequestInput<M>>,
         options?: RunOptions,
       ) => run(Transcription.start(input), options),
       /** One status read for a job ID. */
-      status: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
+      status: (model: Model<"transcription">, id: string, options?: RunOptions & JobOptions): Promise<JobStatus> =>
         run(Transcription.status(model, id, options), options) as Promise<JobStatus>,
       /** The finished transcript; fails while the job is still running. */
-      result: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+      result: (model: Model<"transcription">, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.result(model, id, options), options),
-      cancel: (model: TranscriptionModel, id: string, options?: RunOptions & JobOptions) =>
+      cancel: (model: Model<"transcription">, id: string, options?: RunOptions & JobOptions) =>
         run(Transcription.cancel(model, id, options), options),
     },
     dispose,
@@ -494,7 +507,16 @@ const clientLayer = (options: ClientOptions) => {
 const scoped = <Self extends Effect.Effect<unknown, unknown, unknown> | Stream.Stream<unknown, unknown, unknown>>(
   self: Self,
   middleware: HttpMiddleware | undefined,
-) => (middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self))
+  retry: boolean | PromiseRetryOptions | undefined,
+): Self => {
+  const withMw = middleware === undefined ? self : withMiddleware(fromFetch(middleware))(self)
+  if (retry === undefined) return withMw
+  return (
+    Stream.isStream(withMw)
+      ? Stream.provideService(withMw, CurrentRetry, retry)
+      : Effect.provideService(withMw, CurrentRetry, retry)
+  ) as Self
+}
 
 const fileError = (message: string, cause: unknown) =>
   new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })

@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import type { HttpClientError } from "effect/http"
-import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
+import type { DecisionCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
 import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
@@ -24,7 +24,7 @@ import {
   mergeRequestOptions,
   UserMessage,
   type Capabilities,
-  type LanguageModelCompatibility,
+  type Compatibility,
   type TextRequest,
   type NativeOptions,
   type NativeOptionsOf,
@@ -88,7 +88,7 @@ export interface HostSettings {
 export interface LanguageSettings extends HostSettings {
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility
+  readonly compatibility?: Compatibility
 }
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
@@ -161,7 +161,7 @@ export interface DecisionApi<Name extends string = string, Options extends Decis
   extends Ref<Name, "decision"> {
   /** `compatibility`: how the host takes media, for every model on this API. */
   readonly with: <Next extends DecisionOptions = Options>(
-    settings: MediaSettings & { readonly compatibility?: DecisionModelCompatibility },
+    settings: MediaSettings & { readonly compatibility?: DecisionCompatibility },
   ) => DecisionApi<Name, Next>
   /** Type only: the provider options this API's models take. */
   readonly "~options"?: Options
@@ -209,7 +209,7 @@ export type ByModel<A> = A | ((modelID: string) => A | undefined)
 export interface LanguagePatch extends Connection {
   readonly options?: ByModel<RequestOptions>
   readonly capabilities?: ByModel<Capabilities>
-  readonly compatibility?: ByModel<LanguageModelCompatibility>
+  readonly compatibility?: ByModel<Compatibility>
 }
 
 /**
@@ -270,7 +270,7 @@ type MediaProtocolOf<Request> =
 /** What `with` sets on a decision API. */
 export interface DecisionPatch extends MediaPatch {
   /** How the host takes media, for every model on this API. */
-  readonly compatibility?: DecisionModelCompatibility
+  readonly compatibility?: DecisionCompatibility
 }
 
 /** A built-in decision API: a JSON request and response on one path. */

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, type LanguageModel, Media, Message, ToolDefinition } from "../../src/effect.js"
+import { ai, type Model, Media, Message, ToolDefinition } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
 import { Google } from "../../src/providers/google.js"
@@ -32,7 +32,7 @@ const targets: ReadonlyArray<{
   readonly requires: string
   readonly filename: string
   readonly maxTokens: number
-  readonly model: LanguageModel
+  readonly model: Model
 }> = [
   {
     id: "openai",
@@ -131,7 +131,7 @@ describe("PDF recorded", () => {
           yield* generateResponse(
             ai.request({
               model: target.model,
-              cache: "none",
+              cache: target.provider === "google" ? undefined : "none",
               maxTokens: target.maxTokens,
               temperature: 0,
               messages: [
@@ -164,7 +164,6 @@ describe("PDF recorded", () => {
                 system:
                   "Call read_pdf exactly once with path verification.pdf, then reply only with the verification code from its PDF.",
                 prompt: "Use read_pdf with path verification.pdf and return the verification code.",
-                cache: "none",
                 maxTokens: target.maxTokens,
                 temperature: 0,
               }),

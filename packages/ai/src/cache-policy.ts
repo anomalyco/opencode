@@ -10,13 +10,7 @@
 //
 // Manual `cache: CacheHint` placements on individual parts are preserved and
 // count against the model's breakpoint budget; auto only fills remaining slots.
-import {
-  CacheHint,
-  type CachePolicy,
-  type CachePolicyObject,
-  type CacheTTL,
-  type Capabilities,
-} from "./schema/options.js"
+import { CacheHint, type CachePolicy, type CacheOptions, type CacheTTL, type Capabilities } from "./schema/options.js"
 import {
   AssistantMessage,
   type TextRequest,
@@ -31,20 +25,20 @@ import {
 import { effortUpdate } from "./effort-updates.js"
 import { toolsUpdate } from "./tool-updates.js"
 
-const AUTO: CachePolicyObject = {
+const AUTO: CacheOptions = {
   tools: true,
   system: true,
   messages: { tail: 1 },
 }
 
-const NONE: CachePolicyObject = {}
+const NONE: CacheOptions = {}
 
 // Resolution rules, given the route's automatic placements:
 //   - undefined   → "auto" — caching is on by default.
 //   - "auto"      → the automatic placements.
 //   - "none"      → no auto placement; manual `CacheHint`s still flow.
 //   - object form → each key that is set replaces that placement; omitted keys keep the automatic one.
-const resolve = (auto: CachePolicyObject, policy: CachePolicy | undefined): CachePolicyObject => {
+const resolve = (auto: CacheOptions, policy: CachePolicy | undefined): CacheOptions => {
   if (policy === "none") return NONE
   if (typeof policy !== "object") return auto
   return {
@@ -167,7 +161,7 @@ const cacheContentAt = <Part extends ContentPart>(content: ReadonlyArray<Part>, 
 
 const markMessages = (
   messages: ReadonlyArray<Message>,
-  strategy: Exclude<CachePolicyObject["messages"], false | undefined>,
+  strategy: Exclude<CacheOptions["messages"], false | undefined>,
   hint: CacheHint,
   budget: Budget,
 ): ReadonlyArray<Message> => {
@@ -235,7 +229,7 @@ export const explicitCache = (request: TextRequest): Explicit => {
 // Models whose endpoint ignores inline markers (OpenAI's implicit prefix caching, Gemini's implicit and out-of-band
 // CachedContent) take no explicit cache, so the whole pass is skipped for them. A request policy only places markers
 // on the targets the model takes.
-const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CachePolicyObject => {
+const selectPolicy = (explicit: Explicit, policy: CachePolicy | undefined): CacheOptions => {
   if (explicit === undefined) return NONE
   const placed = resolve(AUTO, policy)
   const targets = explicit === true ? undefined : explicit.targets

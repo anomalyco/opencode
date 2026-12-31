@@ -25,11 +25,11 @@ use opencode_ai::schema::events::UsageCostSource;
 use opencode_ai::schema::options::{CacheMessagesPolicy, ToolUpdateKind};
 use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint, CachePolicy,
-    CachePolicyObject, Capabilities, Client, CompactionPart, Compatibility, FinishReason,
-    HttpOptions, MediaAsset, MediaPart, Message, Model, NativeMetadata, Provider, ProviderProblem,
+    AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, CacheHint, CacheOptions,
+    CachePolicy, Capabilities, Client, CompactionPart, Compatibility, FinishReason, HttpOptions,
+    MediaAsset, MediaPart, Message, Model, NativeMetadata, Provider, ProviderProblem,
     ReasoningEffort, ReasoningPart, StreamEvent, SystemPart, TextPart, TextRequest, Timeout,
-    TimeoutConfig, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
+    TimeoutOptions, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart,
     ToolResultPart, ToolResultValue, Transport,
 };
 use serde_json::{Value, json};
@@ -94,11 +94,11 @@ impl Transport for FixedTransport {
         let headers = self.headers.clone();
         let body = self.body.clone();
         Box::pin(async move {
-            Ok(HttpResponse {
+            Ok(HttpResponse::new(
                 status,
                 headers,
-                body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
-            })
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
+            ))
         })
     }
 }
@@ -122,6 +122,7 @@ fn client_with_sse(body: String) -> (Client, Arc<Mutex<Vec<HttpRequest>>>) {
     let (transport, captured) = FixedTransport::sse(body);
     let client = Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap();
     (client, captured)
@@ -131,6 +132,7 @@ fn compile_client() -> Client {
     let (transport, _) = FixedTransport::sse(String::new());
     Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -346,19 +348,17 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
             &base_request().native(
                 AnthropicOptions::new()
                     .service_tier("auto")
-                    .metadata(AnthropicMetadata {
-                        user_id: Some("user_1".into()),
-                    })
+                    .metadata(AnthropicMetadata::new().user_id("user_1"))
                     .container(AnthropicContainer::Params {
                         id: Some("container_1".into()),
                         skills: None,
                     })
                     .inference_geo("us")
                     .cache_control(AnthropicCacheControl::ephemeral_with_ttl("1h"))
-                    .output_config(OutputConfig {
-                        effort: None,
-                        format: Some(JsonOutputFormat::json_schema(json!({ "type": "object" }))),
-                    }),
+                    .output_config(
+                        OutputConfig::new()
+                            .format(JsonOutputFormat::json_schema(json!({ "type": "object" }))),
+                    ),
             ),
         )
         .unwrap();
@@ -383,10 +383,7 @@ fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
                     .container(AnthropicContainer::Id("container_2".into()))
                     .inference_geo("eu")
                     .cache_control(AnthropicCacheControl::ephemeral())
-                    .output_config(OutputConfig {
-                        effort: Some("low".into()),
-                        format: None,
-                    }),
+                    .output_config(OutputConfig::new().effort("low")),
             ),
         )
         .unwrap();
@@ -943,10 +940,7 @@ fn thinking_signature_compatibility_inference_and_overrides() {
     .api_key("test")
     .model_with(
         "k3",
-        ModelDefinition::default().compatibility(Compatibility {
-            require_signature: Some(true),
-            ..Compatibility::default()
-        }),
+        ModelDefinition::default().compatibility(Compatibility::new().require_signature(true)),
     )
     .unwrap();
     let c = client
@@ -1844,6 +1838,7 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
     );
     let client = Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap();
     let err = client.generate(base_request()).await.unwrap_err();
@@ -2037,17 +2032,15 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
         let req = TextRequest::prompt(model.clone(), "hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"))
             .native(AnthropicOptions::new().context_management(
-                opencode_ai::providers::anthropic::ContextManagement {
-                    edits: vec![opencode_ai::providers::anthropic::ContextManagementEdit {
-                        trigger: Some(
+                opencode_ai::providers::anthropic::ContextManagement::new([
+                    opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112()
+                        .trigger(
                             opencode_ai::providers::anthropic::ContextManagementTrigger::input_tokens(
                                 50_000,
                             ),
-                        ),
-                        pause_after_compaction: Some(true),
-                        ..opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112()
-                    }],
-                },
+                        )
+                        .pause_after_compaction(true),
+                ]),
             ));
         let first = client.generate(req).await.unwrap();
         assert_eq!(first.finish.raw.as_deref(), Some("compaction"));
@@ -2179,9 +2172,8 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         (AnthropicThinking::disabled(), false),
         (AnthropicThinking::between_tools(), false),
         (
-            AnthropicThinking::adaptive().block_binding(ThinkingBlockBinding {
-                prefix_mismatch_behavior: Some("error".into()),
-            }),
+            AnthropicThinking::adaptive()
+                .block_binding(ThinkingBlockBinding::new().prefix_mismatch_behavior("error")),
             true,
         ),
     ] {
@@ -2192,11 +2184,9 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
                         AnthropicOptions::new()
                             .thinking(thinking.clone())
                             .context_management(
-                                opencode_ai::providers::anthropic::ContextManagement {
-                                    edits: vec![
-                                        opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112(),
-                                    ],
-                                },
+                                opencode_ai::providers::anthropic::ContextManagement::new([
+                                    opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112(),
+                                ]),
                             ),
                     ),
             )
@@ -2351,7 +2341,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
             .is_none()
     );
 
-    // Custom CachePolicyObject: tools=false, messages=Tail(2), ttl="1h"
+    // Custom CacheOptions: tools=false, messages=Tail(2), ttl="1h"
     let custom = client
         .compile_request(
             &TextRequest::messages(
@@ -2364,12 +2354,13 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
             )
             .tools([simple_tool("t1", "t1")])
             .system("sys")
-            .cache(CachePolicy::Custom(CachePolicyObject {
-                tools: Some(false),
-                system: Some(true),
-                messages: Some(CacheMessagesPolicy::Tail(2)),
-                ttl: Some(std::time::Duration::from_secs(3600)),
-            })),
+            .cache(CachePolicy::Custom(
+                CacheOptions::new()
+                    .tools(false)
+                    .system(true)
+                    .messages(CacheMessagesPolicy::Tail(2))
+                    .ttl(std::time::Duration::from_secs(3600)),
+            )),
         )
         .unwrap();
     assert!(custom.body["tools"][0].get("cache_control").is_none());
@@ -2469,17 +2460,17 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .unwrap()
         .try_model_with(
             "claude-opus-5-6",
-            ModelDefinition::default().capabilities(Capabilities {
-                reasoning: Some(opencode_ai::schema::options::ReasoningCapabilities {
-                    updates: Some(true),
-                    default: Some(opencode_ai::schema::options::ReasoningDefault {
-                        kind: Some("effort".into()),
-                        value: Some(json!("high")),
-                    }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
+            ModelDefinition::default().capabilities(
+                Capabilities::new().reasoning(
+                    opencode_ai::schema::options::ReasoningCapabilities::new()
+                        .updates(true)
+                        .default_config(
+                            opencode_ai::schema::options::ReasoningDefault::new()
+                                .kind("effort")
+                                .value(json!("high")),
+                        ),
+                ),
+            ),
         )
         .unwrap();
     let overridden = client
@@ -2603,10 +2594,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         .api_key("test")
         .model_with(
             opus5.id(),
-            ModelDefinition::default().capabilities(Capabilities {
-                reasoning_updates: Some(false),
-                ..Capabilities::default()
-            }),
+            ModelDefinition::default().capabilities(Capabilities::new().reasoning_updates(false)),
         )
         .unwrap();
     let c = client
@@ -2637,14 +2625,11 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
         .api_key("test")
         .model_with(
             "claude-opus-4-8",
-            ModelDefinition::default().capabilities(Capabilities {
-                tool_updates: Some(vec![
-                    ToolUpdateKind::Add,
-                    ToolUpdateKind::Remove,
-                    ToolUpdateKind::Replace,
-                ]),
-                ..Capabilities::default()
-            }),
+            ModelDefinition::default().capabilities(Capabilities::new().tool_updates(vec![
+                ToolUpdateKind::Add,
+                ToolUpdateKind::Remove,
+                ToolUpdateKind::Replace,
+            ])),
         )
         .unwrap();
     let in_place = client
@@ -2916,11 +2901,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
                         _ => None,
                     }
                 });
-                Ok(HttpResponse {
-                    status: 200,
-                    headers,
-                    body: Box::pin(body),
-                })
+                Ok(HttpResponse::new(200, headers, Box::pin(body)))
             })
         }
     }
@@ -2931,12 +2912,13 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
             delay_headers: Duration::from_secs(60),
             delay_chunk: Duration::ZERO,
         }))
+        .no_retry()
         .build()
         .unwrap();
-    let req = base_request().http(HttpOptions::default().timeout(TimeoutConfig {
-        headers: Some(Timeout::Duration(Duration::from_secs(5))),
-        ..TimeoutConfig::default()
-    }));
+    let req = base_request().http(
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().headers(Timeout::Duration(Duration::from_secs(5)))),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(
         err.reason(),
@@ -2953,12 +2935,13 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock_and_supports_abort(
             delay_headers: Duration::ZERO,
             delay_chunk: Duration::from_secs(60),
         }))
+        .no_retry()
         .build()
         .unwrap();
-    let req = base_request().http(HttpOptions::default().timeout(TimeoutConfig {
-        chunk: Some(Timeout::Duration(Duration::from_secs(5))),
-        ..TimeoutConfig::default()
-    }));
+    let req = base_request().http(
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().chunk(Timeout::Duration(Duration::from_secs(5)))),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(
         err.reason(),

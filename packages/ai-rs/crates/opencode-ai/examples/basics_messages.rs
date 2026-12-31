@@ -3,7 +3,7 @@
 use opencode_ai::providers::openai;
 use opencode_ai::schema::options::CacheMessagesPolicy;
 use opencode_ai::{
-    AssistantContentPart, CacheHint, CachePolicy, CachePolicyObject, CompactionPart, Message,
+    AssistantContentPart, CacheHint, CacheOptions, CachePolicy, CompactionPart, Message,
     ReasoningEffort, ReasoningPart, Result, SystemPart, TextPart, TextRequest, ToolCallPart,
     ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
 };
@@ -42,12 +42,12 @@ fn build_request() -> TextRequest {
             "Get the weather.",
             json!({ "type": "object" }),
         ))
-        .cache(CachePolicy::Custom(CachePolicyObject {
-            tools: Some(false),
-            messages: Some(CacheMessagesPolicy::Tail(2)),
-            ttl: Some(std::time::Duration::from_secs(3600)),
-            ..Default::default()
-        }));
+        .cache(CachePolicy::Custom(
+            CacheOptions::new()
+                .tools(false)
+                .messages(CacheMessagesPolicy::Tail(2))
+                .ttl(std::time::Duration::from_secs(3600)),
+        ));
     // #endregion
     request
 }

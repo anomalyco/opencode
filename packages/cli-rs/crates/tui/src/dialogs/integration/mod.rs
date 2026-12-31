@@ -5,7 +5,7 @@ mod form;
 use opencode_api::error::Error;
 use opencode_api::generated::{
     ConnectionCredentialInfo, ConnectionInfo, ConnectionStatus, CredentialActivateInput, CredentialID,
-    CredentialRemoveInput, CredentialUpdateInput, FormAnswer, IntegrationAttempt, IntegrationAttemptMode,
+    CredentialRemoveInput, CredentialUpdateInput, FormAnswer, FormValue, IntegrationAttempt, IntegrationAttemptMode,
     IntegrationAttemptStatus, IntegrationAttemptTime, IntegrationCommandAttempt, IntegrationCommandAttemptStatus,
     IntegrationCommandCancelInput, IntegrationCommandConnectInput, IntegrationCommandMethod,
     IntegrationCommandStatusInput, IntegrationConnectExternalInput, IntegrationConnectKeyInput,
@@ -38,7 +38,9 @@ const CLAUDE_CHECK_TIMEOUT: Duration = Duration::from_millis(65_000);
 const LISTED_UNDER: [(&str, &str); 1] = [(CLAUDE_AGENT, "anthropic")];
 /// `SEARCH_TERMS`: extra search terms for integrations people look up by a related product name, without changing the
 /// displayed label.
-const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
+const SEARCH_TERMS: [(&str, &[&str]); 2] =
+    [("opencode", &["console", "go", "zen", "plus", "account"]), ("google-ai-plan", &["antigravity", "agy", "gemini"])];
+const OPENCODE_CONSOLE_URL: &str = "https://opencode.ai/console";
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -250,7 +252,7 @@ fn summary(connections: &[ConnectionInfo]) -> String {
     }
 }
 
-fn signed_out(connection: &ConnectionInfo) -> bool {
+pub(crate) fn signed_out(connection: &ConnectionInfo) -> bool {
     match connection {
         ConnectionInfo::Credential(credential) => credential.status.is_some(),
         ConnectionInfo::Env(env) => env.status.is_some(),
@@ -258,19 +260,17 @@ fn signed_out(connection: &ConnectionInfo) -> bool {
     }
 }
 
+pub(crate) fn is_mcp(integration: &IntegrationInfo) -> bool {
+    integration.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(|source| source.as_str())
+        == Some("mcp")
+}
+
 fn listed(local: &Local, only: Option<&IntegrationID>) -> Vec<IntegrationInfo> {
     sorted(local.integrations().as_deref().map_or_else(Vec::new, <[_]>::to_vec))
         .into_iter()
         .filter(|integration| match only {
             Some(id) => integration.id == *id,
-            None => {
-                integration
-                    .metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.get("source"))
-                    .and_then(|source| source.as_str())
-                    != Some("mcp")
-            }
+            None => !is_mcp(integration),
         })
         .collect()
 }
@@ -769,7 +769,13 @@ fn select_method(flow: &Flow, integration: IntegrationInfo, choices: Vec<Choice>
             let options = choices
                 .iter()
                 .enumerate()
-                .map(|(index, choice)| SelectOption::new(choice.method.label(), index))
+                .map(|(index, choice)| {
+                    let mut option = SelectOption::new(choice.method.label(), index);
+                    if choice.integration.id.0 == "opencode" && matches!(choice.method, Method::Oauth(_)) {
+                        option.footer = Some("Recommended".into());
+                    }
+                    option
+                })
                 .collect();
             let mut props = SelectProps::new(format!("Connect {}", integration.name), options);
             props.render_filter = false;
@@ -837,6 +843,25 @@ fn key_prompt(flow: &Flow, integration: IntegrationInfo, title: String, answer: 
     dialogs.replace(
         move |cx| {
             let (slot, set_error) = error_slot(cx, false);
+            let description = if integration.id.0 == "opencode" {
+                let opener = flow.clone();
+                let link = link_row(
+                    cx,
+                    OPENCODE_CONSOLE_URL,
+                    OPENCODE_CONSOLE_URL,
+                    Some(Rc::new(move || {
+                        opener.open(OPENCODE_CONSOLE_URL);
+                    })),
+                );
+                let hint = View::new(&cx.app)
+                    .row()
+                    .flex_wrap(Wrap::Wrap)
+                    .child(&Text::new(&cx.app, "Create a key at ").fg(cx.theme.text.muted))
+                    .child(&link);
+                View::new(&cx.app).gap(1).child(&hint).child(&slot)
+            } else {
+                slot
+            };
             let (flow, integration, answer) = (flow.clone(), integration.clone(), answer.clone());
             let on_confirm = Rc::new(move |key: &str| {
                 if key.is_empty() {
@@ -863,7 +888,7 @@ fn key_prompt(flow: &Flow, integration: IntegrationInfo, title: String, answer: 
                 PromptProps {
                     title: title.clone(),
                     placeholder: Some("API key".into()),
-                    description: Some(Rc::new(move |_| slot.as_any())),
+                    description: Some(Rc::new(move |_| description.as_any())),
                     on_confirm: Some(on_confirm),
                     ..PromptProps::default()
                 },
@@ -1270,8 +1295,17 @@ fn oauth_starting(
     flow: &Flow,
     integration: IntegrationInfo,
     method: IntegrationOAuthMethod,
-    answer: Option<FormAnswer>,
+    mut answer: Option<FormAnswer>,
 ) {
+    if integration.id.0 == "opencode"
+        && method.id.0 == "device"
+        && method
+            .form
+            .as_deref()
+            .is_some_and(|fields| fields.iter().any(|field| crate::routes::session::form::key(field) == "client_id"))
+    {
+        answer.get_or_insert_default().insert("client_id".to_owned(), FormValue::String("opencode-tui".to_owned()));
+    }
     let title = method.label.clone();
     let (closed, handed_off) = flow
         .starting(DialogOptions::default(), move |cx| oauth_view(cx, &title, None, "Starting authorization…", None));
@@ -1363,7 +1397,7 @@ impl Oauth {
     fn auto(self: &Rc<Self>) {
         if self.attempt.paste == Some(true) {
             self.paste();
-            self.poll();
+            self.start();
             return;
         }
         let me = self.clone();
@@ -1393,6 +1427,13 @@ impl Oauth {
             None,
             DialogOptions::default(),
         );
+        self.start();
+    }
+
+    fn start(self: &Rc<Self>) {
+        if self.flow.local.auto_open_browser.get() {
+            self.open();
+        }
         self.poll();
     }
 
@@ -1579,7 +1620,7 @@ impl Oauth {
     }
 
     fn open(&self) {
-        if !self.flow.open(&self.attempt.url) {
+        if !self.flow.open(&self.attempt.url) && !self.settled.get() {
             self.flow.local.toasts.show(ToastOptions::new(
                 Variant::Error,
                 "Could not open the browser. Copy the URL and continue manually.",
@@ -1590,6 +1631,20 @@ impl Oauth {
     fn copy(&self) {
         copy_oauth(&self.flow.local, &self.attempt, "Failed to copy to clipboard");
     }
+}
+
+/// `canAutoOpenBrowser`: skips SSH sessions and headless Linux displays without WSL.
+pub(crate) fn can_auto_open_browser() -> bool {
+    can_auto_open_browser_in(cfg!(target_os = "linux"), |name| {
+        std::env::var_os(name).is_some_and(|value| !value.is_empty())
+    })
+}
+
+fn can_auto_open_browser_in(linux: bool, set: impl Fn(&str) -> bool) -> bool {
+    if ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"].into_iter().any(&set) {
+        return false;
+    }
+    !linux || ["DISPLAY", "WAYLAND_DISPLAY", "WSL_DISTRO_NAME"].into_iter().any(set)
 }
 
 /// At most two rows for the authorize link, broken where a URL would wrap, with the second truncated when the URL
@@ -1846,12 +1901,19 @@ fn command_view(cx: &Rc<DialogCx>, title: &str, message: &str) -> (View, Text) {
 }
 
 fn sync_catalog(local: &Local) -> impl Future<Output = Result<(), opencode_store::Error>> + Send + use<> {
+    let usage = local.reload(Catalog::UsageLimits);
     let reload = futures_util::future::try_join3(
         local.reload(Catalog::Integration),
         local.reload(Catalog::Model),
         local.reload(Catalog::Provider),
     );
-    async move { reload.await.map(|_| ()) }
+    async move {
+        // Start the usage refresh only when the caller awaits the reload (after sign-in completes), without blocking it.
+        tokio::spawn(async move {
+            let _ = usage.await;
+        });
+        reload.await.map(|_| ())
+    }
 }
 
 fn notify_connected(flow: &Flow, integration: &IntegrationInfo) {
@@ -1941,5 +2003,17 @@ mod tests {
             ]),
             ["opencode"]
         );
+    }
+
+    #[test]
+    fn auto_open_browser_skips_ssh_and_headless_linux() {
+        assert!(!can_auto_open_browser_in(true, |_| false) && can_auto_open_browser_in(false, |_| false));
+        for var in ["DISPLAY", "WAYLAND_DISPLAY", "WSL_DISTRO_NAME"] {
+            assert!(can_auto_open_browser_in(true, |n| n == var), "{var}");
+        }
+        for var in ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"] {
+            assert!(!can_auto_open_browser_in(false, |n| n == var), "{var}");
+            assert!(!can_auto_open_browser_in(true, |n| n == var || n == "DISPLAY"), "{var}");
+        }
     }
 }

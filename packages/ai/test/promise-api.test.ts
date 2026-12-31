@@ -230,21 +230,21 @@ describe("custom providers from the Promise entry", () => {
         headers: { "retry-after": "2" },
       })
     })
-    await expect(ai.text({ model: rejected, prompt: "hi" })).rejects.toMatchObject({
+    await expect(ai.text({ model: rejected, prompt: "hi" }, { retry: false })).rejects.toMatchObject({
       reason: { _tag: "RateLimit", message: "Slow down", retryAfterMs: 2000, http: { status: 429 } },
     })
     // oxlint-disable-next-line require-yield
     const reset = custom(async function* () {
       throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })
     })
-    await expect(ai.text({ model: reset, prompt: "hi" })).rejects.toMatchObject({
+    await expect(ai.text({ model: reset, prompt: "hi" }, { retry: false })).rejects.toMatchObject({
       reason: { _tag: "Network", code: "ECONNRESET", operation: "request" },
     })
     // oxlint-disable-next-line require-yield
     const throwing = custom(async function* () {
       throw new Error("boom")
     })
-    await expect(ai.text({ model: throwing, prompt: "hi" })).rejects.toMatchObject({
+    await expect(ai.text({ model: throwing, prompt: "hi" }, { retry: false })).rejects.toMatchObject({
       reason: { _tag: "Provider", problem: "unknown", message: "boom" },
     })
   })

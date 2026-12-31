@@ -1,0 +1,28 @@
+/// OpenCode worker CLI and runtime: `blood-p2p` transport + four-word `opencode-pair/1`
+/// pairing, WebSocket fallback/serve, `stdio` mode, link session driver, and OS service management.
+Package {
+    name: "worker_app"
+    entry: "worker_app.main"
+    caps: [.Stdio, .Env, .Fs, .Net, .Process, .Clock, .Random, .Tty, .Scheduler]
+    test_caps: [.Stdio, .Env, .Fs, .Net, .Process, .Clock, .Random, .Scheduler]
+    deps: [
+        Dep { name: "crypto", source: .Blood, caps: [] }
+        Dep { name: "crypto.awslc", source: .Blood, allow_ffi: true, caps: [] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "p2p_core", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_core" }, caps: [.Fs] }
+        Dep { name: "p2p_stun", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_stun" }, caps: [.Fs] }
+        Dep { name: "p2p_dtls", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_dtls" }, caps: [.Fs] }
+        Dep { name: "p2p_sctp", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_sctp" }, caps: [.Fs] }
+        Dep { name: "p2p_ice", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_ice" }, caps: [.Fs] }
+        Dep { name: "p2p_relay", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_relay" }, caps: [.Fs] }
+        Dep { name: "p2p_conn", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_conn" }, caps: [.Fs] }
+        Dep { name: "p2p_pair", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_pair" }, caps: [] }
+        Dep { name: "worker_proto", caps: [] }
+        Dep { name: "worker_engine", caps: [.Fs, .Env, .Process, .Clock, .Random] }
+    ]
+    batches: [
+        Batch { name: "worker_app", include: ["pkg/worker_app/*.blood"], exclude: ["pkg/worker_app/*_tests.blood"] }
+        Batch { name: "worker_app-tests", marks: [.Test, .Leaf], include: ["pkg/worker_app/*_tests.blood"] }
+    ]
+}

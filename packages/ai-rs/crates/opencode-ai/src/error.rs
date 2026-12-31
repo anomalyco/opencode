@@ -10,6 +10,7 @@ use crate::schema::ids::ProviderId;
 
 /// HTTP diagnostics captured for a provider response.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HttpContext {
     /// Target URL of the request or resource.
     pub url: String,
@@ -17,6 +18,17 @@ pub struct HttpContext {
     pub status: u16,
     /// Lowercase response header names.
     pub headers: BTreeMap<String, String>,
+}
+
+impl HttpContext {
+    /// Create a new `HttpContext`.
+    pub fn new(url: impl Into<String>, status: u16, headers: BTreeMap<String, String>) -> Self {
+        Self {
+            url: url.into(),
+            status,
+            headers,
+        }
+    }
 }
 
 impl fmt::Debug for HttpContext {
@@ -31,6 +43,7 @@ impl fmt::Debug for HttpContext {
 
 /// Parsed provider rate-limit headers (`x-ratelimit-*`, `anthropic-ratelimit-*`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct HttpRateLimitDetails {
     /// Limit.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +59,7 @@ pub struct HttpRateLimitDetails {
 /// Transport type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum TransportType {
     /// HTTP variant.
     Http,
@@ -56,6 +70,7 @@ pub enum TransportType {
 /// Transport operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum TransportOperation {
     /// Request variant.
     Request,
@@ -68,6 +83,7 @@ pub enum TransportOperation {
 /// Timeout scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum TimeoutScope {
     /// Headers variant.
     Headers,
@@ -82,6 +98,7 @@ pub enum TimeoutScope {
 /// Network phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum NetworkPhase {
     /// Prepare variant.
     Prepare,
@@ -106,6 +123,7 @@ pub enum NetworkPhase {
 /// Network delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum NetworkDelivery {
     /// Not sent variant.
     NotSent,
@@ -120,6 +138,7 @@ pub enum NetworkDelivery {
 /// Network recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum NetworkRecovery {
     /// Retry connect variant.
     RetryConnect,
@@ -136,6 +155,7 @@ pub enum NetworkRecovery {
 /// Provider problem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ProviderProblem {
     /// Internal variant.
     Internal,
@@ -148,6 +168,7 @@ pub enum ProviderProblem {
 /// Job incomplete state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum JobIncompleteState {
     /// Running variant.
     Running,
@@ -260,7 +281,24 @@ pub enum AiErrorReason {
     },
 }
 
-fn retry_hint(http: Option<&HttpContext>) -> Option<bool> {
+// A certificate failure is permanent until the trust store changes, so another attempt cannot fix it.
+static CERTIFICATE_FAILURE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(
+    || {
+        regex::Regex::new(
+            r"(?i)(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate)",
+        )
+        .ok()
+    },
+);
+
+fn is_certificate_failure(code: Option<&str>, message: &str) -> bool {
+    let Some(re) = CERTIFICATE_FAILURE.as_ref() else {
+        return false;
+    };
+    code.is_some_and(|c| re.is_match(c)) || re.is_match(message)
+}
+
+pub(crate) fn retry_hint(http: Option<&HttpContext>) -> Option<bool> {
     let http = http?;
     if http.status < 400 {
         return None;
@@ -446,11 +484,16 @@ impl AiError {
                 delivery,
                 operation,
                 ..
-            } => retry_hint(http).unwrap_or_else(|| {
-                *delivery != Some(NetworkDelivery::Rejected)
-                    && (*delivery != Some(NetworkDelivery::Accepted)
-                        || *operation == TransportOperation::Read)
-            }),
+            } => {
+                if is_certificate_failure(self.0.code.as_deref(), &self.0.message) {
+                    return false;
+                }
+                retry_hint(http).unwrap_or_else(|| {
+                    *delivery != Some(NetworkDelivery::Rejected)
+                        && (*delivery != Some(NetworkDelivery::Accepted)
+                            || *operation == TransportOperation::Read)
+                })
+            }
             AiErrorReason::ProviderConfiguration { .. } => false,
             _ => retry_hint(http).unwrap_or(false),
         }

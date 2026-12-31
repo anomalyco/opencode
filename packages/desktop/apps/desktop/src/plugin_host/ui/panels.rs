@@ -435,6 +435,9 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
             (ctx.pane.name(), compact).hash(&mut ph);
         }
         nested_data.is_some().hash(&mut ph);
+        // A browser page keeps its last frame against the side card's trailing edge while the
+        // card is uncovered from its leading one.
+        app.kernel.slots.untracked(&crate::panels::SIDE).reveals_from_end().hash(&mut ph);
         if let Some(nd) = nested_data {
             hash_json(nd, &mut ph);
         }
