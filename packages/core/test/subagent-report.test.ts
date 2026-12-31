@@ -609,6 +609,7 @@ describe("SubagentReport joined settlement", () => {
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain('state="cancelled"')
       expect(text(reports[0])).toContain("Subagent cancelled")
+      expect(text(reports[0])).toContain("Will be held")
       expect(text(reports[0])).not.toContain("Background work still running:")
       expect(yield* jobs.pendingBackground).toEqual([])
       expect(yield* jobs.get(shell.id)).toBeUndefined()

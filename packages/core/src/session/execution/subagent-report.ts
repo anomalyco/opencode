@@ -255,10 +255,18 @@ export const make = (deps: Deps) => {
         }
         return
       }
+      const finished = yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode)
+      // A held turn already finished, so cancelling its remaining work must not drop the answer.
       const resolved =
         options.outcome === "cancelled"
-          ? ({ status: "cancelled" as const, body: "Subagent cancelled" } as const)
-          : yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode)
+          ? {
+              status: "cancelled" as const,
+              body:
+                finished?.status === "completed" && finished.body !== SubagentCompletion.NO_TEXT
+                  ? `Subagent cancelled while its background work was still running. It had already answered:\n\n${finished.body}`
+                  : "Subagent cancelled",
+            }
+          : finished
       if (!resolved) {
         held.delete(sessionID)
         if (jobState.mode === "background") yield* deps.jobs.completeBackground(jobState.notificationID)
