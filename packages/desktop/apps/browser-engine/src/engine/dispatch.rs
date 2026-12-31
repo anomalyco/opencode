@@ -174,6 +174,11 @@ impl EngineManager {
                         t.prompts.popup_credit.store(true, Ordering::Release);
                         t.prompts.menu_suppressed.store(false, Ordering::Release);
                     }
+                    #[cfg(target_os = "macos")]
+                    if let Some(params) = crate::keys::mac_edit_key(down, text.as_deref(), named.as_deref(), mods) {
+                        self.send_internal_cdp(&t.host, "Input.dispatchKeyEvent", params);
+                        return true;
+                    }
                     send_key(&t.host, down, text.as_deref(), named.as_deref(), cef_mods(mods));
                 }
             }
