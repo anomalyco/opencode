@@ -2602,11 +2602,11 @@ fn media_protocol_google_images_and_sizing_edge_cases() {
 async fn media_caller_http_headers_override_auth_and_json_content_type() {
     use crate::HttpOptions;
     use crate::client::RunOptions;
+    use crate::media::execute_media_http;
     use crate::media::multipart::MultipartForm;
     use crate::media::protocol::{
         call_followup, make_poll_context, resolve_exchange, submit_media_body,
     };
-    use crate::media::{MediaBody as SharedMediaBody, execute_media_http};
 
     // HttpOptions::merge replaces matching keys case-insensitively regardless of BTreeMap order.
     let base = HttpOptions::default().header("authorization", "Bearer model");
@@ -2639,7 +2639,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         "POST",
         "/audio/speech",
-        Some(SharedMediaBody::json(
+        Some(MediaBody::json(
             serde_json::json!({ "input": "hi" })
                 .as_object()
                 .unwrap()
@@ -2660,7 +2660,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         "POST",
         "/audio/transcriptions",
-        Some(SharedMediaBody::Multipart { form }),
+        Some(MediaBody::multipart(form)),
         &[],
         &caller_http,
         None,
@@ -2683,7 +2683,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         &exchange,
         "/images/generations",
-        &MediaBody::Json(
+        &MediaBody::json(
             serde_json::json!({ "prompt": "hi" })
                 .as_object()
                 .unwrap()
@@ -2700,7 +2700,7 @@ async fn media_caller_http_headers_override_auth_and_json_content_type() {
         &model,
         &exchange,
         "/images/edits",
-        &MediaBody::Multipart(form2),
+        &MediaBody::multipart(form2),
     )
     .await
     .unwrap();

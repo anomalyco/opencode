@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -12,12 +11,12 @@ use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::{merge_native_defaults, read_executed_body};
-use crate::protocols::shared::join_url;
+use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata};
 use crate::secret::Secret;
-use crate::transport::{HttpRequest, RequestExecutor};
+use crate::transport::RequestExecutor;
 
 /// `[start, end)` character offsets into `ExtractionRequest::input`.
 pub type Span = [i64; 2];
@@ -406,52 +405,25 @@ pub(crate) async fn execute_extraction(
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
-    let mut query = request.model.query().clone();
     let merged_http = request.model.http().merge(&request.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
     resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!(
-            "Failed to serialize extraction request body: {err}"
-        ))
-    })?;
-
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    for (k, v) in request.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    http_request.body = Some(Bytes::from(bytes));
-    http_request.apply_encoding(merged_http.encoding)?;
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_request, request.api_key.as_ref())?;
+    let http_request = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path: &path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers: protocol.fixed_headers(),
+        text_request: None,
+        body: &body,
+        body_label: "extraction request body",
+    })
+    .await?;
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor
