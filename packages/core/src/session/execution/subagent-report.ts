@@ -132,6 +132,23 @@ export const make = (deps: Deps) => {
     return undefined
   })
 
+  // Turns that finished while the report was held already answered; cancelling must not drop that.
+  const resolveCancelled = Effect.fnUntraced(function* (
+    sessionID: SessionSchema.ID,
+    startedSeq: number | undefined,
+    lead: string,
+    beforeSeq?: number,
+  ) {
+    const answers = yield* deps.store
+      .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq, beforeSeq })
+      .pipe(Effect.orElseSucceed(() => []))
+    const text = SubagentCompletion.texts(startedSeq === undefined ? answers.slice(-1) : answers)
+    return {
+      status: "cancelled" as const,
+      body: text === SubagentCompletion.NO_TEXT ? "Subagent cancelled" : `${lead} It had already answered:\n\n${text}`,
+    }
+  })
+
   const hasInactiveWorkerAncestor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
     const seen = new Set<SessionSchema.ID>()
     let current: SessionSchema.ID | undefined = sessionID
@@ -255,18 +272,14 @@ export const make = (deps: Deps) => {
         }
         return
       }
-      const finished = yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode)
-      // A held turn already finished, so cancelling its remaining work must not drop the answer.
       const resolved =
         options.outcome === "cancelled"
-          ? {
-              status: "cancelled" as const,
-              body:
-                finished?.status === "completed" && finished.body !== SubagentCompletion.NO_TEXT
-                  ? `Subagent cancelled while its background work was still running. It had already answered:\n\n${finished.body}`
-                  : "Subagent cancelled",
-            }
-          : finished
+          ? yield* resolveCancelled(
+              sessionID,
+              record.startedSeq,
+              "Subagent cancelled while its background work was still running.",
+            )
+          : yield* resolveBody(sessionID, record.outcome, record.startedSeq, jobState.mode)
       if (!resolved) {
         held.delete(sessionID)
         if (jobState.mode === "background") yield* deps.jobs.completeBackground(jobState.notificationID)
@@ -483,7 +496,11 @@ export const make = (deps: Deps) => {
           }
           return
         }
-        const resolved = yield* resolveBody(sessionID, outcome, cursor, jobState.mode)
+        // Stop at this period's start: its last completed step may only be narration before a tool call.
+        const resolved =
+          priorHeld && outcome.type === "interrupted"
+            ? yield* resolveCancelled(sessionID, cursor, "Subagent cancelled during a later turn.", period?.startedSeq)
+            : yield* resolveBody(sessionID, outcome, cursor, jobState.mode)
         if (!resolved) return
         const recovery =
           jobState.mode === "background"

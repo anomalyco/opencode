@@ -84,6 +84,7 @@ export interface Interface {
   readonly turnFinalAssistantsAfter: (input: {
     readonly sessionID: Session.ID
     readonly afterSeq?: number
+    readonly beforeSeq?: number
   }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
   readonly message: (
     messageID: SessionMessage.ID,
@@ -327,6 +328,7 @@ const layer = Layer.effect(
               eq(SessionMessageTable.session_id, input.sessionID),
               inArray(SessionMessageTable.type, ["assistant", "idle"]),
               input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+              input.beforeSeq === undefined ? undefined : lt(SessionMessageTable.seq, input.beforeSeq),
             ),
           )
           .orderBy(asc(SessionMessageTable.seq))

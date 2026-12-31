@@ -618,6 +618,58 @@ describe("SubagentReport joined settlement", () => {
     }),
   )
 
+  it.effect("cancelling a held subagent during a later turn reports only its earlier answer", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_join_cancel_awake_parent")
+      const child = sessionID("ses_join_cancel_awake_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Cancel awake" })
+      const shell = yield* jobs.start({
+        id: "sh_join_cancel_awake",
+        type: "shell",
+        recovery: { kind: "shell", sessionID: child, shellID: "sh_join_cancel_awake", command: "bun test" },
+        background: true,
+        run: Effect.succeed("done"),
+      })
+      if (!shell.notificationID) return yield* Effect.die("shell notification missing")
+
+      const awake = yield* Deferred.make<void>()
+      const reply = replies(database, child, "Finished answer", "Let me check the output.")
+      let turns = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, (input) =>
+        Effect.gen(function* () {
+          yield* reply(input)
+          if (input.sessionID !== child || ++turns === 1) return
+          yield* Deferred.succeed(awake, undefined)
+          yield* Effect.never
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Cancel awake"), {
+        stopTree: stopTreeFor(jobs, execution),
+      })
+      yield* execution.awaitIdle(child)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+
+      yield* execution.wake(child)
+      yield* Deferred.await(awake)
+      yield* jobs.completeBackground(shell.notificationID)
+      yield* jobs.cancel(child)
+      yield* execution.awaitIdle(child)
+
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(text(reports[0])).toContain('state="cancelled"')
+      expect(text(reports[0])).toContain("Finished answer")
+      expect(text(reports[0])).not.toContain("Let me check the output.")
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   it.effect("teardown cancel of a held grandchild unblocks its held ancestor", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
