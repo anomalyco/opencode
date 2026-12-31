@@ -126,7 +126,6 @@ fn poll_ready_to_advance(
     s: &mut dyn SettingsHost,
     tx: &mut Tx,
     allow_advance: bool,
-    chunk_failed: bool,
 ) -> bool {
     let pages = s.settings_pages();
     let reveal_server = match &pages.models_reveal {
@@ -134,7 +133,7 @@ fn poll_ready_to_advance(
         Reveal::Cancelling => { s.settings_pages_mut().models_reveal = Reveal::Idle; tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); return false; }
         Reveal::Waiting { server: reveal_server, .. } | Reveal::Scroll { server: reveal_server, .. } => reveal_server,
     };
-    if chunk_failed || !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
+    if !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
         cancel_reveal_wake(&pages.models_reveal, tx);
         s.settings_pages_mut().models_reveal = Reveal::Idle;
         return false;
@@ -175,20 +174,18 @@ fn poll_ready_to_advance(
 /// `split_bridge` on `wasm32` so folds and `scroll_into_view` stay in `settings_models`).
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
+    let ready = split_bridge::is_ready();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ready = true;
+    if !poll_ready_to_advance(s, tx, ready) {
+        return false;
+    }
+    #[cfg(target_arch = "wasm32")]
     {
-        let ready = split_bridge::is_ready();
-        let replayed = ready && split_bridge::replay_pending_title_model_highlight(s, tx);
-        let failed = matches!(split_bridge::load_state(), split_bridge::LoadState::Failed { .. });
-        if !poll_ready_to_advance(s, tx, ready, failed) {
-            return replayed;
-        }
-        replayed | split_bridge::advance_poll(s, tx)
+        split_bridge::advance_poll(s, tx)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !poll_ready_to_advance(s, tx, true, false) {
-            return false;
-        }
         poll_impl(s, tx)
     }
 }
@@ -266,9 +263,17 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 // Kept in `models.rs` to match `scripts/cursor-allow.txt`; called only from `models::view` so it
 // still links exclusively into `settings_models` on split web builds.
 #[inline(never)]
-fn model_row_frame(p: &Pal, name: &str, switch: El) -> El {
+fn model_row_frame(p: &Pal, name: &str, latest: bool, switch: El) -> El {
+    let title = text(name.to_owned()).font(NAME_REGULAR).color(p.text).shrink().min_w(0.0).truncate().help_when_truncated(name.to_owned()).help_above();
+    let lead = if latest {
+        row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y()
+            .child(title)
+            .child(opencode_ui::widgets::badge(p, t!("model.tag.latest")))
+    } else {
+        title.grow(1.0)
+    };
     row().w_full().py(16.0).gap(16.0).center_y().cursor(Cursor::Pointer)
-        .child(text(name.to_owned()).font(NAME_REGULAR).color(p.text).grow(1.0).shrink().min_w(0.0).truncate().help_when_truncated(name.to_owned()).help_above())
+        .child(lead)
         .child(switch)
 }
 

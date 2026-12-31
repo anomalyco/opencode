@@ -11,7 +11,6 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { ToolMode } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Database } from "../database/database.js"
-import { DatabaseBatch } from "../database/batch.js"
 import { EventTable } from "../event/sql.js"
 import { SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 
@@ -307,38 +306,29 @@ export const get = Effect.fn("SessionStats.get")(function* (input: Input = {}) {
       { concurrency: 1, discard: true },
     )
 
-  const ids = yield* db
+  // Use an IN subquery rather than a plain JOIN so SQLite keeps driving from `session_v2` into
+  // `event_aggregate_type_seq_idx` even when `projectID` is omitted and `sqlite_stat1` is absent.
+  const sessionIDs = db
     .select({ id: SessionTable.id })
     .from(SessionTable)
     .where(projectID === undefined ? undefined : eq(SessionTable.project_id, projectID))
+  const events = yield* db
+    .select({ data: EventTable.data })
+    .from(EventTable)
+    .where(
+      and(
+        inArray(EventTable.aggregate_id, sessionIDs),
+        eq(
+          EventTable.type,
+          Event.versionedType(SessionEvent.UsageRecorded.type, SessionEvent.UsageRecorded.durable.version),
+        ),
+        sql`json_extract(${EventTable.data}, '$.source') = 'compaction'`,
+        gte(EventTable.created, from),
+        lt(EventTable.created, to),
+      ),
+    )
     .all()
     .pipe(Effect.orDie)
-  const events = (yield* Effect.forEach(
-    DatabaseBatch.batches(
-      ids.map((row) => row.id),
-      1,
-      3,
-    ),
-    (batch) =>
-      db
-        .select({ data: EventTable.data })
-        .from(EventTable)
-        .where(
-          and(
-            inArray(EventTable.aggregate_id, batch),
-            eq(
-              EventTable.type,
-              Event.versionedType(SessionEvent.UsageRecorded.type, SessionEvent.UsageRecorded.durable.version),
-            ),
-            sql`json_extract(${EventTable.data}, '$.source') = 'compaction'`,
-            gte(EventTable.created, from),
-            lt(EventTable.created, to),
-          ),
-        )
-        .all()
-        .pipe(Effect.orDie),
-    { concurrency: 4 },
-  )).flat()
   events.forEach((row) => {
     const decoded = decodeUsage(row.data)
     if (Option.isNone(decoded)) return

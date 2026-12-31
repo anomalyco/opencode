@@ -19,6 +19,7 @@ import { JobTable } from "@opencode/core/job/sql"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { Global } from "@opencode/util/global"
+import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tempGlobalLayer } from "../fixture/global"
 import { withTempDir } from "../fixture/tmpdir"
@@ -45,9 +46,9 @@ const executePart = (runID: string) =>
     time: { created: DateTime.makeUnsafe(NOW) },
   })
 
-const assistant = (part: SessionMessage.AssistantTool) =>
+const assistant = (part: SessionMessage.AssistantTool, seq: number) =>
   SessionMessage.Assistant.make({
-    id: SessionMessage.ID.make("msg_sweep"),
+    id: SessionMessage.ID.make(`msg_sweep_${seq}`),
     type: "assistant",
     agent: Agent.defaultID,
     model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
@@ -99,9 +100,9 @@ const withSweep = <A, E, R>(
     }).pipe(Effect.scoped),
   )
 
-const writeMessage = (db: Database.Interface["db"], part: SessionMessage.AssistantTool, inline = false) =>
+const writeMessage = (db: Database.Interface["db"], part: SessionMessage.AssistantTool, inline = false, seq = 1) =>
   Effect.gen(function* () {
-    const message = assistant(part)
+    const message = assistant(part, seq)
     // With part rows on, the content moves to session_part and the message keeps an empty content list.
     const { id: _, type, ...data } = encodeMessage(inline ? message : { ...message, content: [] })
     yield* db
@@ -110,7 +111,7 @@ const writeMessage = (db: Database.Interface["db"], part: SessionMessage.Assista
         id: message.id,
         session_id: sessionID,
         type,
-        seq: 1,
+        seq,
         time_created: NOW,
         time_updated: NOW,
         data,
@@ -171,7 +172,7 @@ const exists = (file: string) =>
   )
 
 describe("CodeModeSnapshotSweep", () => {
-  it.live("sweeps when it boots", () =>
+  it.live("sweeps when the global services boot", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
         const database = yield* Layer.build(Database.layer())
@@ -182,12 +183,12 @@ describe("CodeModeSnapshotSweep", () => {
           sweep: (options: CodeModeSnapshots.SweepOptions) =>
             memory.sweep(options).pipe(Effect.andThen(Deferred.succeed(swept, undefined)), Effect.asVoid),
         }
-        const layer = AppNodeBuilder.build(LayerNode.group([CodeModeSnapshotSweep.node]), [
+        const globals = LayerNode.group(LayerNode.tagged(CodeModeSnapshotSweep.node, Node.tags.values.global))
+        const layer = AppNodeBuilder.build(globals, [
           Global.node.replace(
             Global.layerWith({ cache: path.join(tmp.path, "cache"), state: path.join(tmp.path, "state") }),
           ),
           Database.node.replace(Layer.succeedContext(database)),
-          Flag.node.replace(Flag.testLayer([], { overrides: "full_codemode" })),
           CodeModeSnapshotFile.node.replace(Layer.succeed(CodeModeSnapshots.Service, store)),
         ])
         yield* Layer.build(layer)
@@ -203,10 +204,28 @@ describe("CodeModeSnapshotSweep", () => {
         yield* write(store, "cmr_running")
         yield* write(store, "cmr_stale")
         yield* writeMessage(db, executePart("cmr_running"))
+        yield* age(snapshot(root, "cmr_running"))
         yield* age(snapshot(root, "cmr_stale"))
         yield* CodeModeSnapshotSweep.sweep()
         expect(yield* exists(snapshot(root, "cmr_running"))).toBe(true)
         expect(yield* exists(snapshot(root, "cmr_stale"))).toBe(false)
+      }),
+    ),
+  )
+
+  it.live("removes a snapshot whose running call sits in a finished assistant message", () =>
+    withSweep({ fullCodemode: true }, ({ store, db, root }) =>
+      Effect.gen(function* () {
+        yield* write(store, "cmr_finished")
+        yield* write(store, "cmr_running")
+        yield* writeMessage(db, executePart("cmr_finished"), false, 0)
+        yield* db.run(`UPDATE session_message SET data = json_set(data, '$.time.completed', ${NOW})`).pipe(Effect.orDie)
+        yield* writeMessage(db, executePart("cmr_running"))
+        yield* age(snapshot(root, "cmr_finished"))
+        yield* age(snapshot(root, "cmr_running"))
+        yield* CodeModeSnapshotSweep.sweep()
+        expect(yield* exists(snapshot(root, "cmr_finished"))).toBe(false)
+        expect(yield* exists(snapshot(root, "cmr_running"))).toBe(true)
       }),
     ),
   )
@@ -264,17 +283,17 @@ describe("CodeModeSnapshotSweep", () => {
     ),
   )
 
-  it.live("does nothing with full_codemode off", () =>
+  it.live("sweeps stale snapshots even with full_codemode off", () =>
     withSweep({ fullCodemode: false }, ({ store, root }) =>
       Effect.gen(function* () {
-        yield* write(store, "cmr_kept")
+        yield* write(store, "cmr_stale")
         const temporary = path.join(root, "cmr_partial.tmp")
         yield* Effect.promise(() => writeFile(temporary, "partial"))
-        yield* age(snapshot(root, "cmr_kept"))
+        yield* age(snapshot(root, "cmr_stale"))
         yield* age(temporary)
         yield* CodeModeSnapshotSweep.sweep()
-        expect(yield* exists(snapshot(root, "cmr_kept"))).toBe(true)
-        expect(yield* exists(temporary)).toBe(true)
+        expect(yield* exists(snapshot(root, "cmr_stale"))).toBe(false)
+        expect(yield* exists(temporary)).toBe(false)
       }),
     ),
   )

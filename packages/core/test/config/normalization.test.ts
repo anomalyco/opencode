@@ -364,6 +364,28 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.diagnostics)).not.toContain("TOPSECRET")
   })
 
+  test("names the malformed field of a skipped provider", () => {
+    const result = normalized({
+      providers: {
+        local: {
+          models: {
+            "some-model": {
+              variants: { low: { settings: { reasoningEffort: "low" } } },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded).not.toHaveProperty("providers.local")
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "invalid",
+        path: ["providers", "local"],
+        message: "skipped malformed recognized value (invalid field models.some-model.variants)",
+      },
+    ])
+  })
+
   test("recovers list items for skills, instructions, and permissions", () => {
     const result = normalized({
       skills: { paths: ["./skills", 1], urls: [false, "https://example.com/skills"] },
@@ -453,7 +475,7 @@ describe("ConfigNormalize", () => {
   ])("preserves codemode: false for legacy $type MCP servers", (server) => {
     const result = normalized({ mcp: { example: { ...server, codemode: false } } })
     expect(result.diagnostics).toEqual([])
-    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBe(false)
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example).toMatchObject({ codemode: false })
   })
 
   test.each([
@@ -462,7 +484,17 @@ describe("ConfigNormalize", () => {
   ])("leaves codemode unset for legacy $type MCP servers when omitted", (server) => {
     const result = normalized({ mcp: { example: server } })
     expect(result.diagnostics).toEqual([])
-    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
+    const example = Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example
+    expect(example && "type" in example ? example.codemode : undefined).toBeUndefined()
+  })
+
+  test.each([
+    { type: "local", command: ["example"] },
+    { type: "remote", url: "https://example.com/mcp" },
+  ])("preserves protocol for legacy $type MCP servers (#68432)", (server) => {
+    const result = normalized({ mcp: { example: { ...server, protocol: "legacy" } } })
+    expect(result.diagnostics).toEqual([])
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example).toMatchObject({ protocol: "legacy" })
   })
 
   test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {

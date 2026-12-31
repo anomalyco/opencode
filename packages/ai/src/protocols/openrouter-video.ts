@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "openrouter-video", name: "OpenRouter Video", provider: "openrouter" })
@@ -36,7 +37,7 @@ export type OpenRouterVideoOptions = {
   readonly session_id?: string
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<OpenRouterVideoOptions>>
+export type Request = VideoRequest<Model<"video", OpenRouterVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas

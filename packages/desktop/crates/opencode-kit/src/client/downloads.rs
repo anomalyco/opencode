@@ -75,12 +75,17 @@ pub fn export_filename_with_ext(info: &Value, id: &str, ext: &str) -> String {
     [if clean.is_empty() { id } else { clean }, ".", ext].concat()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 static DOWNLOADS: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
 
 /// Where ordinary file downloads go, set once at startup. Session export uses a save dialog.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_download_dir(dir: Option<std::path::PathBuf>) {
     DOWNLOADS.set(dir).ok();
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn set_download_dir(_dir: Option<std::path::PathBuf>) {}
 
 /// Validates that `name` is a single safe filename with no directory separators, traversal,
 /// drive letters, controls/bidi, or Windows reserved device stems.
@@ -199,7 +204,7 @@ fn is_safe_download_route(route: &str) -> bool {
     if has_unsafe_segments(&decode_percent_ascii(path_part)) {
         return false;
     }
-    if path_part == "/api/experimental/machine/file/read" {
+    if path_part == "/api/experimental/device/file/read" {
         for pair in query.split('&') {
             if let Some(val) = pair.strip_prefix("path=")
                 && has_unsafe_segments(&decode_percent_ascii(val))

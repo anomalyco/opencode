@@ -227,7 +227,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn add() -> error::Result<()> {
     let config = CliConfig::new(&Paths::from_env()?);
     let before = targets(&config);
-    let child = delegate::spawn(&TsCommand::from_env(), std::env::args_os().skip(1))?;
+    let child = delegate::spawn(&TsCommand::from_env()?, std::env::args_os().skip(1))?;
     let code = delegate::exit_code(crate::signals::wait_child("plugin add", child, false)?);
     if code != 0 {
         return Err(Exit(u8::try_from(code).unwrap_or(1)).into());

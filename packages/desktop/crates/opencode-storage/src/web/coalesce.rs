@@ -18,7 +18,7 @@ use crate::machine::draft_gc::DraftGcEvent;
 use crate::machine::write_behind::{self as wb, WriteBehindEffect, WriteBehindEvent};
 use crate::{FlushReason, Loaded};
 
-use super::idb::{BatchOutcome, Idb, QueuedIdb, bytes, classify_js_error, get, put, write_batch_isolated};
+use super::idb::{BatchOutcome, IdbGate, QueuedIdb, bytes, classify_js_error, gate_op, get_batch, put, write_batch_isolated};
 
 pub(super) fn pack_tagged(tag: i64, data: &[u8]) -> JsValue {
     let mut b = tag.to_le_bytes().to_vec();
@@ -274,6 +274,21 @@ pub(super) fn settle_closed_caches(web: &Rc<RefCell<Web>>, attempt: Attempt) {
     let _ = caches_event(web, WriteBehindEvent::WriteSucceeded { attempt });
 }
 
+pub(super) fn fail_queued_docs(web: &Rc<RefCell<Web>>, attempt: Attempt) {
+    crate::note_write(Some(("IndexedDB reopen failed".into(), false)));
+    let _ = docs_event(web, WriteBehindEvent::WriteFailed { attempt, error: "IndexedDB reopen failed".into() });
+}
+
+pub(super) fn fail_queued_previews(web: &Rc<RefCell<Web>>, attempt: Attempt) {
+    crate::note_write(Some(("IndexedDB reopen failed".into(), false)));
+    let _ = previews_event(web, WriteBehindEvent::WriteFailed { attempt, error: "IndexedDB reopen failed".into() });
+}
+
+pub(super) fn fail_queued_caches(web: &Rc<RefCell<Web>>, attempt: Attempt) {
+    crate::note_write(Some(("IndexedDB reopen failed".into(), false)));
+    let _ = caches_event(web, WriteBehindEvent::WriteFailed { attempt, error: "IndexedDB reopen failed".into() });
+}
+
 pub(super) fn handle_batch_failure(
     web: &Rc<RefCell<Web>>,
     store_name: &'static str,
@@ -370,44 +385,39 @@ pub(super) fn load_state(web: &Rc<RefCell<Web>>, names: Vec<String>, done: Optio
 }
 
 pub(super) fn load_docs(web: &Rc<RefCell<Web>>, keys: Vec<String>, done: Option<Loaded>) {
-    let left = Rc::new(RefCell::new((keys.len(), Vec::<String>::new(), done)));
-    if keys.is_empty()
-        && let Some(done) = left.borrow_mut().2.take()
-    {
-        done();
+    if keys.is_empty() {
+        if let Some(done) = done {
+            done();
+        }
+        return;
     }
-    for key in keys {
-        let (cache, left) = (web.borrow().cache.clone(), left.clone());
-        let k = key.clone();
-        get(web, "documents", &key, move |v| {
-            let mut pinned = false;
-            if let Some(text) = v.as_string() {
-                let mut c = lock_cache(&cache);
-                if matches!(c.docs.get(&k), Some(Doc::Stored)) {
-                    c.pin_doc_load(&k);
-                    c.docs.insert(k.clone(), Doc::Present(text.into()));
-                    pinned = true;
+    let cache = web.borrow().cache.clone();
+    get_batch(web, "documents", keys, move |keys, vals| {
+        let mut pinned = Vec::new();
+        if let Some(vals) = vals {
+            let mut c = lock_cache(&cache);
+            for (key, v) in keys.into_iter().zip(vals.iter()) {
+                if matches!(c.docs.get(&key), Some(Doc::Stored))
+                    && let Some(text) = v.as_string()
+                {
+                    c.pin_doc_load(&key);
+                    if let Some(slot) = c.docs.get_mut(&key) {
+                        *slot = Doc::Present(text.into());
+                    }
+                    pinned.push(key);
                 }
             }
-            let (finished_done, finished_pins) = {
-                let mut l = left.borrow_mut();
-                if pinned {
-                    l.1.push(k);
-                }
-                l.0 -= 1;
-                if l.0 == 0 { (l.2.take(), std::mem::take(&mut l.1)) } else { (None, Vec::new()) }
-            };
-            if let Some(done) = finished_done {
-                done();
+        }
+        if let Some(done) = done {
+            done();
+        }
+        if !pinned.is_empty() {
+            let mut c = lock_cache(&cache);
+            for key in &pinned {
+                c.finish_doc_load(key);
             }
-            if !finished_pins.is_empty() {
-                let mut c = lock_cache(&cache);
-                for key in &finished_pins {
-                    c.finish_doc_load(key);
-                }
-            }
-        });
-    }
+        }
+    });
 }
 
 pub(super) fn ls_set_classified(web: &Rc<RefCell<Web>>, key: &str, value: Option<&str>) -> Result<(), (String, bool)> {
@@ -535,21 +545,14 @@ pub(super) fn docs_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<String,
 }
 
 pub(super) fn write_docs_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: IndexMap<String, DocValue>) {
-    {
-        let mut w = web.borrow_mut();
-        match &mut w.idb {
-            Idb::Opening(q) => {
-                q.push(QueuedIdb::Docs(attempt, batch));
-                return;
-            }
-            Idb::Failed | Idb::Closing => {
-                drop(w);
-                let _ = docs_event(web, WriteBehindEvent::WriteSucceeded { attempt });
-                return;
-            }
-            Idb::Open(_) => {}
+    let batch = match gate_op(web, batch, |b| QueuedIdb::Docs(attempt, b)) {
+        IdbGate::Ready(batch) => batch,
+        IdbGate::Queued => return,
+        IdbGate::Closed(_) => {
+            let _ = docs_event(web, WriteBehindEvent::WriteSucceeded { attempt });
+            return;
         }
-    }
+    };
     let all_keys: Vec<String> = batch.keys().cloned().collect();
     let seqs: Vec<(String, u64)> = batch.iter().filter(|(_, (_, seq))| *seq > 0).map(|(k, (_, seq))| (k.clone(), *seq)).collect();
     let entries: Vec<(String, Option<JsValue>)> = batch
@@ -619,21 +622,14 @@ pub(super) fn previews_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<Str
 }
 
 pub(super) fn write_previews_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: IndexMap<String, TaggedValue>) {
-    {
-        let mut w = web.borrow_mut();
-        match &mut w.idb {
-            Idb::Opening(q) => {
-                q.push(QueuedIdb::Previews(attempt, batch));
-                return;
-            }
-            Idb::Failed | Idb::Closing => {
-                drop(w);
-                let _ = previews_event(web, WriteBehindEvent::WriteSucceeded { attempt });
-                return;
-            }
-            Idb::Open(_) => {}
+    let batch = match gate_op(web, batch, |b| QueuedIdb::Previews(attempt, b)) {
+        IdbGate::Ready(batch) => batch,
+        IdbGate::Queued => return,
+        IdbGate::Closed(_) => {
+            let _ = previews_event(web, WriteBehindEvent::WriteSucceeded { attempt });
+            return;
         }
-    }
+    };
     let entries: Vec<(String, Option<JsValue>)> = batch
         .into_iter()
         .map(|(k, v)| (k, v.map(|(at, data)| pack_tagged(at, &data))))
@@ -675,21 +671,14 @@ pub(super) fn caches_event(web: &Rc<RefCell<Web>>, event: WriteBehindEvent<Strin
 }
 
 pub(super) fn write_caches_batch(web: &Rc<RefCell<Web>>, attempt: Attempt, batch: IndexMap<String, TaggedValue>) {
-    {
-        let mut w = web.borrow_mut();
-        match &mut w.idb {
-            Idb::Opening(q) => {
-                q.push(QueuedIdb::Caches(attempt, batch));
-                return;
-            }
-            Idb::Failed | Idb::Closing => {
-                drop(w);
-                let _ = caches_event(web, WriteBehindEvent::WriteSucceeded { attempt });
-                return;
-            }
-            Idb::Open(_) => {}
+    let batch = match gate_op(web, batch, |b| QueuedIdb::Caches(attempt, b)) {
+        IdbGate::Ready(batch) => batch,
+        IdbGate::Queued => return,
+        IdbGate::Closed(_) => {
+            let _ = caches_event(web, WriteBehindEvent::WriteSucceeded { attempt });
+            return;
         }
-    }
+    };
     let entries: Vec<(String, Option<JsValue>)> = batch
         .into_iter()
         .map(|(k, v)| (k, v.map(|(ver, data)| pack_tagged(ver, &data))))

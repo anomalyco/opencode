@@ -224,12 +224,18 @@ impl App {
 
     fn commit_navigation(&mut self, target: Target, repeat: bool, tx: &mut Tx) {
         self.nav_select_now(&target.id, repeat, tx);
-        if target.reveal {
-            // Numbered picks reveal; stepping does not (official tab-strip.tsx
-            // createSessionRowNavigation / inbox.tsx navigate(key, reveal)).
-            if self.nav_surface() == NavSurface::Sessions {
+        match self.nav_surface() {
+            NavSurface::Sessions if target.reveal => {
+                // Numbered picks reveal; stepping does not (official tab-strip.tsx
+                // createSessionRowNavigation / inbox.tsx navigate(key, reveal)).
                 crate::shell::navigation::list::reveal(self, &target.id, tx);
             }
+            NavSurface::Tabs if self.tab_layout() == crate::layout_state::TabLayout::Horizontal => {
+                // Keep the active top tab visible when stepping or jumping past an overflow edge
+                // (unlike the historical web strip, which left it scrolled offscreen).
+                tx.scroll_into_view_in("tab-strip-scroll", format!("t-{}", target.id));
+            }
+            _ => {}
         }
     }
 

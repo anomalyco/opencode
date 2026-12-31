@@ -30,7 +30,7 @@ pub fn launch_families() -> (&'static str, &'static str) {
     crate::appearance::launch_families()
 }
 pub fn launch_cpu_only() -> bool {
-    crate::appearance::effective_launch_renderer().cpu_first() == rune::CpuFirst::Only
+    crate::appearance::effective_launch_cpu_first() == rune::CpuFirst::Only
 }
 pub fn spec(init: fn() -> App) -> AppSpec<App> {
     crate::spec(init)

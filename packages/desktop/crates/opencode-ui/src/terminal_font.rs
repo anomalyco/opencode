@@ -20,9 +20,13 @@
 //! - Interned entries are keyed by lowercase family name, so case duplicates such as
 //!   `"jetbrains mono"` and `"JetBrains Mono"` intern at most once.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::cmp::Ordering;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 /// Default fallback family list appended after a custom terminal font name.
@@ -30,12 +34,16 @@ pub const TERMINAL_FALLBACK: &str = "OpenMono, OpenMono Icons";
 
 /// Maximum byte length of a trimmed non-catalog alias or localized family name probed through
 /// `rune::text::family_coverage`.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_ALIAS_BYTES: usize = 256;
 
 /// Stack lowercasing fast-path capacity for zero-allocation ASCII cache lookups.
+#[cfg(not(target_arch = "wasm32"))]
 const STACK_LOWER_CAP: usize = 128;
 
+#[cfg(not(target_arch = "wasm32"))]
 static INTERNED: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
 static INTERNED_STR_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 /// Controls how [`resolve_custom`] treats names absent from the cached
@@ -58,6 +66,7 @@ pub enum ResolveMode {
 ///
 /// Unresolvable names return `None` without interning so callers can preserve the user's raw
 /// setting string in `settings.json` for cross-machine sync while painting the default fallback.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_custom(name: &str, mode: ResolveMode) -> Option<&'static str> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -84,8 +93,16 @@ pub fn resolve_custom(name: &str, mode: ResolveMode) -> Option<&'static str> {
     None
 }
 
+/// Resolves a built-in or generic terminal font family on `wasm32` (no system font registry).
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn resolve_custom(name: &str, _mode: ResolveMode) -> Option<&'static str> {
+    built_in_list(name.trim())
+}
+
 /// Returns whether `name` matches a built-in/generic literal, an already-interned entry, or an
 /// installed system family without allocating or interning new entries.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_live_resolvable(name: &str) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -96,10 +113,18 @@ pub fn is_live_resolvable(name: &str) -> bool {
         || (rune::text::system_fonts_enabled() && find_installed(trimmed).is_some())
 }
 
+/// Returns whether `name` matches a built-in or generic terminal font family on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn is_live_resolvable(name: &str) -> bool {
+    built_in_list(name.trim()).is_some()
+}
+
 /// Approximate heap bytes retained by interned custom terminal font family lists
 /// (map capacity, lowercase lookup keys, and `'static` CSS family slices).
 ///
 /// Returns `0` until a non-built-in installed terminal font has been resolved.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn interned_bytes() -> usize {
     let Some(lock) = INTERNED.get() else {
         return 0;
@@ -114,6 +139,13 @@ pub fn interned_bytes() -> usize {
     map_bytes
         .saturating_add(key_bytes)
         .saturating_add(INTERNED_STR_BYTES.load(AtomicOrdering::Relaxed))
+}
+
+/// Always returns `0` on `wasm32`, where no custom system terminal font families are interned.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn interned_bytes() -> usize {
+    0
 }
 
 fn built_in_list(name: &str) -> Option<&'static str> {
@@ -142,6 +174,7 @@ fn built_in_list(name: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn with_lower_key<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
     if text.is_ascii() && text.len() <= STACK_LOWER_CAP {
         let mut buf = [0u8; STACK_LOWER_CAP];
@@ -156,6 +189,7 @@ fn with_lower_key<R>(text: &str, f: impl FnOnce(&str) -> R) -> R {
     f(&owned)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cmp_to_lower(candidate: &str, wanted_lower: &str) -> Ordering {
     if candidate.is_ascii() {
         candidate
@@ -167,6 +201,7 @@ fn cmp_to_lower(candidate: &str, wanted_lower: &str) -> Ordering {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn find_installed(name: &str) -> Option<&'static str> {
     let families = rune::text::installed_families();
     if families.is_empty() {
@@ -180,6 +215,7 @@ fn find_installed(name: &str) -> Option<&'static str> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lookup_cached(name: &str) -> Option<&'static str> {
     let lock = INTERNED.get()?;
     with_lower_key(name, |key| {
@@ -190,6 +226,7 @@ fn lookup_cached(name: &str) -> Option<&'static str> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn intern(canonical: &str) -> &'static str {
     let lock = INTERNED.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -207,6 +244,7 @@ fn intern(canonical: &str) -> &'static str {
     leaked
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn format_family_list(name: &str) -> String {
     let bare = !name.is_empty()
         && name

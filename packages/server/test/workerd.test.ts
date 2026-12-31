@@ -11,7 +11,6 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Image } from "@opencode/core/image"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
-import { Iroh } from "@opencode/core/machine/iroh"
 import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
@@ -507,7 +506,6 @@ it.effect(
         return { socket, closed: Deferred.await(closed) }
       }
 
-      const noIroh = { offline: false, load: async () => undefined, watch: () => {} }
       const sleeps = yield* trackSleeps
       const onSocket = makeSocket()
       const onState: WorkerdMachineLink.State = {
@@ -521,7 +519,7 @@ it.effect(
           storage,
           state: onState,
           app: { version: "workerd-test" },
-          config: { content: JSON.stringify({ experimental: { machines: true } }) },
+          config: { content: JSON.stringify({ experimental: { devices: true } }) },
         }
         const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
         yield* ServerWorkerd.serve(context, options)
@@ -539,7 +537,7 @@ it.effect(
         yield* TestClock.adjust("24 hours")
         expect(sleeps.pending()).toBe(0)
         expect(sleeps.total()).toBe(0)
-      }).pipe(Effect.provideService(Clock.Clock, sleeps.clock), Effect.provideService(Iroh.Testing, noIroh))
+      }).pipe(Effect.provideService(Clock.Clock, sleeps.clock))
 
       // Wake with machines disabled: closes the hibernated socket with 1008 while still booting zero Locations/timers.
       const offSleeps = yield* trackSleeps
@@ -553,7 +551,7 @@ it.effect(
           storage,
           state: offState,
           app: { version: "workerd-test" },
-          config: { content: JSON.stringify({ experimental: { machines: false } }) },
+          config: { content: JSON.stringify({ experimental: { devices: false } }) },
         }
         const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
         yield* ServerWorkerd.serve(context, options)
@@ -565,7 +563,7 @@ it.effect(
         expect(yield* locations.keys).toEqual([])
         expect(offSleeps.pending()).toBe(0)
         expect(offSleeps.total()).toBe(0)
-      }).pipe(Effect.provideService(Clock.Clock, offSleeps.clock), Effect.provideService(Iroh.Testing, noIroh))
+      }).pipe(Effect.provideService(Clock.Clock, offSleeps.clock))
 
       // Wake with {env:...} substitution in inline config: evaluated at layer build time, not route construction time.
       const envKey = "OPENCODE_WORKERD_MACHINES_TEST"
@@ -592,7 +590,7 @@ it.effect(
           getWebSockets: () => [envOnSocket.socket],
         },
         app: { version: "workerd-test" },
-        config: { content: `{ "experimental": { "machines": {env:${envKey}} } }` },
+        config: { content: `{ "experimental": { "devices": {env:${envKey}} } }` },
       }
       // Build routes before setting process.env to prove MachinesFlag.inline evaluates inside Layer.effect.
       const envOnRoutes = ServerWorkerd.routes(envOnOptions)
@@ -613,7 +611,6 @@ it.effect(
       }).pipe(
         Effect.scoped,
         Effect.provideService(Clock.Clock, envOnSleeps.clock),
-        Effect.provideService(Iroh.Testing, noIroh),
       )
 
       const envOffSleeps = yield* trackSleeps
@@ -625,7 +622,7 @@ it.effect(
           getWebSockets: () => [envOffSocket.socket],
         },
         app: { version: "workerd-test" },
-        config: { content: `{ "experimental": { "machines": {env:${envKey}} } }` },
+        config: { content: `{ "experimental": { "devices": {env:${envKey}} } }` },
       }
       const envOffRoutes = ServerWorkerd.routes(envOffOptions)
       yield* Effect.gen(function* () {
@@ -643,7 +640,6 @@ it.effect(
       }).pipe(
         Effect.scoped,
         Effect.provideService(Clock.Clock, envOffSleeps.clock),
-        Effect.provideService(Iroh.Testing, noIroh),
       )
     }),
 )

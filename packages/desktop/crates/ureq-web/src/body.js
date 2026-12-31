@@ -1,5 +1,7 @@
 // The same reader serves a GET started by the page and one started by a Rune task. Stop
 // reading before allocating wasm memory. Only a bounded prefix goes to Rust on refusal.
+// Note: `scripts/web-page.mjs` inlines this file into `boot.js` by stripping `export ` only from
+// `(async )?function` declarations, so keep every export a function and avoid `export const`.
 export async function boundedBody(response, url, maxBytes) {
   if (response.type === 'opaqueredirect') {
     return {status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true, exceeded: false, limit: 0, length: null};
@@ -24,6 +26,7 @@ export async function boundedBody(response, url, maxBytes) {
       while (size < budget) {
         const {done, value} = await reader.read();
         if (done) break;
+        if (value.length === 0) continue;
         const n = Math.min(budget - size, value.length);
         chunks.push(n === value.length ? value : value.slice(0, n));
         size += n;
@@ -37,9 +40,14 @@ export async function boundedBody(response, url, maxBytes) {
     } finally { reader.releaseLock(); }
   }
   const exceeded = response.status < 300 && (declaredOver || truncated || size > limit);
-  const body = new Uint8Array(size);
-  let pos = 0;
-  for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
+  let body;
+  if (chunks.length === 1) {
+    body = chunks[0];
+  } else {
+    body = new Uint8Array(size);
+    let pos = 0;
+    for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
+  }
   return {
     status: response.status,
     headers: [...response.headers],
@@ -52,9 +60,4 @@ export async function boundedBody(response, url, maxBytes) {
   };
 }
 
-export function readAhead(promise, url, maxBytes) {
-  const entry = {done: undefined};
-  entry.promise = promise.then(r => boundedBody(r, url, maxBytes)).then(done => (entry.done = done));
-  entry.promise.catch(() => {});
-  return entry;
-}
+export function boundedBodyRef() { return boundedBody; }

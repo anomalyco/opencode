@@ -74,17 +74,18 @@ const fn pack_entity(bytes: &[u8]) -> Option<u64> {
 }
 
 /// Windows-1252 display replacements for C1 controls `0x80..=0x9F` (`0` keeps `code`).
-const C1_WIN1252: [u16; 32] = [
+const C1_WIN1252_INIT: [u16; 32] = [
     0x20AC, 0x0000, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
     0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017D, 0x0000,
     0x0000, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x0000, 0x017E, 0x0178,
 ];
+static C1_WIN1252: [u16; 32] = C1_WIN1252_INIT;
 
 /// Sorted [`pack_entity`] keys for the 240 supported named HTML entities.
 ///
 /// Paired element-for-element with [`NAMED_CHARS`] (2,400 B flat `.rodata`, zero pointers).
-const NAMED_KEYS: [u64; NAMED_COUNT] = [
+const NAMED_KEYS_INIT: [u64; NAMED_COUNT] = [
     0x4145_6C69_6700_0000, 0x4161_6375_7465_0000, 0x4163_6972_6300_0000, 0x4167_7261_7665_0000,
     0x416C_7068_6100_0000, 0x4172_696E_6700_0000, 0x4174_696C_6465_0000, 0x4175_6D6C_0000_0000,
     0x4265_7461_0000_0000, 0x4363_6564_696C_0000, 0x4368_6900_0000_0000, 0x4461_6767_6572_0000,
@@ -146,9 +147,10 @@ const NAMED_KEYS: [u64; NAMED_COUNT] = [
     0x7575_6D6C_0000_0000, 0x7869_0000_0000_0000, 0x7961_6375_7465_0000, 0x7965_6E00_0000_0000,
     0x7975_6D6C_0000_0000, 0x7A65_7461_0000_0000, 0x7A77_6A00_0000_0000, 0x7A77_6E6A_0000_0000,
 ];
+static NAMED_KEYS: [u64; NAMED_COUNT] = NAMED_KEYS_INIT;
 
 /// Unicode scalar code points (non-surrogate BMP) corresponding to [`NAMED_KEYS`].
-const NAMED_CHARS: [u16; NAMED_COUNT] = [
+const NAMED_CHARS_INIT: [u16; NAMED_COUNT] = [
     0x00C6, 0x00C1, 0x00C2, 0x00C0, 0x0391, 0x00C5, 0x00C3, 0x00C4,
     0x0392, 0x00C7, 0x03A7, 0x2021, 0x0394, 0x00D0, 0x00C9, 0x00CA,
     0x00C8, 0x0395, 0x0397, 0x00CB, 0x0393, 0x00CD, 0x00CE, 0x00CC,
@@ -180,20 +182,21 @@ const NAMED_CHARS: [u16; NAMED_COUNT] = [
     0x2122, 0x21D1, 0x00FA, 0x2191, 0x00FB, 0x00F9, 0x00A8, 0x03C5,
     0x00FC, 0x03BE, 0x00FD, 0x00A5, 0x00FF, 0x03B6, 0x200D, 0x200C,
 ];
+static NAMED_CHARS: [u16; NAMED_COUNT] = NAMED_CHARS_INIT;
 
 const _: () = {
     let mut i = 0usize;
-    while i < NAMED_KEYS.len() {
-        assert!(NAMED_KEYS[i] != 0);
+    while i < NAMED_KEYS_INIT.len() {
+        assert!(NAMED_KEYS_INIT[i] != 0);
         if i > 0 {
-            assert!(NAMED_KEYS[i - 1] < NAMED_KEYS[i]);
+            assert!(NAMED_KEYS_INIT[i - 1] < NAMED_KEYS_INIT[i]);
         }
-        assert!(char::from_u32(NAMED_CHARS[i] as u32).is_some());
+        assert!(char::from_u32(NAMED_CHARS_INIT[i] as u32).is_some());
         i += 1;
     }
     let mut j = 0usize;
-    while j < C1_WIN1252.len() {
-        assert!(char::from_u32(C1_WIN1252[j] as u32).is_some());
+    while j < C1_WIN1252_INIT.len() {
+        assert!(char::from_u32(C1_WIN1252_INIT[j] as u32).is_some());
         j += 1;
     }
 };

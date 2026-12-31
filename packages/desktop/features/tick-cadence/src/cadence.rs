@@ -12,7 +12,7 @@ use super::host::TickCadenceHost;
 use super::inputs::{QuietStamp, SlashPollStamp};
 use super::rpc;
 use super::skip_flags::{
-    SKIP_BG_SERVERS_QUIESCENT, SKIP_BRANCH_PICKER_IDLE, SKIP_BROWSER_IDLE, SKIP_BROWSER_RPC_QUIET,
+    SKIP_BG_SERVERS_QUIESCENT, SKIP_BRANCH_PICKER_IDLE, SKIP_BROWSER_IDLE,
     SKIP_DICTATION_IDLE, SKIP_EGG_IDLE, SKIP_FIND_IDLE, SKIP_HOME_IDLE, SKIP_HOVER_PREFETCH_IDLE,
     SKIP_LINE_REVEAL_QUIET, SKIP_MENTIONS_IDLE, SKIP_MODEL_PICKER_IDLE, SKIP_NAV_IDLE,
     SKIP_PROJECT_SWITCHER_IDLE, SKIP_RUNE_MCP_QUIET, SKIP_SERVERS_RUNTIME_QUIET,
@@ -353,7 +353,7 @@ impl CadenceCells {
         let stamp = if needs_stamp { host.capture_quiet_stamp(tx) } else { QuietStamp::default() };
         let (slash, slash_pending) = host.capture_slash_stamp();
         let mut dormancy = self.browser_dormancy.get();
-        let (browser_active, browser_dormant) = browser::probe(host, now, host_inbox_mail_seq, &mut dormancy);
+        let (browser_active, _browser_dormant) = browser::probe(host, now, host_inbox_mail_seq, &mut dormancy);
         self.browser_dormancy.set(dormancy);
         let input = PollCadenceInput {
             now, throttle, dragging, immediate_input, input_waiting, force_full,
@@ -393,11 +393,6 @@ impl CadenceCells {
                 let mut lr = self.line_reveal_quiet.get();
                 rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
                 self.line_reveal_quiet.set(lr);
-            }
-            if matches!(decision.mode, PollMode::Full | PollMode::Quiet | PollMode::SameFrame)
-                && rpc::is_browser_rpc_quiet_settled(host, browser_dormant)
-            {
-                decision.skip_mask |= SKIP_BROWSER_RPC_QUIET;
             }
             if host.is_rune_mcp_quiet_settled(now, decision.mode == PollMode::Full, input_waiting) {
                 decision.skip_mask |= SKIP_RUNE_MCP_QUIET;
@@ -476,13 +471,6 @@ impl CadenceCells {
             }
             if mutated && (skipped_mask & SKIP_NAV_IDLE) != 0 && !host.is_nav_idle() {
                 m |= SKIP_NAV_IDLE;
-            }
-            if mutated
-                && !app_changed
-                && (skipped_mask & SKIP_BROWSER_RPC_QUIET) != 0
-                && !rpc::is_browser_rpc_quiet_settled(host, false)
-            {
-                m |= SKIP_BROWSER_RPC_QUIET;
             }
             if mutated
                 && !app_changed

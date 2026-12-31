@@ -1,6 +1,6 @@
 import type { Effect, Scope, Stream } from "effect"
 import type { Headers } from "effect/http"
-import type { AIError, HttpContext, LLMRequest } from "../../schema/index.js"
+import type { AIError, HttpContext, TextRequest } from "../../schema/index.js"
 
 export interface WebSocketChannelExecutor {
   readonly execute: (
@@ -25,7 +25,7 @@ export interface WebSocketChannelExchange {
   readonly fallback: () => Stream.Stream<string, AIError>
   readonly driver: WebSocketChannelDriver
   /** The request being sent, with its model's options merged. */
-  readonly request?: LLMRequest
+  readonly request?: TextRequest
 }
 
 export interface WebSocketChannelDriver {

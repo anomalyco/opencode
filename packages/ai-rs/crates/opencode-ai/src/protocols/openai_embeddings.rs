@@ -17,7 +17,7 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::embedding::{EmbeddingRequest, EmbeddingResponse, EmbeddingValue};
 use crate::protocols::shared::merge_json_records;
 use crate::schema::events::Usage;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "openai-embeddings";
 const NAME: &str = "OpenAI Embeddings";
@@ -34,7 +34,7 @@ pub struct OpenAiEmbeddingOptions {
     pub encoding_format: Option<String>,
 }
 
-impl From<OpenAiEmbeddingOptions> for NativeOptions {
+impl From<OpenAiEmbeddingOptions> for NativeMap {
     fn from(opts: OpenAiEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -102,7 +102,7 @@ impl EmbeddingProtocol for OpenAiEmbeddingsProtocol {
 
         let mut base = Map::new();
         base.insert("encoding_format".into(), Value::String("float".into()));
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             base.insert(k.clone(), v.clone());
         }
         let mut body = merge_json_records(&base, request.http.body_object()?);

@@ -107,18 +107,18 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
         .gap(4.0)
         .center_y()
         .opacity(if dimmed { 0.6 } else { 1.0 })
-        .child(text(v.label.clone()).key("name").font(UI).color(if selected { p.text } else { p.muted }).group_color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
+        .child(text(v.label.as_str()).key("name").font(UI).color(if selected { p.text } else { p.muted }).group_color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
     if let Some(badge) = v.conn.label() {
         // `rounded-[3px] border px-1 py-0.5 text-[9px] leading-none text-muted`.
         label = label.child(
-            row().key("badge").px(4.0).py(2.0).radius(3.0).box_shadow(Pal::ring_in(p.border)).child(text(badge.to_owned()).font(rune::TextStyle::new(9.0, 440.0).lh(9.0)).color(p.muted)),
+            row().key("badge").px(4.0).py(2.0).radius(3.0).box_shadow(Pal::ring_in(p.border)).child(text(badge).font(rune::TextStyle::new(9.0, 440.0).lh(9.0)).color(p.muted)),
         );
     }
     let focus_key = key.clone();
     let nav = row()
         .key("nav")
         .role("button")
-        .label(v.label.clone())
+        .label(v.label.as_str())
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -165,7 +165,7 @@ fn server_row(s: &App, p: &Pal, v: &ServerView, selected: bool, collapsed: bool)
     if auth {
         r = r.help(t!("server.status.authentication"));
     } else if incompatible {
-        let version = opencode_servers::health::version(v.health.as_ref()).unwrap_or("1").to_owned();
+        let version = opencode_servers::health::version(v.health.as_ref()).unwrap_or("1");
         r = r.help(t!("server.row.incompatible", version = version));
     }
     r
@@ -182,7 +182,7 @@ fn indicator(p: &Pal, mark: Indicator) -> El {
         Indicator::Unreachable => dot(crate::widgets::status_ink(p, "failed")),
         Indicator::Unknown => dot(p.icon_faint),
         Indicator::Auth => row().key("lock").w(6.0).h(14.0).center().role("status").label_static(t!("server.status.authentication")).child(icon(&ic::LOCK, 14.0).color(p.icon_muted)),
-        Indicator::Connecting => row().key("loader").w(6.0).h(14.0).center().role("status").label_static(t!("server.status.connecting")).child(rune_kit::Loader::new().size(12.0).build(&crate::palette::kit(p))),
+        Indicator::Connecting => row().key("loader").w(6.0).h(14.0).center().role("status").label_static(t!("server.status.connecting")).child(crate::widgets::loader().size(12.0).build(&crate::palette::kit(p))),
         Indicator::Incompatible => icon(&ic::WARNING, 14.0).key("warning").color(token("icon-warning-base", p.v1_icon_warning)),
     }
 }
@@ -196,7 +196,7 @@ fn authenticate_button(p: &Pal, v: &ServerView) -> El {
     #[allow(deprecated)]
     let mut b = crate::widgets::button(label, rune_kit::ButtonVariant::Neutral).size(rune_kit::ButtonSize::Small);
     if connecting {
-        let ring = rune_kit::Loader::new().size(14.0).build(&crate::palette::kit(p));
+        let ring = crate::widgets::loader().size(14.0).build(&crate::palette::kit(p));
         b = b.disabled(true).label_with(move |font, color| row().gap(6.0).center_y().child(ring).child(text(label).font(font).color(color)));
     } else {
         b = b.on_press(move |s: &mut App, tx: &mut Tx| {

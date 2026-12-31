@@ -43,16 +43,19 @@ pub(super) fn record_scroll_facts(marks: &crate::recall::Marks, input: ScrollFac
 #[inline(never)]
 pub(super) fn timeline_stack_base(
     p: &Pal,
+    (id, primary): (&str, bool),
     fade_floor: f32,
-    assistive: bool,
-    inside_root_document: bool,
+    (assistive, inside_root_document, busy): (bool, bool, bool),
     title: Option<&str>,
-    busy: bool,
 ) -> El {
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
-    let base = col()
-        .key("timeline")
+    let base = if primary {
+        col().key("timeline")
+    } else {
+        opencode_ui::virtual_key::with_prefixed_key("timeline-", id, |k| col().key(k))
+    };
+    let base = base
         .w_full()
         .center()
         .px(crate::style::sides() / 2.0)
@@ -137,20 +140,21 @@ pub(super) fn empty_fallback_row(
 }
 
 #[inline(never)]
-pub(super) fn copy_preview_button_face(p: &Pal, copy_label: &str) -> El {
+pub(super) fn copy_preview_button_face(p: &Pal, copy_label: String) -> El {
+    let caption = text(copy_label.as_str()).font(UI).color(p.text);
     row()
         .key("copy-preview")
         .self_start()
         .role("button")
         .focusable(true)
-        .label(copy_label.to_owned())
+        .label(copy_label)
         .px(8.0)
         .min_h(28.0)
         .center()
         .radius(6.0)
         .hover(p.hover)
         .fill(p.layer2)
-        .child(text(copy_label.to_owned()).font(UI).color(p.text))
+        .child(caption)
 }
 
 #[inline(never)]
@@ -204,7 +208,7 @@ pub(super) fn loading_error_row(p: &Pal, why: &str, retry_btn: El) -> El {
         .h(40.0)
         .gap(8.0)
         .center()
-        .child(text(why.to_owned()).font(UI).color(p.faint))
+        .child(text(why).font(UI).color(p.faint))
         .child(retry_btn)
 }
 
@@ -545,6 +549,7 @@ pub(super) struct TimelinePrepHooks<'a> {
     pub(super) software_decorative_reduced: &'a dyn Fn() -> bool,
     pub(super) build_specs: &'a dyn Fn() -> std::rc::Rc<Projection>,
     pub(super) assistive: &'a dyn Fn() -> bool,
+    pub(super) screen_reader: &'a dyn Fn() -> bool,
     pub(super) inside_root_document: &'a dyn Fn() -> bool,
     pub(super) ends: &'a dyn Fn() -> &'a crate::jump::Ends,
     pub(super) more_above: &'a dyn Fn() -> bool,
@@ -562,6 +567,7 @@ pub(super) struct TimelinePrep {
     pub(super) eager: bool,
     pub(super) assistive: bool,
     pub(super) native_assistive: bool,
+    pub(super) primary: bool,
     pub(super) marks: std::rc::Rc<crate::recall::Marks>,
     pub(super) more_above: bool,
     pub(super) session_id: std::rc::Rc<str>,
@@ -572,7 +578,7 @@ pub(super) struct TimelinePrep {
 pub(super) fn prepare_timeline(
     p: &Pal,
     id: &str,
-    (has_t, lane, top, has_inline_header): (bool, f32, f32, bool),
+    (has_t, lane, top, has_inline_header, primary): (bool, f32, f32, bool, bool),
     h: &TimelinePrepHooks<'_>,
 ) -> (TimelinePrep, El) {
     let sticky = if top > 0.0 || has_inline_header { crate::style::HEADER_H } else { 0.0 };
@@ -582,7 +588,8 @@ pub(super) fn prepare_timeline(
     let specs = (h.build_specs)();
     let eager = super::EAGER_ROWS.get();
     let assistive = (h.assistive)();
-    let native_assistive = assistive && cfg!(not(target_arch = "wasm32"));
+    // Gate native de-virtualization on an actual screen reader, not transient UIA/AX probes.
+    let native_assistive = (h.screen_reader)() && cfg!(not(target_arch = "wasm32"));
     let marks = (h.ends)().recall.marks(id);
     marks.refresh_projection(&specs);
     let more_above = (h.more_above)();
@@ -596,8 +603,8 @@ pub(super) fn prepare_timeline(
     let session_title = assistive.then(h.session_title).flatten();
     let busy = assistive && (h.is_running)();
     let inside_root_document = assistive && (h.inside_root_document)();
-    let stack_base = timeline_stack_base(p, fade_floor, assistive, inside_root_document, session_title.as_deref(), busy);
-    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, assistive, native_assistive, marks, more_above, session_id, scroll_key }, stack_base)
+    let stack_base = timeline_stack_base(p, (id, primary), fade_floor, (assistive, inside_root_document, busy), session_title.as_deref());
+    (TimelinePrep { sticky, word_fade, growth_spec, specs, eager, assistive, native_assistive, primary, marks, more_above, session_id, scroll_key }, stack_base)
 }
 
 #[inline(never)]
@@ -652,7 +659,11 @@ pub(super) fn prepare_virtual_env(p: &Pal, prep: &TimelinePrep, h: &VirtualEnvHo
     let env = std::rc::Rc::new(super::TimelineVirtualEnv {
         id: std::rc::Rc::clone(&prep.session_id),
         focus_key: if prep.assistive {
-            std::rc::Rc::from("timeline")
+            if prep.primary {
+                std::rc::Rc::from("timeline")
+            } else {
+                std::rc::Rc::from(format!("timeline-{}", prep.session_id))
+            }
         } else {
             std::rc::Rc::clone(&prep.scroll_key)
         },
@@ -735,8 +746,8 @@ pub(super) struct LoadingHooks<'a> {
 #[inline(never)]
 pub(super) fn append_loading_state(p: &Pal, mut stack: El, h: &LoadingHooks<'_>) -> El {
     if let Some(head) = (h.partial_output)() {
-        let copy_label = format!("{} · {}", opencode_i18n::t!("ui.message.copy"), opencode_i18n::t!("plugin.file.view.preview"));
-        let copy_btn = (h.attach_copy)(copy_preview_button_face(p, &copy_label));
+        let copy_label = [opencode_i18n::t!("ui.message.copy"), " · ", opencode_i18n::t!("plugin.file.view.preview")].concat();
+        let copy_btn = (h.attach_copy)(copy_preview_button_face(p, copy_label));
         stack = stack.child(partial_output_card(p, (h.preview_words)(head), copy_btn));
     }
     if let Some(why) = (h.loading_error)() {

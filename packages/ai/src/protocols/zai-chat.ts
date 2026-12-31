@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Protocol } from "../route/protocol.js"
-import type { LanguageModelCompatibility, LLMRequest, Capabilities } from "../schema/index.js"
+import type { Compatibility, TextRequest, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { ProviderShared } from "./shared.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
@@ -31,7 +31,7 @@ const supportsToolStreaming = (modelID: string) => {
 }
 
 const fromRequest = Effect.fn("ZAIChat.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
   base: typeof OpenAIChat.protocol.body.from,
 ) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
@@ -52,7 +52,7 @@ export const compatibility = {
   maxTokensField: "max_tokens",
   reasoningField: "reasoning_content",
   zaiToolStream: false,
-} satisfies LanguageModelCompatibility
+} satisfies Compatibility
 
 export const capabilities = { tools: { strict: false } } satisfies Capabilities
 

@@ -406,6 +406,21 @@ pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {
     }
 }
 
+/// Pastes `content` into the terminal that has the keyboard, if one does.
+pub fn paste_focused_terminal(
+    host: &mut dyn TerminalSurfaceHost,
+    content: &rune::ClipboardContent,
+    tx: &mut Tx,
+) -> bool {
+    let Some((wk, id)) = terminal_focus(host) else { return false };
+    let text = content.text();
+    if text.is_empty() {
+        return false;
+    }
+    paste::paste_into_terminal(host, &wk, &id, text.to_owned(), tx);
+    true
+}
+
 /// The terminal that has the keyboard: the one the focused pane shows (or the active narrow
 /// mobile terminal while the narrow Terminal view is live), while on screen and the composer
 /// isn't focused.

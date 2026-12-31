@@ -1,6 +1,5 @@
 //! Object-safe host boundary for system notifications and actionable permission/question toasts.
 
-use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use serde_json::Value;
@@ -29,10 +28,6 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     /// Which notification kinds are enabled (`Settings › Notifications`).
     fn notification_prefs(&self) -> Kinds {
         Kinds::default()
-    }
-    /// Live server connection, when on a live source.
-    fn live_server(&self) -> Option<&Server> {
-        None
     }
 
     /// Whether the app window is currently focused (defaults to `rune_notify::app_focused()`).
@@ -146,6 +141,11 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     fn has_pending_request_on(&self, server: &ServerKey, request_id: &str) -> bool {
         *server == self.active_server_key() && self.has_pending_request(request_id)
     }
+    /// Whether pending permission request `request_id` on `server` can be saved (`"always"`).
+    fn can_save_permission_on(&self, server: &ServerKey, request_id: &str) -> bool {
+        let _ = (server, request_id);
+        false
+    }
     /// Whether this window tracks `session_id` (or its root session) on `server`.
     fn has_tab_for_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
         *server == self.active_server_key() && self.has_tab_for_root(self.root_session_id(session_id))
@@ -184,10 +184,6 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         if *server == self.active_server_key() {
             self.reply_permission_or_question(request_id, reply);
         }
-    }
-    /// Marks `session_id` as read locally (optional host hook for callers coordinating read state).
-    fn mark_read(&mut self, session_id: &str) {
-        let _ = session_id;
     }
     /// Dispatches a click on an OS notification created by a browser extension (`chrome.notifications`).
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {

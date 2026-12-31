@@ -14,7 +14,7 @@ import { FileSystemSearch } from "@opencode/core/filesystem/search"
 import { Credential } from "@opencode/core/credential"
 import { Config } from "@opencode/core/config"
 import { PermissionSaved } from "@opencode/core/permission/saved"
-import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel"
+import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel/index"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
@@ -36,6 +36,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { LocationActivity } from "@opencode/core/location-activity"
+import { Devices } from "@opencode/core/device"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machines } from "@opencode/core/machine/machines"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
@@ -53,7 +54,7 @@ import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
-import { HttpEffect, HttpRouter, UrlParams } from "effect/http"
+import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Context, Effect, Layer, Option } from "effect"
 import { Base64 } from "effect/encoding"
@@ -62,11 +63,12 @@ import { ServerAuth } from "./auth"
 import { SpaceStore } from "./space-store"
 import { CorsConfig } from "./cors"
 import { handlers } from "./handlers"
-import { MachinesFlag } from "./handlers/machine"
+import { DeviceP2p, DevicesFlag } from "./handlers/device"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
 import { ServerPairing } from "./pairing"
+import { DeviceStreamTracker } from "./stream-tracker"
 import { RemoteAccess } from "./remote-access"
 import { layer } from "./location"
 import { formLocationLayer } from "./middleware/form-location"
@@ -110,6 +112,7 @@ const applicationServiceNodes = [
   Credential.node,
   WellKnown.node,
   ServerPairing.node,
+  DeviceStreamTracker.node,
   SpaceStore.node,
   LocationServiceMap.node,
   LocationActivity.node,
@@ -125,9 +128,12 @@ const applicationServiceNodes = [
   Environments.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
-  MachinesFlag.node,
   // The home's key, which the link's handshake signs with.
   Identity.node,
+  // Unified devices registry, flag provider, and P2P coordinator (only bound in ServerProcess.start).
+  Devices.node,
+  DevicesFlag.node,
+  DeviceP2p.node,
   FileWatch.node,
   PushList.node,
   PushSender.node,
@@ -186,7 +192,16 @@ function makeRoutes(
               if (!handle) return Effect.fail(new Error("The OpenCode API is not ready yet."))
               if (Option.isSome(credential)) request.headers.set("authorization", credential.value)
               return Effect.tryPromise({
-                try: () => handle(request),
+                try: (signal) => {
+                  const combined = AbortSignal.any([request.signal, signal])
+                  if (combined.aborted)
+                    return Promise.reject(
+                      combined.reason instanceof Error
+                        ? combined.reason
+                        : new DOMException("The operation was aborted.", "AbortError"),
+                    )
+                  return handle(new Request(request, { signal: combined }))
+                },
                 catch: (error) => (error instanceof Error ? error : new Error(String(error))),
               })
             }),
@@ -212,6 +227,7 @@ function makeRoutes(
         content: options.config?.content,
       }),
     ),
+    DevicesFlag.node.replace(DevicesFlag.configured(options.config?.content)),
     InstructionDiscovery.node.replace(
       InstructionDiscovery.configured({
         project: options.config?.project,
@@ -263,6 +279,7 @@ function makeRoutes(
         Layer.provide(authorizationLayer),
         Layer.provide(schemaErrorLayer),
         Layer.provide(auth),
+        Layer.provide(internalAllowlist.layer),
         HttpRouter.provideRequest(requestServices),
         Layer.merge(defectResponseLayer),
         Layer.merge(RemoteAccess.layer.pipe(Layer.provide(auth))),
@@ -277,11 +294,42 @@ function makeRoutes(
           Effect.sync(() => {
             internal = Context.get(context, HttpRouter.HttpRouter)
               .asHttpEffect()
-              .pipe(HttpEffect.toWebHandlerWith(context))
+              .pipe(HttpEffect.toWebHandlerWith(Context.add(context, InternalRequest, true)))
           }),
         ),
       )
       return Layer.merge(api, V1Migration.layer.pipe(Layer.provide(services)))
     }),
   )
+}
+
+const InternalRequest = Context.Reference<boolean>("@opencode/server/InternalRequest", {
+  defaultValue: () => false,
+})
+
+// Authoritative gate for Code Mode `opencode://` requests, checked against the route HttpRouter actually resolved so
+// router normalization (case folding, trailing/duplicate slashes, `;`, percent-decoding, HEAD -> GET) cannot bypass it.
+// External HTTP callers never set InternalRequest and are unaffected.
+const internalAllowlist = HttpRouter.middleware((effect) =>
+  Effect.gen(function* () {
+    if (!(yield* InternalRequest)) return yield* effect
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const route = yield* HttpRouter.RouteContext
+    if (
+      CodeModeApi.allowsRoute(request.method, route.route.path) &&
+      canonicalStaticSegments(request.url, route.route.path)
+    )
+      return yield* effect
+    return HttpServerResponse.jsonUnsafe(
+      { _tag: "ForbiddenError", message: CodeModeApi.disallowed(request.method, route.route.path) },
+      { status: 403 },
+    )
+  }),
+)
+
+function canonicalStaticSegments(url: string, routePath: string) {
+  const actual = url.split("?", 1)[0]!.split("/")
+  const expected = routePath.split("/")
+  if (actual.length !== expected.length) return false
+  return expected.every((segment, i) => segment.startsWith(":") || actual[i] === segment)
 }

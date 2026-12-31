@@ -1,0 +1,101 @@
+/// Worker RPC session dispatcher shared by `blood-p2p`, WebSocket, and `stdio` modes.
+namespace worker_app
+
+pub const DEFAULT_RELAY_URL: str = "wss://p2p.anoma.ly/ws"
+
+pub fn platform_os() -> str {
+    match std.os.target() {
+        .MacOs => "darwin",
+        .Windows => "win32",
+        .Linux => "linux",
+        _ => "linux",
+    }
+}
+
+pub fn platform_arch() -> str {
+    match std.os.host_cpu() {
+        .Aarch64 => "arm64",
+        .X86_64 => "x64",
+    }
+}
+
+pub fn platform_name() -> str {
+    "${platform_os()}/${platform_arch()}"
+}
+
+pub fn platform_home() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "/")
+}
+
+pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.Env } {
+    if override_name is .Some(n) {
+        if !n.is_empty() { return n.clone() }
+    }
+    let host = std.sys.Env.var("HOSTNAME") ?? (std.sys.Env.var("COMPUTERNAME") ?? "worker")
+    if host.is_empty() { "worker" } else { host }
+}
+
+pub fn build_hello(
+    pm: worker_engine.ProcessManager,
+    instance: str,
+    protocol: u32,
+) -> worker_proto.FromWorker needs { std.sys.Env } {
+    let caps = Vec.new<str>()
+    caps.push("blood-p2p")
+    caps.push("output-file")
+    worker_proto.FromWorker.Hello {
+        hello: worker_proto.Hello {
+            protocol,
+            os: platform_os(),
+            arch: platform_arch(),
+            home: platform_home(),
+            shell: .None,
+            instance: instance.clone(),
+            processes: pm.snapshot(),
+            links: [],
+            version: .Some(worker_proto.WORKER_VERSION),
+            capabilities: caps,
+        }
+    }
+}
+
+pub fn dispatch_to_worker(
+    mut pm: worker_engine.ProcessManager,
+    msg: worker_proto.ToWorker,
+    max_message: u64,
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs } {
+    let out = Vec.new<worker_proto.FromWorker>()
+    match msg {
+        .Start { id, argv, cwd, env, stdin, output_file } => {
+            out.push(pm.start(id, argv, cwd, env, stdin, output_file))
+        }
+        .Stdin { id, req, data } => {
+            out.push(pm.write_stdin(id, req, data))
+        }
+        .Attach { id, from } => {
+            let replayed = pm.attach(id, from)
+            for i: u64 in 0u64..replayed.len() { out.push(replayed[i].clone()) }
+        }
+        .Kill { id, signal } => {
+            if pm.kill(id, signal) is .Some(ev) { out.push(ev) }
+        }
+        .Release { id } => {
+            pm.release(id)
+        }
+        .Fs { req, call } => {
+            out.push(worker_engine.execute_fs_reply(req, call, max_message))
+        }
+        .PeerAccept { req, .. }
+        | .PeerConnect { req, .. }
+        | .PeerClose { req, .. }
+        | .PeerReceive { req, .. }
+        | .PeerSend { req, .. }
+        | .PeerAllow { req, .. }
+        | .PeerForward { req, .. }
+        | .PeerRevoke { req, .. } => {
+            out.push(worker_proto.FromWorker.Peer { req, ok: false, message: .Some("peer channels not yet enabled") })
+        }
+        .Update { .. } | .HelloRefused { .. } => (),
+    }
+    out
+}

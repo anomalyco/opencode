@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  print stored credentials, including secrets, as JSON
+  Print stored credentials, including secrets, as JSON
 
 [1mUSAGE[0m
   [36mopencode auth export [flags] [<target>][0m

@@ -188,7 +188,7 @@ fn wrap_full_col(child: El) -> El {
 
 #[inline(never)]
 pub(super) fn static_title(p: &Pal, label: &str, font: TextStyle) -> El {
-    text(label.to_owned())
+    text(label)
         .key("title")
         .font(font)
         .color(p.muted)
@@ -252,16 +252,16 @@ pub(super) fn execute_more_face(p: &Pal, hidden: usize) -> El {
     row()
         .key("calls-more")
         .role("button")
-        .label(label.clone())
         .radius(4.0)
         .focus_default(p)
         .hover_group_focus()
         .child(
-            text(label)
+            text(label.as_str())
                 .font(TOOL_CODE)
                 .color(p.faint)
                 .group_color(p.text),
         )
+        .label(label)
 }
 
 #[inline(never)]
@@ -305,7 +305,7 @@ pub(super) fn execute_call_line(
 ) -> El {
     let [opens, open, failed, interrupted] = flags;
     let shown = shimmer.unwrap_or_else(|| {
-        let name_el = text(name.to_owned())
+        let name_el = text(name)
             .font(UI.lh(20.0))
             .color(if interrupted { p.faint } else { p.text });
         if interrupted && opens {
@@ -327,7 +327,7 @@ pub(super) fn execute_call_line(
     }
     if !open && let Some(sum) = args_summary {
         let ink = if interrupted { p.faint } else { p.muted };
-        let args = text(sum.to_owned())
+        let args = text(sum)
             .key("args")
             .font(TOOL_CODE)
             .color(ink)

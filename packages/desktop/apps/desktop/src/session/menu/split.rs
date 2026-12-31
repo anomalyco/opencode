@@ -132,6 +132,8 @@ fn tabs_with_pending_deletes_impl(s: &App) -> Cow<'_, [Tab]> {
 }
 
 fn build_module() -> SessionMenuModule {
+    #[cfg(target_arch = "wasm32")]
+    opencode_kit::client::install_session_menu_write_hook();
     SessionMenuModule {
         open: |s, t, at, tx| opencode_feature_session_menu::open(s, t, at, tx),
         open_dialog: |s, t, at, tx| opencode_feature_session_menu::open_dialog(s, t, at, tx),
@@ -212,6 +214,8 @@ pub(super) fn setup_waker(s: &mut App, w: Waker) {
     }
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
+        #[cfg(target_arch = "wasm32")]
+        opencode_kit::client::install_session_menu_write_hook();
         rune::split::set_stale_build_waker(w.clone());
         let st = s.kernel.slots.get_or_default_mut_untracked(&SESSION_MENU_SPLIT);
         st.slot.set_waker(w);

@@ -329,3 +329,41 @@ fn toggles_write_cli_json_as_typescript_does_and_typescript_reads_them() {
     app.press("f6");
     assert!(app.wait_until(WAIT, || { tui.settings.info().to_value()["diffs"]["wrap"] == json!("word") }));
 }
+
+#[test]
+fn service_restart_only_registers_when_managed_and_reports_outcome() {
+    use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Restart(AtomicUsize);
+    impl Transport for Restart {
+        fn send(&self, req: Request) -> BoxFuture<'_, Result<Response, String>> {
+            let (code, body) = match req.url.path() {
+                "/api/session" => (200, json!({ "data": [], "cursor": {} })),
+                _ => support::not_found(),
+            };
+            Box::pin(async move { Ok(support::respond(code, &body)) })
+        }
+        fn restart(&self) -> BoxFuture<'_, Result<(), String>> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { if n == 0 { Ok(()) } else { Err("restart failed".into()) } })
+        }
+    }
+
+    let unmanaged = TestApp::new(100, 30);
+    assert!(mount(&unmanaged, Info::default(), None).keymap.commands().iter().all(|c| c.id != "service.restart"));
+    let app = TestApp::new(100, 30);
+    let calls = Arc::new(Restart(AtomicUsize::new(0)));
+    let deps = Deps { route: Route::Home, ..support::deps(calls.clone()) };
+    let tui = opencode_tui::mount_with(&app, deps, opencode_tui::Args { managed: true, ..Default::default() });
+    let cmd = tui.keymap.commands().into_iter().find(|c| c.id == "service.restart").unwrap();
+    assert_eq!(
+        (cmd.title.as_deref(), cmd.palette, cmd.slash.map(|s| s.name)),
+        (Some("Restart service"), true, Some("restart".into()))
+    );
+    tui.keymap.dispatch("service.restart", None);
+    wait_for(&app, "Service restarted");
+    tui.keymap.dispatch("service.restart", None);
+    wait_for(&app, "restart failed");
+    assert_eq!(calls.0.load(Ordering::SeqCst), 2);
+}

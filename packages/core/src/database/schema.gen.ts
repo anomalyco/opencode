@@ -138,6 +138,28 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`device_client\` (
+          \`id\` text PRIMARY KEY,
+          \`name\` text,
+          \`role\` text NOT NULL,
+          \`platform\` text,
+          \`key\` text,
+          \`token_hash\` text,
+          \`time_created\` integer NOT NULL,
+          \`time_last_seen\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`device_legacy_token\` (
+          \`id\` text PRIMARY KEY,
+          \`token_hash\` text NOT NULL,
+          \`user_agent\` text,
+          \`first_seen\` integer NOT NULL,
+          \`last_seen\` integer NOT NULL,
+          \`revoked_at\` integer
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`env_secret\` (
           \`id\` text PRIMARY KEY,
           \`name\` text NOT NULL,
@@ -411,6 +433,22 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         );
       `)
       yield* tx.run(`
+        CREATE TABLE \`tool_blob\` (
+          \`hash\` text PRIMARY KEY,
+          \`value\` text NOT NULL
+        );
+      `)
+      yield* tx.run(`
+        CREATE TABLE \`tool_state\` (
+          \`session_id\` text PRIMARY KEY,
+          \`model\` text NOT NULL,
+          \`epoch_start\` integer NOT NULL,
+          \`baseline\` text NOT NULL,
+          \`changes\` text NOT NULL,
+          CONSTRAINT \`fk_tool_state_session_id_session_v2_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session_v2\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`space\` (
           \`space\` text NOT NULL,
           \`key\` text NOT NULL,
@@ -451,6 +489,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
         `CREATE INDEX \`blob_v2_session_idx\` ON \`blob_v2\` (\`session_id\`,\`time_created\`) WHERE "blob_v2"."session_id" is not null;`,
       )
       yield* tx.run(`CREATE INDEX \`codemode_repl_blob_ref_hash_idx\` ON \`codemode_repl_blob_ref\` (\`hash\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_key_idx\` ON \`device_client\` (\`key\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_token_hash_idx\` ON \`device_client\` (\`token_hash\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_legacy_token_hash_idx\` ON \`device_legacy_token\` (\`token_hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`env_secret_scope_key_name_idx\` ON \`env_secret\` (\`scope_key\`,\`name\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`event_aggregate_seq_idx\` ON \`event\` (\`aggregate_id\`,\`seq\`);`)
       yield* tx.run(`CREATE INDEX \`event_aggregate_type_seq_idx\` ON \`event\` (\`aggregate_id\`,\`type\`,\`seq\`);`)

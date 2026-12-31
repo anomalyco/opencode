@@ -26,11 +26,14 @@ pub fn reduced_motion() -> bool {
 
 /// `text`, showing the number `value`, keyed `key` (unique in the window and stable between
 /// builds), in `font` with tabular digits. It widens to the right.
+#[inline]
 pub fn odometer(key: impl Into<String>, text: impl Into<String>, value: f64, font: TextStyle, color: Color) -> El {
-    odometer_reduced(key, text, value, font, color, reduced_motion())
+    let reduced = reduced_motion();
+    build(key.into(), text.into(), value, font, color, reduced, false)
 }
 
 /// [`odometer`] with an explicit `reduced` motion flag.
+#[inline]
 pub fn odometer_reduced(
     key: impl Into<String>,
     text: impl Into<String>,
@@ -39,16 +42,20 @@ pub fn odometer_reduced(
     color: Color,
     reduced: bool,
 ) -> El {
-    build(RollingText::new(key, text), value, font, color, reduced)
+    build(key.into(), text.into(), value, font, color, reduced, false)
 }
 
 /// [`odometer`] for a number set against its right edge, so it widens to the left: new digits
 /// roll in where they rest instead of sliding in with it.
+#[inline]
 pub fn odometer_end(key: impl Into<String>, text: impl Into<String>, value: f64, font: TextStyle, color: Color) -> El {
-    build(RollingText::new(key, text).trailing(), value, font, color, reduced_motion())
+    build(key.into(), text.into(), value, font, color, reduced_motion(), true)
 }
 
-fn build(label: RollingText, value: f64, font: TextStyle, color: Color, reduced: bool) -> El {
+#[inline(never)]
+fn build(key: String, text: String, value: f64, font: TextStyle, color: Color, reduced: bool, trailing: bool) -> El {
+    let label = RollingText::new(key, text);
+    let label = if trailing { label.trailing() } else { label };
     label
         .value(value)
         .font(font.features("\"tnum\""))

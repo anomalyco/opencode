@@ -5,6 +5,7 @@ import { Effect, Option, Schema } from "effect"
 import { Headers, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Model } from "../model.js"
 import { Provider } from "../provider.js"
+import { Variant } from "../variant.js"
 
 const RemoteModel = Schema.Struct({
   model_picker_enabled: Schema.Boolean,
@@ -178,8 +179,21 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
     .filter(isChat)
     .filter((model) => model.auto === true || model.billing?.auto_discount !== undefined)
   if (pool.length === 0) return
-  const route = routeFor(auto, "chat", baseURL)
   const limits = pool.map((model) => model.capabilities.limits)
+  return Model.Info.make({
+    ...pendingAuto(baseURL, tiers),
+    // Any pool model may serve a Session, so show the smallest window.
+    limit: {
+      context: Math.min(...limits.map((limit) => limit.max_context_window_tokens ?? limit.max_prompt_tokens)),
+      input: Math.min(...limits.map((limit) => limit.max_prompt_tokens)),
+      output: Math.min(...limits.map((limit) => limit.max_output_tokens)),
+    },
+  })
+}
+
+/** Auto before the account's model list is known. */
+export function pendingAuto(baseURL: string, tiers: readonly string[] = standardTiers) {
+  const route = routeFor(auto, "chat", baseURL)
   return Model.Info.make({
     ...Model.Info.default(Provider.ID.githubCopilot, auto),
     name: "Auto",
@@ -187,12 +201,6 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
     settings: { baseURL: route.baseURL },
     variants: tiers.map((tier) => ({ id: Model.VariantID.make(tier) })),
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-    // Any pool model may serve a Session, so show the smallest window.
-    limit: {
-      context: Math.min(...limits.map((limit) => limit.max_context_window_tokens ?? limit.max_prompt_tokens)),
-      input: Math.min(...limits.map((limit) => limit.max_prompt_tokens)),
-      output: Math.min(...limits.map((limit) => limit.max_output_tokens)),
-    },
   })
 }
 
@@ -292,6 +300,15 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
   if (image) input.push("image")
   if (pdf) input.push("pdf")
 
+  const resolved = [...variants(remote, route.endpoint === "messages")]
+  if (
+    route.endpoint === "responses" &&
+    previous?.variants.some((variant) => variant.id === "persistent") &&
+    !resolved.some((variant) => variant.id === "persistent")
+  ) {
+    resolved.push(Variant.persistent())
+  }
+
   return Model.Info.make({
     ...base,
     package: route.package,
@@ -301,7 +318,7 @@ function build(id: Model.ID, remote: UsableModel, baseURL: string, previous?: Mo
       input,
       output: ["text"],
     },
-    variants: variants(remote, route.endpoint === "messages"),
+    variants: resolved,
     enabled: remote.model_picker_enabled,
     limit: {
       context: remote.capabilities.limits.max_context_window_tokens ?? remote.capabilities.limits.max_prompt_tokens,
@@ -350,7 +367,7 @@ function variants(remote: UsableChatModel, messages: boolean): Model.Info["varia
   const efforts = remote.capabilities.supports.reasoning_effort ?? []
   if (!messages && efforts.length) {
     return efforts.map((effort) => ({
-      id: Model.VariantID.make(effort),
+      ...(effort === "disabled" ? Variant.persistent() : { id: Model.VariantID.make(effort) }),
       settings: {
         reasoningEffort: effort,
         reasoningSummary: "auto",

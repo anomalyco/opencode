@@ -119,6 +119,9 @@ pub struct TabPrompts {
     /// The person's own click or key on a controlled tab hands its downloads back to them until
     /// the agent acts again (official `policy.ts:121-125, 175-177` `control: "reclaimed"`).
     pub user_reclaimed: AtomicBool,
+    /// Set once the tab starts closing so newly triggered JS dialogs are dismissed immediately
+    /// instead of holding a callback on a dying browser.
+    pub closing: AtomicBool,
     /// Authoritative OS PID of this tab's current committed main-frame renderer process (`0` until
     /// reported for the committed main frame by `opencode-browser-engine-helper`).
     pub renderer_pid: AtomicU32,
@@ -277,6 +280,11 @@ impl TabPrompts {
         !self.dialogs.lock().unwrap().is_empty() || !self.auth.lock().unwrap().is_empty()
     }
 
+    /// True when a non-JS security prompt (HTTP auth or site permission) is currently held.
+    pub fn has_non_js_prompt(&self) -> bool {
+        !self.auth.lock().unwrap().is_empty() || !self.permissions.lock().unwrap().is_empty()
+    }
+
     pub fn has_any_pending_ext_subframe(&self) -> bool {
         !self.pending_ext_subframes.lock().unwrap().is_empty()
     }
@@ -297,6 +305,21 @@ impl TabPrompts {
         };
         cb.cont(i32::from(accept), Some(&CefString::from(text)));
         true
+    }
+
+    /// Answers the oldest held non-`beforeunload` JS dialog (used by `Page.handleJavaScriptDialog`
+    /// on `TypedCdpCall`). Drops the mutex before invoking CEF's callback because `cont` can
+    /// synchronously re-enter `on_dialog_closed`. Returns `Some(now_empty)` when a dialog was
+    /// answered, or `None` when no scripted JS dialog is held.
+    pub fn answer_next_js_dialog(&self, accept: bool, text: &str) -> Option<bool> {
+        let (cb, now_empty) = {
+            let mut list = self.dialogs.lock().unwrap();
+            let pos = list.iter().position(|(d, _)| d.kind != DialogKind::Leave)?;
+            let cb = list.remove(pos).1;
+            (cb, list.is_empty())
+        };
+        cb.cont(i32::from(accept), Some(&CefString::from(text)));
+        Some(now_empty)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -555,12 +578,23 @@ impl TabPrompts {
         self.clear_auth_on_nav(tab_id, out_tx);
     }
 
+    /// Marks the tab as closing (so any follow-up JS dialog is immediately dismissed) and
+    /// releases all currently held prompt callbacks.
+    pub fn dismiss_for_close(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.dismiss_all();
+    }
+
     pub fn dismiss_all(&self) {
         self.trace_pid.store(0, Ordering::Release);
-        for (_, cb) in std::mem::take(&mut *self.dialogs.lock().unwrap()) {
-            cb.cont(0, None);
+        // Bind each drained Vec before iterating: temporaries in a `for` header stay alive across
+        // the loop body, and `cb.cont` synchronously re-enters `on_dialog_closed` -> `dialogs.lock()`.
+        let dialogs = std::mem::take(&mut *self.dialogs.lock().unwrap());
+        for (d, cb) in dialogs {
+            cb.cont(i32::from(d.kind == DialogKind::Leave), None);
         }
-        for p in std::mem::take(&mut *self.permissions.lock().unwrap()) {
+        let permissions = std::mem::take(&mut *self.permissions.lock().unwrap());
+        for p in permissions {
             match p {
                 HeldPermission::Media { callback, .. } => callback.cancel(),
                 HeldPermission::Prompt { callback, .. } => {
@@ -569,7 +603,8 @@ impl TabPrompts {
                 HeldPermission::Gate { .. } => {}
             }
         }
-        for (_, cb) in std::mem::take(&mut *self.auth.lock().unwrap()) {
+        let auth = std::mem::take(&mut *self.auth.lock().unwrap());
+        for (_, cb) in auth {
             cb.cancel();
         }
     }
@@ -911,7 +946,7 @@ impl TabDialogHandler {
         callback: Option<&mut JsdialogCallback>,
     ) -> ::std::os::raw::c_int {
         let Some(callback) = callback else { return 0 };
-        if !self.shared.enabled.load(Ordering::Relaxed) {
+        if self.prompts.closing.load(Ordering::Acquire) || !self.shared.enabled.load(Ordering::Relaxed) {
             // Suppress scripted dialogs and let `beforeunload` proceed when connected to an older
             // app so CEF never pops an unmanaged native OS dialog box.
             callback.cont(i32::from(kind == DialogKind::Leave), None);

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use opencode_kit::model::{Compaction, CompactionStatus, Tokens};
 use rune::{AnimExt, Color, Curve, Cursor, Cycle, Easing, Effect, El, LoopSpec, Spring, SpringPair, Transition, Tx, col, el, row, text};
-use unicode_segmentation::UnicodeSegmentation;
+use rune::text::segmenter::grapheme_indices;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -530,7 +530,7 @@ fn light(p: &Pal, start: f64, poll_clock: f64, end: bool) -> El {
     let (from, to) = if end { (-SLIDE.0, -SLIDE.1) } else { SLIDE };
     let slide = LoopSpec {
         delay: loop_delay(poll_clock, start),
-        ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()).fps(COMPACTION_FPS)
+        ..LoopSpec::slide(f64::from(CYCLE), [from, 0.0], [to, 0.0]).easing(travel()).fps(COMPACTION_FPS).essential(true)
     };
     let beam = el()
         .key("beam")
@@ -539,7 +539,7 @@ fn light(p: &Pal, start: f64, poll_clock: f64, end: bool) -> El {
         .h_full()
         .linear_gradient(if end { -FRAC_PI_2 } else { FRAC_PI_2 }, [(0.0, clear), (PEAK, peak), (1.0, clear)])
         .looping(slide);
-    el().key("light").absolute(0.0, 0.0).w_full().h_full().cycle(cycle(start, light_stops())).a11y_hidden().transition(fade_out(0.36)).child(beam)
+    el().key("light").absolute(0.0, 0.0).w_full().h_full().looping(LoopSpec::cycle(cycle(start, light_stops())).essential(true)).a11y_hidden().transition(fade_out(0.36)).child(beam)
 }
 
 /// "Compact" with its ending: "ing" rolls up and out, then "ed" rolls up into its place, in a box
@@ -552,7 +552,8 @@ fn quiet_label(p: &Pal, running: bool, open: bool, start: f64, [calm, software, 
     // its consonant (Bengali); a space where they part goes with the endings, so it is drawn
     // whatever the text does with a run's trailing space (Hindi).
     let (running_w, done_w) = (opencode_i18n::t!("ui.messagePart.compaction.running"), opencode_i18n::t!("ui.messagePart.compaction.done"));
-    let shared = running_w.grapheme_indices(true).zip(done_w.graphemes(true)).take_while(|((_, a), b)| a == b).last().map_or(0, |((at, g), _)| at + g.len());
+    let shared = grapheme_indices(running_w).zip(grapheme_indices(done_w))
+        .take_while(|((_, a), (_, b))| a == b).last().map_or(0, |((at, g), _)| at + g.len());
     let shared = running_w[..shared].trim_end().len();
     let (stem, ing, ed) = (&running_w[..shared], &running_w[shared..], &done_w[shared..]);
     let width = |w: &str| rune::text::measure(w, &[], UI, None).0;
@@ -581,11 +582,11 @@ fn quiet_label(p: &Pal, running: bool, open: bool, start: f64, [calm, software, 
         .child(morph(text(ing).key("running").font(UI).color(p.faint), running, -shift, out))
         .child(morph(done, !running, shift, into));
     let mut label = row().key("label").child(lit(text(stem).key("stem"))).child(ending);
-    if running && !quiet {
+    if running && !sw_quiet {
         let glint = row()
             .key("glint")
             .absolute(0.0, 0.0)
-            .cycle(cycle(start, glint_stops()))
+            .looping(LoopSpec::cycle(cycle(start, glint_stops())).essential(true))
             .a11y_hidden()
             .transition(fade_out(0.2))
             .child(text(stem).font(UI).color(p.muted))

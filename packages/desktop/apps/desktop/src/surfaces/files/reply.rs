@@ -251,6 +251,17 @@ pub(crate) fn video(app: &App, session: &str, href: &str) -> Option<String> {
     media_preview(app, Some(session), href, false).map(|(shown, _)| shown)
 }
 
+#[cfg(target_arch = "wasm32")]
+type CandidatePathsFn = fn(Option<&str>, &str, Option<&str>, bool) -> Vec<String>;
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// Set by `media_sources` (in `media_lightbox`) right before invoking
+    /// `WorkspaceCodeModule::reply_media_sources` so `media_sources_impl` (in `workspace_code`)
+    /// keeps no static edge to `session_view::media::parse::candidate_paths`.
+    static CANDIDATE_PATHS: std::cell::Cell<Option<CandidatePathsFn>> = const { std::cell::Cell::new(None) };
+}
+
 /// The display path of each video or audio file a gallery names in inline code, as (path, folder
 /// hint) (`opencode#68464`): the first of its `folder` and project-lookup candidates that has a
 /// file. Official reads each candidate and shows what it could read, so a path that names
@@ -261,6 +272,8 @@ pub(crate) fn video(app: &App, session: &str, href: &str) -> Option<String> {
 /// touches neither disk nor network.
 pub(crate) fn media_sources(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
     if let Some(m) = super::split::ready_module(app) {
+        #[cfg(target_arch = "wasm32")]
+        CANDIDATE_PATHS.set(Some(session_view::media::parse::candidate_paths));
         return (m.reply_media_sources)(app, session, files, lookup);
     }
     if files.is_empty() { return Vec::new(); }
@@ -280,13 +293,19 @@ pub(crate) fn media_sources(app: &App, session: &str, files: &[(&str, Option<&st
 
 pub(crate) fn media_sources_impl(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
     let Some(sid) = resolve_session(app, Some(session)) else { return vec![None; files.len()] };
+    #[cfg(target_arch = "wasm32")]
+    let Some(candidate_paths) = CANDIDATE_PATHS.get() else { return vec![None; files.len()] };
     let dir = super::app_link_directory(app, sid);
     // Each file's candidates in the order its load tries them, with the path its tile shows.
     let mut shown: Vec<Vec<(String, String)>> = Vec::with_capacity(files.len());
     let mut probes = Vec::new();
     for &(path, folder) in files {
         let mut cands = Vec::new();
-        for cand in session_view::media::parse::candidate_paths(Some(&dir), path, folder, lookup) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let candidates = session_view::media::parse::candidate_paths(Some(&dir), path, folder, lookup);
+        #[cfg(target_arch = "wasm32")]
+        let candidates = candidate_paths(Some(&dir), path, folder, lookup);
+        for cand in candidates {
             if let Some((display, probe)) = media_preview(app, Some(sid), &cand, true) {
                 if !probes.iter().any(|(key, _)| *key == cand) {
                     probes.push((cand.clone(), probe));
@@ -546,6 +565,7 @@ pub(crate) fn load_video(
 
 /// Verifies and resolves an inline-code video or audio target strictly on explicit user click
 /// (`opencode#68464`), trying `folder` and project-lookup candidates in order.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn load_media(
     app: &mut App,
@@ -556,9 +576,6 @@ pub(crate) fn load_media(
     folder: Option<&str>,
     lookup: bool,
 ) -> session_view::media::ReplyMediaLoad {
-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
-        return session_view::media::ReplyMediaLoad::Failed;
-    }
     let sid = resolve_session(app, Some(&key.0)).map(str::to_owned);
     let dir = sid.as_deref().map(|id| super::app_link_directory(app, id));
     let mut best_err: Option<LoadMediaError> = None;
@@ -595,6 +612,20 @@ pub(crate) fn load_media(
     if let Some(err) = best_err {
         crate::status_toast::fail(app, t!("rune.openIn.failed"), err.into_message());
     }
+    session_view::media::ReplyMediaLoad::Failed
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_media(
+    _app: &mut App,
+    _kind: session_view::media::ClipKind,
+    _key: &session_view::media::ClipKey,
+    _token: u64,
+    _path: &str,
+    _folder: Option<&str>,
+    _lookup: bool,
+) -> session_view::media::ReplyMediaLoad {
     session_view::media::ReplyMediaLoad::Failed
 }
 

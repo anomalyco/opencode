@@ -141,6 +141,7 @@ export const Definitions = {
   "session.child.next": keybind("right", "Go to next child session"),
   "session.child.previous": keybind("left", "Go to previous child session"),
   "session.parent": keybind("up", "Go to parent session"),
+  "session.side.back": keybind("escape", "Go back to the main session from a /btw side thread"),
   "session.pin.toggle": keybind("ctrl+f", "Pin or unpin session in the session list"),
   "session.quick_switch.1": keybind("<leader>1", "Switch to session in quick slot 1"),
   "session.quick_switch.2": keybind("<leader>2", "Switch to session in quick slot 2"),
@@ -165,7 +166,8 @@ export const Definitions = {
   "stash.delete": keybind("ctrl+d", "Delete stash entry"),
   "model.dialog.provider": keybind("ctrl+a", "Open provider list from model dialog"),
   "model.dialog.favorite": keybind("ctrl+f", "Toggle model favorite status"),
-  "model.dialog.usage": keybind("ctrl+u", "Open usage limits from model dialog"),
+  // Retain the shipped configuration name; usage moved from the model dialog to /usage.
+  "model.dialog.usage": keybind("none", "Deprecated: usage moved to /usage"),
   "model.list": keybind("<leader>m", "List available models"),
   "model.cycle_recent": keybind("f2", "Next recently used model"),
   "model.cycle_recent_reverse": keybind("shift+f2", "Previous recently used model"),

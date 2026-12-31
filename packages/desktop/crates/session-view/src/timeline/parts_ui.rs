@@ -282,12 +282,14 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+type TimeCache = (i64, String, rustc_hash::FxHashMap<i64, String>, bool);
+
 thread_local! {
-    static ABS_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
-    /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
-    static SENT_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
+    static ABS_CACHE: std::cell::RefCell<TimeCache> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default(), false));
+    /// [`sent_label`]'s labels by sent minute, for one `now` minute, locale, and hour cycle (as `ABS_CACHE`).
+    static SENT_CACHE: std::cell::RefCell<TimeCache> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default(), false));
 }
 
 pub(super) fn rest_trim() {
@@ -329,14 +331,17 @@ pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
         .or_else(|| model::user_created(id).filter(|&at| at > 0))?;
     let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
     let locale = opencode_i18n::locale().id();
+    let use_24h = opencode_i18n::date::uses_24_hour();
     Some(
-        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map, cached_24h)| {
             if *cached_min != now_min
+                || *cached_24h != use_24h
                 || cached_locale != locale
                 || (map.len() >= 1024 && !map.contains_key(&at_min))
             {
                 map.clear();
                 *cached_min = now_min;
+                *cached_24h = use_24h;
                 if cached_locale != locale {
                     cached_locale.clear();
                     cached_locale.push_str(locale);
@@ -389,13 +394,16 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
     let now_min = now_ms.div_euclid(60_000);
     let locale_info = opencode_i18n::locale();
     let locale = locale_info.id();
-    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+    let use_24h = opencode_i18n::date::uses_24_hour();
+    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map, cached_24h)| {
         if *cached_min != now_min
+            || *cached_24h != use_24h
             || cached_locale != locale
             || (map.len() >= 1024 && !map.contains_key(&at_min))
         {
             map.clear();
             *cached_min = now_min;
+            *cached_24h = use_24h;
             if cached_locale != locale {
                 cached_locale.clear();
                 cached_locale.push_str(locale);
@@ -546,6 +554,20 @@ pub(super) fn build_reply_meta(
     items
 }
 
+/// Matches `opencode_ui::style::markdown_style`'s High-readability prose measure cap.
+const READABLE_PROSE_W: f32 = 560.0;
+
+/// Maximum trailing-gutter breakout allowed before `TableBleed::EndFirst` centers a table.
+const AUTO_END_BLEED_CAP: f32 = 424.0;
+/// Maximum rescue width for dense wide tables under `TableColumns::Optimal`.
+const AUTO_RESCUE_MAX_W: f32 = 1440.0;
+
+/// Whether top-level reply tables may break out of `col_w` under `tw`.
+#[inline]
+pub(super) fn can_bleed(_p: &Pal, tw: opencode_ui::readability::TableWidth, _col_w: f32) -> bool {
+    tw != opencode_ui::readability::TableWidth::Column
+}
+
 #[inline(never)]
 pub(super) fn bleed_style_for(
     p: &Pal,
@@ -554,10 +576,24 @@ pub(super) fn bleed_style_for(
     avail_w: f32,
 ) -> Option<(rune_kit::MarkdownStyle, bool, f32, f32)> {
     use opencode_ui::readability::TableWidth;
-    if avail_w <= col_w {
+    if avail_w <= col_w || !can_bleed(p, tw, col_w) {
         return None;
     }
-    let measure = if p.readable { col_w.min(560.0) } else { col_w };
+    let measure = if p.readable { col_w.min(READABLE_PROSE_W) } else { col_w };
+    let centered = |cap: f32, bleed: rune_kit::TableBleed| {
+        let bleed_w = avail_w.min(cap);
+        let mut style = markdown_style(p, p.text, bleed_w)
+            .prose_width(col_w)
+            .prose_center(true)
+            .table_bleed(bleed)
+            .diagram_max_width(col_w);
+        if measure < col_w {
+            style = style.prose_text_width(measure);
+        }
+        // Return `cap` as `row_max_w` so `col().w_full().max_w(cap)` tracks exact `pane_w - sides`
+        // continuously during live resize while the solver still receives 4 pt bucketed `bleed_w`.
+        (style, false, cap, 0.0)
+    };
     match tw {
         TableWidth::BleedRight => {
             let gutter = (avail_w - col_w) * 0.5;
@@ -567,11 +603,25 @@ pub(super) fn bleed_style_for(
             Some((style, false, avail_w, gutter))
         }
         TableWidth::BleedSymmetric => {
-            let style = markdown_style(p, p.text, avail_w)
-                .prose_width(measure)
-                .prose_center(true)
-                .diagram_max_width(col_w);
-            Some((style, false, avail_w, 0.0))
+            // Normal tables stay capped at 1120 pt (via Rune's `STD_BLEED_MAX` under Optimal),
+            // while dense wide tables keep the 1440 pt centered rescue on ultrawide panes.
+            let is_opt = opencode_ui::readability::table_columns()
+                == opencode_ui::readability::TableColumns::Optimal;
+            let cap = if is_opt { col_w.max(AUTO_RESCUE_MAX_W) } else { col_w.max(1120.0) };
+            Some(centered(cap, rune_kit::TableBleed::Symmetric))
+        }
+        TableWidth::Auto => {
+            // Give the centered row enough symmetric gutter for a full 424 pt start-anchored
+            // trailing breakout (and up to 1440 pt centered rescue under Optimal) without shifting
+            // prose; non-Optimal shrink modes stay capped at 1120 pt.
+            let is_opt = opencode_ui::readability::table_columns()
+                == opencode_ui::readability::TableColumns::Optimal;
+            let cap = if is_opt {
+                (col_w + 2.0 * AUTO_END_BLEED_CAP).max(AUTO_RESCUE_MAX_W)
+            } else {
+                col_w.max(1120.0)
+            };
+            Some(centered(cap, rune_kit::TableBleed::EndFirst))
         }
         TableWidth::Column => None,
     }

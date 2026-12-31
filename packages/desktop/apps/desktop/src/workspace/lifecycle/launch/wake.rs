@@ -5,7 +5,9 @@
 //! `Launch` so polling never bumps `Tracked<Launch>` and sibling windows never cancel each other.
 
 use std::cell::Cell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
@@ -25,6 +27,7 @@ const LAUNCH_ENGINE_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_656e_6730);
 /// `b"lnc_stp0"` (LSB `0`): earliest offline first-reads retry deadline across window servers.
 const LAUNCH_STEP_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_7374_7030);
 /// `b"lnc_net0"` (LSB `0`): one-shot `--harness-network-change` trigger deadline.
+#[cfg(not(target_arch = "wasm32"))]
 const LAUNCH_NET_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_6e65_7430);
 /// `b"lnc_slw0"` (LSB `0`): earliest accepted-probe `FIRST_PATIENCE` slow-link deadline.
 const LAUNCH_SLOW_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_736c_7730);
@@ -44,6 +47,7 @@ pub(super) struct Wakes {
     #[cfg(not(target_arch = "wasm32"))]
     engine: Cell<ClockWake>,
     step: Cell<ClockWake>,
+    #[cfg(not(target_arch = "wasm32"))]
     net: Cell<ClockWake>,
     slow: Cell<Option<(Instant, f64)>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -151,6 +155,7 @@ pub(super) fn sync_rest(launch: &Launch, after: Option<Duration>, tx: &mut Tx) {
 }
 
 /// `--harness-network-change <secs>`: the OS's network change or wake, stood in for once (`network::simulate`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn harness_network_change(s: &App, tx: &mut Tx) {
     static AT: OnceLock<Option<f64>> = OnceLock::new();
     static DONE: AtomicBool = AtomicBool::new(false);

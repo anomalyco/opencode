@@ -1,4 +1,4 @@
-import type { AnyNode, BlockStatement, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
+import type { AnyNode, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
 import { Result } from "effect"
 import type { Diagnostic } from "./codemode.js"
 import { diagnostic } from "./diagnostic.js"
@@ -37,7 +37,7 @@ export function scanProgram(
   const referenced = new Map<string, GlobalUse[]>()
   const localUses = new Map<Set<string>, Map<string, Set<string | undefined>>>()
   const modules = new Set<string>()
-  const scopes: Array<Set<string>> = [collectScope(program, true)]
+  const scopes: Array<Set<string>> = [collectScope(program.body, true)]
   const ancestors: Array<AnyNode> = []
 
   // A binding may be referenced in a closure before its initializer appears in the walk.
@@ -80,15 +80,20 @@ export function scanProgram(
       if (!scope && globals.includes(node.name)) {
         const uses = referenced.get(node.name) ?? []
         referenced.set(node.name, uses)
-        const property = ancestors.at(-1)
-        const member =
-          property?.type === "MemberExpression" && property.object === node ? memberName(property) : undefined
-        const call = ancestors.at(-2)
-        if (member === undefined || call?.type !== "CallExpression" || call.callee !== property) {
+        const parent = ancestors.at(-1)
+        const member = parent?.type === "MemberExpression" && parent.object === node ? memberName(parent) : undefined
+        const direct = parent?.type === "CallExpression" && parent.callee === node
+        const callIndex = ancestors.length - (direct ? 1 : 2)
+        const call = ancestors[callIndex]
+        if (
+          (!direct && member === undefined) ||
+          call?.type !== "CallExpression" ||
+          call.callee !== (direct ? node : parent)
+        ) {
           uses.push({ member, resultMembers: [undefined] })
           return undefined
         }
-        const result = valueUse(call, ancestors, ancestors.length - 3)
+        const result = valueUse(call, ancestors, callIndex - 1)
         if (result.parent?.type === "ExpressionStatement") {
           uses.push({ member, resultMembers: [] })
           return undefined
@@ -119,10 +124,15 @@ export function scanProgram(
     }
 
     const pushedScope = enterNodeScope(node)
-    if (pushedScope) scopes.push(pushedScope)
     ancestors.push(node)
+    // A switch's discriminant is evaluated outside the scope its cases share.
+    const outer = node.type === "SwitchStatement" ? visit(node.discriminant) : undefined
+    if (pushedScope) scopes.push(pushedScope)
 
-    const error = visitChildren(node, visit)
+    const error =
+      node.type === "SwitchStatement"
+        ? (outer ?? node.cases.reduce<Diagnostic | undefined>((found, item) => found ?? visit(item), undefined))
+        : visitChildren(node, visit)
 
     ancestors.pop()
     if (pushedScope) scopes.pop()
@@ -201,7 +211,10 @@ function isReferencePosition(node: AnyNode, parent: AnyNode | undefined): boolea
     return false
   }
   if (
-    (parent.type === "FunctionDeclaration" || parent.type === "FunctionExpression" || parent.type === "ClassDeclaration" || parent.type === "ClassExpression") &&
+    (parent.type === "FunctionDeclaration" ||
+      parent.type === "FunctionExpression" ||
+      parent.type === "ClassDeclaration" ||
+      parent.type === "ClassExpression") &&
     parent.id === node
   ) {
     return false
@@ -263,11 +276,18 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
     if (node.id) names.add(node.id.name)
     for (const param of node.params) collectPattern(param, names)
     if (node.body.type === "BlockStatement") {
-      for (const name of collectScope(node.body, true)) names.add(name)
+      for (const name of collectScope(node.body.body, true)) names.add(name)
     }
     return names
   }
-  if (node.type === "BlockStatement") return collectScope(node, false)
+  if (node.type === "BlockStatement") return collectScope(node.body, false)
+  // All cases of a switch share one lexical scope; a static block is function-like, so its `var`s stay inside it.
+  if (node.type === "SwitchStatement")
+    return collectScope(
+      node.cases.flatMap((c) => c.consequent),
+      false,
+    )
+  if (node.type === "StaticBlock") return collectScope(node.body, true)
   if (node.type === "CatchClause") {
     const names = new Set<string>()
     if (node.param) collectPattern(node.param, names)
@@ -287,9 +307,9 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
   return undefined
 }
 
-function collectScope(container: Program | BlockStatement, includeVar: boolean): Set<string> {
+function collectScope(body: ReadonlyArray<Statement | ModuleDeclaration>, includeVar: boolean): Set<string> {
   const names = new Set<string>()
-  for (const statement of container.body) {
+  for (const statement of body) {
     if (statement.type === "ImportDeclaration") {
       for (const specifier of statement.specifiers) names.add(specifier.local.name)
     }
@@ -299,7 +319,7 @@ function collectScope(container: Program | BlockStatement, includeVar: boolean):
       for (const decl of statement.declarations) collectPattern(decl.id, names)
     }
   }
-  if (includeVar) collectNestedVars(container.body, names)
+  if (includeVar) collectNestedVars(body, names)
   return names
 }
 
@@ -309,7 +329,8 @@ function collectNestedVars(statements: ReadonlyArray<Statement | ModuleDeclarati
     if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||
-      node.type === "ArrowFunctionExpression"
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "StaticBlock"
     ) {
       return
     }

@@ -181,10 +181,10 @@ fn line_half_page_and_page_scroll_by_their_distances() {
     let half = h.press("ctrl+alt+u");
     let moved = shift(&before, &half).unwrap();
     let page = h.press("pageup");
-    assert!((3..=5).contains(&moved), "half page moved {moved}:\n{half}");
-    assert_eq!(shift(&half, &page), Some(moved * 2), "{half}\n=====\n{page}");
+    assert!((7..=8).contains(&moved), "half page moved {moved}:\n{half}");
+    assert!((15..=16).contains(&turn_shift(&half, &page).unwrap()), "{half}\n=====\n{page}");
     let back = h.press("ctrl+alt+d");
-    assert_eq!(shift(&page, &back), Some(-moved), "{back}");
+    assert!((7..=8).contains(&-shift(&page, &back).unwrap()), "{back}");
     for _ in 0..3 {
         h.press("pagedown");
     }
@@ -203,9 +203,8 @@ fn page_up_backfills_then_last_returns_to_the_tail() {
         }
         let previous = screen;
         screen = h.press("pageup");
-        let first = previous.lines().skip(TOP).find(|line| line.contains("Question") || line.contains("Answer"));
-        if let Some(line) = first {
-            assert!(screen.contains(line), "{line:?} left:\n{previous}\n=====\n{screen}");
+        if let Some(moved) = turn_shift(&previous, &screen) {
+            assert!((1..=16).contains(&moved), "moved {moved}:\n{previous}\n=====\n{screen}");
         }
     }
     assert!(screen.contains("┃  Question 1\n"), "{screen}");
@@ -667,9 +666,35 @@ fn home_and_end_navigate_a_subagent_transcript() {
 
 const LONG: u64 = 120;
 
-/// A page is half the 15-row view: 7 or 8 rows, as the halves add up. Anything else is a jump.
+/// How far the content of a [`turns`] transcript moved down between two screens, even across a full-page step with no
+/// overlapping row (each turn spans 14 rows).
+fn turn_shift(before: &str, after: &str) -> Option<isize> {
+    let origin = |screen: &str| {
+        screen.lines().enumerate().skip(TOP).find_map(|(row, line)| {
+            let trimmed = line.trim();
+            let (rest, offset) = if let Some(rest) = trimmed.strip_prefix("┃  Question ") {
+                (rest, 0)
+            } else {
+                let rest = trimmed.strip_prefix("Answer ")?;
+                let (num, tail) = rest.split_once(' ')?;
+                let offset = match tail {
+                    "one." => 5,
+                    "two." => 7,
+                    "three." => 9,
+                    _ => return None,
+                };
+                (num, offset)
+            };
+            let turn: isize = rest.parse().ok()?;
+            Some((turn - 1) * 14 + offset - row as isize)
+        })
+    };
+    Some(origin(before)? - origin(after)?)
+}
+
+/// A page is the full 16-row view (17 at the bottom without the hint). Anything else is a jump.
 fn paged(before: &str, after: &str) -> bool {
-    shift(before, after).is_some_and(|moved| (7..=8).contains(&moved.abs()))
+    turn_shift(before, after).is_some_and(|moved| (16..=17).contains(&moved.abs()))
 }
 
 /// The height of the mounted rows: the transcript's scroll content, the tallest widget over its first line.
@@ -743,8 +768,8 @@ fn paging_end_to_end_moves_a_page_at_a_time_over_a_bounded_window() {
         // The last move stops at the edge, so it may be shorter.
         assert!(jumps.len() <= 1, "{key} jumped {} times; the first:\n{}", jumps.len(), jumps[0]);
     }
-    // Both ways cover the transcript twice, at 7.5 rows a page.
-    let height = travelled as f32 * 7.5 / 2.0;
+    // Both ways cover the transcript twice, at a full page (~15 rows) per step.
+    let height = travelled as f32 * 15.0 / 2.0;
     assert!(widest < height / 2.0, "{widest} rows mounted at once, of about {height}");
 }
 
@@ -811,8 +836,13 @@ fn a_streaming_reply_keeps_the_readers_rows_and_is_followed_at_the_bottom() {
     // Away from the bottom, far enough that rows drop below the view, what streams moves nothing on screen.
     let mut before = h.idle();
     for n in 6..90 {
+        let loaded = h.older.load(Ordering::SeqCst);
         let after = h.press("pageup");
-        assert!(paged(&before, &after), "{before}\n=====\n{after}");
+        if h.older.load(Ordering::SeqCst) == loaded {
+            assert!(paged(&before, &after), "{before}\n=====\n{after}");
+        } else {
+            assert!(turn_shift(&before, &after).is_some_and(|moved| (1..=17).contains(&moved)));
+        }
         line(n);
         let screen = h.idle();
         assert_eq!(screen, after, "line {n} moved the reader:\n{after}\n=====\n{screen}");
@@ -1054,18 +1084,18 @@ fn a_resize_in_the_frame_of_a_key_never_skips_rows() {
     let head = h.wait_for("┃  Question 1\n");
     let mut before = h.idle();
     let mut jumps = Vec::new();
-    for step in 0..150 {
+    for step in 0..80 {
         h.app.press("pagedown");
         h.app.resize(80, if step % 2 == 0 { 25 } else { 24 });
         h.app.advance(Duration::from_millis(1));
         let after = h.idle();
-        if shift(&before, &after).is_none_or(|moved| !(-15..0).contains(&moved)) {
+        if turn_shift(&before, &after).is_none_or(|moved| !(-18..0).contains(&moved)) {
             jumps.push(format!("step {step}:\n{before}\n=====\n{after}"));
         }
         before = after;
     }
     assert!(jumps.is_empty(), "{} jumps; the first:\n{}", jumps.len(), jumps[0]);
-    assert!(top_question(&before).is_some_and(|question| question > 60), "{before}");
+    assert!(turn_shift(&head, &before).is_some_and(|moved| moved < -60 * 14), "{before}");
     let screen = page_to_end(&h, "pageup");
     assert_eq!(screen, head);
 }

@@ -456,6 +456,7 @@ pub(crate) fn menu_item() -> MenuItem {
 }
 
 /// The words of the app menu's `item`; `None` keeps the plugin's own (Check for Updates…).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn menu_label(item: &MenuItem) -> Option<String> {
     Some(match item {
         MenuItem::Check => return None,
@@ -467,15 +468,16 @@ pub(crate) fn menu_label(item: &MenuItem) -> Option<String> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sanitize_label(raw: &str) -> String {
     raw.trim().chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 /// The app menu's Check for Updates… item was chosen: Restart to Update installs, Download
 /// Update opens the download, and the rest checks or brings the check's toast back.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_menu(s: &mut App) {
     match menu_item() {
-        #[cfg(not(target_arch = "wasm32"))]
         MenuItem::Restart(_) | MenuItem::Download(_) if !opencode_feature_updater::is_suppressed() => progress::install(s),
         _ => check_with_dialog(s),
     }

@@ -13,6 +13,11 @@ use session_view::palette::Pal;
 use crate::suggestions::Suggest;
 use crate::{App, Source};
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+thread_local! {
+    static FORCE_SLASH_FETCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn data_truthy(d: &rune_psychoscript::Data) -> bool {
     match d {
         rune_psychoscript::Data::Nil
@@ -26,7 +31,7 @@ fn data_truthy(d: &rune_psychoscript::Data) -> bool {
 
 /// Whether `t` contains at least one `Message::User` visible before `boundary`, matching the only
 /// transcript-dependent built-in `/` command predicates (`/undo` via `can_undo_session` and
-/// `/fork` via `can_fork_session`).
+/// `/fork` via `can_fork_session`, which also checks `crate::fork::has_unloaded_history`).
 fn transcript_has_visible_user_message(t: &Transcript, boundary: Option<&str>) -> bool {
     let Some(b) = boundary else {
         return t.has_user_message();
@@ -170,6 +175,11 @@ impl SlashHost for App {
                     && matches!(*self.source, Source::Live { requests: Some(_), .. });
             }
         }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        if FORCE_SLASH_FETCH.with(std::cell::Cell::get) {
+            return self.has_composer()
+                && matches!(*self.source, Source::Live { requests: Some(_), .. });
+        }
         self.has_composer()
             && matches!(*self.source, Source::Live { requests: Some(_), .. })
             && !self.composer_directory().is_empty()
@@ -202,10 +212,13 @@ impl SlashHost for App {
         let session = session_id.and_then(|id| self.session_untracked(id));
         let revert = session.and_then(SessionInfo::revert);
         let session_meta = session.map(|s| (s.parent.is_some(), revert, s.model.as_deref(), s.agent.as_str()));
-        let has_visible_user_message = session.is_none_or(|s| s.parent.is_none())
+        let is_root = session.is_none_or(|s| s.parent.is_none());
+        let has_visible_user_message = is_root
             && session_id
                 .and_then(|id| rune::Tracked::untracked(&self.transcripts).get(id))
                 .is_some_and(|t| transcript_has_visible_user_message(t, revert));
+        let can_fork = has_visible_user_message
+            || (is_root && session_id.is_some_and(|id| crate::fork::has_unloaded_history(self, id)));
         // Only `/undo` (`App::can_undo_session`) reads `self.inboxes` among built-in `/` commands,
         // checking solely the routed session before `revert` when no transcript user message is visible.
         // Live/dormant plugin `enabled` predicates are hashed below via `hash_plugin_slash_flags`.
@@ -239,6 +252,7 @@ impl SlashHost for App {
             picked_model,
             session_meta,
             has_visible_user_message,
+            can_fork,
             session_id.is_some_and(|id| self.exporting(active_server, id)),
             self.kernel.slots.version(&crate::session::meta::flags::FLAGS),
         )
@@ -414,8 +428,57 @@ impl App {
         self.run_slash_with_mode(text, crate::send::SubmitMode::Default, tx)
     }
 
+    /// Runs `poll_commands` while temporarily permitting `GET /api/command` on empty-directory
+    /// live drafts so explicit `/` submits validate against the server's command list.
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    pub(crate) fn run_slash_with_mode(&mut self, text: &str, _mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+    pub(crate) fn poll_commands_for_submit(&mut self, tx: &mut Tx) -> bool {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FORCE_SLASH_FETCH.with(|flag| flag.set(self.0));
+            }
+        }
+        let changed = {
+            let _reset = Reset(FORCE_SLASH_FETCH.with(|flag| flag.replace(true)));
+            (crate::attachments::split::eager_module().poll_commands)(self, tx)
+        };
+        crate::tick::record_slash_poll_stamp(self);
+        changed
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    pub(crate) fn run_slash_with_mode(&mut self, text: &str, mode: crate::send::SubmitMode, tx: &mut Tx) -> bool {
+        let has_name = parse_slash(text.trim()).is_some_and(|(name, _)| !name.is_empty());
+        if has_name
+            && self.fixture_run.stage.is_none()
+            && self.has_composer()
+            && matches!(*self.source, Source::Live { requests: Some(_), .. })
+        {
+            let srv = crate::servers::runtime::active(self).clone();
+            let dir = self.composer_directory();
+            let (needs_retry, needs_poll) = match SlashHost::slash(self).command_read(&srv, &dir) {
+                CommandRead::Failed => (true, true),
+                CommandRead::Pending => (false, true),
+                CommandRead::Loaded(_) => (false, false),
+            };
+            if needs_retry {
+                self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&srv, Some(dir.as_str()));
+            }
+            if needs_poll {
+                let _ = self.poll_commands_for_submit(tx);
+            }
+            match SlashHost::slash(self).command_read(&srv, &dir) {
+                CommandRead::Loaded(_) => {}
+                CommandRead::Pending if SlashHost::slash(self).has_pending_fetch() => {
+                    self.hold_for_commands(mode, tx);
+                    return true;
+                }
+                CommandRead::Pending | CommandRead::Failed => {
+                    crate::status_toast::fail(self, opencode_i18n::t!("rune.send.failed"), opencode_i18n::t!("common.requestFailed"));
+                    return true;
+                }
+            }
+        }
         (crate::attachments::split::eager_module().run_slash)(self, text, tx)
     }
 

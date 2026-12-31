@@ -11,7 +11,7 @@ describe("CodeModeDiffs", () => {
     const first = fileDiff("src/app.ts", "one\ntwo\n", "one\nTWO\n")
     const second = fileDiff("src/app.ts", "one\nTWO\n", "one\nTWO\nthree\n")
     const call = (file: ReturnType<typeof fileDiff>) =>
-      Effect.runPromise(CodeModeDiffs.around(diffs, "patch", {}, Effect.succeed(patchResult(file))))
+      Effect.runPromise(CodeModeDiffs.around(diffs, "patch", Effect.succeed(patchResult(file))))
     return call(first)
       .then(() => call(second))
       .then(() => {
@@ -22,22 +22,20 @@ describe("CodeModeDiffs", () => {
       })
   })
 
-  test("an edit's result gives its diff; a write's created file counts its content, an overwrite keeps no counts", () => {
+  test("edit and write results reuse their metadata diffs", () => {
     const edit = fileDiff("a.ts", "a\n", "b\n")
-    expect(CodeModeDiffs.changes("edit", {}, patchResult(edit))).toEqual([
+    const created = fileDiff("n.md", "", "# N\nx\n", "added")
+    const overwritten = fileDiff("n.md", "# N\nx\n", "y\n", "modified")
+    expect(CodeModeDiffs.changes("edit", patchResult(edit))).toEqual([
       { file: "a.ts", status: "modified", additions: 1, deletions: 1, patch: edit.patch },
     ])
-    expect(
-      CodeModeDiffs.changes(
-        "write",
-        { path: "n.md", content: "# N\nx\n" },
-        { output: "Created file successfully: n.md" },
-      ),
-    ).toMatchObject([{ file: "n.md", status: "added", additions: 2, deletions: 0 }])
-    expect(
-      CodeModeDiffs.changes("write", { path: "n.md", content: "y\n" }, { output: "Wrote file successfully: n.md" }),
-    ).toEqual([{ file: "n.md", status: "modified" }])
-    expect(CodeModeDiffs.changes("read", { path: "a.ts" }, patchResult(edit))).toEqual([])
+    expect(CodeModeDiffs.changes("write", patchResult(created))).toEqual([
+      { file: "n.md", status: "added", additions: 2, deletions: 0, patch: created.patch },
+    ])
+    expect(CodeModeDiffs.changes("write", patchResult(overwritten))).toEqual([
+      { file: "n.md", status: "modified", additions: 1, deletions: 2, patch: overwritten.patch },
+    ])
+    expect(CodeModeDiffs.changes("read", patchResult(edit))).toEqual([])
   })
 
   test("a Bun write reuses its permission diff, an append counts its lines, and a delete has no counts", async () => {

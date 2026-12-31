@@ -13,12 +13,36 @@
 
 mod wire;
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) use wire::{cache_bytes, rest_trim};
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn cache_bytes() -> usize {
+    crate::diagram::DetailsSplitBridge::media_tool_cache_bytes()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn rest_trim(full_rest: bool) {
+    crate::diagram::DetailsSplitBridge::media_tool_rest_trim(full_rest);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn cache_bytes_impl() -> usize {
+    wire::cache_bytes()
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn rest_trim_impl(full_rest: bool) {
+    wire::rest_trim(full_rest);
+}
 
 use std::collections::HashMap;
 
 use opencode_kit::model::{JobInfo, JobProgress, Message, Part, ToolPart, ToolPayload, ToolStatus};
-use rune::{El, col, el, row, text};
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{El, col, el, row, text, text_static};
 
 use super::{Call, Ctx, Trigger, body, busy};
 use crate::TimelineHost;
@@ -69,6 +93,7 @@ pub fn saved_tool_paths(part: &ToolPart) -> Vec<String> {
 
 /// Whether completed media call `name` hands its own saved outputs to the unified gallery under
 /// its tool row, so the sibling `ToolPart.files` strip doesn't render the same asset twice.
+#[inline]
 pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool {
     let Some(kind) = media_tool(name) else {
         return false;
@@ -76,6 +101,14 @@ pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool
     if *status != ToolStatus::Completed {
         return false;
     }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { !wire::media_meta(kind, payload).saved_paths.is_empty() }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::media_tool_own_media(kind, payload) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn own_media_impl(kind: MediaTag, payload: &ToolPayload) -> bool {
     !wire::media_meta(kind, payload).saved_paths.is_empty()
 }
 
@@ -94,7 +127,7 @@ mod ops {
     use rune::{El, Tx};
     use rune_knobs::Knobs;
 
-    use super::super::lists::{generic, loaded_item};
+    use super::super::lists::loaded_item;
     use super::super::{Call, Ctx, Display, Press, Trigger, still, trigger};
     use super::ToolGalleryArgs;
     use crate::TimelineHost;
@@ -105,13 +138,12 @@ mod ops {
         fn transcript_media(&self) -> bool;
         fn knobs(&self) -> &Knobs;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
-        fn generic(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El;
         fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display;
         fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El;
         fn genui_width(&self) -> f32;
         fn wire_open_link(&self, btn: El, target: String) -> El;
         fn render_gallery(&self, p: &Pal, a: ToolGalleryArgs<'_>) -> Option<El>;
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)]) -> El;
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)]) -> El;
     }
 
     const _: Option<&dyn MediaToolOps> = None;
@@ -133,7 +165,6 @@ mod ops {
             let _ = <S as TimelineHost>::with_transcript(self, session, f);
         }
 
-        fn generic(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El { generic(self, p, cx, c) }
         fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display { Display::of(self, cx, c, opens) }
         fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El {
             still(trigger(self, p, cx, c, d, t, Press::None, None))
@@ -148,7 +179,7 @@ mod ops {
                 a.width, false, crate::media::turn::Origin::Tool(a.call_id),
             )
         }
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)]) -> El {
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)]) -> El {
             loaded_item(self, p, label, values, None)
         }
     }
@@ -158,13 +189,25 @@ mod ops {
 /// progress arrives and again when the job leaves the running set.
 #[inline]
 pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> Option<u64> {
-    job_stamp_inner(s, name, payload)
+    let kind = media_tool(name)?;
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { job_stamp_inner(s, kind, payload) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::media_tool_job_stamp(s, kind, payload) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn job_stamp_impl<S: TimelineHost>(
+    s: &S,
+    kind: MediaTag,
+    payload: &ToolPayload,
+) -> Option<u64> {
+    job_stamp_inner(s, kind, payload)
 }
 
 #[inline(never)]
-fn job_stamp_inner(s: &dyn ops::MediaToolOps, name: &str, payload: &ToolPayload) -> Option<u64> {
+fn job_stamp_inner(s: &dyn ops::MediaToolOps, kind: MediaTag, payload: &ToolPayload) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    let kind = media_tool(name)?;
     let meta = wire::media_meta(kind, payload);
     let id = meta.job_id.as_deref()?;
     let mut h = std::hash::DefaultHasher::new();
@@ -194,14 +237,27 @@ fn live_job(s: &dyn ops::MediaToolOps, meta: &wire::MediaMeta) -> Option<JobInfo
 /// once completed).
 #[inline]
 pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
-    shows_body_inner(s, cx, c)
-}
-
-#[inline(never)]
-fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call) -> bool {
     let Some(kind) = media_tool(c.name) else {
         return false;
     };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shows_body_inner(s, cx, c, kind) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::diagram::DetailsSplitBridge::media_tool_shows_body(s, cx, c, kind) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn shows_body_impl<S: TimelineHost>(
+    s: &S,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> bool {
+    shows_body_inner(s, cx, c, kind)
+}
+
+#[inline(never)]
+fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call, kind: MediaTag) -> bool {
     if busy(c.status, cx.live) {
         return true;
     }
@@ -212,25 +268,25 @@ fn shows_body_inner(s: &dyn ops::MediaToolOps, cx: Ctx, c: &Call) -> bool {
     if *c.status != ToolStatus::Completed {
         return false;
     }
-    !filtered_paths(s, &cx, c, &meta).is_empty()
+    has_filtered_paths(s, &cx, c, &meta)
 }
 
-struct Render {
+struct Render<'a> {
     progress: Option<f32>,
-    message: Option<String>,
+    message: Option<&'a str>,
     message_value: Option<f64>,
     window: Option<u64>,
     total_windows: Option<u64>,
     rendered_s: Option<f64>,
     duration_s: Option<f64>,
     eta_s: Option<f64>,
-    phase: Option<String>,
+    phase: Option<&'a str>,
     refine_step: Option<u64>,
     refine_total: Option<u64>,
-    previews: Vec<String>,
+    last_preview: Option<&'a str>,
 }
 
-fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
+fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render<'_> {
     let progress = match (job.progress, job.total) {
         (Some(p), Some(t)) if p.is_finite() && t.is_finite() && t > 0.0 => {
             Some((p / t).clamp(0.0, 1.0) as f32)
@@ -241,42 +297,41 @@ fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
         }
         _ => None,
     };
-    let previews = job
+    let last_preview = job
         .previews
         .iter()
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-        .cloned()
-        .collect::<Vec<_>>();
+        .rfind(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(String::as_str);
     Render {
         progress,
-        message: job.message.clone(),
+        message: job.message.as_deref(),
         message_value: job.progress.filter(|v| v.is_finite()),
         window: None,
         total_windows: None,
         rendered_s: None,
         duration_s,
         eta_s: job.eta_seconds.filter(|v| v.is_finite() && *v >= 0.0),
-        phase: job.phase.clone(),
+        phase: job.phase.as_deref(),
         refine_step: None,
         refine_total: None,
-        previews,
+        last_preview,
     }
 }
 
-fn render_from_meta(meta: &wire::RenderMeta, input_duration: Option<f64>) -> Render {
+fn render_from_meta(meta: &wire::RenderMeta, input_duration: Option<f64>) -> Render<'_> {
     Render {
         progress: meta.progress,
-        message: meta.message.as_deref().map(str::to_owned),
+        message: meta.message.as_deref(),
         message_value: meta.message_value,
         window: meta.window,
         total_windows: meta.total_windows,
         rendered_s: meta.rendered_s,
         duration_s: meta.duration_s.or(input_duration),
         eta_s: meta.eta_s,
-        phase: meta.phase.as_deref().map(str::to_owned),
+        phase: meta.phase.as_deref(),
         refine_step: meta.refine_step,
         refine_total: meta.refine_total,
-        previews: meta.previews.iter().map(|s| (&**s).to_owned()).collect(),
+        last_preview: meta.previews.last().map(|s| &**s),
     }
 }
 
@@ -315,6 +370,19 @@ fn turn_prose_media(s: &dyn ops::MediaToolOps, session: &str, call_id: &str) -> 
     out.unwrap_or_default()
 }
 
+fn has_filtered_paths(s: &dyn ops::MediaToolOps, cx: &Ctx, c: &Call, meta: &wire::MediaMeta) -> bool {
+    if meta.saved_paths.is_empty() {
+        return false;
+    }
+    let cfg = MediaConfig::read(s.transcript_media(), s.knobs());
+    if !cfg.enabled || cfg.dedupe != Dedupe::Reply {
+        return true;
+    }
+    let prose = turn_prose_media(s, cx.session, c.id);
+    prose.is_empty()
+        || meta.saved_paths.iter().any(|path| !prose.iter().any(|other| same_media_file(other, path)))
+}
+
 #[inline(never)]
 fn filtered_paths(
     s: &dyn ops::MediaToolOps,
@@ -342,10 +410,13 @@ fn filtered_paths(
 }
 
 #[inline(never)]
-fn tool_inner(s: &dyn ops::MediaToolOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> El {
-    let Some(kind) = media_tool(c.name) else {
-        return s.generic(p, cx, c);
-    };
+fn tool_inner(
+    s: &dyn ops::MediaToolOps,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> El {
     let title = match kind {
         MediaTag::Image => opencode_i18n::t!("rune.mediaTool.image"),
         MediaTag::Video => opencode_i18n::t!("rune.mediaTool.video"),
@@ -373,7 +444,27 @@ fn tool_inner(s: &dyn ops::MediaToolOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) -> 
 /// running or the unified gallery handoff once completed.
 #[inline]
 pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    tool_inner(s, p, cx, c)
+    let Some(kind) = media_tool(c.name) else {
+        return super::lists::generic(s, p, cx, c);
+    };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { tool_inner(s, p, cx, c, kind) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        crate::diagram::DetailsSplitBridge::media_tool_view(s, p, cx, c, kind)
+            .unwrap_or_else(|| super::lists::generic(s, p, cx, c))
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn tool_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx<'_>,
+    c: &Call<'_>,
+    kind: MediaTag,
+) -> El {
+    tool_inner(s, p, cx, c, kind)
 }
 
 #[inline(never)]
@@ -391,9 +482,9 @@ fn preview_button_face(p: &Pal, url: &str) -> El {
         .box_shadow(Pal::ring_in(p.border))
         .focusable(true)
         .focus_default(p)
-        .label(label)
-        .help(url.to_owned())
-        .child(text(label.to_owned()).font(UI_SMALL).color(p.text))
+        .label_static(label)
+        .help(url)
+        .child(text_static(label).font(UI_SMALL).color(p.text))
 }
 
 #[inline(never)]
@@ -401,7 +492,7 @@ fn running_body_frame(
     p: &Pal,
     call_id: &str,
     kind: MediaTag,
-    r: &Render,
+    r: &Render<'_>,
     avail: f32,
     preview_btn: Option<El>,
 ) -> El {
@@ -421,23 +512,22 @@ fn running_body_frame(
         .min_w(0.0);
     let mut has_left = false;
 
-    if let Some(msg) = &r.message {
+    if let Some(msg) = r.message {
         has_left = true;
         let child = match r.message_value {
             Some(val) => odometer(
-                format!("media-msg-{call_id}"),
-                msg.clone(),
+                ["media-msg-", call_id].concat(),
+                msg,
                 val,
                 UI_SMALL,
                 p.muted,
             ),
-            None => text(msg.clone()).font(UI_SMALL).color(p.muted),
+            None => text(msg).font(UI_SMALL).color(p.muted),
         };
         meta_left = meta_left.child(child);
     } else {
         let refining = r
             .phase
-            .as_deref()
             .is_some_and(|ph| ph.eq_ignore_ascii_case("refining"));
         if refining && let (Some(step), Some(total)) = (r.refine_step, r.refine_total) {
             has_left = true;
@@ -445,10 +535,9 @@ fn running_body_frame(
                 "rune.mediaTool.render.refiningStep",
                 step = step,
                 total = total
-            )
-            .to_string();
+            );
             meta_left = meta_left.child(odometer(
-                format!("media-refine-{call_id}"),
+                ["media-refine-", call_id].concat(),
                 label,
                 step as f64,
                 UI_SMALL,
@@ -457,17 +546,15 @@ fn running_body_frame(
         } else if refining {
             has_left = true;
             meta_left = meta_left.child(
-                text(opencode_i18n::t!("rune.mediaTool.render.refining").to_string())
+                text_static(opencode_i18n::t!("rune.mediaTool.render.refining"))
                     .font(UI_SMALL)
                     .color(p.muted),
             );
         } else if let (Some(w), Some(total)) = (r.window, r.total_windows) {
             has_left = true;
-            let label =
-                opencode_i18n::t!("rune.mediaTool.render.window", window = w, total = total)
-                    .to_string();
+            let label = opencode_i18n::t!("rune.mediaTool.render.window", window = w, total = total);
             meta_left = meta_left.child(odometer(
-                format!("media-win-{call_id}"),
+                ["media-win-", call_id].concat(),
                 label,
                 w as f64,
                 UI_SMALL,
@@ -483,7 +570,7 @@ fn running_body_frame(
                 None => format!("{secs}s"),
             };
             meta_left = meta_left.child(odometer(
-                format!("media-rendered-{call_id}"),
+                ["media-rendered-", call_id].concat(),
                 label,
                 secs as f64,
                 UI_SMALL,
@@ -497,14 +584,14 @@ fn running_body_frame(
             Some(frac) => {
                 let pct = (frac * 100.0).round() as u64;
                 odometer(
-                    format!("media-pct-{call_id}"),
+                    ["media-pct-", call_id].concat(),
                     format!("{pct}%"),
                     pct as f64,
                     UI_SMALL,
                     p.muted,
                 )
             }
-            None => text(opencode_i18n::t!("rune.mediaTool.render.rendering").to_string())
+            None => text_static(opencode_i18n::t!("rune.mediaTool.render.rendering"))
                 .font(UI_SMALL)
                 .color(p.muted),
         };
@@ -520,9 +607,9 @@ fn running_body_frame(
         .child(meta_left);
     if let Some(eta) = r.eta_s {
         let secs = whole_s(eta);
-        let eta_label = opencode_i18n::t!("rune.mediaTool.render.eta", seconds = secs).to_string();
+        let eta_label = opencode_i18n::t!("rune.mediaTool.render.eta", seconds = secs);
         meta_bar = meta_bar.child(odometer_end(
-            format!("media-eta-{call_id}"),
+            ["media-eta-", call_id].concat(),
             eta_label,
             secs as f64,
             UI_SMALL,
@@ -565,14 +652,14 @@ fn running_body_frame(
         Some(f) if f > 0.0 => {
             let pct = (f * 100.0).round() as u64;
             odometer(
-                format!("media-stage-pct-{call_id}"),
+                ["media-stage-pct-", call_id].concat(),
                 format!("{pct}%"),
                 pct as f64,
                 UI,
                 p.muted,
             )
         }
-        _ => text(opencode_i18n::t!("rune.mediaTool.render.rendering").to_string())
+        _ => text_static(opencode_i18n::t!("rune.mediaTool.render.rendering"))
             .font(UI)
             .color(p.faint),
     };
@@ -629,7 +716,7 @@ fn running_body(
         Some(jp) => render_from_job(jp, input_duration),
         None => render_from_meta(&meta.render, input_duration),
     };
-    let preview_btn = r.previews.last().map(|url| s.wire_open_link(preview_button_face(p, url), url.clone()));
+    let preview_btn = r.last_preview.map(|url| s.wire_open_link(preview_button_face(p, url), url.to_owned()));
     running_body_frame(p, c.id, kind, &r, s.genui_width(), preview_btn)
 }
 
@@ -652,15 +739,15 @@ fn finished_body(
     }
     let cfg = MediaConfig::read(true, s.knobs());
     let width = s.genui_width().max(320.0);
-    let gallery_key = format!("tool-media-{}", c.id);
     let folders = HashMap::new();
-    let content = s
-        .render_gallery(
+    let content = with_prefixed_key("tool-media-", c.id, |gallery_key| {
+        s.render_gallery(
             p,
-            ToolGalleryArgs { session: cx.session, gallery_key: &gallery_key, paths: &paths, folders: &folders, cfg: &cfg, width, call_id: c.id },
+            ToolGalleryArgs { session: cx.session, gallery_key, paths: &paths, folders: &folders, cfg: &cfg, width, call_id: c.id },
         )
+    })
         .unwrap_or_else(|| {
-            let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path).to_owned(), false)).collect();
+            let names: Vec<_> = paths.iter().map(|path| (opencode_kit::path::basename(path), false)).collect();
             s.loaded_item(p, opencode_i18n::t!("rune.mediaTool.saved"), &names).w_full()
         });
     Some(body(content, true, 8.0))

@@ -15,8 +15,8 @@ use {
     devtools::{app_later, builtin_method, is_builtin_chrome, is_builtin_user, require_builtin_browser},
     opencode_plugin_runtime::bindings::{Encoded, HostHandle, services::browser as binding},
     opencode_plugin_runtime::js::{
-        Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, data_to_val, map,
-        method,
+        Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_decode, map, method,
+        record,
     },
     opencode_plugin_spec as spec,
     rune::time::Instant,
@@ -25,7 +25,7 @@ use {
     std::hash::{Hash, Hasher},
     std::rc::Rc,
     std::time::Duration,
-    tab::{later, read_tab, tab},
+    tab::{later, tab},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -254,24 +254,23 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     )?;
     method(ctx, obj, binding::KEY_ENGINE.as_str(), |ctx, _| {
         cx::read(Dep::Browser);
-        let info = with_app("Browser.Engine", |app| {
+        with_app("Browser.Engine", |app| {
             let (state, message) = engine(app);
             let h = &app.workspace_panes.browser.host;
-            Ok(map([
-                ("state", Data::String(state.into())),
-                ("message", message.map_or(Data::Nil, Data::String)),
-                ("downloads", Data::Bool(h.engine_downloads())),
-                ("policy", Data::Bool(h.engine_policy())),
-                ("preview", Data::Bool(h.engine_preview() || app.use_mock_browser())),
-                ("find", Data::Bool(h.engine_find())),
-                ("extensions", Data::Bool(h.engine_extensions())),
-                ("permissionSync", Data::Bool(h.engine_permission_sync())),
-                ("cookies", Data::Bool(h.engine_cookies())),
-                ("clearCache", Data::Bool(h.engine_policy())),
-                ("hardReload", Data::Bool(true)),
-            ]))
-        })?;
-        Ok(data_to_val(ctx, &info))
+            Ok(record(ctx, 11, |r| {
+                r.str("state", state);
+                r.opt_str("message", message.as_deref());
+                r.bool("downloads", h.engine_downloads());
+                r.bool("policy", h.engine_policy());
+                r.bool("preview", h.engine_preview() || app.use_mock_browser());
+                r.bool("find", h.engine_find());
+                r.bool("extensions", h.engine_extensions());
+                r.bool("permissionSync", h.engine_permission_sync());
+                r.bool("cookies", h.engine_cookies());
+                r.bool("clearCache", h.engine_policy());
+                r.bool("hardReload", true);
+            }))
+        })
     });
     chrome::service_methods(ctx, obj)?;
     history::service_methods(ctx, obj)?;
@@ -321,11 +320,6 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
             Some("bottom") => Some(crate::panels::SessionPane::Bottom),
             _ => None,
         };
-        // Opening a page from the browser's own chrome (New tab bar, Recent pages, shortcut)
-        // takes the session's browser back from another window (`model.ts:868`, opencode#66818).
-        if driver.is_none() && scope.is_builtin_browser && let Some(sid) = &sid {
-            crate::surfaces::browser::rpc::person_came(s, sid);
-        }
         // Third-party plugins may never mint preview/artifact grants (`notes/review-rd281.md` §9).
         let id = s.show_pane_tab(tx, |s| {
             let sid_ref = sid.as_deref();
@@ -341,12 +335,7 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
                 }
                 refused
             } else if let Some(driver) = driver {
-                let is_agent = matches!(driver, browser_pane::TabDriver::Agent);
-                let id = s.open_new_controlled_browser_tab_for_session(sid_ref, url, target_pane, steal_focus, driver);
-                if is_agent {
-                    crate::surfaces::browser::rpc::note_agent_opened_tab(s, id);
-                }
-                id
+                s.open_new_controlled_browser_tab_for_session(sid_ref, url, target_pane, steal_focus, driver)
             } else {
                 s.open_new_browser_tab_for_session(sid_ref, url, target_pane, steal_focus)
             }

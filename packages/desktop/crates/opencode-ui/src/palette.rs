@@ -308,7 +308,7 @@ const MAX_THEME_CACHE: usize = 16;
 
 pub(crate) type ThemeKey = (usize, bool, bool);
 pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool, crate::field_selection::SelectionKey);
-pub(crate) type KitKey = (usize, u64, bool, bool, bool);
+pub(crate) type KitKey = (usize, u64, bool, bool, bool, u8);
 pub(crate) type GenMap<K, V> = RefCell<(u64, HashMap<K, V>)>;
 
 // Thread-local L1 caches avoid locking `THEMED`/`KITS` on steady-state hits; `THEMED`/`KITS` stay
@@ -544,7 +544,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         // Resolved `oc-2` `--text-base` / `--text-weak` / `--icon-warning-base` (`oc-2.json:20-21,273-274`, `theme/resolve.ts:17,327`).
         v1_text_base: oc2(k!("text-text-muted"), "#a0a0a0", "#6f6f6f"), v1_text_weak: oc2(k!("text-text-faint"), "#707070", "#8f8f8f"),
         v1_icon_warning: oc2(k!("state-fg-warning"), "#c78b05", "#f9b13f"),
-        v1_icon_strong: if themed { text } else { hex(if dark { "#ededed" } else { "#171717" }) },
+        v1_icon_strong: if themed { loaded.as_ref().and_then(|th| th.try_color("icon-strong-base")).unwrap_or_else(|| c(k!("icon-icon-base"))) } else { hex(if dark { "#ededed" } else { "#171717" }) },
         v1_icon_weak: oc2(k!("icon-icon-faint"), "#343434", "#dbdbdb"),
         bg_base: c(k!("background-bg-base")), bg_deep: c(k!("background-bg-deep")),
         layer1: c(k!("background-bg-layer-01")), layer2, layer3: c(k!("background-bg-layer-03")),
@@ -721,7 +721,7 @@ pub fn pal(dark: bool) -> Arc<Pal> {
     let (srgb, theme) = (rune::theme::blends_srgb(), crate::themes::active());
     let (raised, readable) = (crate::themes::raised_contrast(), crate::readability::active());
     let generation = if theme == 0 { 0 } else { crate::themes::generation() };
-    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable)) { return hit; }
+    if let Some(hit) = crate::field_selection::get_scoped((theme, generation, dark, srgb, raised, readable, crate::glass::stamp())) { return hit; }
     let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
         return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
@@ -739,11 +739,12 @@ pub fn pal(dark: bool) -> Arc<Pal> {
 /// Cached per theme generation and released when themes reload or unload.
 pub fn kit(p: &Pal) -> Arc<Kit> {
     let srgb = rune::theme::blends_srgb();
-    if p.theme == 0 {
+    let glass = crate::glass::stamp();
+    if p.theme == 0 && glass == 0 {
         return Arc::clone(DEFAULT_KITS[p.dark as usize][srgb as usize][p.readable as usize].get_or_init(|| Arc::new(kit_from(p))));
     }
     if p.generation != crate::themes::generation() { return Arc::new(kit_from(p)); }
-    let key = (p.theme, p.generation, p.dark, srgb, p.readable);
+    let key = (p.theme, p.generation, p.dark, srgb, p.readable, glass);
     cached_by_generation(&LOCAL_KITS, &KITS, key, p.generation, |k| k.1, || kit_from(p))
 }
 
@@ -759,7 +760,7 @@ fn kit_from(p: &Pal) -> Kit {
     // The kit's controls ring in the app's `border-focus` (`assets/theme.json`), the same as
     // `crate::focus`, in the default theme too.
     k.c.border_focus = p.v2.border_focus;
-    if p.theme == 0 {
+    if p.theme == 0 && !crate::glass::is_active() {
         return k;
     }
     let c = &mut k.c;
@@ -771,6 +772,8 @@ fn kit_from(p: &Pal) -> Kit {
     (c.hover, c.pressed, c.scrim) = (p.hover, p.pressed, p.scrim);
     let v = &p.v2;
     (c.bg_inverse, c.text_inverse, c.icon_inverse, c.icon_accent) = (v.bg_inverse, v.text_inverse, v.icon_inverse, v.icon_accent);
+    (c.std_icon, c.std_icon_strong, c.std_icon_invert, c.icon_weaker) = (p.standard.icon, p.v1_icon_strong, v.icon_inverse, p.icon_faint);
+    (c.submit_fg, c.submit_icon) = (p.q.submit_text, if p.dark { v.icon_inverse } else { p.q.contrast_text });
     for (state, theirs, fg) in [(&mut c.success, v.success, p.diff_add), (&mut c.danger, v.danger, p.diff_del), (&mut c.warning, v.warning, p.warning), (&mut c.info, v.info, p.info)] {
         *state = rune_kit::StateColors { fg, icon: fg, ..theirs };
     }

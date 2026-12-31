@@ -11,9 +11,8 @@ pub mod models;
 use std::borrow::Cow;
 
 use opencode_ui::focus::FocusExt;
-use rune::{El, TextStyle, Tx, col, icon, row, spacer, text};
-#[allow(deprecated)]
-use rune_kit::{ButtonSize, ButtonVariant};
+use rune::{El, TextStyle, Tx, col, icon, row, text};
+use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 use opencode_kit::integration::MethodKind;
 use opencode_kit::model::Model;
@@ -25,12 +24,12 @@ use crate::form::{Choice, Kind as FormKind};
 use crate::machine::{self as conn, Event as Input, Screen, State as Conn};
 use crate::ui::{self, BODY, BODY_MED};
 use crate::ConnectHost;
-
-/// Console device code digit (`console.tsx:34`, `#63829`): `font-mono text-[28px] font-[530]`.
-const CODE_DIGIT: TextStyle = TextStyle::new(28.0, 530.0).mono().lh(32.0);
 /// `ConsoleStart` heading (`providers/connect/dialog.tsx:1000`, `opencode#66850`): `text-[15px] font-[530] leading-5 tracking-[-0.13px]`.
 const START_TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-pub(super) const CONSOLE_URL: &str = "https://opencode.ai/console";
+/// Secondary line inside a `ConsoleStart` option row.
+const OPTION_NOTE: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
+pub(super) const CONSOLE_KEY_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=connect-api-key";
+const CONSOLE_NO_MODELS_URL: &str = "https://opencode.ai/console?utm_source=opencode-desktop&utm_medium=app&utm_campaign=connect-no-models";
 
 /// Which step the inputs belong to: a new one starts them empty.
 pub fn inputs_id(d: &Dialog) -> String {
@@ -115,6 +114,20 @@ pub(super) fn current(host: &dyn ConnectHost) -> &Conn {
         .unwrap_or(&Conn::Disposed)
 }
 
+pub(super) fn account_options_key(id: &str) -> String {
+    format!("account-options-{id}")
+}
+
+/// Closes the open account options menu, returning focus to its `⋯` trigger button.
+pub(crate) fn close_menu(host: &mut dyn ConnectHost, by_keys: bool, tx: &mut Tx) -> bool {
+    let Some(menu) = host.connect_mut().dialog_mut().and_then(|o| o.menu.take()) else {
+        return false;
+    };
+    tx.instant();
+    tx.focus(account_options_key(&menu.id), by_keys && menu.by_keys);
+    true
+}
+
 pub(super) fn provider_id(host: &dyn ConnectHost) -> String {
     host.connect()
         .dialog()
@@ -132,10 +145,15 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
     let is_methods = matches!(kind, Body::Screen(Screen::Methods));
     let content = match kind {
         Body::Models => return col(),
-        Body::Accounts { can_add, identity } => accounts::view(s, p, can_add, identity.as_deref()),
+        Body::Accounts { can_add, identity } => {
+            #[cfg(not(target_arch = "wasm32"))]
+            { accounts::view(s, p, can_add, identity.as_deref()) }
+            #[cfg(target_arch = "wasm32")]
+            { crate::accounts_split::view(s, p, can_add, identity.as_deref()) }
+        }
         Body::Claude { checking, can_check, timed_out } => claude(s, p, checking, can_check, timed_out),
         Body::NoModels { pending, refreshing } => no_models::<H>(p, pending, refreshing),
-        Body::ConsoleSignIn { copied } => col().px(8.0).child(console_sign_in(s, p, copied)),
+        Body::Browser { copied } => auth::browser(s, p, copied),
         Body::ConsoleStart { sign_in, api_key } => console_start::<H>(p, sign_in, api_key),
         Body::ConsoleKey { sign_in } => auth::console_key(s, p, sign_in),
         Body::Screen(Screen::Busy) => col().px(8.0).child(ui::status_row(p, "connect-busy", opencode_i18n::t!("provider.connect.status.inProgress"))),
@@ -146,7 +164,7 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
         Body::Screen(Screen::Command) => auth::command(s, p),
         Body::Screen(Screen::Key) => auth::key(s, p),
         Body::Screen(Screen::Code) => auth::code(s, p),
-        Body::Screen(Screen::Browser) => auth::browser(s, p),
+        Body::Screen(Screen::Browser) => auth::browser(s, p, None),
         Body::Picker => col(),
     };
     let (viewport, body_el) = body_scroll_parts(console, frame, is_methods, content);
@@ -245,122 +263,85 @@ fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
 }
 
 #[inline(never)]
-fn build_console_start_layout(p: &Pal, sign_in_btn: El, api_key_btn: Option<El>) -> El {
-    col().key("console-start").px(8.0).pt(8.0).gap(20.0)
+fn console_option_row(p: &Pal, key: &'static str, glyph: &'static rune::Icon, title: &'static str, note: &'static str, recommended: bool) -> El {
+    let badge = recommended.then(|| ui::badge(p, opencode_i18n::t!("dialog.provider.tag.recommended")));
+    row()
+        .key(key)
+        .role("button")
+        .label_static(title)
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .hover(p.hover)
+        .press(p.pressed)
+        .focus_inset(p)
+        .child(icon(glyph, 16.0).color(p.icon_muted))
         .child(
-            col().w_full().gap(4.0)
-                .child(text(opencode_i18n::t!("provider.connect.console.start.title")).font(START_TITLE).color(p.text))
-                .child(step_text(p, opencode_i18n::t!("provider.connect.console.start.description").into())),
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(row().gap(6.0).center_y().child(text(title).font(BODY_MED).color(p.text)).children(badge))
+                .child(text(note).font(OPTION_NOTE).color(p.muted).wrap()),
         )
-        .child(col().w_full().items_center().gap(8.0).child(sign_in_btn).children(api_key_btn))
-}
-
-/// OpenCode's first screen (`ConsoleStart` in `packages/app/src/providers/connect/dialog.tsx:996-1022`,
-/// `opencode#66850`): account sign-in first, with API key as a muted ghost fallback below.
-#[allow(deprecated)]
-fn console_start<H: ConnectHost + 'static>(p: &Pal, sign_in: usize, api_key: Option<usize>) -> El {
-    let sign_in_btn = ui::button(opencode_i18n::t!("provider.connect.console.start.signIn"), ButtonVariant::Contrast)
-        .size(ButtonSize::Large)
-        .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(sign_in), tx))
-        .build(&kit(p))
-        .key("console-sign-in")
-        .w_full();
-    let api_key_btn = api_key.map(|idx| {
-        ui::button(opencode_i18n::t!("provider.connect.console.start.apiKey"), ButtonVariant::GhostMuted)
-            .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
-            .build(&kit(p))
-            .key("console-api-key")
-    });
-    build_console_start_layout(p, sign_in_btn, api_key_btn)
-}
-
-/// The Console's device sign-in (`console.tsx`, `opencode#66850`).
-fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<bool>) -> El {
-    let c = current(s);
-    let failed = matches!(c, Conn::Waiting(_, conn::Signin::Browser { failed: true, .. }));
-    let code = auth::confirmation_code(c);
-    let label = if copied == Some(true) {
-        opencode_i18n::t!("provider.connect.console.linkCopied")
-    } else {
-        opencode_i18n::t!("provider.connect.console.copyLink")
-    };
-    let copy_btn = ui::button(label, ButtonVariant::Ghost)
-        .disabled(code.is_none())
-        .on_press(|s: &mut H, tx: &mut Tx| copy_link(s, tx))
-        .build(&kit(p))
-        .key("console-copy-link");
-    let open_btn = ui::button(opencode_i18n::t!("provider.connect.console.openBrowserAgain"), ButtonVariant::Ghost)
-        .disabled(code.is_none())
-        .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::BrowserOpen, tx))
-        .build(&kit(p))
-        .key("console-open-browser");
-    build_console_sign_in_layout(p, failed, code, copied, copy_btn, open_btn)
+        .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted))
 }
 
 #[inline(never)]
-fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, copied: Option<bool>, copy_btn: El, open_btn: El) -> El {
-    let mut device = col().gap(8.0).child(text(opencode_i18n::t!("provider.connect.console.deviceCode")).font(BODY_MED).color(p.text));
-    if let Some(code) = &code {
-        let mut digits = row().dir(rune::Direction::Ltr).role("group").w_full().gap(6.0);
-        for ch in code.chars() {
-            digits = digits.child(if ch == '-' {
-                row().h(64.0).mx(4.0).center_y().child(text("-").font(CODE_DIGIT).color(p.muted))
-            } else {
-                row()
-                    .h(64.0)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .center()
-                    .radius(6.0)
-                    .border(1.0, p.border)
-                    .fill(p.layer2)
-                    .child(text(ch.to_string()).font(CODE_DIGIT).color(p.text))
-            });
-        }
-        device = device.child(digits.label(opencode_i18n::t!("provider.connect.console.deviceCode.label", code = code)));
+fn build_console_start_layout(p: &Pal, sign_in_row: El, api_key_row: Option<El>) -> El {
+    let mut options = col().w_full().radius(8.0).border(1.0, p.border).fill(p.layer1).clip_soft(0.0).child(sign_in_row);
+    if let Some(api_key_row) = api_key_row {
+        options = options.child(rune::hairline(p.border).w_full()).child(api_key_row);
     }
-    let waiting = if code.is_some() {
-        opencode_i18n::t!("provider.connect.console.waiting")
-    } else {
-        opencode_i18n::t!("provider.connect.console.openingBrowser")
-    };
-    let actions = row()
-        .key("console-actions")
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(spacer())
-        .child(copy_btn)
-        .child(open_btn)
-        .child(auth::wait_button(p, waiting));
-    let lead = if failed {
-        opencode_i18n::t!("provider.connect.console.browserFailed")
-    } else {
-        opencode_i18n::t!("provider.connect.console.instructions")
-    };
-    let mut e = col().key("console-authorization").gap(20.0).child(step_text(p, lead.into())).children(code.is_some().then_some(device));
-    if copied == Some(false) {
-        e = e.child(text(opencode_i18n::t!("provider.connect.console.copyFailed")).role("alert").font(BODY).color(p.muted));
-    }
-    e.child(actions)
+    col()
+        .key("console-start")
+        .px(8.0)
+        .pt(6.0)
+        .gap(16.0)
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(text(opencode_i18n::t!("rune.connect.console.start.title")).font(START_TITLE).color(p.text))
+                .child(step_text(p, opencode_i18n::t!("rune.connect.console.start.description").into())),
+        )
+        .child(options)
 }
 
-fn copy_link(host: &mut dyn ConnectHost, tx: &mut Tx) {
-    let Some((session, auth)) = host.connect().dialog().and_then(|o| {
-        let auth = o.dialog.provider.as_ref().and_then(|p| p.step.connect()).and_then(conn::authorization).cloned()?;
-        Some((o.dialog.session, auth))
-    }) else {
-        return;
-    };
-    tx.copy(auth.url);
-    crate::connect_event(host, Event::LinkCopied { session, attempt_id: auth.attempt, copied: true }, tx);
+/// OpenCode Console's first screen: brief context followed by a structured choice between
+/// browser account sign-in and pasting an API key.
+fn console_start<H: ConnectHost + 'static>(p: &Pal, sign_in: usize, api_key: Option<usize>) -> El {
+    let sign_in_row = console_option_row(
+        p,
+        "console-sign-in",
+        &ic::GLOBE,
+        opencode_i18n::t!("rune.connect.console.start.account"),
+        opencode_i18n::t!("rune.connect.console.start.accountDescription"),
+        api_key.is_some(),
+    )
+    .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(sign_in), tx));
+    let api_key_row = api_key.map(|idx| {
+        console_option_row(
+            p,
+            "console-api-key",
+            &ic::LOCK,
+            opencode_i18n::t!("provider.connect.method.apiKey"),
+            opencode_i18n::t!("rune.connect.console.start.apiKeyDescription"),
+            false,
+        )
+        .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(idx), tx))
+    });
+    build_console_start_layout(p, sign_in_row, api_key_row)
 }
+
 
 fn no_models<H: ConnectHost + 'static>(p: &Pal, pending: bool, refreshing: bool) -> El {
     let open_again = (!pending).then(|| {
         ui::button(opencode_i18n::t!("provider.connect.console.openAgain"), ButtonVariant::Ghost)
-            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_URL, tx))
+            .on_press(|s: &mut H, tx: &mut Tx| open_url(s, CONSOLE_NO_MODELS_URL, tx))
             .build(&kit(p))
     });
     let refresh = ui::button(opencode_i18n::t!("provider.connect.console.refresh"), ButtonVariant::Submit)

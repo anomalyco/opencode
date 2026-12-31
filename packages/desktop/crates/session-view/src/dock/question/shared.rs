@@ -61,10 +61,15 @@ pub(super) fn options_scroll<S: DockHost>(s: &S, form_id: &str, tab: usize, oute
 #[inline(never)]
 fn wrap_body_card_inner(p: &Pal, fade: Transition, header: El, options: Option<El>, extra: Option<El>, layout: ([f32; 4], f32, Option<f32>)) -> El {
     let (pad, gap, max_h) = layout;
-    let body = col()
+    let base = col()
         .key("question").w_full().pt(pad[0]).pr(pad[1]).pb(pad[2]).pl(pad[3]).gap(gap)
-        .radius(crate::composer::RADIUS).fill(p.bg_base).transition(fade)
-        .child(header).children(options).children(extra).elevate(p.raised);
+        .radius(crate::composer::RADIUS).transition(fade)
+        .child(header).children(options).children(extra);
+    let body = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.bg_base).elevate(p.raised)
+    };
     match max_h { Some(m) => body.max_h(m), None => body }
 }
 
@@ -301,9 +306,12 @@ pub(super) struct CustomInputSpec<S> {
 
 #[inline(never)]
 fn custom_input_face(p: &Pal, edit: &TextEdit, spellcheck: bool, font: TextStyle, label: &'static str, inks: (Color, Color)) -> El {
+    let subs = rune::spell::system_substitution_prefs();
     crate::style::field(edit, font)
         .key("q-input")
         .spellcheck(spellcheck)
+        .smart_period(subs.smart_period)
+        .text_replacement(subs.text_replacement)
         .label(label)
         .landmark_entry()
         .dir(rune::Direction::Auto)
@@ -473,7 +481,7 @@ pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::R
     }
     row().key("q-progress").gap(2.0).center_y().children((0..total).map(|i| {
         let active = i == tab;
-        let color = if active { p.icon_muted } else if answered(s, f, i) { p.bg_accent } else { p.q.layer4 };
+        let color = if active { p.icon_muted } else if answered(s, f, i) { if opencode_ui::glass::is_active() && p.dark { p.accent } else { p.bg_accent } } else { p.q.layer4 };
         let seg = dash_segment_face(p, i, color, live, active);
         if live {
             let bound = std::rc::Rc::clone(bound);
@@ -489,10 +497,10 @@ pub(super) fn mark(p: &Pal, picked: bool, keyboard: bool, unpicked: Option<Color
     let b = el().key("box").size(16.0, 16.0).center().radius(4.0).motion(Spring::NONE);
     let b = if picked {
         b.fill(p.bg_accent).gradient(Color::WHITE.alpha(0.2), Color::WHITE.alpha(0.0))
-    } else if let Some(fill) = unpicked {
+    } else if let Some(fill) = unpicked && !opencode_ui::glass::is_active() {
         b.fill(fill)
     } else {
-        b.fill(p.bg_base).gradient(Color::WHITE.alpha(0.06), Color::WHITE.alpha(0.0))
+        b.fill(if opencode_ui::glass::is_active() { p.hover } else { p.bg_base }).gradient(Color::WHITE.alpha(0.06), Color::WHITE.alpha(0.0))
     };
     let b = b.box_shadow(Shadow { spread: 0.5, color: p.q.border_strong, inset: true, ..Shadow::default() });
     let inner = icon(&ic::CHECK, 16.0).key("check").color(p.icon_contrast);

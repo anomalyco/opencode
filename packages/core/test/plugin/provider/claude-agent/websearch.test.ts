@@ -1,4 +1,4 @@
-import { InMemoryTransport } from "@modelcontextprotocol/client"
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client"
 import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio"
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server"
 import { Credential } from "@opencode/core/credential"
@@ -18,8 +18,9 @@ import { WebSearchMcp } from "@opencode/core/plugin/websearch/mcp"
 import { Provider } from "@opencode/core/provider"
 import { WebSearch } from "@opencode/core/websearch"
 import { Global } from "@opencode/util/global"
-import { describe, expect } from "bun:test"
-import { Effect, Fiber } from "effect"
+import { describe, expect, spyOn } from "bun:test"
+import { Context, Effect, Exit, Fiber, Layer, Scope } from "effect"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { TestClock } from "effect/testing"
 import { existsSync } from "node:fs"
 import path from "node:path"
@@ -217,6 +218,202 @@ describe("Claude Agent web search", () => {
       }
       const error = yield* search.search(launch, "first").pipe(Effect.flip)
       expect(error).toEqual(new WebSearchMcp.ToolError({ message: ClaudeProbe.loginMessage("/accounts/b") }))
+    }),
+  )
+
+  it.effect("retries after a failed startup instead of caching the error", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state = { attempts: 0 }
+      const io = FakeIO.make({
+        claude: FakeClaude.make([], { probes: true }),
+        transport: async (server) => {
+          state.attempts++
+          if (state.attempts === 1) throw new Error("spawn ENOENT")
+          return claude.io.transport(server)
+        },
+      })
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      yield* search.search(launch, "first").pipe(Effect.flip)
+      yield* search.search(launch, "second")
+      expect(state.attempts).toBe(2)
+      expect(claude.starts).toHaveLength(1)
+    }),
+  )
+
+  it.effect("times out a hung startup and lets the next search start a fresh claude", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state = { attempts: 0 }
+      const io = FakeIO.make({
+        claude: FakeClaude.make([], { probes: true }),
+        transport: async (server) => {
+          state.attempts++
+          if (state.attempts === 1) return new Promise(() => {})
+          return claude.io.transport(server)
+        },
+      })
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      const first = yield* search.search(launch, "first").pipe(Effect.flip, Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => state.attempts === 1))
+      yield* TestClock.adjust("1 minute")
+      yield* Fiber.join(first)
+      yield* search.search(launch, "second")
+      expect(state.attempts).toBe(2)
+      expect(claude.starts).toHaveLength(1)
+    }),
+  )
+
+  it.effect("does not drop a replacement claude when an idle-evicted one finishes closing", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state: { release?: () => void; closing: boolean; done: boolean } = { closing: false, done: false }
+      const io = FakeIO.make({
+        claude: FakeClaude.make([], { probes: true }),
+        transport: async (server) => {
+          const inner = await claude.io.transport(server)
+          if (claude.starts.length !== 1) return inner
+          const original = inner.close.bind(inner)
+          inner.close = () => {
+            inner.close = original
+            return new Promise<void>((resolve) => {
+              state.closing = true
+              state.release = () => {
+                void original().then(() => {
+                  state.done = true
+                  resolve()
+                })
+              }
+            })
+          }
+          return inner
+        },
+      })
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      yield* search.search(launch, "first")
+      const evict = yield* TestClock.adjust("5 minutes").pipe(Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => state.closing))
+      yield* search.search(launch, "second")
+      expect(claude.starts).toHaveLength(2)
+      state.release!()
+      yield* waitUntil(Effect.sync(() => state.done))
+      yield* Fiber.join(evict)
+      yield* TestClock.adjust(0)
+      yield* search.search(launch, "third")
+      expect(claude.starts).toHaveLength(2)
+    }),
+  )
+
+  it.effect("does not deadlock when all waiters cancel before startup fails", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state: { attempts: number; fail?: (error: Error) => void; closeFiber?: Fiber.Fiber<unknown, unknown> } = {
+        attempts: 0,
+      }
+      const closeSpy = spyOn(Client.prototype, "close").mockImplementation(async function (this: Client) {
+        state.closeFiber = Fiber.getCurrent()
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(() => closeSpy.mockRestore()))
+      const io = FakeIO.make({
+        claude: FakeClaude.make([], { probes: true }),
+        transport: async (server) => {
+          state.attempts++
+          if (state.attempts === 1) {
+            return new Promise((_resolve, reject) => {
+              state.fail = reject
+            })
+          }
+          return claude.io.transport(server)
+        },
+      })
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      const waiter = yield* search.search(launch, "first").pipe(Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => state.fail !== undefined))
+      yield* Fiber.interrupt(waiter)
+      state.fail!(new Error("spawn ENOENT"))
+      yield* waitUntil(Effect.sync(() => state.closeFiber?.pollUnsafe() !== undefined))
+      closeSpy.mockRestore()
+      yield* search.search(launch, "second")
+      expect(state.attempts).toBe(2)
+      expect(claude.starts).toHaveLength(1)
+    }),
+  )
+  it.effect("closes a transport that resolves after startup times out", () =>
+    Effect.gen(function* () {
+      const search = yield* ClaudeWebSearch.Service
+      const claude = fakeServe()
+      const state: {
+        attempts: number
+        resolve?: () => void
+        closed: boolean
+        started: boolean
+      } = {
+        attempts: 0,
+        closed: false,
+        started: false,
+      }
+      const io = FakeIO.make({
+        claude: FakeClaude.make([], { probes: true }),
+        transport: async (server) => {
+          state.attempts++
+          if (state.attempts === 1) {
+            const inner = await claude.io.transport(server)
+            const origStart = inner.start.bind(inner)
+            inner.start = async () => {
+              state.started = true
+              return origStart()
+            }
+            const origClose = inner.close.bind(inner)
+            inner.close = async () => {
+              state.closed = true
+              inner.close = origClose
+              return origClose()
+            }
+            return new Promise((resolve) => {
+              state.resolve = () => resolve(inner)
+            })
+          }
+          return claude.io.transport(server)
+        },
+      })
+      const launch = { executable: FakeIO.EXECUTABLE, io }
+      const first = yield* search.search(launch, "first").pipe(Effect.flip, Effect.forkChild)
+      yield* waitUntil(Effect.sync(() => state.resolve !== undefined))
+      yield* TestClock.adjust("1 minute")
+      yield* Fiber.join(first)
+      state.resolve!()
+      yield* waitUntil(Effect.sync(() => state.closed))
+      expect(state.started).toBe(false)
+      expect(state.closed).toBe(true)
+    }),
+  )
+
+  it.effect("ignores a rejecting client.close on shutdown", () =>
+    Effect.gen(function* () {
+      const claude = fakeServe()
+      const state = { closed: false }
+      const io = FakeIO.make({
+        claude: FakeClaude.make([], { probes: true }),
+        transport: async (server) => {
+          const inner = await claude.io.transport(server)
+          inner.close = async () => {
+            state.closed = true
+            throw new Error("close failed")
+          }
+          return inner
+        },
+      })
+      const scope = yield* Scope.make()
+      const services = yield* Layer.buildWithScope(Layer.fresh(LayerNode.compile(ClaudeWebSearch.node)), scope)
+      const search = Context.get(services, ClaudeWebSearch.Service)
+      yield* search.search({ executable: FakeIO.EXECUTABLE, io }, "first")
+      const exit = yield* Scope.close(scope, Exit.void).pipe(Effect.exit)
+      expect(state.closed).toBe(true)
+      expect(Exit.isSuccess(exit)).toBe(true)
     }),
   )
 })

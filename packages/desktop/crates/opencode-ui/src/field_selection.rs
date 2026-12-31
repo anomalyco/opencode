@@ -149,9 +149,9 @@ impl PalSlot {
     }
 }
 
-/// Thread-local key for a frame-scoped palette: `(theme, generation, dark, srgb, raised, readable)`.
+/// Thread-local key for a frame-scoped palette: `(theme, generation, dark, srgb, raised, readable, glass)`.
 /// `generation` is `0` for the built-in default theme (`theme == 0`), whose tokens are invariant.
-pub(crate) type ScopeKey = (usize, u64, bool, bool, bool, bool);
+pub(crate) type ScopeKey = (usize, u64, bool, bool, bool, bool, u8);
 
 struct ScopedPal {
     key: ScopeKey,
@@ -194,6 +194,7 @@ pub fn enter_scoped(pal: &Arc<Pal>) -> PalGuard {
         rune::theme::blends_srgb(),
         crate::themes::raised_contrast(),
         pal.readable,
+        crate::glass::stamp(),
     );
     let prev = SCOPED_PAL
         .try_with(|cell| {

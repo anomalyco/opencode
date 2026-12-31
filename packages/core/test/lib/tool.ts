@@ -32,9 +32,13 @@ export const toolNodeReplacements = (
   Permission.node.replace(permission),
 ]
 
-export const toolDefinitions = (registry: Tool.Interface, permissions?: Permission.Ruleset) =>
+export const toolDefinitions = (
+  registry: Tool.Interface,
+  permissions?: Permission.Ruleset,
+  options?: Tool.SnapshotOptions,
+) =>
   registry
-    .snapshot(permissions ? PermissionPolicy.fromRules(permissions) : undefined)
+    .snapshot(permissions ? PermissionPolicy.fromRules(permissions) : undefined, options)
     .pipe(Effect.map((toolSet) => toolSet.definitions))
 
 /** Every Code Mode tool's path, signature and description, listed or not. */

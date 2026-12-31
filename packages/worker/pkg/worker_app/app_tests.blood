@@ -1,0 +1,467 @@
+namespace worker_app
+
+test "cli parsing: join 4 words, link, --no-install, start, stop, --no-udp, --stun, stdio, version" {
+    let a = parse_cli(["join", "violin", "garden", "tiger", "lamp"])?
+    assert a.cmd == CliCmd.Join { input: .Some("violin-garden-tiger-lamp"), install: true, name: .None, relay: DEFAULT_RELAY_URL }
+
+    let b = parse_cli(["--state", "/tmp/w", "join", "http://127.0.0.1:4096/auth/connect/violin-garden-tiger-lamp", "--no-install", "--name", "gpu"])?
+    assert b.state == .Some("/tmp/w")
+    assert b.cmd == CliCmd.Join { input: .Some("http://127.0.0.1:4096/auth/connect/violin-garden-tiger-lamp"), install: false, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
+
+    let c = parse_cli(["version", "--json"])?
+    assert c.cmd == CliCmd.Version { json: true }
+
+    let d = parse_cli(["stdio"])?
+    assert d.cmd == CliCmd.Stdio
+
+    let e = parse_cli(["run"])?
+    assert e.cmd == CliCmd.Run { no_udp: false, stun: DEFAULT_STUN_ADDR }
+
+    let f = parse_cli(["run", "--no-udp", "--stun", "192.0.2.10:3478"])?
+    assert f.cmd == CliCmd.Run { no_udp: true, stun: "192.0.2.10:3478" }
+
+    let g = parse_cli(["--state", "/tmp/s1", "start", "--stun", "stun.example.com:3478"])?
+    assert g.state == .Some("/tmp/s1")
+    assert g.cmd == CliCmd.Start { no_udp: false, stun: "stun.example.com:3478" }
+
+    let h = parse_cli(["start", "--no-udp"])?
+    assert h.cmd == CliCmd.Start { no_udp: true, stun: DEFAULT_STUN_ADDR }
+
+    let k = parse_cli(["--state", "/tmp/s1", "stop"])?
+    assert k.state == .Some("/tmp/s1")
+    assert k.cmd == CliCmd.Stop
+
+    let bad_stun: Result<ParsedCli, CliError> = try {
+        .Ok(parse_cli(["run", "--stun"])?)
+    } catch {
+        err => .Err(err)
+    }
+    assert bad_stun is .Err(_)
+}
+
+test "WorkerUdp loopback datagram send/recv round-trip" {
+    provide { std.sys.Host } {
+        let lo = p2p_core.SocketAddr { ip: p2p_core.IpAddr.V4 { octets: [127u8, 0u8, 0u8, 1u8] }, port: 0u16 }
+        let sock_a = WorkerUdp.bind_v4(lo)?
+        defer WorkerUdp.close(move sock_a)
+        let sock_b = WorkerUdp.bind_v4(lo)?
+        defer WorkerUdp.close(move sock_b)
+
+        assert sock_a.v4_local.port != 0u16
+        assert sock_b.v4_local.port != 0u16
+        assert sock_a.v4_local.port != sock_b.v4_local.port
+
+        let ping = std.bytes.of_str("worker-udp-ping")
+        let sr1 = sock_a.send_to(sock_b.v4_local, ping.view_of())
+        assert sr1 == p2p_core.SendResult.Sent
+
+        let poller = std.sys.Poll.open()?
+        defer {
+            let _ = try {
+                std.sys.Poll.close(mut poller)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+        std.sys.Poll.register(mut poller, sock_a.v4_fd.borrow().raw_fd(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable))?
+        std.sys.Poll.register(mut poller, sock_b.v4_fd.borrow().raw_fd(), std.sys.Token { raw: 2u64 }, std.sys.Interest.of(.Readable))?
+        let pevs = Vec.new<std.sys.PollEvent>()
+
+        let rx = std.bytes.Bytes.with_capacity(1024u64)
+        let got_ping = false
+        for _ in 0u64..20u64 {
+            if sock_b.recv_v4(mut rx)? is .Some((from_addr, n)) {
+                assert from_addr == sock_a.v4_local
+                assert rx.to_str_range(0u64, n)? == "worker-udp-ping"
+                got_ping = true
+                break
+            }
+            let _ = std.sys.Poll.wait(mut poller, mut pevs, .Some(50000000u64))?
+        }
+        assert got_ping
+
+        let pong = std.bytes.of_str("worker-udp-pong")
+        let sr2 = sock_b.send_to(sock_a.v4_local, pong.view_of())
+        assert sr2 == p2p_core.SendResult.Sent
+
+        let got_pong = false
+        for _ in 0u64..20u64 {
+            if sock_a.recv_v4(mut rx)? is .Some((from_addr, n)) {
+                assert from_addr == sock_b.v4_local
+                assert rx.to_str_range(0u64, n)? == "worker-udp-pong"
+                got_pong = true
+                break
+            }
+            let _ = std.sys.Poll.wait(mut poller, mut pevs, .Some(50000000u64))?
+        }
+        assert got_pong
+    }
+}
+
+test "STUN Binding Request/Response encode/decode round-trip" {
+    let tx_id: [u8; 12] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8]
+    let req_wire = stun_encode_binding_req(tx_id)
+    assert req_wire.len() == 20u64
+    let dec_req = p2p_stun.ms_decode(req_wire.view_of())?
+    assert dec_req.class == p2p_stun.StunClass.Request
+    assert dec_req.method == p2p_stun.StunMethod.Binding
+    assert dec_req.tx_id == tx_id
+
+    let mapped_v4 = p2p_core.SocketAddr { ip: p2p_core.IpAddr.V4 { octets: [203u8, 0u8, 113u8, 42u8] }, port: 51820u16 }
+    let resp_v4 = p2p_stun.StunMsg {
+        class: .Success,
+        method: .Binding,
+        tx_id,
+        attrs: [p2p_stun.StunAttr.XorMappedAddr { addr: mapped_v4 }],
+    }
+    let resp_v4_wire = p2p_stun.ms_encode(resp_v4)
+    assert stun_decode_binding_resp(resp_v4_wire.view_of(), tx_id) == .Some(mapped_v4)
+
+    let wrong_tx: [u8; 12] = [99u8; 12]
+    assert stun_decode_binding_resp(resp_v4_wire.view_of(), wrong_tx) == .None
+
+    let mapped_v6 = p2p_core.SocketAddr {
+        ip: p2p_core.IpAddr.V6 { octets: [0x20u8, 0x01u8, 0x0du8, 0xb8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8] },
+        port: 44321u16,
+    }
+    let resp_v6 = p2p_stun.StunMsg {
+        class: .Success,
+        method: .Binding,
+        tx_id,
+        attrs: [p2p_stun.StunAttr.XorMappedAddr { addr: mapped_v6 }],
+    }
+    let resp_v6_wire = p2p_stun.ms_encode(resp_v6)
+    assert stun_decode_binding_resp(resp_v6_wire.view_of(), tx_id) == .Some(mapped_v6)
+}
+
+test "rotating worker.log cap and UTC timestamp formatting" {
+    assert civil_from_days(0i64) == (1970i64, 1u32, 1u32)
+    assert civil_from_days(20777i64) == (2026i64, 11u32, 20u32)
+    assert format_utc_timestamp(0u64) == "1970-01-01T00:00:00Z"
+
+    provide { std.sys.Host } {
+        let rand_b = std.sys.Random.bytes(6u64)?
+        let dir = "/tmp/opencode/worker-log-test-${std.enc.hex_str(rand_b.view_of())}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer {
+            let _ = try {
+                std.sys.Fs.remove_tree(dir)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+
+        let logger_a = WorkerLogger.open_with_cap(dir, 110u64, false)?
+        let logger_b = WorkerLogger.open_with_cap(dir, 110u64, false)?
+        logger_a.log("first line of output")
+        logger_b.log("second line of output")
+        logger_a.log("third line pushes past the byte cap")
+        logger_b.log("fourth line")
+
+        let current = std.sys.Fs.read_text(std.path.join(dir, LOG_FILE))?
+        let old = std.sys.Fs.read_text(std.path.join(dir, OLD_LOG_FILE))?
+        assert old.contains("first line")
+        assert old.contains("second line")
+        assert !old.contains("fourth line")
+        assert current.contains("third line")
+        assert current.contains("fourth line")
+        assert !current.contains("first line")
+    }
+}
+
+test "in-process end-to-end: p2p_pair SPAKE2 + opencode-link-v1 + worker_engine dispatch" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        // 1. Run full four-word SPAKE2 pairing between Host and Joiner using blood-p2p's p2p_pair
+        let code = "violin-garden-tiger-lamp"
+        let host_seed: [u8; 32] = [1u8; 32]
+        let worker_seed: [u8; 32] = [2u8; 32]
+        let host_pub = crypto.Crypto.ed25519_public_key(host_seed)?
+        let worker_pub = crypto.Crypto.ed25519_public_key(worker_seed)?
+        let lk = p2p_pair.mp_derive_lookup_key(code, 100u64, p2p_pair.mp_lookup_config_default())?
+
+        let host_sess = p2p_pair.mp_host_new(code, lk.pub_key, host_pub, 1000u64, p2p_pair.mp_pair_config_default())?
+        let (joiner, j_hello) = p2p_pair.mp_joiner_start(
+            code, lk.pub_key, worker_pub, host_pub, [4u8; 64], [3u8; 32], p2p_pair.mp_pair_config_default()
+        )?
+        let h_hello = p2p_pair.mp_host_accept_hello(mut host_sess, worker_pub, j_hello.view_of(), [6u8; 64], [5u8; 32], 1001u64)?
+        let j_conf = p2p_pair.mp_joiner_recv_hello(mut joiner, host_pub, h_hello.view_of())?
+        let h_conf = p2p_pair.mp_host_recv_confirm(mut host_sess, worker_pub, j_conf.view_of(), 1002u64)?
+        p2p_pair.mp_joiner_recv_confirm(mut joiner, host_pub, h_conf.view_of())?
+        let enr_req = p2p_pair.mp_joiner_send_enroll(mut joiner, p2p_pair.EnrollReq {
+            ed25519_pub: worker_pub,
+            role: "worker",
+            name: "gpu",
+            platform: "linux/x64",
+        })?
+        let got_req = p2p_pair.mp_host_recv_enroll(mut host_sess, worker_pub, enr_req.view_of(), 1003u64)?
+        assert got_req.role == "worker"
+        assert got_req.name == "gpu"
+        let enr_resp = p2p_pair.mp_host_send_enroll_resp(mut host_sess, p2p_pair.EnrollResp {
+            server_pub: host_pub,
+            device_id: "gpu",
+            assigned_name: "gpu",
+            relay_urls: [DEFAULT_RELAY_URL],
+            server_name: "home",
+            ext: [],
+        }, 1004u64)?
+        let got_resp = p2p_pair.mp_joiner_recv_enroll_resp(mut joiner, host_pub, enr_resp.view_of())?
+        assert got_resp.assigned_name == "gpu"
+        assert got_resp.server_pub == host_pub
+        lk.wipe()
+        host_sess.wipe()
+        joiner.wipe()
+
+        // 2. Dispatch a real command through worker_app.dispatch_to_worker + worker_engine
+        let pm = worker_engine.ProcessManager.new()
+        defer worker_engine.ProcessManager.shutdown_all(move pm)
+        let cmd = worker_proto.ToWorker.Start {
+            id: "e2e-1",
+            argv: ["/bin/sh", "-c", "printf blood-worker-ok"],
+            cwd: "/",
+            env: [],
+            stdin: false,
+            output_file: .None,
+        }
+        let replies = dispatch_to_worker(mut pm, cmd, worker_proto.FRAME_MAX_MESSAGE)
+        assert replies.len() == 1u64
+        assert replies[0] is .Started { .. }
+        let saw_ok = false
+        let saw_exit = false
+        for _t: u64 in 0u64..100u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { data, .. } {
+                    let txt = std.text.from_utf8(data)?
+                    if txt == "blood-worker-ok" { saw_ok = true }
+                }
+                if evs[i] is .Exit { code, .. } {
+                    assert code == .Some(0i32)
+                    saw_exit = true
+                }
+            }
+            if saw_exit { break }
+        }
+        assert saw_ok
+        assert saw_exit
+    }
+}
+test "address parsing, PID file round-trip, and stdio incremental frame pop" {
+    assert parse_host_port("p2p.anoma.ly:3478", 3478u16) == .Some(("p2p.anoma.ly", 3478u16))
+    assert parse_host_port("p2p.anoma.ly", 3478u16) == .Some(("p2p.anoma.ly", 3478u16))
+    assert parse_host_port("[2001:db8::1]:5349", 3478u16) == .Some(("2001:db8::1", 5349u16))
+    assert parse_host_port("[2001:db8::1]", 3478u16) == .Some(("2001:db8::1", 3478u16))
+    assert parse_host_port(":3478", 3478u16) == .None
+    assert parse_host_port("host:0", 3478u16) == .None
+
+    let sa4 = parse_sockaddr("198.51.100.7:3478")
+    assert sa4 is .Some(_)
+    if sa4 is .Some(a) {
+        assert format_sockaddr(a) == "198.51.100.7:3478"
+    }
+    let sa6 = parse_sockaddr("[2001:db8::2]:3478")
+    assert sa6 is .Some(_)
+    if sa6 is .Some(a6) {
+        assert format_sockaddr(a6) == "[2001:db8::2]:3478"
+    }
+
+    // Incremental stdio framing: partial header -> partial body -> complete frame -> second frame
+    let buf = std.bytes.Bytes.with_capacity(64u64)
+    buf.push_byte(0u8)
+    buf.push_byte(0u8)
+    assert try_pop_stdio_frame(mut buf) is .NeedMore
+    buf.push_byte(0u8)
+    buf.push_byte(2u8)
+    buf.push_str("{")
+    assert try_pop_stdio_frame(mut buf) is .NeedMore
+    buf.push_str("}")
+    buf.push_u32_be(4u32)
+    buf.push_str("test")
+    match try_pop_stdio_frame(mut buf) {
+        .Frame { body } => assert std.text.from_utf8(body)? == "{}",
+        _ => assert false,
+    }
+    match try_pop_stdio_frame(mut buf) {
+        .Frame { body } => assert std.text.from_utf8(body)? == "test",
+        _ => assert false,
+    }
+    assert try_pop_stdio_frame(mut buf) is .NeedMore
+
+    provide { std.sys.Host } {
+        let exe = resolve_current_exe()
+        assert !exe.is_empty()
+
+        let rand_b = std.sys.Random.bytes(6u64)?
+        let dir = "/tmp/opencode/worker-pid-test-${std.enc.hex_str(rand_b.view_of())}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer {
+            let _ = try {
+                std.sys.Fs.remove_tree(dir)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+        write_pid_file(dir, 42424u32)?
+        assert read_pid_file(dir) == .Some(42424u32)
+        remove_pid_file_if_mine(dir, 11111u32)
+        assert read_pid_file(dir) == .Some(42424u32)
+        remove_pid_file_if_mine(dir, 42424u32)
+        assert read_pid_file(dir) == .None
+    }
+}
+test "end-to-end v4 mux-v1: Noise XX link + 200 KiB bulk-write + ranged bulk-read + DiskOutput" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        let td = std.r#test.TempDir.with_prefix("ocw-mux-e2e-")?
+        let base = td.path().clone()
+        let out_dir_res: Result<str, std.sys.IoError> = try {
+            Result.Ok(worker_engine.DiskOutput.prepare_output_dir(base)?)
+        } catch { e => Result.Err(e) }
+        let e2e_ok = match out_dir_res {
+            .Err(_) => false,
+            .Ok(out_dir) => {
+                let target_file = std.path.join(base, "payload.bin")
+                let drv = MuxDriver.new(true)
+                let pm = worker_engine.ProcessManager.with_output_dir(out_dir)
+                let ok: bool = try {
+                    let home_seed: [u8; 32] = [11u8; 32]
+                    let worker_seed: [u8; 32] = [22u8; 32]
+                    let home_pub = std.crypto.ed25519_public(home_seed)
+                    let worker_pub = std.crypto.ed25519_public(worker_seed)
+
+                    let (dial, msg1) = worker_proto.link_dial_start(
+                        home_pub, worker_seed, .None, [33u8; 32], [44u8; 32],
+                        worker_proto.FRAME_REKEY_INTERVAL, worker_proto.FRAME_MAX_PIECE_P2P,
+                    )?
+                    let (srv, msg2) = worker_proto.link_serve_accept_msg1(
+                        home_seed, msg1.view_of(), [55u8; 32], [66u8; 32],
+                        worker_proto.FRAME_REKEY_INTERVAL, worker_proto.FRAME_MAX_PIECE_P2P,
+                    )?
+                    let (aw, msg3) = worker_proto.link_dial_read_msg2(move dial, msg2.view_of())?
+                    let verified = worker_proto.link_serve_read_msg3(move srv, msg3.view_of(), .Some(worker_pub))?
+                    let (home_sess, welcome) = worker_proto.link_serve_send_welcome(move verified, "gpu")?
+                    let worker_sess = worker_proto.link_read_welcome(move aw, welcome.view_of())?
+                    assert worker_sess.machine == "gpu"
+
+                    let home_mux = worker_proto.MuxSession.new(worker_proto.MuxConfig.default_home(worker_proto.MuxLinkKind.DirectP2p))
+
+                    let w_out = Vec.new<Vec<u8>>()
+                    drv.queue_from_worker(mut worker_sess, build_hello(pm, "inst-e2e", worker_proto.WIRE_PROTOCOL_V4), mut w_out)?
+                    assert w_out.len() >= 2u64
+                    let saw_hello = false
+                    for i: u64 in 0u64..w_out.len() {
+                        let pt = home_sess.decrypt_raw(w_out[i].view_of())?
+                        let evs = home_mux.on_plaintext(pt.view_of())?
+                        for j: u64 in 0u64..evs.len() {
+                            if evs[j] is .ControlMessage { data } {
+                                let s = std.text.from_utf8(data)?
+                                if s.contains("\"protocol\":4") { saw_hello = true }
+                            }
+                        }
+                    }
+                    assert saw_hello
+
+                    let big = Vec.with_capacity<u8>(200000u64)
+                    for i: u64 in 0u64..200000u64 { big.push(((i * 31u64 + 7u64) & 255u64).to_u8()) }
+                    let w_ch = home_mux.open_bulk_write(target_file, worker_proto.BulkWriteMode.Write, 65536u32)?
+                    let h_to_w = Vec.new<Vec<u8>>()
+                    while home_mux.poll_out_plaintext()? is .Some(p) { h_to_w.push(home_sess.encrypt_raw(p.view_of())?) }
+                    w_out.clear()
+                    for i: u64 in 0u64..h_to_w.len() {
+                        drv.on_encrypted_frame(mut worker_sess, mut pm, h_to_w[i].view_of(), mut w_out)?
+                    }
+                    let write_acked = false
+                    for i: u64 in 0u64..w_out.len() {
+                        let pt = home_sess.decrypt_raw(w_out[i].view_of())?
+                        let evs = home_mux.on_plaintext(pt.view_of())?
+                        for j: u64 in 0u64..evs.len() {
+                            if evs[j] is .OpenAck { channel_id, ack } {
+                                if channel_id == w_ch && ack is .Ok { .. } { write_acked = true }
+                            }
+                        }
+                    }
+                    assert write_acked
+
+                    let off: u64 = 0u64
+                    let write_committed = false
+                    while off < big.len() {
+                        let end = if off + 50000u64 < big.len() { off + 50000u64 } else { big.len() }
+                        let chunk = Vec.with_capacity<u8>(end - off)
+                        for k: u64 in off..end { chunk.push(big[k]) }
+                        let flags = if end == big.len() { worker_proto.BULK_FLAGS_FIN } else { worker_proto.BULK_FLAGS_DATA }
+                        home_mux.send_bulk_data(w_ch, chunk, flags)?
+                        off = end
+                        h_to_w.clear()
+                        while home_mux.poll_out_plaintext()? is .Some(p) { h_to_w.push(home_sess.encrypt_raw(p.view_of())?) }
+                        w_out.clear()
+                        for i: u64 in 0u64..h_to_w.len() {
+                            drv.on_encrypted_frame(mut worker_sess, mut pm, h_to_w[i].view_of(), mut w_out)?
+                        }
+                        for i: u64 in 0u64..w_out.len() {
+                            let pt = home_sess.decrypt_raw(w_out[i].view_of())?
+                            let evs = home_mux.on_plaintext(pt.view_of())?
+                            for j: u64 in 0u64..evs.len() {
+                                if evs[j] is .BulkData { channel_id, data, msg_end, .. } {
+                                    if channel_id == w_ch && msg_end {
+                                        let (ok_b, _err_b) = worker_proto.decode_bulk_write_outcome(data.view_of())?
+                                        assert ok_b
+                                        write_committed = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    assert write_committed
+
+                    let r_ch = home_mux.open_bulk_read(target_file, .Some(worker_proto.BulkRange { offset: 50000u64, length: 100000u64 }), 262144u32)?
+                    h_to_w.clear()
+                    while home_mux.poll_out_plaintext()? is .Some(p) { h_to_w.push(home_sess.encrypt_raw(p.view_of())?) }
+                    w_out.clear()
+                    for i: u64 in 0u64..h_to_w.len() {
+                        drv.on_encrypted_frame(mut worker_sess, mut pm, h_to_w[i].view_of(), mut w_out)?
+                    }
+                    let got_bytes = std.bytes.Bytes.with_capacity(100000u64)
+                    let read_done = false
+                    for _round: u64 in 0u64..8u64 {
+                        for i: u64 in 0u64..w_out.len() {
+                            let pt = home_sess.decrypt_raw(w_out[i].view_of())?
+                            let evs = home_mux.on_plaintext(pt.view_of())?
+                            for j: u64 in 0u64..evs.len() {
+                                if evs[j] is .BulkData { channel_id, data, fin, .. } {
+                                    if channel_id == r_ch {
+                                        if !data.is_empty() {
+                                            got_bytes.push_bytes(data.view_of())
+                                            home_mux.consume_bulk(r_ch, data.len().to_u32())?
+                                        }
+                                        if fin { read_done = true }
+                                    }
+                                }
+                            }
+                        }
+                        if read_done { break }
+                        w_out.clear()
+                        drv.pump_bulk_reads(mut worker_sess, mut w_out)?
+                    }
+                    assert read_done
+                    assert got_bytes.len() == 100000u64
+                    let gv = got_bytes.view_of()
+                    for i: u64 in 0u64..100000u64 {
+                        assert gv[i] == big[50000u64 + i]
+                    }
+                    true
+                } catch {
+                    _ => {
+                        std.sys.Stdio.eprintln("e2e mux test failed")
+                        false
+                    }
+                }
+                MuxDriver.close(move drv)
+                worker_engine.ProcessManager.shutdown_all(move pm)
+                ok
+            }
+        }
+        td.close()?
+        assert e2e_ok
+    }
+}

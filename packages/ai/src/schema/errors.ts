@@ -1,9 +1,9 @@
 import { Schema } from "effect"
-import { NonNegativeInt } from "@opencode/schema"
-import { Tool } from "@opencode/schema/tool"
 import { ProviderID, RouteID } from "./ids.js"
 import { FinishDetails, PartialResponse } from "./finish.js"
 import { reportedCode } from "../utils/provider-codes.js"
+
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
 export class HttpContext extends Schema.Class<HttpContext>("AI.HttpContext")({
   url: Schema.String,
@@ -36,7 +36,7 @@ const ProviderReportFields = {
  * The provider's `x-should-retry` answer for a failed response. A successful response's header was sent before the
  * failure happened, such as a connection dropped while the body streams, so it says nothing about it.
  */
-const retryHint = (http: HttpContext | undefined) => {
+export const retryHint = (http: HttpContext | undefined) => {
   if (http === undefined || http.status < 400) return undefined
   const header = http.headers["x-should-retry"]
   if (header === "true") return true
@@ -193,6 +193,10 @@ export class Timeout extends Schema.TaggedError<Timeout>("AI.Error.Timeout")("Ti
 }
 
 /** The connection failed. */
+// A certificate failure is permanent until the trust store changes, so another attempt cannot fix it.
+const CERTIFICATE_FAILURE =
+  /(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate)/i
+
 export class Network extends Schema.TaggedError<Network>("AI.Error.Network")("Network", {
   ...ReasonFields,
   /** The system or WebSocket error code, such as `"ECONNRESET"`. */
@@ -211,6 +215,7 @@ export class Network extends Schema.TaggedError<Network>("AI.Error.Network")("Ne
   // A WebSocket acknowledgment marks delivery accepted before model output may exist.
   // Read failures can still recover; the caller chooses retry versus continuation from durable output.
   get isRetryable(): boolean {
+    if (CERTIFICATE_FAILURE.test(`${this.code ?? ""} ${this.message}`)) return false
     return (
       retryHint(this.http) ??
       (this.delivery !== "rejected" && (this.delivery !== "accepted" || this.operation === "read"))
@@ -408,4 +413,8 @@ export const withPartial = (error: AIError, partial: PartialResponse | undefined
  * Anything thrown or yielded by a handler that is not a `ToolFailure` is
  * treated as a defect and fails the stream.
  */
-export class ToolFailure extends Tool.Error {}
+export class ToolFailure extends Schema.TaggedError<ToolFailure>()("Tool.Error", {
+  message: Schema.String,
+  error: Schema.optional(Schema.Defect()),
+  metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+}) {}

@@ -64,14 +64,18 @@ fn face(p: &Pal, pk: &Pickers, model: &Model) -> El {
     let reads = |kind: &str| model.inputs.contains(kind);
     // The server names no reasoning capability: it offers effort levels for the models that reason.
     let reasons = model.effort_levels().next().is_some();
-    col()
+    let shell = col()
         .key("model-presets-details")
         .role("tooltip")
         .label(model.name.to_string())
         .w(W)
-        .radius(8.0)
-        .fill(p.layer1)
-        .elevate(p.floating)
+        .radius(8.0);
+    let shell = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(shell)
+    } else {
+        shell.fill(p.layer1).elevate(p.floating)
+    };
+    shell
         .transition(Transition::none())
         .motion(Spring::NONE)
         .child(

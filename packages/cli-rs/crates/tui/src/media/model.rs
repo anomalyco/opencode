@@ -2,8 +2,9 @@
 //! the viewer names them.
 
 use opencode_api::generated::{
-    LocationRef, PromptFileAttachment, PromptFileSource, SessionMessageAssistantContentItem,
-    SessionMessageAssistantTool, SessionMessageInfo, SessionMessageUser, ToolContent,
+    LocationRef, PromptFileAttachment, PromptFileSource, SessionAssetInfo, SessionAssetType, SessionID,
+    SessionMessageAssistantContentItem, SessionMessageAssistantTool, SessionMessageInfo, SessionMessageUser,
+    ToolContent,
 };
 use opencode_tui_ui::tool_info::tool_display_content;
 use opencode_util::path::Flavor;
@@ -550,12 +551,79 @@ pub fn lazy(uri: &str) -> Option<(&str, &str)> {
     uri.strip_prefix("lazy:")?.rsplit_once(':')
 }
 
-/// The hash of an inline file's bytes, which a data URI, a [`lazy_uri`] and a media ref of the same bytes share. A
-/// data URI hashes once: its hash is kept by its item and the end of its bytes, which a draft's next file changes.
+/// `blob:<blobID>` or `blob:<blobID>:<sha256>`: an indexed asset backed by `BlobV2`.
+pub fn blob_uri(blob_id: &str, hash: Option<&str>) -> String {
+    match hash {
+        Some(hash) => format!("blob:{blob_id}:{hash}"),
+        None => format!("blob:{blob_id}"),
+    }
+}
+
+/// The blob ID and optional `sha256` hash of a [`blob_uri`].
+pub fn blob(uri: &str) -> Option<(&str, Option<&str>)> {
+    let rest = uri.strip_prefix("blob:")?;
+    let (id, hash) = match rest.split_once(':') {
+        Some((id, hash)) if is_sha256(hash) => (id, Some(hash)),
+        Some(_) => return None,
+        None => (rest, None),
+    };
+    let valid = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    valid.then_some((id, hash))
+}
+
+/// Converts an indexed session asset into a [`MediaItem`], skipping non-visual assets and files the viewer cannot read
+/// (non-`"local"` environments without a blob, or remote files outside `location`).
+pub fn from_asset(
+    session: &SessionID,
+    asset: &SessionAssetInfo,
+    location: Option<&LocationRef>,
+    local_server: bool,
+) -> Option<MediaItem> {
+    let kind = match asset.r#type {
+        SessionAssetType::Image => MediaKind::Image,
+        SessionAssetType::Video => MediaKind::Video,
+        SessionAssetType::Audio | SessionAssetType::Document | SessionAssetType::Unknown(_) => return None,
+    };
+    let hash = asset.key.strip_prefix("sha256:").filter(|hash| is_sha256(hash));
+    // Never turn a sandbox/non-local path into a `file://` URL that `local_file` or "Reveal folder" could use.
+    let local_path = asset.path.as_deref().filter(|_| asset.environment_id.as_deref() == Some("local"));
+    let (uri, source) = match (&asset.blob_id, local_path, hash) {
+        (Some(blob_id), local_path, hash) => (blob_uri(&blob_id.0, hash), local_path.map(file_url)),
+        (None, Some(path), _) => {
+            let flavor = Flavor::of(path);
+            let absolute = (path.starts_with('/') && !path.starts_with("//"))
+                || (flavor == Flavor::Windows && !path.starts_with("\\\\"));
+            if !absolute || (!local_server && location.is_none_or(|at| location_path(path, &at.directory.0).is_none()))
+            {
+                return None;
+            }
+            (file_url(path), None)
+        }
+        (None, None, Some(hash)) => (format!("lazy:{}:{hash}", session.0), None),
+        (None, None, None) => return None,
+    };
+    Some(MediaItem {
+        id: asset.id.clone(),
+        kind,
+        mime: asset.mime.clone(),
+        uri: uri.into(),
+        name: asset.name.clone(),
+        path: None,
+        source,
+        location: location.cloned(),
+    })
+}
+
+/// The hash of an inline file's bytes, which a data URI, a [`lazy_uri`], a hashed [`blob_uri`] and a media ref of the
+/// same bytes share. A data URI hashes once: its hash is kept by its item and the end of its bytes, which a draft's
+/// next file changes.
 pub fn content_key(item: &MediaItem) -> Option<std::sync::Arc<str>> {
     type Keys = std::collections::HashMap<(String, usize, String), std::sync::Arc<str>>;
     thread_local!(static KEYS: std::cell::RefCell<Keys> = std::cell::RefCell::default());
-    if let Some(hash) = media_hash(&item.uri).or_else(|| lazy(&item.uri).map(|(_, hash)| hash)) {
+    if let Some(hash) = media_hash(&item.uri)
+        .or_else(|| lazy(&item.uri).map(|(_, hash)| hash))
+        .or_else(|| blob(&item.uri).and_then(|(_, hash)| hash))
+    {
         return Some(format!("sha256:{hash}").into());
     }
     if !item.uri.starts_with("data:") {
@@ -579,8 +647,11 @@ pub fn content_key(item: &MediaItem) -> Option<std::sync::Arc<str>> {
 
 /// The blob hash of a `media:<hash>` ref.
 pub fn media_hash(uri: &str) -> Option<&str> {
-    let hash = uri.strip_prefix("media:")?;
-    (hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then_some(hash)
+    uri.strip_prefix("media:").filter(|hash| is_sha256(hash))
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// `locationPath`: the `/`-separated path of a server file inside `directory`. On a POSIX server, a backslash is part
@@ -703,4 +774,87 @@ pub fn media_file_key(item: &MediaItem) -> Option<String> {
 pub fn media_source(item: &MediaItem) -> std::sync::Arc<str> {
     let file = media_file_key(&MediaItem { path: None, ..item.clone() }).map(Into::into);
     file.or_else(|| content_key(item)).unwrap_or_else(|| item.uri.clone())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(value: serde_json::Value) -> SessionAssetInfo {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn from_asset_handles_blobs_local_guard_and_legacy_keys() {
+        let session = SessionID("ses_1".into());
+        let loc = LocationRef { directory: "/work".into(), workspace_id: None };
+        let hash = opencode_util::hash::sha256_hex(b"img");
+        let base = |extra: serde_json::Value| {
+            let mut obj = serde_json::json!({
+                "id": "m1:0", "sessionID": "ses_1", "messageID": "m1", "source": "user",
+                "type": "image", "mime": "image/png", "key": format!("sha256:{hash}"),
+                "time": { "created": 1, "updated": 1 },
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                obj[k] = v.clone();
+            }
+            info(obj)
+        };
+
+        // Blob with hash matches inline data URI via content_key / media_source.
+        let blob_item = from_asset(&session, &base(serde_json::json!({ "blobID": "blob_abc" })), None, false).unwrap();
+        assert_eq!(&*blob_item.uri, format!("blob:blob_abc:{hash}"));
+        let inline = MediaItem { uri: "data:image/png;base64,aW1n".into(), ..blob_item.clone() };
+        assert_eq!(media_source(&blob_item), media_source(&inline));
+
+        // Dual-field local keeps file:// source; non-local strips path so no file:// is emitted.
+        let dual_local = from_asset(
+            &session,
+            &base(serde_json::json!({ "blobID": "blob_abc", "key": "file:local:/work/a.png", "path": "/work/a.png", "environmentID": "local" })),
+            Some(&loc),
+            false,
+        )
+        .unwrap();
+        assert_eq!(&*dual_local.uri, "blob:blob_abc");
+        assert_eq!(dual_local.source.as_deref(), Some("file:///work/a.png"));
+        let dual_sandbox = from_asset(
+            &session,
+            &base(serde_json::json!({ "blobID": "blob_abc", "key": "file:wrk_1:/etc/a.png", "path": "/etc/a.png", "environmentID": "wrk_1" })),
+            Some(&loc),
+            true,
+        )
+        .unwrap();
+        assert_eq!(dual_sandbox.source, None);
+        assert_eq!(media_path(&dual_sandbox), None);
+
+        // Path-only: non-local rejected; remote outside location rejected; inside/local accepted.
+        let path_only = |env: &str, path: &str| {
+            base(serde_json::json!({ "key": format!("file:{env}:{path}"), "path": path, "environmentID": env }))
+        };
+        assert!(from_asset(&session, &path_only("wrk_1", "/work/a.png"), Some(&loc), true).is_none());
+        assert!(from_asset(&session, &path_only("local", "/out/a.png"), Some(&loc), false).is_none());
+        assert!(from_asset(&session, &path_only("local", "/out/a.png"), Some(&loc), true).is_some());
+        assert_eq!(
+            &*from_asset(&session, &path_only("local", "/work/a.png"), Some(&loc), false).unwrap().uri,
+            "file:///work/a.png"
+        );
+
+        // Legacy hash without blobID -> lazy URI; audio/document skipped; invalid blob URIs rejected.
+        let legacy = from_asset(&session, &base(serde_json::json!({})), None, false).unwrap();
+        assert_eq!(&*legacy.uri, format!("lazy:ses_1:{hash}"));
+        assert!(
+            from_asset(&session, &base(serde_json::json!({ "type": "audio", "mime": "audio/mpeg" })), None, true)
+                .is_none()
+        );
+        assert!(
+            from_asset(
+                &session,
+                &base(serde_json::json!({ "type": "document", "mime": "application/pdf" })),
+                None,
+                true
+            )
+            .is_none()
+        );
+        assert_eq!(blob("blob:../escape"), None);
+        assert_eq!(blob("blob:blob_abc:short"), None);
+    }
 }

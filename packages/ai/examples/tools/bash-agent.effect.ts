@@ -5,7 +5,7 @@ import { NodeServices } from "@effect/platform-node"
 // #region hero
 import { Effect, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { AI, ai, Message, tool, ToolFailure } from "@opencode/ai/effect"
+import { AI, ai, Message, StreamEvent, tool, ToolFailure } from "@opencode/ai/effect"
 import { anthropic } from "@opencode/ai/providers"
 // #endregion hero
 
@@ -95,13 +95,13 @@ export const program = Effect.acquireUseRelease(
         execute: ({ command }) => runInFixture(command, dir),
       })
 
-      const result = yield* ai.collect(
-        ai.loop({
+      const result = yield* ai
+        .loop({
           model: anthropic().model("claude-sonnet-5"),
           prompt: "How many TypeScript files are in this repo?",
           tools: [bash],
-        }),
-      )
+        })
+        .pipe(StreamEvent.collect)
       return Message.text(result.message)
     }),
   (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
@@ -127,14 +127,15 @@ export function heroExample() {
   })
 
   const result = ai
-    .collect(
-      ai.loop({
-        model: anthropic().model("claude-sonnet-5"),
-        prompt: "How many TypeScript files are in this repo?",
-        tools: [bash],
-      }),
+    .loop({
+      model: anthropic().model("claude-sonnet-5"),
+      prompt: "How many TypeScript files are in this repo?",
+      tools: [bash],
+    })
+    .pipe(
+      StreamEvent.collect,
+      Effect.map((r) => Message.text(r.message)),
     )
-    .pipe(Effect.map((r) => Message.text(r.message)))
 
   return Effect.runPromise(
     result.pipe(Effect.provide(AI.layerFetch)),

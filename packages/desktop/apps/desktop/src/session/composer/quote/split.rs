@@ -1,4 +1,4 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("composer_quote")]`) for
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("annotations_ui", symbol = "composer_quote")]`) for
 //! `opencode-feature-annotations::quote` (timeline/Markdown/terminal quote toolbar, composer
 //! comment cards, and floating quote-comment editor), decoupled from `#[rune::split("annotations")]`.
 //!
@@ -7,8 +7,8 @@
 //! `wasm32`, active timeline/Markdown selections are buffered in `QUOTE_SPLIT` so right-click
 //! Copy/Quote and `context.addSelection` stay synchronous, empty composer quote docks return
 //! `Vec::new()` in O(1) without loading the chunk, and restored or freshly attached quote cards
-//! render immediately via `session_view` while `composer_quote` warms on demand (file-only line
-//! comment cards do not trigger loading `composer_quote`).
+//! render immediately via `session_view` while `annotations_ui` warms on demand (file-only line
+//! comment cards do not trigger `QUOTE_SPLIT` to request `annotations_ui`).
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -33,7 +33,7 @@ use crate::App;
 mod loader {
     use super::{QuoteModule, build_module};
 
-    #[rune::split("composer_quote")]
+    #[rune::split("annotations_ui", symbol = "composer_quote")]
     pub(super) async fn load_composer_quote_module() -> QuoteModule { build_module() }
 }
 
@@ -98,10 +98,10 @@ pub(crate) fn swallow_pending_key(s: &App, ev: &rune::KeyEvent, tx: &Tx) -> bool
 }
 
 pub(crate) fn render_editor_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
-    dispatch!(s, quote::editor::view::<App>(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), |m| (m.editor_view)(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), lazy::render_pending_overlay(s, cx))
+    dispatch!(s, { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); quote::editor::view::<App>(s, &p, cx).into_iter().collect() }, |m| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (m.editor_view)(s, &p, cx).into_iter().collect() }, lazy::render_pending_overlay(s, cx))
 }
 pub(crate) fn render_toolbar_overlay(s: &App, cx: &mut Cx<App>) -> Vec<El> {
-    dispatch!(s, quote::toolbar::<App>(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), |m| (m.toolbar)(s, &crate::palette::pal(s.dark(cx)), cx).into_iter().collect(), lazy::toolbar_unloaded(s))
+    dispatch!(s, { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); quote::toolbar::<App>(s, &p, cx).into_iter().collect() }, |m| { let p = crate::shell::focus_mode::enter_overlay_palette(s, cx); (m.toolbar)(s, &p, cx).into_iter().collect() }, lazy::toolbar_unloaded(s))
 }
 pub(super) fn chips(s: &App, p: &Pal) -> Vec<El> {
     dispatch!(s, quote::cards::chips::<App>(s, p), |m| (m.chips)(s, p), lazy::chips_unloaded(s, p))
@@ -733,7 +733,8 @@ pub(crate) mod lazy {
         let Route::Session { server, .. } = &*s.route else { schedule_poll_now(s); return Vec::new(); };
         if !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) { schedule_poll_now(s); return Vec::new(); }
         if split.slot.value().is_some() { schedule_poll_now(s); }
-        let p = &crate::palette::pal(s.dark(cx));
+        let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+        let p = &*hud;
         let body = LazyView::new(&split.slot).region("quote-split-region", t!("session.quote.addComment")).region_role("group")
             .placeholder(|| split_pending::skeleton(p))
             .failed(|err| split_pending::failed(p, err, SURFACE_NAME, retry_load, on_close_dismiss))

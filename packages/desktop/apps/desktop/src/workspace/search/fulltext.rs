@@ -7,6 +7,7 @@ pub use opencode_feature_workspace_tools::fulltext::*;
 use std::borrow::Cow;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -226,6 +227,44 @@ impl FulltextHost for App {
             .map(|t| (t.title.as_str(), t.directory.as_str()))
     }
 
+    fn archived_session(&self, id: &str) -> Option<&SessionInfo> {
+        let active = crate::servers::runtime::active(self);
+        self.sidebar_inbox
+            .state_untracked()
+            .archives
+            .iter()
+            .find(|(k, _)| same_peer_key(k, active))?
+            .1
+            .list
+            .iter()
+            .find(|s| s.id == id && s.parent.is_none())
+    }
+
+    fn allow_fallback_session(&self, server: &str, session_id: &str, archived: bool) -> bool {
+        let target = ServerKey::new(server);
+        let states = rune::Tracked::untracked(&self.services.session_states);
+        if states.get(server, session_id) == Some(crate::session_state::Resolution::NotFound)
+            || states.parent(server, session_id).is_some()
+            || crate::undo::is_pending_delete(self, &target, session_id)
+            || crate::session_menu::is_deleting(self, &target, session_id)
+        {
+            return false;
+        }
+        if same_peer_key(self.checkout.active_untracked(), &target) {
+            if self.session_untracked(session_id).is_some_and(|s| s.parent.is_some()) {
+                return false;
+            }
+            if !archived
+                && !self.launch.lists_saved(server)
+                && matches!(self.launch.phase(server), Some(crate::launch::Phase::Connected))
+                && rune::Tracked::untracked(&self.recent_page).is_complete()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     fn with_storage(&self, op: Box<dyn FnOnce(&Storage) + Send>) {
         crate::storage::with_storage(op);
     }
@@ -265,9 +304,5 @@ impl App {
 
     pub(crate) fn fulltext_rows(&self, _which: Surface) -> &[Row] {
         &[]
-    }
-
-    pub(crate) fn fulltext_row(&self, _which: Surface, _id: &str) -> Option<(Arc<[Row]>, usize)> {
-        None
     }
 }

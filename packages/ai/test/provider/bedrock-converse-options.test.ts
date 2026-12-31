@@ -36,9 +36,13 @@ describe("Bedrock Converse options", () => {
       expect(yield* fields(bedrock("openai.gpt-oss-120b-1:0", { effort: "low" }))).toEqual({ reasoning_effort: "low" })
       expect(yield* fields(bedrock("openai.gpt-5.6", { effort: "low" }))).toEqual({ reasoning: { effort: "low" } })
       expect(yield* fields(bedrock("us.xai.grok-4.6", { effort: "low" }))).toEqual({ reasoning: { effort: "low" } })
+      expect(yield* fields(bedrock("us.amazon.ergo-1.0", { effort: "low" }))).toEqual({ reasoning: { effort: "low" } })
       expect(yield* fields(bedrock("us.amazon.nova-2-lite-v1:0", { effort: "medium" }))).toEqual({
         reasoningConfig: { type: "enabled", maxReasoningEffort: "medium" },
       })
+      for (const id of ["us.moonshotai.kimi-k3.1", "us.zai.glm-5.3", "deepseek.v3.2", "qwen.qwen3-32b-v1:0"]) {
+        expect(yield* fields(bedrock(id, { effort: "high" }))).toEqual({ reasoning_effort: "high" })
+      }
     }),
   )
 

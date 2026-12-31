@@ -329,7 +329,7 @@ fn enhance_uncached(src: &str, streaming: bool) -> PreparedStream {
 #[inline(never)]
 fn enhance_uncached_cold(src: &str, streaming: bool) -> PreparedStream {
     let mut edits = Vec::new();
-    scan_from(src, ScanArgs::fresh(streaming, false, false), &mut edits);
+    scan_from(src, ScanArgs::fresh(streaming, false, false, super::lock_short_headers()), &mut edits);
     if edits.is_empty() {
         return PreparedStream::Borrowed;
     }
@@ -396,7 +396,7 @@ fn prepare_enhanced_stream(
                 }
             })
         });
-        if let Some(mut st) = taken {
+        if let Some(mut st) = taken.filter(|st| st.lock_headers == super::lock_short_headers()) {
             st.advance(src, false, false, false, false);
             st.mark_mutating_tail();
             return PreparedStream::Cached { st, reinstall: None };
@@ -418,7 +418,9 @@ fn prepare_enhanced_stream(
     let Some(prev) = prev else {
         return enhance_uncached(src, streaming);
     };
-    if let CacheEffect::Taken(mut st) = prev {
+    if let CacheEffect::Taken(mut st) = prev
+        && st.lock_headers == super::lock_short_headers()
+    {
         match (&st.prefix, key.verified_epoch) {
             (
                 PrefixCheck::Verified { epoch: pe, validated_len, last_src_len, last_streaming },

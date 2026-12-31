@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::crx::is_valid_ext_id;
-use crate::integrity::{is_real_dir, read_regular_file_bounded};
+use crate::integrity::{is_real_dir, is_reparse_or_symlink, read_regular_file_bounded};
 use crate::manifest::{
     compare_versions, display_name, extension_access, extension_compatibility,
     extension_icon_data_url, extension_label, read_manifest,
@@ -185,26 +185,43 @@ pub fn cmp_name_icase(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 fn locate_profiles(def: &BrowserDef) -> Vec<(String, String, PathBuf)> {
-    if !is_real_dir(&def.root) {
+    let Some(root) = resolve_browser_root(&def.root) else {
         return Vec::new();
-    }
+    };
     if def.flat {
-        return if is_real_dir(&def.root.join("Extensions")) {
-            vec![("default".into(), "Default".into(), def.root.clone())]
+        return if is_real_dir(&root.join("Extensions")) {
+            vec![("default".into(), "Default".into(), root)]
         } else {
             Vec::new()
         };
     }
-    let names = local_state_profiles(&def.root);
+    let names = local_state_profiles(&root);
     let mut found = Vec::new();
     for (id, name) in names {
-        let dir = def.root.join(&id);
+        let dir = root.join(&id);
         if is_real_dir(&dir) && is_real_dir(&dir.join("Extensions")) {
             found.push((id, name, dir));
         }
     }
     found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     found
+}
+
+/// Resolves a browser's top-level `User Data` directory, allowing a user-configured local symlink
+/// or NTFS junction (such as redirecting `User Data` off the system drive) while refusing UNC,
+/// network, and device targets via [`browser_policy::resolve_local_root`]. Entries inside the
+/// resolved root (`Local State`, profile dirs, `Extensions/`, and extension contents) remain
+/// strictly non-symlink.
+fn resolve_browser_root(root: &Path) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(root).ok()?;
+    if !is_reparse_or_symlink(&meta) {
+        // Preserve the original path spelling for non-alias roots so existing persisted
+        // `StoredExtension::origin` strings continue to match.
+        return meta.is_dir().then(|| root.to_path_buf());
+    }
+    let verified = browser_policy::resolve_local_root(root.to_str()?).ok()?;
+    let resolved = PathBuf::from(verified.path);
+    (verified.is_dir && is_real_dir(&resolved)).then_some(resolved)
 }
 
 fn local_state_profiles(root: &Path) -> Vec<(String, String)> {

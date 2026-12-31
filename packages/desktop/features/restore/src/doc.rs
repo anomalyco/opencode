@@ -246,6 +246,7 @@ impl<'de> Deserialize<'de> for WireTabInfo {
                         "title" => info.title = map.next_value::<StrictLenientString>()?.0,
                         "directory" => info.directory = map.next_value::<StrictLenientString>()?.0,
                         "prompted" => info.prompted = map.next_value::<StrictLenientBool>()?.0,
+                        "archived" => info.archived = map.next_value::<StrictLenientBool>()?.0,
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }

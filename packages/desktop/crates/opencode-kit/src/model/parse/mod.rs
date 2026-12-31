@@ -11,7 +11,7 @@ pub(crate) use wire::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 use serde_json::Value;
 
 use super::{
-    Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
+    Assistant, AssistantCold, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
     PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
@@ -31,8 +31,16 @@ pub fn parse_session(p: &Value) -> SessionInfo {
     let (outcome, custom_outcome) = SessionOutcome::parse(p["outcome"].as_str());
     let revert = p["revert"]["messageID"].as_str().map(Box::<str>::from);
     let archived = OptTimestamp::from_option(p["time"]["archived"].as_i64());
+    let id = p["id"].as_str().unwrap_or("");
+    let marker = &p["metadata"]["codemodeAgent"];
+    let codemode_run = intern_parent_opt(
+        (marker["childID"].as_str() == Some(id))
+            .then(|| marker["runID"].as_str())
+            .flatten()
+            .filter(|run| !run.is_empty()),
+    );
     let mut info = SessionInfo {
-        id: SharedStr::new(p["id"].as_str().unwrap_or("")),
+        id: SharedStr::new(id),
         parent: intern_parent_opt(p["parentID"].as_str()),
         project: intern_project(p["projectID"].as_str().unwrap_or("")),
         title: Box::from(p["title"].as_str().unwrap_or("")),
@@ -46,8 +54,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         agent: intern_agent_opt(p["agent"].as_str().unwrap_or("")),
         created: i(&p["time"]["created"]),
         outcome,
-        cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
-        browser: BrowserGrant::of(&p["permissions"]),
+        cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"]), codemode_run),
     };
     info.set_workspace_id(p["location"]["workspaceID"].as_str().map(Box::from));
     info

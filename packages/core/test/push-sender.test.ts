@@ -1,15 +1,18 @@
 import { beforeEach, describe, expect } from "bun:test"
 import { createDecipheriv, createECDH, hkdfSync } from "node:crypto"
-import { Effect } from "effect"
-import { KV } from "@opencode/core/kv"
+import { Effect, Layer, Option, Schema } from "effect"
 import { Bus } from "@opencode/core/bus"
+import { KV } from "@opencode/core/kv"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { PushCrypto } from "@opencode/core/push/crypto"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
+import { Document, Info, type Entry } from "@opencode/schema/config"
+import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Push } from "@opencode/schema/push"
 import { Session } from "@opencode/schema/session"
-import { LayerNode } from "@opencode/util/effect/layer-node"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { advance, drain } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 
@@ -21,6 +24,22 @@ interface Call {
 }
 
 let calls: Call[] = []
+let configEntries: Entry[] = []
+
+const decodeConfig = Schema.decodeUnknownSync(Info)
+const policyDoc = (...policies: ConfigPolicy.Info[]) => new Document({ type: "document", info: decodeConfig({ policies }) })
+
+const locationsLayer = Layer.succeed(LocationServiceMap.Service, {
+  get: () => Layer.empty as never,
+  contextEffect: () => Effect.die("unused"),
+  contextEffectOption: () => Effect.succeed(Option.none()),
+  cachedContexts: () => Effect.succeed([]),
+  invalidate: () => Effect.void,
+  reload: Effect.void,
+  keys: Effect.succeed([]),
+  has: () => Effect.succeed(false),
+  configEntries: () => Effect.sync(() => configEntries),
+})
 
 const relay = async (input: Request | string | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : input)
@@ -37,7 +56,10 @@ const relay = async (input: Request | string | URL, init?: RequestInit) => {
 
 const it = testEffect(
   LayerNode.compile(LayerNode.group([PushSender.node, PushList.node, KV.node, Bus.node]), {
-    replacements: [LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(relay))],
+    replacements: [
+      LayerNodePlatform.httpFetch.replace(LayerNodePlatform.fetchLayer(relay)),
+      LocationServiceMap.node.replace(locationsLayer),
+    ],
   }),
 )
 
@@ -105,6 +127,7 @@ const ids = {
 
 beforeEach(() => {
   calls = []
+  configEntries = []
 })
 
 describe("PushCrypto", () => {
@@ -309,6 +332,30 @@ describe("PushSender", () => {
           data: question.data,
         }),
       )
+    }),
+  )
+
+  it.effect("skips sending and clearing notifications while experimental.server.pair policy is deny", () =>
+    Effect.gen(function* () {
+      const sender = yield* PushSender.Service
+      yield* phone(ids.ok, "ok")
+
+      configEntries = [policyDoc({ action: "experimental.server.pair", resource: "*", effect: "deny" })]
+      yield* sender.send(finished)
+      yield* drain
+      expect(calls).toEqual([])
+
+      // Lifting the policy allows delivery again.
+      configEntries = []
+      yield* sender.send(finished)
+      yield* advance(() => calls.length === 1)
+      expect(calls).toHaveLength(1)
+
+      // Re-applying deny skips outbound clear requests too.
+      configEntries = [policyDoc({ action: "experimental.server.pair", resource: "*", effect: "deny" })]
+      yield* sender.clear([sessionID], 2_000)
+      yield* drain
+      expect(calls).toHaveLength(1)
     }),
   )
 })

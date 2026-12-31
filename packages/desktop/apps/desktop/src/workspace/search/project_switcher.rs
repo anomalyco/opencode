@@ -6,6 +6,7 @@ use opencode_feature_switcher::project::{
     ListedServer, ProjectSwitcher, ProjectSwitcherHost, ServerKind, apply_branch_answer,
 };
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -47,12 +48,8 @@ impl ProjectSwitcherHost for App {
         App::project_worktrees(self, id, root)
     }
 
-    fn offers_scratch(&self) -> bool {
-        self.is_draft_route() && crate::start_location::no_project(self)
-    }
-
-    fn choose_scratch(&mut self, tx: &mut Tx) {
-        self.start_scratch(crate::start_location::Scratch::Pick, tx);
+    fn home_folder(&self) -> Option<Cow<'_, str>> {
+        App::home_folder(self)
     }
 
     fn is_draft_route(&self) -> bool {

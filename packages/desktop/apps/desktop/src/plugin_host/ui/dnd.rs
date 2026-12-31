@@ -14,6 +14,7 @@ use rune::{Drag, DragPayload, El, Key, KeyEvent, Live, Phase, Pick, Picked, Tx, 
 use rune_psychoscript::{Data, NodeArgs, Press};
 use rustc_hash::FxHashMap;
 
+use super::surface::press_if_present;
 use crate::App;
 use crate::plugin_host::cx;
 
@@ -371,8 +372,8 @@ pub(crate) fn drag_item(a: &mut NodeArgs) -> Result<El, String> {
     let label = a.string("label").filter(|s| !s.is_empty()).map(str::to_owned);
     let user_key = a.string("key").map(str::to_owned);
     let disabled = a.flag("disabled");
-    let on_start = a.press_later("onDragStart");
-    let on_end = a.press_later("onDragEnd");
+    let on_start = press_if_present(a, "onDragStart");
+    let on_end = press_if_present(a, "onDragEnd");
     let plugin: Rc<str> = cx::rendering().unwrap_or_else(|| Rc::from("plugin"));
 
     let mut out = col().children(std::mem::take(&mut a.children));
@@ -394,8 +395,8 @@ pub(crate) fn drag_item(a: &mut NodeArgs) -> Result<El, String> {
 pub(crate) fn drop_zone(a: &mut NodeArgs) -> Result<El, String> {
     let group = a.string("group").unwrap_or_default().to_owned();
     let disabled = a.flag("disabled");
-    let on_drag_over = a.press_later("onDragOver");
-    let on_drop = a.press_later("onDrop");
+    let on_drag_over = press_if_present(a, "onDragOver");
+    let on_drop = press_if_present(a, "onDrop");
     let plugin: Rc<str> = cx::rendering().unwrap_or_else(|| Rc::from("plugin"));
     let raw_key = a.string("key").map(str::to_owned);
     let (surface, user_key, full_key) = RENDERING_ZONES.with(|slot| match &mut *slot.borrow_mut() {

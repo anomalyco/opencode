@@ -11,8 +11,8 @@
 //!   (outside backtick code spans, HTML tags, and links) so `224 MB` never splits across lines
 //!   without polluting copied inline code or breaking `code_links`.
 //! - Promotes plain unaligned (`---`) column separators to right-aligned (`---:`) when at least
-//!   65 % of non-empty body cells match a strict numeric/metric grammar (skipped on an open
-//!   trailing table while `streaming` is true to prevent mid-stream column jitter).
+//!   65 % of non-placeholder body cells match the numeric/metric grammar (reconciled idempotently
+//!   once at least one completed body row is folded so numeric columns do not snap on stream end).
 
 mod active_stream;
 mod open_table;
@@ -141,10 +141,18 @@ enum SettleGate {
     Frozen,
 }
 
+/// Whether short headers (`<= 16` chars) are glued with NBSP. `Optimal` disables this so its
+/// breakpoint solver can wrap long headers over narrow data columns cleanly.
+#[inline]
+fn lock_short_headers() -> bool {
+    opencode_ui::readability::table_columns() != opencode_ui::readability::TableColumns::Optimal
+}
+
 struct ScanArgs {
     streaming: bool,
     verified: bool,
     capture_open: bool,
+    lock_headers: bool,
     start_cursor: usize,
     start_settled: usize,
     start_fence: FenceState,
@@ -153,11 +161,12 @@ struct ScanArgs {
 }
 
 impl ScanArgs {
-    const fn fresh(streaming: bool, verified: bool, capture_open: bool) -> Self {
+    const fn fresh(streaming: bool, verified: bool, capture_open: bool, lock_headers: bool) -> Self {
         Self {
             streaming,
             verified,
             capture_open,
+            lock_headers,
             start_cursor: 0,
             start_settled: 0,
             start_fence: FenceState::Open,
@@ -279,7 +288,7 @@ fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
                                 break;
                             }
                             if row_count == 0 {
-                                collect_header_edits(src, &h_cells, edits);
+                                collect_header_edits(src, &h_cells, args.lock_headers, edits);
                                 header_edits_len = edits.len() - edits_before;
                             }
                             if let Some((p_start, p_end)) = prev_row.take() {
@@ -321,6 +330,8 @@ fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
                                     );
                                 }
                                 apply_sep_edits_at(&cols, edits_before + header_edits_len, edits)
+                            } else if nl_rows >= 1 {
+                                apply_sep_edits_at(&cols, edits_before + header_edits_len, edits)
                             } else {
                                 0
                             };
@@ -345,7 +356,7 @@ fn scan_from(src: &str, args: ScanArgs, edits: &mut Vec<Edit>) -> ScanStep {
                                             base_edits_len: edits_before,
                                             header_edits_len,
                                             sep_edits_len,
-                                            sep_applied: !is_open_trailing,
+                                            sep_applied: !is_open_trailing || nl_rows >= 1,
                                             cols,
                                             scan_pos: nl_scan_pos,
                                             last_row_start: last_nl_start,
@@ -652,10 +663,10 @@ fn for_each_plain_space(src: &str, cell: Range<usize>, f: &mut dyn FnMut(usize))
     }
 }
 
-fn collect_header_edits(src: &str, cells: &[Range<usize>], edits: &mut Vec<Edit>) {
+fn collect_header_edits(src: &str, cells: &[Range<usize>], lock_headers: bool, edits: &mut Vec<Edit>) {
     for r in cells {
         let cell = &src[r.clone()];
-        let vis = visible_len(cell);
+        let vis = if lock_headers { visible_len(cell) } else { 0 };
         if vis > 0 && vis <= 16 && memchr::memchr(b' ', cell.as_bytes()).is_some() {
             for_each_plain_space(src, r.clone(), &mut |pos| {
                 edits.push(Edit { pos, old_len: 1, rep: "\u{00A0}" });

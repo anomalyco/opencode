@@ -540,7 +540,7 @@ function Announcement() {
   // The chosen announcement's shorter phone line, when it has one (announcement.ts).
   const phone = () => {
     const entry = item()
-    return entry && "phone" in entry ? entry.phone : undefined
+    return entry && "phone" in entry && typeof entry.phone === "string" ? entry.phone : undefined
   }
 
   return (

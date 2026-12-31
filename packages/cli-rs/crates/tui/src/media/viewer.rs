@@ -521,17 +521,39 @@ impl Viewer {
         self.paint_count();
     }
 
+    pub(crate) fn session(&self) -> Option<SessionID> {
+        self.session.borrow().clone()
+    }
+
     pub(crate) fn follows(&self, session: &SessionID) -> bool {
         self.session.borrow().as_ref() == Some(session)
     }
 
     /// Shows `items`, the gallery as read so far, around the current item, which goes on playing or staying zoomed.
-    /// Until the scan ends, a gallery without the current item waits.
-    pub(crate) fn update_items(&self, tui: &Tui, items: Vec<MediaItem>, scanning: bool) {
-        let source = media_source(&self.current());
-        if let Some(index) = items.iter().position(|item| media_source(item) == source) {
+    /// Until the scan ends, a gallery without the current item waits; once settled, removal closes an empty viewer or
+    /// clamps the index and reloads.
+    pub(crate) fn update_items(self: &Rc<Self>, tui: &Rc<Tui>, items: Vec<MediaItem>, scanning: bool) {
+        let (source, id) = {
+            let current = self.current();
+            (media_source(&current), current.id.clone())
+        };
+        let found = items
+            .iter()
+            .position(|item| media_source(item) == source)
+            .or_else(|| items.iter().position(|item| item.id == id));
+        if let Some(index) = found {
             *self.items.borrow_mut() = items;
             self.index.set(index);
+        } else if !scanning {
+            if items.is_empty() {
+                return close(tui);
+            }
+            let index = self.index.get().min(items.len() - 1);
+            *self.items.borrow_mut() = items;
+            self.index.set(index);
+            self.scanning.set(false);
+            self.start.set(Playback { time: None, playing: None, ..self.start.get() });
+            return self.load(tui);
         }
         self.scanning.set(scanning);
         self.paint_count();

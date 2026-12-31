@@ -50,4 +50,16 @@ describe("ConfigWatch.plan", () => {
       ),
     ).toContainEqual({ path: directory, type: "entries", names: ["custom.json"] })
   })
+
+  test("watches the parent of an external symlink target", () => {
+    const global = AbsolutePath.make(path.resolve("watch-plan-global"))
+    const dotfiles = path.resolve("watch-plan-dotfiles")
+    const present = { ...sources, global }
+    expect(ConfigWatch.plan(present, [path.join(global, "shared.json")])).toEqual(ConfigWatch.plan(present))
+    expect(Array.from(ConfigWatch.plan(present, [path.join(dotfiles, "opencode.json")]).values())).toContainEqual({
+      path: dotfiles,
+      type: "entries",
+      names: ["opencode.json"],
+    })
+  })
 })

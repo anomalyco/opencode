@@ -5,12 +5,13 @@
 
 use std::sync::Arc;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::minimax;
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
-    AssistantContentPart, AuthSource, Client, FinishReason, HttpRequest, HttpResponse, Message,
-    ModelDefinition, Request, StreamEvent, TextResponse, ToolChoice, ToolDefinition,
-    ToolResultPart, ToolResultValue, Transport, TransportError,
+    AssistantContentPart, AuthSource, Client, FinishReason, Message, StreamEvent, TextRequest,
+    TextResponse, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, Transport,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -52,7 +53,7 @@ fn paris_weather_tool() -> ToolDefinition {
     ToolDefinition::new("get_weather", "Get the current weather in a city", schema)
 }
 
-async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
+async fn collect_events(client: &Client, req: TextRequest) -> (TextResponse, Vec<StreamEvent>) {
     let stream = client.stream(req).await.expect("stream opens");
     opencode_ai_replay::collect_stream_events(stream)
         .await
@@ -95,7 +96,7 @@ fn minimax_composes_messages_chat_and_responses_with_owned_endpoints() {
         assert_eq!(model.provider(), "minimax");
         assert_eq!(model.metadata_key(), "minimax");
         let compiled = client
-            .compile_request(&Request::prompt(model, "Hello"))
+            .compile_request(&TextRequest::prompt(model, "Hello"))
             .unwrap();
         assert_eq!(compiled.http_request.url, expected_url);
         assert_eq!(
@@ -128,7 +129,7 @@ fn minimax_honors_explicit_auth_and_custom_api_bases() {
         .auth(AuthSource::header("x-api-key", "gateway-key"))
         .model("custom-model");
     let compiled = client
-        .compile_request(&Request::prompt(model.clone(), "Hello"))
+        .compile_request(&TextRequest::prompt(model.clone(), "Hello"))
         .unwrap();
     assert_eq!(
         model.base_url(),
@@ -164,7 +165,7 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let messages = client
         .compile_request(
-            &Request::prompt(provider.model("MiniMax-M3"), "Hello").provider_options(
+            &TextRequest::prompt(provider.model("MiniMax-M3"), "Hello").native(
                 opencode_ai::providers::anthropic::AnthropicOptions::new()
                     .thinking(opencode_ai::providers::anthropic::AnthropicThinking::adaptive()),
             ),
@@ -175,9 +176,9 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let chat = client
         .compile_request(
-            &Request::prompt(provider.chat("MiniMax-M3"), "Hello")
+            &TextRequest::prompt(provider.chat("MiniMax-M3"), "Hello")
                 .max_tokens(128)
-                .provider_options(
+                .native(
                     minimax::MiniMaxChatOptions::new()
                         .thinking(json!({ "type": "disabled" }))
                         .reasoning_split(false),
@@ -195,8 +196,10 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let responses = client
         .compile_request(
-            &Request::prompt(provider.responses("MiniMax-M3"), "Hello")
-                .reasoning_effort(opencode_ai::ReasoningEffort::Minimal),
+            &TextRequest::prompt(provider.responses("MiniMax-M3"), "Hello").native(
+                opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Minimal),
+            ),
         )
         .unwrap();
     assert_eq!(responses.body["reasoning"], json!({ "effort": "minimal" }));
@@ -254,24 +257,24 @@ async fn replays_all_minimax_text_cassettes() {
         let mut def = ModelDefinition::api(*api);
         match opt {
             Some("adaptive") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::adaptive()),
                 );
             }
             Some("messages-disabled") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled()),
                 );
             }
             Some("disabled") => {
-                def = def.provider_options(
+                def = def.native(
                     minimax::MiniMaxChatOptions::new().thinking(json!({ "type": "disabled" })),
                 );
             }
             Some("none") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                         .reasoning_effort(opencode_ai::ReasoningEffort::None),
                 );
@@ -281,7 +284,7 @@ async fn replays_all_minimax_text_cassettes() {
         let model = provider.model_with(*model_id, def).unwrap();
         let (res, events) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -325,7 +328,7 @@ async fn replays_minimax_messages_named_tool_call() {
         .model("MiniMax-M3");
     let (res, events) = collect_events(
         &client,
-        Request::prompt(
+        TextRequest::prompt(
             model,
             "Use get_weather to look up the current weather in Paris.",
         )
@@ -376,13 +379,13 @@ async fn replays_all_minimax_tool_loop_cassettes() {
         let mut def = ModelDefinition::api(*api);
         match opt {
             Some("adaptive") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::anthropic::AnthropicOptions::new()
                         .thinking(opencode_ai::providers::anthropic::AnthropicThinking::adaptive()),
                 );
             }
             Some("minimal") => {
-                def = def.provider_options(
+                def = def.native(
                     opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                         .reasoning_effort(opencode_ai::ReasoningEffort::Minimal),
                 );
@@ -393,7 +396,7 @@ async fn replays_all_minimax_tool_loop_cassettes() {
 
         let (first, first_events) = collect_events(
             &client,
-            Request::prompt(model.clone(), prompt)
+            TextRequest::prompt(model.clone(), prompt)
                 .tools([paris_weather_tool()])
                 .tool_choice(ToolChoice::auto())
                 .max_tokens(1536),
@@ -438,7 +441,7 @@ async fn replays_all_minimax_tool_loop_cassettes() {
 
         let (second, _) = collect_events(
             &client,
-            Request::messages(model, follow_up_msgs)
+            TextRequest::messages(model, follow_up_msgs)
                 .tools([paris_weather_tool()])
                 .tool_choice(ToolChoice::None)
                 .max_tokens(1536),

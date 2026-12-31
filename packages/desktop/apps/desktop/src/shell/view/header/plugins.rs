@@ -30,6 +30,7 @@ pub(crate) use context::{ContextSnapshot, context_snapshot};
 const CONTEXT_ORDER: i64 = 10;
 /// Slot order of the bundled `details` button trigger in `session.header`.
 const DETAILS_ORDER: i64 = 20;
+const _: () = assert!(CONTEXT_ORDER < DETAILS_ORDER);
 /// Default shortcut bound by bundled `plugins/details/init.js` (`AddCommand("toggle")`).
 const DETAILS_DEFAULT_BIND: &str = "mod+shift+y";
 
@@ -44,6 +45,7 @@ struct HeaderPluginsEntry {
     details_bind_found: bool,
     details_bind_hash: u64,
     details_keycaps: Rc<[String]>,
+    header_slots_hash: u64,
 }
 
 fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) -> bool {
@@ -84,8 +86,8 @@ fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> 
 fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<HeaderPluginsEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static CACHE: std::cell::RefCell<Vec<HeaderPluginsEntry>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     let plugins_id = rune::Tracked::id(&s.plugins);
     let plugins_ver = rune::Tracked::version(&s.plugins);
@@ -106,25 +108,32 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
         let plugins = rune::Tracked::untracked(&s.plugins);
         let context_on = compute_native_enabled(plugins, "context");
         let details_on = compute_native_enabled(plugins, "details");
-        let (details_bind_found, details_bind_hash, details_keycaps) = if details_on {
-            let mut found = false;
-            let mut hash = 0u64;
-            let mut keycaps = None;
-            for (_, p) in plugins.listed() {
-                let c = p.half.contribs.borrow();
-                if let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle") {
-                    found = true;
-                    let mut bh = std::hash::DefaultHasher::new();
-                    cmd.spec.bind.as_deref().hash(&mut bh);
-                    hash = bh.finish();
-                    keycaps = Some(compute_details_keycaps(cmd.spec.bind.as_deref()));
-                    break;
-                }
+        let mut slots_hasher = rustc_hash::FxHasher::default();
+        let mut details_bind_found = false;
+        let mut details_bind_hash = 0u64;
+        let mut details_keycaps = None;
+        for (_, p) in plugins.listed() {
+            let c = p.half.contribs.borrow();
+            for sl in c.slots.iter().filter(|sl| sl.spec.at == SlotName::SessionHeader) {
+                (p.half.id.as_ref(), sl.key).hash(&mut slots_hasher);
             }
-            (found, hash, Rc::<[String]>::from(keycaps.unwrap_or_else(|| compute_details_keycaps(None))))
+            if details_on
+                && !details_bind_found
+                && let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle")
+            {
+                details_bind_found = true;
+                let mut bh = std::hash::DefaultHasher::new();
+                cmd.spec.bind.as_deref().hash(&mut bh);
+                details_bind_hash = bh.finish();
+                details_keycaps = Some(compute_details_keycaps(cmd.spec.bind.as_deref()));
+            }
+        }
+        let details_keycaps = if details_on {
+            Rc::<[String]>::from(details_keycaps.unwrap_or_else(|| compute_details_keycaps(None)))
         } else {
-            (false, 0u64, Rc::<[String]>::from([]))
+            Rc::<[String]>::from([])
         };
+        let header_slots_hash = slots_hasher.finish();
         let next = HeaderPluginsEntry {
             plugins_id,
             plugins_ver,
@@ -136,15 +145,16 @@ fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
             details_bind_found,
             details_bind_hash,
             details_keycaps,
+            header_slots_hash,
         };
         let idx = if let Some(pos) = entries.iter().position(|e| e.plugins_id == plugins_id) {
             entries[pos] = next;
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
         f(&entries[idx]);
@@ -214,6 +224,12 @@ pub(crate) fn version(s: &App) -> u64 {
     h.finish()
 }
 
+/// Cached hash of listed `session.header` slot registrations (`(plugin_id, key)`), excluding live
+/// plugin surface versions so in-place slot updates do not reset a settled `HeaderFit`.
+pub(super) fn header_slots_hash(s: &App) -> u64 {
+    with_header_plugins(s, |e| e.header_slots_hash)
+}
+
 /// Builds all `session.header` action triggers for `info`, interleaving native `context` (order
 /// 10) and `details` (order 20) triggers with any third-party or overridden `session.header`
 /// plugin slots in exact declared `order`.
@@ -235,8 +251,29 @@ pub(super) fn header_actions(
 
     let plugin_els =
         crate::plugin_host::slot_with_orders(s, p, "session.header", &info.id, true, compact);
-    // Stable sort: with no plugin slots this keeps `context` (10) before `details` (20).
-    let mut ordered: Vec<(i64, El)> = Vec::with_capacity(plugin_els.len() + 2);
+    let native_len = usize::from(ctx_el.is_some()) + usize::from(det_el.is_some());
+    if plugin_els.len() <= 1 {
+        let mut out = Vec::with_capacity(native_len + plugin_els.len());
+        let mut pending = plugin_els.into_iter().next();
+        if let Some(el) = ctx_el {
+            if let Some((_, p_el)) = pending.take_if(|(order, _)| *order < CONTEXT_ORDER) {
+                out.push(p_el);
+            }
+            out.push(el);
+        }
+        if let Some(el) = det_el {
+            if let Some((_, p_el)) = pending.take_if(|(order, _)| *order < DETAILS_ORDER) {
+                out.push(p_el);
+            }
+            out.push(el);
+        }
+        if let Some((_, p_el)) = pending {
+            out.push(p_el);
+        }
+        return out;
+    }
+    // Stable sort: keeps `context` (10) before `details` (20) and breaks ties by insertion order.
+    let mut ordered: Vec<(i64, El)> = Vec::with_capacity(native_len + plugin_els.len());
     ordered.extend(ctx_el.map(|el| (CONTEXT_ORDER, el)));
     ordered.extend(det_el.map(|el| (DETAILS_ORDER, el)));
     ordered.extend(plugin_els);
@@ -298,10 +335,12 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
         let tooltip = plugin_message(s, "details", lang, "tooltip", "Session details");
         let keys = details_keycaps(s);
 
-        let mut btn = row()
-            .role("button")
-            .label(title.as_ref())
-            .has_popup(rune::HasPopup::Dialog)
+        let base = row().role("button");
+        let mut btn = match title {
+            Cow::Borrowed(t) => base.label_static(t),
+            Cow::Owned(t) => base.label(t),
+        }
+        .has_popup(rune::HasPopup::Dialog)
             .expanded(open)
             .help(tooltip.into_owned())
             .size(28.0, 28.0)

@@ -166,6 +166,8 @@ export const Plugin = {
                   return new ToolFailure({ message: `Invalid glob in include ${error.message}` })
                 if (error instanceof Ripgrep.InvalidPatternError)
                   return new ToolFailure({ message: `Invalid regex pattern: ${error.message}` })
+                if (error instanceof Ripgrep.UnreadableError)
+                  return new ToolFailure({ message: `Unable to search ${input.path ?? "."}: ${error.message}` })
                 return new ToolFailure({ message: `Unable to grep for ${input.pattern}`, error })
               }),
             ),

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome as chrome;
 use opencode_ui::style::{UI_MED, UI_SMALL};
-use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, icon, rich, row, text};
+use rune::{Color, ColorSpan, Direction, El, GrowthSpec, Tx, col, icon, row, text};
 use rune_theme_opencode::tree_icons;
 
 use super::{attach_open_in_context, kind_status};
@@ -103,21 +103,27 @@ fn render_filtered_row(
     let id: Rc<str> = Rc::from(path.as_str());
     let t = tree_icons::file(name);
     // `file-tree-v2-row` (`packages/gui-plugins/src/file/list.tsx:201-206`): 28 tall,
-    // 8 in, 6 apart, 6 round; folder muted, filename `text-text-base` (v1 `--text-base`,
-    // `#6f6f6f` / `#a0a0a0`, selected or not), both `.text-12-medium`.
+    // 8 in, 6 apart, 6 round; folder muted, filename `pal.text`, both `.text-12-medium`.
+    // Intentionally diverges from the old v1 `--text-base` token (`#6f6f6f` / `#a0a0a0`),
+    // which sat dimmer than v2 `pal.muted` in both themes and inverted folder/filename contrast.
     // Single head-elided rich text keeps the filename whole and flush against `dir/`
     // instead of crushing `name` beside an un-shrunk directory prefix.
-    let shown = opencode_ui::one_line::one_line(trimmed).into_owned();
+    let shown = opencode_ui::one_line::one_line(trimmed);
     let label = if !dir.is_empty() && !name.is_empty() {
         let dir_len = opencode_ui::one_line::one_line(dir).len();
-        rich(shown.clone(), vec![Span::new(dir_len, shown.len()).color(pal.v1_text_base)])
-            .font(LIST_LABEL)
-            .color(pal.muted)
-            .truncate_head()
+        let shown_len = shown.len();
+        let base = text(shown).font(LIST_LABEL).color(pal.muted).truncate_head();
+        if dir_len < shown_len
+            && let (Ok(start), Ok(end)) = (u32::try_from(dir_len), u32::try_from(shown_len))
+        {
+            base.color_spans_shared(Rc::from([ColorSpan::new(start, end, pal.text)]))
+        } else {
+            base
+        }
     } else {
         text(shown)
             .font(LIST_LABEL)
-            .color(if dir.is_empty() { pal.v1_text_base } else { pal.muted })
+            .color(if dir.is_empty() { pal.text } else { pal.muted })
             .truncate_fade()
     }
     .dir(Direction::Ltr)

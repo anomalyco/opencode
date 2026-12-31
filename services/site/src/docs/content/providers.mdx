@@ -43,10 +43,10 @@ or one of the legacy **Codex** sign-in methods. Usage counts against your plan, 
 With a ChatGPT or legacy Codex sign-in, OpenCode follows Codex's default input limits: 272,000 tokens for Astra and models
 before GPT-6.1, and 500,000 for other GPT-6.1 and newer models.
 
-Direct OpenAI API keys also use Codex's 500,000-token input window for GPT-6.1 and newer Sol and Terra models.
-OpenAI's long-context API rates still apply above 272,000 input tokens.
+GPT-6.1 and newer Sol and Terra models also use a 500,000-token input window across all providers, including
+direct OpenAI API keys, Zen, and OpenRouter. Long-context API rates still apply above 272,000 input tokens.
 
-For other GPT API models and providers such as Zen and OpenRouter, OpenCode caps input at the first context
+For other GPT API models, OpenCode caps input at the first context
 length where the provider's catalog prices increase. Models without a recorded price increase, such as GPT-4.1,
 keep their catalog limits. Automatic compaction starts before the input limit to leave room for the next step.
 
@@ -123,7 +123,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | --- | --- |
 | `name` | Display name. |
 | `env` | Ordered environment variable names that can provide the credential. |
-| `package` | Runtime provider package. |
+| `package` | Runtime provider package. Custom providers without one (and no `canonical`) use `@opencode/ai/providers/openai-compatible`. |
 | `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
 | `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
 | `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
@@ -1027,11 +1027,10 @@ sign-in page: your identity provider when LiteLLM has SSO set up, otherwise Lite
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
 
-To use several proxies in the same session, enable `experimental.litellm_gateways`, give each proxy a provider ID, and set its `canonical` to `litellm`.
+To use several proxies in the same session, give each proxy a provider ID and set its `canonical` to `litellm`.
 
 ```jsonc title="opencode.jsonc"
 {
-  "experimental": { "litellm_gateways": true },
   "providers": {
     "staging": { "canonical": "litellm", "settings": { "baseURL": "https://staging.example.com" } },
     "production": { "canonical": "litellm", "settings": { "baseURL": "https://production.example.com" } },

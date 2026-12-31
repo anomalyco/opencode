@@ -160,7 +160,7 @@ const CLAIMED_BINDS: &[Bind] = &[
     Bind::TreeToggle,
 ];
 
-/// Unlisted static find-step bindings: their defaults are owned by `browser.find.next` /
+/// Session find-step bindings: their defaults are owned by `browser.find.next` /
 /// `browser.find.previous` in [`DEFAULT_COMMANDS`] so unbinding those releases `mod+g` / `F3`,
 /// while explicit overrides on the session bindings are still claimed.
 const OVERRIDE_ONLY_BINDS: &[Bind] = &[Bind::FindNext, Bind::FindPrev];

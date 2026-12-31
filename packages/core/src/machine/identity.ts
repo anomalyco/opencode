@@ -33,7 +33,7 @@ export interface Signer {
 }
 
 export interface Interface extends Signer {
-  /** The raw 32-byte seed, for the home's Iroh endpoint, whose endpoint id is then the home's public key. */
+  /** The raw 32-byte seed, for the home's blood-p2p endpoint, whose endpoint id is then the home's public key. */
   readonly seed: () => Effect.Effect<Uint8Array, InvalidKey>
 }
 

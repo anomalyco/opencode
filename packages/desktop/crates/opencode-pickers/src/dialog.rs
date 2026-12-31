@@ -12,6 +12,7 @@
 use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 
 use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_search::case_fold::{contains_fold, lower_query};
@@ -19,7 +20,7 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{ColorSpan, El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
@@ -149,7 +150,7 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
     let flyout_active = has_flyout && s.flyout_active();
     let preedit = (flyout_active && !pk.search.focused).then(|| pk.hover.ime_preedit()).flatten();
     let active_desc = (!flyout_active)
-        .then(|| s.picker_active().map(|k| format!("option-{k}")))
+        .then(|| s.picker_active().map(|k| ["option-", k.as_str()].concat()))
         .flatten();
     let placeholder = if preedit.is_some() { "" } else { opencode_i18n::t!("dialog.model.search.placeholder") };
     let mut field = pop::search_field(p, "picker-search", &pk.search, placeholder)
@@ -167,7 +168,9 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
     if let Some(id) = active_desc {
         field = field.active_descendant(id);
     }
+    let glass = opencode_ui::glass::is_active();
     let field = s.wire_search_field(field);
+    let field = if glass && preedit.is_some() { field.opacity(0.0) } else { field };
     let mut search_slot = row().key("picker-search-slot").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(field);
     if let Some(pre) = preedit {
         let (a, b) = pk.search.range();
@@ -180,7 +183,7 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
                 .key("picker-search-preedit")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .center_y()
-                .fill(p.bg_base)
+                .fill(if glass { rune::Color::TRANSPARENT } else { p.bg_base })
                 .transition(Transition::none())
                 .inert()
                 .a11y_hidden()
@@ -197,19 +200,22 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
         );
     }
     let trailing: Vec<El> = s.model_actions().into_iter().map(|a| s.model_action(p, a)).collect();
+    let dlg = col()
+        .key("picker-model")
+        .role("dialog")
+        .a11y_modal()
+        .label_static(opencode_i18n::t!("dialog.model.select.title"))
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(LIST.radius());
+    let dlg = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(dlg)
+    } else {
+        dlg.fill(p.bg_base).elevate(p.overlay)
+    };
     s.wire_dialog(
-        col()
-            .key("picker-model")
-            .role("dialog")
-            .a11y_modal()
-            .label_static(opencode_i18n::t!("dialog.model.select.title"))
-            .w_full()
-            .shrink()
-            .min_h(0.0)
-            .radius(LIST.radius())
-            .fill(p.bg_base)
-            .elevate(p.overlay)
-            .transition(Transition::none())
+        dlg.transition(Transition::none())
             .motion(Spring::NONE)
             .instant_changes(),
     )
@@ -276,11 +282,11 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
         let mut is_first_in_group = false;
         if item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
-            let key = format!("group-{}", item.group);
+            let key = ["group-", item.group.as_str()].concat();
             if item.workspace == Some(WorkspaceRole::Lead)
                 && let Some(info) = ws_header.as_ref()
             {
-                let first_row_key = Some(format!("option-{}", item.key));
+                let first_row_key = Some(["option-", item.key.as_str()].concat());
                 let h = workspace::lead_header_height(item);
                 list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
             } else {
@@ -331,7 +337,7 @@ fn memo_model_row<S: PickerHost>(
     });
     let mark = search_match(&item.label, query);
     let mut h = FxHasher::default();
-    (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::glass::stamp()).hash(&mut h);
     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
     (item.key.as_str(), item.label.as_str(), item.group.as_str(), item.note.as_str(), item.free, item.latest).hash(&mut h);
     (lit, selected, starred, has_flyout).hash(&mut h);
@@ -351,21 +357,26 @@ fn memo_model_row<S: PickerHost>(
 #[inline(never)]
 fn model_row_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, item: &Item, inputs: ModelRowInputs) -> El {
     let ModelRowInputs { lit, selected, starred, mark, budget, effort } = inputs;
-    let name = match mark {
-        Some(r) => rich(item.label.clone(), vec![Span::new(r.start, r.end).color(p.accent)]),
-        None => text(item.label.clone()),
+    let name = text(&item.label);
+    let name = if let Some(r) = mark
+        && r.start < r.end
+        && let (Ok(start), Ok(end)) = (u32::try_from(r.start), u32::try_from(r.end))
+    {
+        name.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        name
     };
     // The Free group's header already says so (`select-dialog.tsx:1136`).
     let show_free_badge = item.free && item.group != FREE;
     let words = row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
         .child(name.key("label").font(UI).color(p.text).shrink().truncate())
         .children(starred.then(|| favorite_star(p)))
-        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(UI).color(p.faint).shrink().truncate()))
+        .children((!item.note.is_empty()).then(|| text(&item.note).key("note").font(UI).color(p.faint).shrink().truncate()))
         .children(show_free_badge.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
         .children(item.latest.then(|| pop::badge(p, opencode_i18n::t!("model.tag.latest"))));
     let variant = effort.as_ref().map(|label| {
         row().key("variant").shrink().min_w(0.0).max_w(VARIANT_W).center_y()
-            .child(text(label.clone()).font(UI).color(p.muted).shrink().truncate())
+            .child(text(label.as_str()).font(UI).color(p.muted).shrink().truncate())
             .child(icon(&ic::CHEVRON_RIGHT, pop::SLOT).mirror_in_rtl().color(p.icon_muted).offset(0.0, 0.5))
     });
     // `Role::ListBoxOption` is a leaf in Rune's accessibility tree, so include budget, provider

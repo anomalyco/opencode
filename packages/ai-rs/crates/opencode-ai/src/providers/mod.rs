@@ -12,6 +12,25 @@ macro_rules! define_provider_handle {
         $(#[$meta:meta])*
         pub struct $Name:ident;
     ) => {
+        define_provider_handle! {
+            @without_base_url
+            $(#[$meta])*
+            pub struct $Name;
+        }
+
+        impl $Name {
+            /// Return a modified copy overriding `base_url` across every API served by this provider.
+            pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+                self.inner = self.inner.base_url(base_url);
+                self
+            }
+        }
+    };
+    (
+        @without_base_url
+        $(#[$meta:meta])*
+        pub struct $Name:ident;
+    ) => {
         $(#[$meta])*
         #[derive(Debug, Clone)]
         pub struct $Name {
@@ -48,12 +67,6 @@ macro_rules! define_provider_handle {
             /// Return a modified copy replacing the authentication source.
             pub fn auth(mut self, auth: crate::provider::AuthSource) -> Self {
                 self.inner = self.inner.auth(auth);
-                self
-            }
-
-            /// Return a modified copy overriding `base_url` across every API served by this provider.
-            pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
-                self.inner = self.inner.base_url(base_url);
                 self
             }
 
@@ -174,10 +187,9 @@ macro_rules! impl_provider_image {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Image,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves an image API"),
                 )
             }
@@ -206,10 +218,9 @@ macro_rules! impl_provider_video {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Video,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a video API"),
                 )
             }
@@ -238,10 +249,9 @@ macro_rules! impl_provider_speech {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Speech,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a speech API"),
                 )
             }
@@ -270,10 +280,9 @@ macro_rules! impl_provider_transcription {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Transcription,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a transcription API"),
                 )
             }
@@ -302,10 +311,9 @@ macro_rules! impl_provider_embedding {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Embedding,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves an embedding API"),
                 )
             }
@@ -334,10 +342,9 @@ macro_rules! impl_provider_decision {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Decision,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a decision API"),
                 )
             }
@@ -497,7 +504,7 @@ pub use openrouter::OpenRouter;
 #[cfg(feature = "togetherai")]
 pub use togetherai::TogetherAi;
 #[cfg(feature = "typesafe-ai")]
-pub use typesafe_ai::TypeSafeAi;
+pub use typesafe_ai::TypesafeAi;
 #[cfg(feature = "venice")]
 pub use venice::Venice;
 #[cfg(feature = "vercel-ai-gateway")]

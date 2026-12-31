@@ -178,19 +178,57 @@ const duration = (value: string) =>
   })
 
 const RELATIVE = /^in\s+(.+)$/i
-const OFFSET = /\d(?:z|[+-]\d{2}:?\d{2})$/i
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|([+-])(\d{2}):?(\d{2}))?$/i
 
-/** Parses "in 10 minutes", an instant with an offset, or a wall-clock time in `zone`. */
+const invalidTime = (raw: string) =>
+  `Invalid time: ${raw}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`
+
+/** Parses "in 10 minutes", an ISO 8601 instant with an offset, or an ISO 8601 wall-clock time in `zone`. */
 const parseTime = (raw: string, zone: DateTime.TimeZone, now: number) => {
   const input = raw.trim()
   const relative = RELATIVE.exec(input)
   if (relative) {
     return Option.flatMap(durationMillis(relative[1]), (delay) =>
-      delay > 0 ? Option.some(now + delay) : Option.none(),
+      delay > 0 ? Option.map(DateTime.make(now + delay), DateTime.toEpochMillis) : Option.none(),
     )
   }
+  const match = ISO_TIME.exec(input)
+  if (!match) return Option.none()
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = match[6] === undefined ? 0 : Number(match[6])
+  const millisecond = match[7] === undefined ? 0 : Number(match[7].slice(0, 3).padEnd(3, "0"))
+  // Build from UTC parts and check them back so parsing never depends on host TZ,
+  // engine-specific Date string rules, or silent calendar rollover (such as Feb 30).
+  const utc = DateTime.make({ year, month, day, hour, minute, second, millisecond })
+  if (Option.isNone(utc)) return Option.none()
+  const parts = DateTime.toPartsUtc(utc.value)
+  if (
+    parts.year !== year ||
+    parts.month !== month ||
+    parts.day !== day ||
+    parts.hour !== hour ||
+    parts.minute !== minute ||
+    parts.second !== second
+  ) {
+    return Option.none()
+  }
+  if (match[8] === undefined) {
+    return Option.map(
+      DateTime.makeZoned(utc.value, { timeZone: zone, adjustForTimeZone: true }),
+      DateTime.toEpochMillis,
+    )
+  }
+  if (match[9] === undefined) return Option.some(DateTime.toEpochMillis(utc.value))
+  const offsetHour = Number(match[10])
+  const offsetMinute = Number(match[11])
+  if (offsetHour > 23 || offsetMinute > 59) return Option.none()
+  const offset = (match[9] === "+" ? 1 : -1) * (offsetHour * 60 + offsetMinute) * MINUTE
   return Option.map(
-    OFFSET.test(input) ? DateTime.make(input) : DateTime.makeZoned(input, { timeZone: zone, adjustForTimeZone: true }),
+    DateTime.makeZoned(utc.value, { timeZone: offset, adjustForTimeZone: true }),
     DateTime.toEpochMillis,
   )
 }
@@ -414,16 +452,22 @@ const layer = Layer.effect(
         }
       }).pipe(inDirectory(directory, workspaceID))
 
-    // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
-    // Skip booting a local Location when its directory is missing so periodic polls do not churn.
-    // Remote workspace placements do not live on the host filesystem, and `locations.has` includes
-    // private instances, so stat local directories directly instead of consulting `has`.
+    // An automation whose folder is gone or unreadable stays manageable, so it can be inspected and deleted.
+    // Read cold local directories without booting a full Location or attaching watchers so polls do not churn.
+    // Remote workspace placements do not live on the host filesystem, so keep them on the booted Location path.
     const visible = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       Effect.gen(function* () {
         if (workspaceID === undefined && host.available && !(yield* fs.isDir(directory))) return true
-        return yield* settings(directory, workspaceID).pipe(
-          Effect.map((value) => value.enabled),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(directory), workspaceID })
+        const enabled =
+          workspaceID === undefined && locations.configEntries
+            ? locations.configEntries(ref).pipe(Effect.map((entries) => Config.latest(entries, "automations") ?? true))
+            : settings(directory, workspaceID).pipe(Effect.map((value) => value.enabled))
+        return yield* enabled.pipe(
+          Effect.catchTags({
+            "FileSystem.DirectoryNotFoundError": () => Effect.succeed(true),
+            "FileSystem.DirectoryAccessDeniedError": () => Effect.succeed(true),
+          }),
         )
       })
 
@@ -1346,7 +1390,7 @@ const layer = Layer.effect(
       switch (trigger.type) {
         case "at": {
           const at = parseTime(trigger.at, zone, now)
-          if (Option.isNone(at)) return yield* new InvalidError({ reason: `Invalid time: ${trigger.at}` })
+          if (Option.isNone(at)) return yield* new InvalidError({ reason: invalidTime(trigger.at) })
           if (at.value <= now) return yield* new InvalidError({ reason: `Time is in the past: ${trigger.at}` })
           const stored = RELATIVE.test(trigger.at.trim())
             ? { ...trigger, at: new Date(at.value).toISOString() }
@@ -1361,6 +1405,8 @@ const layer = Layer.effect(
               reason: code ? "every must be at least 15 seconds" : "every must be at least 1 minute",
             })
           }
+          if (Option.isNone(DateTime.make(now + every)))
+            return yield* new InvalidError({ reason: `Invalid duration: ${trigger.every}` })
           return AutomationLifecycle.TimerPlan.make({ trigger, firstDue: now + every })
         }
         case "cron": {
@@ -1473,13 +1519,21 @@ const layer = Layer.effect(
       if (!path.isAbsolute(directory))
         return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
       const missingDirectory = () => Effect.fail(new InvalidError({ reason: `Directory does not exist: ${directory}` }))
-      const config = yield* settings(directory).pipe(
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
-      )
-      if (!config.enabled) return yield* new DisabledError()
       const kept = previous !== undefined && sameTrigger(input.trigger, previous.schedule.trigger)
       const trigger = kept ? previous.schedule.trigger : input.trigger
       const unchanged = kept && sameAction(input.action, previous.action, owner)
+      // A paused automation whose folder is gone stays editable for metadata-only changes, matching `visible`.
+      // Changing its trigger or action, or editing an active or finished one, still requires the folder.
+      const allowMissing = unchanged && previous.schedule.lifecycle._tag === "Paused"
+      const config =
+        allowMissing && host.available && !(yield* fs.isDir(directory))
+          ? { enabled: true, timezone: undefined }
+          : yield* settings(directory).pipe(
+              Effect.catchTag("FileSystem.DirectoryNotFoundError", () =>
+                allowMissing ? Effect.succeed({ enabled: true, timezone: undefined }) : missingDirectory(),
+              ),
+            )
+      if (!config.enabled) return yield* new DisabledError()
       // A kept approval still requires a tool call to come from the session's current agent. Subagent prompts check
       // this in `subagent`; session prompts never did.
       if (unchanged && owner && invocation && (trigger.type === "event" || previous.action.type !== "prompt"))
@@ -1534,7 +1588,7 @@ const layer = Layer.effect(
           : expires === false
             ? undefined
             : yield* Option.match(parseTime(expires, zone, now), {
-                onNone: () => Effect.fail(new InvalidError({ reason: `Invalid time: ${expires}` })),
+                onNone: () => Effect.fail(new InvalidError({ reason: invalidTime(expires) })),
                 onSome: Effect.succeed,
               })
       if (AutomationLifecycle.expiresFirst(previous, { plan, expiresAt, expires }, now))
@@ -1645,15 +1699,25 @@ const layer = Layer.effect(
         return info(yield* find(record.id))
       }),
       list: Effect.fn("Automation.list")(function* (input) {
+        const checked = new Map<string, boolean>()
+        const checkVisible = (dir: string, workspaceID?: Location.Ref["workspaceID"]) => {
+          const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(dir), workspaceID })
+          const key = LocationServiceMap.key(ref)
+          const cached = checked.get(key)
+          if (cached !== undefined) return Effect.succeed(cached)
+          return visible(ref.directory, ref.workspaceID).pipe(
+            Effect.tap((value) => Effect.sync(() => void checked.set(key, value))),
+          )
+        }
         if (input?.sessionID !== undefined) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* visible(session.location.directory, session.location.workspaceID)))
+          if (!(yield* checkVisible(session.location.directory, session.location.workspaceID)))
             return yield* new DisabledError()
         }
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
-        if (directory !== undefined && !(yield* visible(directory))) return yield* new DisabledError()
+        if (directory !== undefined && !(yield* checkVisible(directory))) return yield* new DisabledError()
         // Reading ownership must not record a Project for a folder that was only asked about.
         const owner =
           directory === undefined
@@ -1678,12 +1742,8 @@ const layer = Layer.effect(
         const matching = rows.filter(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
         )
-        const shown = new Set(
-          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
-        )
-        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map((record) =>
-          info(record, active.has(record.id)),
-        )
+        const shown = yield* Effect.filter(matching, (row) => checkVisible(row.directory))
+        return (yield* readable(shown)).map((record) => info(record, active.has(record.id)))
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
         const isRunning = inflight.has(id)
@@ -1712,6 +1772,13 @@ const layer = Layer.effect(
         const run = AutomationLifecycle.claim(record, AutomationLifecycle.ManualRun.make({}))
         // An event watch's action expects the event that triggered it.
         if (!run) return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
+        if (!host.available || (yield* fs.isDir(record.directory))) {
+          const enabled = yield* settings(record.directory).pipe(
+            Effect.map((value) => value.enabled),
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+          )
+          if (!enabled) return yield* new DisabledError()
+        }
         const now = yield* Clock.currentTimeMillis
         yield* runAction(record, run, now).pipe(
           Effect.catchCause((cause) => {

@@ -6,7 +6,7 @@ use rune::{Color, El, Icon, MotionIntent, Shadow, Spring, TextStyle, Transition,
 use rune_kit::{Badge, Button, ButtonVariant};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
-use crate::virtual_key::with_prefixed_key;
+use crate::virtual_key::{format_u64, with_prefixed_key};
 
 pub use crate::dialog::DialogSize;
 
@@ -35,6 +35,13 @@ fn button_inner(label: String, variant: ButtonVariant) -> Button {
         .label_with(move |font, ink| text(label).key("label").font(font.features("\"tnum\"")).color(ink))
 }
 
+/// Desktop's `Loader` (`rune_kit::Loader`) with `essential(true)` so loading indicators keep
+/// rotating under reduced motion (`opencode#67976`).
+#[inline]
+pub fn loader() -> rune_kit::Loader {
+    rune_kit::Loader::new().essential(true)
+}
+
 /// A disabled control under the pointer: official's `cursor: not-allowed` (`button.css:112-344`,
 /// `submit.css:79`, `icon-button.css:74-126`), which Desktop's cursor reset leaves alone
 /// (`packages/desktop/src/renderer/styles.css:44`, `:not(:disabled)`). A `loading` button is not
@@ -45,7 +52,8 @@ pub fn not_allowed(control: El, disabled: bool) -> El {
 
 /// Stable layout key for a file card and its lightbox's return flight.
 pub fn file_diagram_key(id: u64) -> String {
-    format!("file-diagram-{id}")
+    let mut buf = [0u8; 20];
+    ["file-diagram-", format_u64(id, &mut buf)].concat()
 }
 
 /// Keep the drawing mounted while its lightbox is open. A wide diagram scrolls under
@@ -86,7 +94,13 @@ fn zoomable_card(p: &Pal, card: El) -> El {
         .cursor(rune::Cursor::ZoomIn)
 }
 
+#[inline]
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {
+    badge_inner(p, label.into())
+}
+
+#[inline(never)]
+fn badge_inner(p: &Pal, label: String) -> El {
     // `badge.css:2-13` uses CSS `border: 0.5px` which snaps to 1 device px in layout (`+2 px` width).
     Badge::new(label).build(&kit(p)).border_layout()
 }
@@ -94,13 +108,13 @@ pub fn badge(p: &Pal, label: impl Into<String>) -> El {
 /// Desktop's `Loader` beside muted words: a sign-in or a check under way.
 pub fn status_row(p: &Pal, key: &str, label: &str) -> El {
     row()
-        .key(key.to_owned())
+        .key(key)
         .role("status")
-        .label(label.to_owned())
+        .label(label)
         .gap(8.0)
         .center_y()
         .child(crate::style::busy_glyph(&kit(p), 16.0))
-        .child(text(label.to_owned()).font(BODY).color(p.muted))
+        .child(text(label).font(BODY).color(p.muted))
 }
 
 /// `opencode-logo.tsx`: OpenCode's mark, which Desktop draws for the `opencode` provider.
@@ -141,9 +155,15 @@ pub fn overlay(p: &Pal, e: El) -> El {
 
 /// The window a dialog clamps its size to, in zoomed points, clear of phone safe-area insets
 /// and any open on-screen keyboard.
+#[inline]
 pub fn dialog_window<S: 'static>(cx: &rune::Cx<S>, zoom: f32) -> [f32; 2] {
+    dialog_window_inner(cx.layout_size("zoom"), zoom)
+}
+
+#[inline(never)]
+fn dialog_window_inner(layout: Option<[f32; 2]>, zoom: f32) -> [f32; 2] {
     let zoom = zoom.max(0.5);
-    let [win_w, win_h] = cx.layout_size("zoom").unwrap_or([1280.0 / zoom, 820.0 / zoom]);
+    let [win_w, win_h] = layout.unwrap_or([1280.0 / zoom, 820.0 / zoom]);
     let [top, right, bottom, left] = crate::style::safe_area();
     let top = top.max(crate::style::dialog_top_inset());
     let bottom = bottom.max(crate::style::keyboard_inset());
@@ -185,15 +205,19 @@ pub fn sized_modal(key: &str, p: &Pal, size: DialogSize, fit: Fit, win: [f32; 2]
 pub enum DialogKind { Form, List }
 
 pub fn dialog_card(p: &Pal, kind: DialogKind) -> El {
+    let base = col().role("dialog").radius(12.0).motion(rune::Spring::NONE);
+    if crate::glass::is_active() {
+        return crate::glass::apply(base, crate::glass::GlassTier::Menu);
+    }
     let fill = match kind { DialogKind::Form => p.layer1, DialogKind::List => p.bg_base };
-    col().role("dialog").radius(12.0).fill(fill).elevate(p.overlay)
-        .motion(rune::Spring::NONE)
+    base.fill(fill).elevate(p.overlay)
 }
 
 /// Keep danger buttons quiet at rest, as in packages/ui/src/actions/button/button.css.
 /// The semantic red label and neutral elevation stay; only hover adds a danger tint.
 pub fn danger_surface(p: &Pal, button: El) -> El {
-    button.fill(p.layer2).hover(crate::palette::flat(p.danger_bg, p.layer1))
+    let hover = if crate::glass::is_active() { p.danger_bg } else { crate::palette::flat(p.danger_bg, p.layer1) };
+    button.fill(p.layer2).hover(hover)
 }
 
 /// Desktop's composer submit (`editor.tsx:1483-1497`): `icon-button-v2` in the `submit`
@@ -209,7 +233,13 @@ pub fn submit_button(p: &Pal, live: bool) -> El {
 /// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
 /// when disabled, matching `.opacity(0.4)` without allocating an isolated GPU layer.
 pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
-    if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
+    if live {
+        p.q.submit_text
+    } else if surface.a < 1.0 {
+        p.q.submit_text.alpha(0.62)
+    } else {
+        crate::palette::over(surface, p.q.submit_text, 0.4)
+    }
 }
 
 /// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
@@ -218,14 +248,17 @@ pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
     let dim = |c: Color| c.alpha(c.a * a);
     let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
     let (white, black) = (Color::WHITE, Color::BLACK);
+    // Keep 4 shadows in `[false, false, true, true]` inset order across both modes so light↔dark
+    // crossfades never snap slot 2's `inset` flag.
     let elevation = if p.dark {
-        vec![
+        [
             shadow(1.0, 2.0, 0.0, black.alpha(0.4), false),
             shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(-0.5, 0.0, 0.0, white.alpha(0.3), false),
+            shadow(1.0, 0.0, 0.0, white.alpha(0.3), true),
+            shadow(0.0, 0.0, 0.0, Color::TRANSPARENT, true),
         ]
     } else {
-        vec![
+        [
             shadow(1.0, 1.5, 0.0, black.alpha(0.2), false),
             shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
             shadow(1.0, 2.0, 0.0, white.alpha(0.14), true),

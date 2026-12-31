@@ -8,7 +8,6 @@ import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Command } from "./command.js"
 import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
-import { CodeModeWarmup } from "./codemode/warmup.js"
 import { Config } from "./config.js"
 import { Flag } from "./flag.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -108,7 +107,6 @@ const nodes = [
   Permission.node,
   Tool.node,
   CodeModeSnapshotSweep.node,
-  CodeModeWarmup.node,
   ToolOutput.node,
   Image.node,
   SkillInstructions.node,
@@ -127,6 +125,7 @@ const nodes = [
   SessionRunnerLLM.node,
   ServerHandoff.node,
   CodeModeRepl.node,
+  CodeModeRepl.sweepNode,
   // Session media are stored while admitting a prompt inside its Location.
   BlobStore.node,
   Vcs.node,

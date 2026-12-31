@@ -273,6 +273,7 @@ pub(super) fn horizontal(s: &App, p: &Pal) -> Option<El> {
 struct SessionDisplay<'a> {
     title: String,
     project: Option<&'a model::Project>,
+    dir: &'a str,
     status: Option<TabItemStatus>,
     muted: bool,
     active: bool,
@@ -293,6 +294,11 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
         .and_then(|i| s.project_for_session(i))
         .or_else(|| tab.and_then(|t| crate::view::tab_strip::face(s, t).project))
         .or_else(|| s.checkout.project(&r.server, &r.session_id));
+    let dir = info
+        .map(|i| i.directory.as_str())
+        .or_else(|| tab.map(|t| t.directory.as_str()))
+        .or_else(|| closed.map(|c| c.tab.directory.as_str()))
+        .unwrap_or("");
     let status = pins::status_of_tab(s, r, tab, marks).map(|st| match st {
         crate::TabStatus::Busy => TabItemStatus::Busy,
         crate::TabStatus::Attention => TabItemStatus::Attention,
@@ -302,7 +308,7 @@ fn resolve_session<'a>(s: &'a App, r: &PinRef, nav_order: &[&str], tabs: &pins::
     let muted = preferences::muted(&r.server, &r.session_id);
     let active = pins::is_current(s, r);
     let shortcut = nav_order.iter().take(SHORTCUT_LIMIT).position(|u| pins::uid_eq(r, u)).map(|i| i + 1);
-    SessionDisplay { title, project, status, muted, active, shortcut }
+    SessionDisplay { title, project, dir, status, muted, active, shortcut }
 }
 
 fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: VerticalPinCtx<'_>) -> El {
@@ -317,7 +323,13 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
     let (drag_offset, drag_lifted) = if editing_field.is_none() { ctx.drag.state_for(&r.server, &r.session_id) } else { (0.0, false) };
     let panel_controls =
         d.active && !s.narrow() && s.nav_surface() == crate::tabs::actions::NavSurface::Tabs;
-    let details = PinDetails::of(s, &r.server, &r.session_id, d.project.map(|pr| pr.name.as_str()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
+    // A projectless session's folder is its scratch dir: label it "No project" as other rows do.
+    let project_label = match d.project {
+        Some(pr) => std::borrow::Cow::Borrowed(pr.name.as_str()),
+        None if s.settings.new_navigation.show_project => std::borrow::Cow::Owned(crate::view::project_or_dir(None, d.dir)),
+        None => std::borrow::Cow::Borrowed(""),
+    };
+    let details = PinDetails::of(s, &r.server, &r.session_id, Some(project_label.as_ref()), ctx.recent, ctx.actions.contains(&RowAction::HideUntilReply));
     // The project's tile leads the row unless its name is shown, as on every other row; a
     // shortcut hint still takes the tile's place.
     let leads = details.design.tile() || (ctx.show_hints && d.shortcut.is_some());
@@ -326,7 +338,12 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         let show_draft = has_draft && not_editing;
         let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
         let mark = match d.status {
-            Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)),
+            // Recent rows share the sidebar's busy ink with Running; side tabs keep their brighter glyph.
+            Some(TabItemStatus::Busy) => Some(if ctx.recent {
+                session_view::style::activity_ring_sized(p, 14.0)
+            } else {
+                session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)
+            }),
             _ if d.muted => Some(super::super::pins::muted_mark(p)),
             Some(TabItemStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
             Some(TabItemStatus::Unread) if !d.active => Some(status_dot(p, Dot::Unread, DOT)),
@@ -648,7 +665,11 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
     ];
-    lines.extend(pins::menu_lines(s, &server, &id));
+    let pinned = pins::state(s).doc.is_pinned_on(&server, &id);
+    lines.push(crate::session_menu::Line::Extra(Item::new(
+        if pinned { "pin:unpin" } else { "pin:pin" },
+        if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") },
+    )));
     if vertical && let Some((at, count)) = pin_drag::position_in_area(s, &server, &id).filter(|&(_, count)| count > 1) {
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0)));
         lines.push(crate::session_menu::Line::Extra(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count)));
@@ -686,10 +707,9 @@ fn open_pin_menu(s: &mut App, r: &PinRef, vertical: bool, press: rune::PointerPr
             Some("close") => pins::close(s, &pin, tx),
             Some(action @ ("regenerate-title" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") || action.starts_with("plugin:") || action.starts_with("export:") => crate::session_menu::run(s, &target, action, tx),
-            Some(menu_id) => {
-                pins::run_menu(s, &server, &id, menu_id, tx);
-            }
-            None => {}
+            Some("pin:pin") => pins::update(s, |d| d.pin(pin)),
+            Some("pin:unpin") => pins::update(s, |d| d.unpin(&pin)),
+            _ => {}
         }
         crate::shell::navigation::archive::animate_unless_switched(s, &before, tx);
     });

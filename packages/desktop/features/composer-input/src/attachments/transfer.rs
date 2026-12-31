@@ -1,6 +1,8 @@
 //! Attach local paths and run remote file transfers for the composer.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8,12 +10,12 @@ use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
 use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects};
+#[cfg(not(target_arch = "wasm32"))]
 use session_view::composer::attachments::audio;
 
-use super::{
-    AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, UploadRun, from_path, head, mime_for,
-    name_of, native_mime_for, uploads,
-};
+use super::{AttachmentsHost, Copied, FailKind, Failed, UploadRun, mime_for, uploads};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{MAX_BYTES, from_path, head, name_of, native_mime_for};
 
 /// How often a moving body's progress reaches the window.
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
@@ -30,6 +32,7 @@ fn sync_wake(had_stall: bool, next_stall: Option<f64>, tx: &mut Tx) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachment) {
     if !host.attach_mut().add_path(attachment) {
         host.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
@@ -40,6 +43,7 @@ fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachme
 /// (`application/x-directory`, `opencode#68426`) and are rejected on remote servers that require
 /// file uploads; files go inline when the model reads them natively and they fit, else by path,
 /// uploading a copy first when the server is on another machine.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
     host.on_draft_edited();
     let name = name_of(path);
@@ -126,6 +130,12 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
     upload(host, server, name, mime, size as u64, UploadSource::File(path.to_owned()));
 }
 
+/// No-op on `wasm32`, where `rune::FileHandle::path()` is always `None` and path-based file
+/// dialogs are refused.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn attach_path(_host: &mut dyn AttachmentsHost, _path: &Path) {}
+
 /// A pasteboard payload has no source path even with a local server. Stage it exactly like
 /// a remote file (`packages/app/src/composer/attachments/attachments.ts` `add` / `stage`).
 pub fn upload_clipboard(host: &mut dyn AttachmentsHost, name: String, mime: &str, bytes: Vec<u8>) {
@@ -161,12 +171,20 @@ pub fn stage_incompatible_audio(host: &mut dyn AttachmentsHost) -> bool {
 }
 
 pub(super) enum UploadSource {
+    #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf),
     Clipboard(Vec<u8>),
     Inline(Arc<[u8]>),
     Handle {
         handle: rune::FileHandle,
         /// `Some` when MIME was already resolved from extension or `handle.mime()`;
+        /// `None` when the upload worker should sniff the first 4 KB via `mime_for`.
+        known_mime: Option<String>,
+    },
+    #[cfg(target_arch = "wasm32")]
+    WebFile {
+        file: rune::WebFile,
+        /// `Some` when MIME was already resolved from extension or `file.mime()`;
         /// `None` when the upload worker should sniff the first 4 KB via `mime_for`.
         known_mime: Option<String>,
     },
@@ -248,6 +266,7 @@ fn upload_io_error(name: &str, err: std::io::Error) -> UploadError {
 }
 
 enum UploadBody<'a> {
+    #[cfg(not(target_arch = "wasm32"))]
     File(std::fs::File),
     Slice(&'a [u8]),
     Owned(std::io::Cursor<Vec<u8>>),
@@ -305,6 +324,37 @@ async fn resolve_handle_body(
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+async fn resolve_web_file_body(
+    file: &rune::WebFile,
+    name: &str,
+    has_known_mime: bool,
+    stop: &AtomicBool,
+) -> Result<ResolvedHandle, UploadError> {
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
+    }
+    let bytes = file
+        .read(usize::MAX)
+        .await
+        .ok_or_else(|| upload_io_error(name, std::io::Error::other("could not read pasted file")))?;
+    if stop.load(Ordering::Relaxed) {
+        return Err(UploadError::Aborted);
+    }
+    let mime = (!has_known_mime).then(|| {
+        let head_len = bytes.len().min(4096);
+        mime_for(Path::new(name), &bytes[..head_len]).to_owned()
+    });
+    let total = bytes.len() as u64;
+    Ok(ResolvedHandle {
+        body: UploadBody::Owned(std::io::Cursor::new(bytes)),
+        total,
+        mime,
+        announce_total: false,
+    })
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn finish_upload(name: String, mime: String, copied: Result<String, UploadError>) -> Result<PathAttachment, Option<Failed>> {
     match copied {
@@ -359,6 +409,7 @@ pub(super) async fn execute_upload(
     let PreparedUpload { attempt, name, mime, size, source, stop, tag } = prepared;
     let mut final_mime = mime;
     let body = match &*source {
+        #[cfg(not(target_arch = "wasm32"))]
         UploadSource::File(path) => {
             std::fs::File::open(path).map(|file| (UploadBody::File(file), size)).map_err(|e| upload_io_error(&name, e))
         }
@@ -376,10 +427,20 @@ pub(super) async fn execute_upload(
                 (resolved.body, resolved.total)
             })
         }
+        #[cfg(target_arch = "wasm32")]
+        UploadSource::WebFile { file, known_mime } => {
+            resolve_web_file_body(file, &name, known_mime.is_some(), &stop).await.map(|resolved| {
+                if let Some(resolved_mime) = resolved.mime {
+                    final_mime = resolved_mime;
+                }
+                (resolved.body, resolved.total)
+            })
+        }
     };
     let copied = match body {
         Ok((mut body, total)) => {
             let reader: &mut (dyn std::io::Read + Send) = match &mut body {
+                #[cfg(not(target_arch = "wasm32"))]
                 UploadBody::File(file) => file,
                 UploadBody::Slice(bytes) => bytes,
                 UploadBody::Owned(cursor) => cursor,

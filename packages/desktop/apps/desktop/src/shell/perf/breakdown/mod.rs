@@ -10,7 +10,7 @@
 //!   shared-pointer deduplication counts, cold raw logical bytes, and read-only `cold_pack` timing.
 //! - **Off-allocator rows & GPU residency separation:** `native.storage.sqlite` (C `malloc`,
 //!   falling back to SQLite's page-cache ceiling up to `2 MiB` when `alloc-sites` memstatus is
-//!   off) and `app.office.shared_surfaces` (macOS host Mach IOSurface receiver table) live outside
+//!   off), `app.office.shared_surfaces` (macOS IOSurface table), and `native.terminal.wasm_scratch` live outside
 //!   Rust `GlobalAlloc` (`heapLive`) and should be excluded when comparing against `heapLive`
 //!   (they reconcile against OS `rss`/`footprint`). Logical GPU resources (`MemoryDomain::GpuLogical`
 //!   in `memory.residency`) are strictly separate from both `memory.breakdown` / `heapLive` and
@@ -137,17 +137,15 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(rpc) = slots.try_untracked(&crate::browser::rpc::BROWSER_RPC) {
-            let (captures, diagnostics) = rpc.estimated_bytes();
-            push("app.browser.captures", captures);
-            push("app.browser.diagnostics", diagnostics);
-        }
         let browser = Tracked::untracked(&app.workspace_panes.browser);
         push("app.browser.host", caches::browser_pane_bytes(browser));
         if let Ok(hist) = browser.history.try_borrow()
             && let Some(store) = hist.as_ref()
         {
             push("app.browser.history", store.index_bytes());
+        }
+        if let Some(bb) = slots.try_untracked(&crate::browser::browse::BROWSE_BRIDGE) {
+            push("app.browser.browse_bridge", bb.retained_bytes());
         }
         push("app.browser.github_pr", crate::plugin_host::native::browser::github_pr::estimated_bytes());
     }
@@ -164,6 +162,8 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.storage.cache", storage_cache);
     push("native.storage.sqlite", storage_sqlite);
     push("app.terminal", crate::terminal::split::estimated_bytes(app));
+    #[cfg(target_arch = "wasm32")]
+    push("native.terminal.wasm_scratch", crate::terminal::split::guest_scratch_bytes(app));
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.ui.themes", opencode_ui::themes::estimated_bytes());
     push("app.i18n", opencode_i18n::estimated_bytes());
@@ -528,6 +528,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         .saturating_add(crate::plugin_host::services::mentions::estimated_bytes(app))
         .saturating_add(crate::plugin_host::native::tree::estimated_bytes(app))
         .saturating_add(crate::plugin_host::native::sidebar::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::terminal::estimated_bytes())
         .saturating_add(crate::plugin_host::runtime::boot::watch::estimated_bytes(app))
         .saturating_add(opencode_plugin_runtime::contracts::registries_estimated_bytes(seen_bytes, data_bytes));
     let mut plugin_images = 0usize;
@@ -644,7 +645,7 @@ fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize
             size_of::<SessionRare>()
                 .saturating_add(r.revert.as_deref().map_or(0, str::len))
                 .saturating_add(r.custom_outcome.as_deref().map_or(0, str::len))
-                .saturating_add(r.fork_source.heap_bytes(seen_bytes))
+                .saturating_add(r.fork_source.heap_bytes(seen_bytes)).saturating_add(r.codemode_run.heap_bytes(seen_bytes))
         });
         size_of::<SessionCold>().saturating_add(rare_bytes)
     });

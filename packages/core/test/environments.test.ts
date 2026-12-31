@@ -135,7 +135,7 @@ const buildLayer = (options: {
         }),
       ),
       PersistentPty.node.replace(disabledPersistentPtyLayer),
-      Flag.node.replace(Flag.testLayer([], { overrides: options.machinesFlag === false ? "-machines" : "machines" })),
+      Flag.node.replace(Flag.testLayer([], { overrides: options.machinesFlag === false ? "-devices" : "devices" })),
       InstructionDiscovery.node.replace(
         Layer.mock(InstructionDiscovery.Service, { project: true, global: true, claude: true }),
       ),

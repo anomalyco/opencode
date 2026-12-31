@@ -241,6 +241,21 @@ impl Mcp {
         dropped
     }
 
+    /// Reserves an in-flight toggle attempt for `(server, dir, name)` before a lazy chunk loads,
+    /// returning `None` when a toggle is already running or the cached server is `Pending`.
+    pub fn reserve_toggle(&mut self, server: ServerKey, dir: &str, name: &str) -> Option<Toggle> {
+        let pending = self
+            .servers_on(&server, dir)
+            .and_then(|l| l.iter().find(|s| s.name == name))
+            .is_some_and(|s| s.status == McpStatus::Pending);
+        if pending || self.is_busy_on(&server, dir, name) {
+            return None;
+        }
+        let toggle = Toggle { sign_out: false, server, dir: dir.to_owned(), name: name.to_owned(), attempt: self.issued.next() };
+        self.toggles.push(toggle.clone());
+        Some(toggle)
+    }
+
     /// Removes a single pending toggle from the in-flight list (returning `true` if present),
     /// used when a deferred toggle's lazy Wasm chunk fails to load or its connection expires.
     pub fn clear_toggle(&mut self, toggle: &Toggle) -> bool {
@@ -420,6 +435,16 @@ pub fn toggle_server_on(host: &mut dyn McpHost, server: ServerKey, dir: &str, na
     let status = host.mcp().servers_on(&server, dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
     let effects = step(host.mcp_mut(), Event::ToggleRequested { server, dir, name, enabled, status: status.as_ref() });
     apply_effects(host, effects, &mut Tx::default());
+}
+
+/// Dispatches a toggle previously reserved via [`Mcp::reserve_toggle`], reusing its [`Attempt`]
+/// so waiting new-session starts settle when it completes. No-ops if `toggle` is no longer live.
+pub fn run_reserved_toggle(host: &mut dyn McpHost, toggle: Toggle, enabled: bool, tx: &mut Tx) {
+    if !host.mcp().toggles.contains(&toggle) {
+        return;
+    }
+    tx.instant();
+    run_operation(host, toggle.clone(), McpRequest::Toggle { toggle, enabled });
 }
 
 /// Asks before removing a server's stored credentials.

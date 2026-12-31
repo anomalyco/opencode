@@ -28,12 +28,20 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use super::{DRAIN_AFTER_EXIT, Exit, OutputSink, exit_message, start_pipe};
 use crate::service::{CreatePipe, ProcessSignal, TerminalHandle, TerminalId};
 
-/// Serializes pipe creation against `spawn`. macOS has no `pipe2`, so std
-/// creates a pipe and then marks it close-on-exec; a fork in between would
-/// leak the pipe into another child, where it could hold output or cancel
-/// pipes open. Pipes are created under the read lock, children spawned under
-/// the write lock.
+/// Serializes descriptor creation against `spawn`. macOS has no `pipe2`, so
+/// std creates a pipe and then marks it close-on-exec, and portable-pty's
+/// `openpty` marks both ends close-on-exec only after opening them; a fork in
+/// between would leak the descriptor into another child, where it could hold
+/// output or cancel pipes, or a terminal, open. Descriptors are created under
+/// the read lock, children spawned under the write lock.
 static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+
+/// Runs `create` while no pipe child is being spawned, so descriptors it opens
+/// before marking them close-on-exec cannot leak into that child.
+pub(in crate::service) fn without_spawn<T>(create: impl FnOnce() -> T) -> T {
+    let _guard = SPAWN_LOCK.read().unwrap_or_else(PoisonError::into_inner);
+    create()
+}
 
 struct Pipes {
     output: PipeReader,
@@ -274,7 +282,7 @@ fn check_signal(result: libc::c_int, pid: u32) -> Result<()> {
 }
 
 /// Whether the child has exited, without reaping it.
-fn has_exited(pid: u32) -> bool {
+pub(in crate::service) fn has_exited(pid: u32) -> bool {
     // SAFETY: siginfo_t is plain data, and all-zero is a valid value.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     // SAFETY: `info` is a valid out pointer; WNOWAIT leaves the zombie.

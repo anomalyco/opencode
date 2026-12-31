@@ -29,16 +29,16 @@ impl App {
         let mut by_id = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
         for s in sessions { by_id.insert(s.id.as_str(), s); }
         let stale = tabs.iter().filter(|t| t.kind == TabKind::Session && t.server == *here).any(|t| {
-            by_id.get(t.id.as_str()).is_some_and(|&s| &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str())
+            by_id.get(t.id.as_str()).is_some_and(|&s| &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str() || s.is_archived() != t.archived)
         });
         if !stale { return false; }
         let here = here.clone();
         for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
             if let Some(&s) = by_id.get(t.id.as_str()) {
-                let title: &str = &s.title;
-                let dir = s.directory.as_str();
+                let (title, dir): (&str, &str) = (&s.title, s.directory.as_str());
                 if t.title.as_str() != title { title.clone_into(&mut t.title); }
                 if t.directory.as_str() != dir { dir.clone_into(&mut t.directory); }
+                t.archived = s.is_archived();
             }
         }
         true
@@ -100,6 +100,7 @@ impl App {
     /// root (`root_of(&t.id) != t.id`), including while an intermediate ancestor is still loading
     /// so `current_tab()` and `close_tab()` stay aligned.
     pub(crate) fn reconcile_child_tabs(&mut self, mut tx: Option<&mut Tx>) -> bool {
+        if self.session_list_surface() { return false; }
         let here = self.checkout.active_untracked();
         let all_tabs = rune::Tracked::untracked(&self.tabs);
         if !all_tabs.iter().any(|t| self.child_tab_root(here, all_tabs, t).is_some()) {
@@ -549,7 +550,9 @@ impl App {
     pub(crate) fn promote_draft(&mut self, id: &str, directory: &str, tx: &mut Tx) -> Option<String> {
         let Route::Draft(draft) = (*self.route).clone() else { return None };
         let idx = self.tabs.iter().position(|t| t.id == draft)?;
-        self.tabs[idx] = Tab::session(id, "", directory);
+        let next = Tab::session(id, "", directory); let to = next.uid();
+        if self.session_list_surface() { self.tabs.remove(idx); } else { self.tabs[idx] = next; }
+        crate::tabs::sections::rekey(self, &draft, &to);
         crate::view::sidebar::rows::start_at_top(self, tx);
         self.promote_draft_blobs(&draft, id);
         self.forget_draft_history(&draft);
@@ -561,12 +564,13 @@ impl App {
     /// A start failed: session `id`'s tab on `server` turns back into draft `draft` in its place
     /// (the promotion's rollback), or comes back at the end while its page is still showing.
     pub(crate) fn demote_session(&mut self, server: &opencode_kit::servers::ServerKey, id: &str, draft: &str, directory: &str) {
-        let back = Tab::draft(draft, directory).on(server.clone());
+        let (session_list, from, back) = (self.session_list_surface(), tabs::session_uid(server, id), Tab::draft(draft, directory).on(server.clone()));
         match self.tabs.iter_mut().find(|t| !t.is_draft() && t.server == *server && t.id == id) {
             Some(tab) => *tab = back,
-            None if matches!(&*self.route, Route::Session { server: s, id: r } if s == server && r == id) => self.tabs.push(back),
-            None => return,
+            None if session_list || matches!(&*self.route, Route::Session { server: s, id: r } if s == server && r == id) => self.tabs.push(back),
+            None => { crate::tabs::sections::sessions::remove(self, &from); return; }
         }
+        crate::tabs::sections::rekey(self, &from, draft);
         self.save_tabs();
     }
 

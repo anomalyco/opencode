@@ -13,6 +13,7 @@ pub use opencode_search::file_rank::{
     OPEN_TAB_ID, OPEN_TAB_KEY, document_path, file_tab_id, file_tab_key, file_tab_path, normalize_path,
     parse_path_and_line,
 };
+pub use crate::path_index::rank_file_query;
 
 std::thread_local! {
     /// Per-`FilesPane` (`Weak<Cell<[f32; 2]>>` of `pane.stage_size`) tracked version at which
@@ -733,27 +734,26 @@ pub fn build_workspace_tree(
     dirs: &BTreeSet<String>,
     expanded: &BTreeSet<String>,
 ) -> TreeModel<FileNode<bool>> {
-    let mut entries: Vec<(String, bool)> = files.iter().map(|p| (p.to_owned(), false)).collect();
+    let mut prefix = String::new();
+    let mut placeholders = Vec::new();
     for d in dirs {
-        let prefix = format!("{d}/");
+        prefix.clear();
+        prefix.push_str(d);
+        prefix.push('/');
         let has_child = files.has_prefix(&prefix)
             || opencode_search::path_index::btree_has_prefix(dirs, &prefix);
         if !has_child {
-            entries.push((format!("{d}/__placeholder__"), true));
+            prefix.push_str("__placeholder__");
+            placeholders.push(prefix.clone());
         }
     }
-    let mut tree = FileTree::new()
-        .compact_folders(false)
-        .build(entries.iter().map(|(p, placeholder)| (p.as_str(), *placeholder)));
+    let mut tree = FileTree::new().compact_folders(false).build(
+        files.iter().map(|p| (p, false)).chain(placeholders.iter().map(|p| (p.as_str(), true))),
+    );
     for d in expanded {
         tree.set_expanded(d, true);
     }
     tree
-}
-
-/// Case-insensitive fuzzy/substring scorer for `⌘P` and sidebar file search.
-pub fn rank_file_query(paths: &[String], query: &str) -> Vec<String> {
-    opencode_search::file_rank::rank_file_query_with(paths, query, rune::text::compare_names)
 }
 
 pub fn load_fixture_workspace(fixture: &Value) -> (BTreeSet<String>, HashMap<String, String>) {
