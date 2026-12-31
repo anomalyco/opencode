@@ -40,7 +40,7 @@ describe("ShellParse", () => {
     ["bash", "sudo -u root /usr/bin/env A=1 git push", "sudo -u root /usr/bin/env A=1 git push *"],
     ["bash", "xargs -0n 1 rm -f", "xargs -0n 1 rm *"],
     ["bash", "git -C repo --no-pager log -5", "git -C repo --no-pager log *"],
-    ["bash", "git --version", "git --version *"],
+    ["bash", "git -C repo --version", "git -C repo --version"],
     ["bash", "FOO=1 git  push origin", "FOO=1 git  push *"],
     ["bash", "env", "env"],
     ["bash", "gh api 'repos?per_page=5'", undefined],

@@ -509,7 +509,7 @@ describe("scanner behavior on former tree-sitter gaps", () => {
       name: "preserves complete PowerShell flag=value resources",
       shell: "pwsh",
       command: "git --flag=value",
-      expected: { commands: [{ resource: "git --flag=value", save: "git --flag=value *" }], directories: [] },
+      expected: { commands: [{ resource: "git --flag=value", save: "git --flag=value" }], directories: [] },
     },
     {
       name: "does not split comma-separated PowerShell directory operands",

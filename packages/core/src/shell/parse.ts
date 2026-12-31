@@ -707,7 +707,8 @@ function prefix(tokens: readonly string[], limit: number, powershell: boolean) {
       continue
     }
     const subcommand = head === "git" ? skipOptions(tokens, start + 1, GIT_VALUED, false) : start + 1
-    if (subcommand > start + 1 && subcommand < tokens.length) {
+    // Without a subcommand, `git -C *` would approve every subcommand.
+    if (subcommand > start + 1) {
       const length = subcommand + arity(head, tokens[subcommand]) - 1
       return length > limit ? undefined : length
     }
