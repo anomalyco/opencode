@@ -4,7 +4,7 @@
 import { defineApp } from "../../lib/app"
 
 // The home placeholder picks a random example.
-const placeholder = [{ x: 16, y: 16, width: 74, height: 1, reason: "random placeholder example" }]
+const placeholder = [{ x: 16, y: 14, width: 74, height: 1, reason: "random placeholder example" }]
 
 const refused = {
   _tag: "WorktreeError",

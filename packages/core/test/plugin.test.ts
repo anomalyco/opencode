@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "path"
 import { Clock, Deferred, Effect, Fiber, Logger, Stream } from "effect"
@@ -156,6 +156,7 @@ it.live("serves a local plugin's Psychoscript GUI manifest, and reloads it alone
     })
     // Windows receive the revision, so it is opaque: the plugin's options never reach them.
     expect(served?.revision).toMatch(/^[0-9a-f]{64}$/)
+    expect(Object.keys(served ?? {}).sort()).toEqual(["directory", "manifest", "options", "revision"])
     expect(yield* plugins.gui(Plugin.ID.make("missing"))).toBeUndefined()
 
     // Editing only plugin.toml reloads the GUI without restarting the server entry.
@@ -165,10 +166,60 @@ it.live("serves a local plugin's Psychoscript GUI manifest, and reloads it alone
     yield* plugins.activate([edited])
 
     expect(edited.revision).toBe(first.revision)
-    expect((yield* plugins.gui(id))?.revision).not.toBe(served?.revision)
+    const afterManifest = (yield* plugins.gui(id))?.revision
+    expect(afterManifest).not.toBe(served?.revision)
     expect(updates.length).toBe(published + 1)
+
+    // Editing a GUI script inside the folder also bumps revision and publishes plugin.updated without restarting server.
+    yield* Effect.promise(() => writeFile(path.join(directory, "init.js"), "// edited\n"))
+    const scriptEdited = yield* load
+    yield* plugins.activate([scriptEdited])
+    expect(scriptEdited.revision).toBe(first.revision)
+    expect((yield* plugins.gui(id))?.revision).not.toBe(afterManifest)
+    expect(updates.length).toBe(published + 2)
     expect(yield* Effect.promise(() => Bun.file(starts).text())).toBe("x")
   }).pipe(Effect.scoped),
+)
+
+it.live("does not advertise, watch, or serve a local contract 2.x native TUI plugin as a GUI plugin", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    yield* plugins.awaitActivation
+    const root = yield* Effect.acquireRelease(
+      Effect.promise(() => mkdtemp(path.join(tmpdir(), "opencode-plugin-native-tui-"))),
+      (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+    )
+    const mixed = path.join(root, "mixed")
+    const standalone = path.join(root, "standalone")
+    yield* Effect.promise(async () => {
+      await mkdir(mixed)
+      await mkdir(standalone)
+      await writeFile(path.join(mixed, "index.ts"), 'export default { id: "fixture.native", setup() {} }')
+      await writeFile(path.join(mixed, "plugin.toml"), 'id = "fixture.native"\ncontract = "2.0"\n')
+      await writeFile(path.join(mixed, "init.js"), "export default {}\n")
+      await writeFile(path.join(standalone, "plugin.toml"), 'id = "fixture.standalone"\ncontract = "2.0"\n')
+      await writeFile(path.join(standalone, "init.ts"), "export default {}\n")
+    })
+    const realMixed = yield* Effect.promise(() => realpath(mixed))
+    const watcher = yield* Watcher.Test
+    const modules = yield* PluginModule.make()
+    const loaded = yield* modules.load({ type: "add", target: mixed, options: {} })
+    if ("pending" in loaded || "blocked" in loaded) return yield* Effect.die("Local plugin was not loaded")
+    yield* plugins.activate([loaded])
+    const id = Plugin.ID.make("fixture.native")
+
+    expect((yield* plugins.list()).find((plugin) => plugin.id === id)?.features).toEqual({ server: true })
+    expect(yield* plugins.gui(id)).toBeUndefined()
+    expect(
+      (yield* watcher.subscriptions()).some(
+        (sub) => sub.type === "directory" && (sub.path === mixed || sub.path === realMixed),
+      ),
+    ).toBe(false)
+
+    const missing = yield* modules.load({ type: "add", target: standalone, options: {} }).pipe(Effect.flip)
+    expect(missing.message).toBe(`Plugin entrypoint not found: ${standalone}`)
+    expect((yield* watcher.subscriptions()).some((sub) => sub.type === "directory")).toBe(false)
+  }).pipe(Effect.provide(Watcher.testLayer), Effect.scoped),
 )
 
 it.live("warns and drops GUI on a legacy .cjs bundle without failing server plugin load", () =>
@@ -792,6 +843,46 @@ it.effect("a rejected Promise plugin OAuth authorize or refresh fails with its a
       .pipe(Effect.flip)
     expect(resolve).toBeInstanceOf(Integration.AuthorizationError)
     expect(resolve.cause).toMatchObject({ message: "Refresh rejected" })
+  }),
+)
+
+it.effect("a rejected Promise plugin OAuth code callback fails with its authorization error", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const integrations = yield* Integration.Service
+    const integrationID = Integration.ID.make("code-fixture")
+    const methodID = Integration.MethodID.make("oauth")
+
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "oauth-code",
+          async setup(ctx) {
+            await ctx.integration.transform((editor) =>
+              editor.method.update({
+                integrationID,
+                method: { id: methodID, type: "oauth", label: "Fixture" },
+                authorize: async () => ({
+                  mode: "code",
+                  url: "https://example.com/device",
+                  instructions: "Paste the code",
+                  callback: () => Promise.reject(new Error("Invalid code")),
+                }),
+              }),
+            )
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+    const error = yield* integrations.oauth
+      .complete({ integrationID, attemptID: attempt.attemptID, code: "wrong" })
+      .pipe(Effect.flip)
+    expect(error).toBeInstanceOf(Integration.AuthorizationError)
+    expect(error.message).toBe("Invalid code")
   }),
 )
 

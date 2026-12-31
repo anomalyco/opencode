@@ -11,7 +11,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
     const ai = client
     // #region transcription
     const model = openai().transcription("gpt-4o-mini-transcribe")
-    const audio = await ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
+    const audio = await ai.media.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
 
     const { text } = await ai.transcription.generate({ model, audio, language: "en" })
 
@@ -26,7 +26,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
 
 export async function docsExample() {
   // #region docs
-  const audio = await ai.file("./hello.mp3")
+  const audio = await ai.media.file("./hello.mp3")
   const { text } = await ai.transcription.generate({
     model: openai().transcription("gpt-4o-mini-transcribe"),
     audio,

@@ -112,6 +112,10 @@ impl Cached {
         Ok(())
     }
 
+    pub(super) fn release_pins(&mut self) {
+        self.pins.clear();
+    }
+
     pub(super) fn publish(&mut self, root: &Path) -> Result<(), String> {
         self.pins.clear();
         super::rename(&self.path, root).map_err(|e| path_error(&self.path, &e))

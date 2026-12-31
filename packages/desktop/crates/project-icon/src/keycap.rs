@@ -10,9 +10,9 @@ use crate::pixels::enc;
 use crate::styles::{RADIUS, lerp, round_box};
 
 /// What a tile holds at rest.
-pub(crate) enum Body {
+pub(crate) enum Body<'a> {
     /// A monogram's uppercase letter and an optional explicitly chosen non-gray avatar colour (`0..8`).
-    Letter(String, Option<usize>),
+    Letter(&'a str, Option<usize>),
     /// A full-bleed custom image (raster or vector) filling the rounded squircle.
     Full(El),
     /// A transparent logo mark centred at 75% of the tile.
@@ -65,7 +65,7 @@ fn dome_layer(size: f32, radius: f32, peak: Color) -> El {
 }
 
 /// A resting project tile (`Body::Letter`, `Body::Full`, or `Body::Mark`).
-pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
+pub(crate) fn tile(pal: &Palette, body: Body<'_>, size: f32) -> El {
     let radius = size * RADIUS;
     if pal.forced {
         let (fill, border, content) = match body {
@@ -86,7 +86,7 @@ pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
             .size(size, size)
             .radius(radius)
             .box_shadow(Shadow { spread: 0.5, color: border, inset: true, ..Shadow::default() });
-        return el().size(size, size).radius(radius).center().fill(fill).child(content).child(top);
+        return el().size(size, size).radius(radius).center().fill(fill).child(content).child(top).a11y_hidden();
     }
 
     let dark = pal.dark;
@@ -129,7 +129,7 @@ pub(crate) fn tile(pal: &Palette, body: Body, size: f32) -> El {
         .child(content)
         .child(dome_layer(size, radius, dome_peak))
         .child(ring);
-    lift(pal, surface, size)
+    lift(pal, surface, size).a11y_hidden()
 }
 
 /// Crisp `1..=9` soft-candy keycap shown immediately while Mod is held.
@@ -143,7 +143,8 @@ pub fn shortcut(pal: &Palette, label: &str, size: f32) -> El {
             .center()
             .fill(pal.bg)
             .box_shadow(Shadow { spread: 1.0, color: pal.ring, inset: true, ..Shadow::default() })
-            .child(text(label).key("avatar-label").font(font).color(pal.ink).a11y_hidden());
+            .child(text(label).key("avatar-label").font(font).color(pal.ink).a11y_hidden())
+            .a11y_hidden();
     }
     let dark = pal.dark;
     let fill = if dark { w(0.10) } else { b(0.045) };
@@ -163,7 +164,7 @@ pub fn shortcut(pal: &Palette, label: &str, size: f32) -> El {
         let k = size / 16.0;
         surface = surface.box_shadow(Shadow { y: 0.5 * k, blur: 1.0 * k, color: b(0.10), ..Shadow::default() });
     }
-    surface
+    surface.a11y_hidden()
 }
 
 /// `a` at `aa` over `b` at `ba` in straight-alpha sRGB.
@@ -323,6 +324,44 @@ pub(crate) fn unread_rgba(
     out
 }
 
+/// Uppercased monogram initial stored inline on the stack (zero heap allocation for `None`,
+/// ASCII, and Unicode `to_uppercase()` expansions up to 12 UTF-8 bytes), falling back to an owned
+/// `String` only if a future Unicode expansion exceeds 12 bytes.
+pub(crate) enum InitialLetter {
+    Inline([u8; 12], u8),
+    Owned(String),
+}
+
+impl InitialLetter {
+    pub(crate) fn from_opt(first: Option<char>) -> Self {
+        let c = first.unwrap_or('?');
+        let mut buf = [0u8; 12];
+        if c.is_ascii() {
+            buf[0] = c.to_ascii_uppercase() as u8;
+            return Self::Inline(buf, 1);
+        }
+        let mut len = 0;
+        for ch in c.to_uppercase() {
+            let n = ch.len_utf8();
+            if len + n > buf.len() {
+                return Self::Owned(c.to_uppercase().to_string());
+            }
+            len += ch.encode_utf8(&mut buf[len..]).len();
+        }
+        Self::Inline(buf, len as u8)
+    }
+
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Inline(buf, len) => {
+                std::str::from_utf8(&buf[..usize::from(*len).min(buf.len())]).unwrap_or("?")
+            }
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+}
+
 /// Single-character ASCII monogram supported by the pre-baked `Style::Desktop` raster path.
 /// Maps `None` to `'?'` and folds ASCII lowercase to uppercase without allocating a `String`.
 pub(crate) fn desktop_monogram_char(first: Option<char>) -> Option<char> {
@@ -383,6 +422,83 @@ const DESKTOP_GLYPHS: [&str; 37] = [
     r#"<path d="M7.12 9.56L7.12 9.47Q7.12 8.76 7.25 8.36Q7.39 7.97 7.63 7.74Q7.88 7.5 8.23 7.29Q8.59 7.07 8.83 6.77Q9.08 6.47 9.08 6.04Q9.08 5.71 8.93 5.48Q8.77 5.24 8.52 5.11Q8.26 4.98 7.95 4.98Q7.66 4.98 7.4 5.1Q7.14 5.22 6.97 5.47Q6.8 5.72 6.78 6.1L5.48 6.1Q5.5 5.37 5.83 4.88Q6.17 4.39 6.73 4.14Q7.28 3.89 7.95 3.89Q8.69 3.89 9.24 4.15Q9.8 4.42 10.11 4.9Q10.42 5.38 10.42 6.03Q10.42 6.7 10.12 7.16Q9.81 7.62 9.27 7.94Q8.95 8.13 8.74 8.32Q8.53 8.51 8.44 8.78Q8.35 9.04 8.35 9.47L8.35 9.56ZM7.74 12.09Q7.38 12.09 7.14 11.85Q6.9 11.62 6.9 11.27Q6.9 10.91 7.14 10.68Q7.38 10.44 7.74 10.44Q8.11 10.44 8.35 10.68Q8.59 10.91 8.59 11.27Q8.59 11.62 8.35 11.85Q8.11 12.09 7.74 12.09Z" fill="currentColor"/>"#, // ?
 ];
 
+#[cfg(debug_assertions)]
+fn desktop_glyph_body(idx: usize) -> Option<&'static str> {
+    DESKTOP_GLYPHS.get(idx).copied()
+}
+
+#[cfg(not(debug_assertions))]
+mod glyph_pack {
+    use std::sync::OnceLock;
+
+    use super::DESKTOP_GLYPHS;
+
+    const COUNT: usize = DESKTOP_GLYPHS.len();
+
+    const POOL_LEN: usize = {
+        let mut total = 0;
+        let mut i = 0;
+        while i < COUNT {
+            total += DESKTOP_GLYPHS[i].len();
+            i += 1;
+        }
+        total
+    };
+
+    const _: () = assert!(POOL_LEN <= u16::MAX as usize);
+
+    static OFFS: [u16; COUNT + 1] = {
+        let mut offs = [0u16; COUNT + 1];
+        let mut off = 0;
+        let mut i = 0;
+        while i < COUNT {
+            offs[i] = off as u16;
+            off += DESKTOP_GLYPHS[i].len();
+            i += 1;
+        }
+        offs[COUNT] = off as u16;
+        offs
+    };
+
+    const POOL: [u8; POOL_LEN] = {
+        let mut buf = [0u8; POOL_LEN];
+        let mut off = 0;
+        let mut i = 0;
+        while i < COUNT {
+            let bytes = DESKTOP_GLYPHS[i].as_bytes();
+            let (_, tail) = buf.split_at_mut(off);
+            let (dst, _) = tail.split_at_mut(bytes.len());
+            dst.copy_from_slice(bytes);
+            off += bytes.len();
+            i += 1;
+        }
+        assert!(off == POOL_LEN);
+        buf
+    };
+
+    opencode_kit::pack_raw_deflate!(packed, &super::POOL);
+
+    #[cold]
+    #[inline(never)]
+    fn inflate() -> Option<Box<str>> {
+        opencode_kit::json::decompress_raw_utf8_exact(&packed::DATA, packed::RAW_LEN)
+            .map(String::into_boxed_str)
+    }
+
+    pub(super) fn body(idx: usize) -> Option<&'static str> {
+        static CACHE: OnceLock<Option<Box<str>>> = OnceLock::new();
+        let pool = CACHE.get_or_init(inflate).as_deref()?;
+        let start = usize::from(*OFFS.get(idx)?);
+        let end = usize::from(*OFFS.get(idx.checked_add(1)?)?);
+        pool.get(start..end)
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn desktop_glyph_body(idx: usize) -> Option<&'static str> {
+    glyph_pack::body(idx)
+}
+
 fn desktop_glyph_icon(ch: char) -> Option<rune::Icon> {
     let idx = match ch {
         'A'..='Z' => (ch as u8 - b'A') as usize,
@@ -390,7 +506,7 @@ fn desktop_glyph_icon(ch: char) -> Option<rune::Icon> {
         '?' => 36,
         _ => return None,
     };
-    Some(rune::Icon { name: "keycap-initial", view: 16.0, body: DESKTOP_GLYPHS[idx] })
+    Some(rune::Icon { name: "keycap-initial", view: 16.0, body: desktop_glyph_body(idx)? })
 }
 
 fn gaussian(x: f32, sigma: f32) -> f32 {

@@ -17,7 +17,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
       native: { quality: "low", outputFormat: "jpeg", outputCompression: 30 }, // typed from the OpenAI image model
     })
     const image = response.images[0] // a Media.Asset with owned bytes or a provider URL
-    const bytes = await ai.bytes(image) // also ai.write(image, path), ai.base64, ai.dataUrl, ai.chunks
+    const bytes = await ai.media.bytes(image) // also ai.media.write(image, path), ai.media.base64, ai.media.dataUrl, ai.media.chunks
     // #endregion
     return { mediaType: image.mediaType, size: bytes.byteLength }
   }
@@ -30,7 +30,7 @@ export async function docsExample() {
     prompt: "A red lighthouse on a rock, flat illustration",
     aspect: "1:1",
   })
-  await ai.write(images[0], "lighthouse.png")
+  await ai.media.write(images[0], "lighthouse.png")
   // #endregion
 }
 

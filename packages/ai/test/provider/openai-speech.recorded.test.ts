@@ -23,7 +23,7 @@ describe("OpenAI Speech recorded", () => {
       const response = yield* Speech.generate({ model, text: TEXT, voice: "coral" })
 
       expect(response.audio.mediaType).toBe("audio/mpeg")
-      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
+      expect((yield* ai.media.bytes(response.audio)).length).toBeGreaterThan(0)
     }),
   )
 

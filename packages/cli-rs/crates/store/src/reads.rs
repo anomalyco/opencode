@@ -51,6 +51,11 @@ impl ReadState {
         }
     }
 
+    /// Retires any cached or in-flight load, so a queued replacement does not run and the next caller starts fresh.
+    pub(crate) fn forget(&mut self) {
+        *self = ReadState::Idle;
+    }
+
     pub(crate) fn invalidate(&mut self) {
         match self {
             ReadState::Done => *self = ReadState::Idle,
@@ -70,7 +75,7 @@ impl ReadState {
 
 /// The reads of one session, in its record.
 #[derive(Default)]
-pub(crate) struct SessionReads([ReadState; 5]);
+pub(crate) struct SessionReads([ReadState; 6]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SessionRead {
@@ -82,6 +87,8 @@ pub(crate) enum SessionRead {
     Messages,
     /// The running jobs of the tree under the session.
     Jobs,
+    /// Whether a forked session is a `/btw` side thread.
+    Side,
 }
 
 impl SessionReads {
@@ -123,6 +130,8 @@ pub(crate) enum ReadKey {
     /// The forms that wait at a location.
     Forms(LocationKey),
     Projects,
+    /// Trailing refetch of a session's indexed media assets.
+    Assets(SessionKey),
 }
 
 /// A keyed read named by what it reads, for a caller without its key.
@@ -215,13 +224,14 @@ impl State {
         }
     }
 
-    /// The queued load `token` of `key` begins: the one it replaced settled.
-    pub(crate) fn resume_read(&mut self, key: ReadKey, token: u64) {
-        if let Some(ReadState::Loading { token: current, phase }) = self.read_state_mut(key)
-            && *current == token
-        {
-            *phase = Phase::Running;
+    /// The queued load `token` of `key` begins: the one it replaced settled. Returns false if the load was retired.
+    pub(crate) fn resume_read(&mut self, key: ReadKey, token: u64) -> bool {
+        let Some(ReadState::Loading { token: current, phase }) = self.read_state_mut(key) else { return false };
+        if *current != token {
+            return false;
         }
+        *phase = Phase::Running;
+        true
     }
 
     /// Settles the load `token` of `key`; see [`ReadState::settle`].

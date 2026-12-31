@@ -169,9 +169,77 @@ pub(super) fn list_os_voices() -> Vec<VoiceInfo> {
     Vec::new()
 }
 
+#[cfg(unix)]
+type WaitTarget = u32;
+#[cfg(target_os = "windows")]
+type WaitTarget = std::os::windows::io::RawHandle;
+#[cfg(not(any(unix, target_os = "windows")))]
+type WaitTarget = ();
+
+enum WaitOutcome {
+    Exited,
+    Failed,
+}
+
+/// Blocks until child `pid` exits without reaping it (`WNOWAIT`), keeping its PID reserved by the
+/// kernel until `ProcCancel::wait` removes `Child` from `self.child` and reaps it (matching
+/// `browser_pane::transport::os_proc::wait_unreaped`, assuming standard `SIGCHLD != SIG_IGN`).
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn wait_unreaped(pid: WaitTarget) -> WaitOutcome {
+    loop {
+        // SAFETY: `siginfo_t` is a C POD struct filled by `waitid`; `pid` belongs to our live,
+        // unreaped `Child` held in `ProcCancel::child` (only `ProcCancel::wait` removes and reaps
+        // it), and `P_PID` with `WEXITED | WNOWAIT` observes exit without reaping.
+        let rc = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                libc::id_t::from(pid),
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if rc == 0 {
+            return WaitOutcome::Exited;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if err.raw_os_error() == Some(libc::ECHILD) {
+            return WaitOutcome::Exited;
+        }
+        return WaitOutcome::Failed;
+    }
+}
+
+/// Blocks until the attached child's process handle signals exit without closing it, keeping the
+/// handle valid until `ProcCancel::wait` removes and drops `Child`.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn wait_unreaped(handle: WaitTarget) -> WaitOutcome {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    // SAFETY: `handle` belongs to the live `Child` kept inside `ProcCancel::child` for the entire
+    // duration of this call; `cancel()` never removes or drops `Child`, so the handle stays open
+    // until `WaitForSingleObject` returns.
+    if unsafe { WaitForSingleObject(handle, INFINITE) } == WAIT_OBJECT_0 {
+        WaitOutcome::Exited
+    } else {
+        WaitOutcome::Failed
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn wait_unreaped(_: WaitTarget) -> WaitOutcome {
+    WaitOutcome::Failed
+}
+
 /// Shared cancellation handle for a supervised native subprocess (TTS or Linux audio player).
-/// Keeps `Child` inside the mutex for its entire lifetime so `cancel()` kills and reaps it
-/// immediately and resolves any pending `Completer` with `false`.
+/// Keeps `Child` inside the mutex until `wait()` removes, reaps, and drops it; `cancel()` only
+/// signals `Child::kill()` under the mutex and resolves any pending `Completer` with `false`, so
+/// the OS keeps the child PID (Unix) or process handle (Windows) reserved across `wait_unreaped`.
 #[derive(Clone)]
 pub(super) struct ProcCancel {
     cancelled: Arc<AtomicBool>,
@@ -199,45 +267,86 @@ impl ProcCancel {
         }
     }
 
-    fn attach(&self, child: std::process::Child) -> bool {
+    fn attach(&self, mut child: std::process::Child) -> Option<WaitTarget> {
+        #[cfg(target_os = "windows")]
+        use std::os::windows::io::AsRawHandle as _;
+
         let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if self.cancelled.load(Ordering::Acquire) {
             drop(guard);
-            let mut child = child;
             child.kill().ok();
             child.wait().ok();
-            return false;
+            return None;
         }
+        #[cfg(unix)]
+        let target = child.id();
+        #[cfg(target_os = "windows")]
+        let target = child.as_raw_handle();
+        #[cfg(not(any(unix, target_os = "windows")))]
+        let target = ();
         let prev = guard.replace(child);
         drop(guard);
-        drop(prev);
-        true
+        if let Some(mut prev) = prev {
+            prev.kill().ok();
+            prev.wait().ok();
+        }
+        Some(target)
     }
 
-    /// Waits for the attached child without removing it from the mutex, so `cancel()` can kill
-    /// and reap it immediately at any point.
-    fn wait(&self) -> bool {
+    fn take_and_reap(&self, kill: bool) -> bool {
+        let taken = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(mut child) = taken else {
+            return false;
+        };
+        if kill {
+            child.kill().ok();
+        }
+        child.wait().is_ok_and(|st| st.success()) && !self.is_cancelled()
+    }
+
+    /// Blocks until the attached child exits while leaving it inside `self.child` so `cancel()` can
+    /// signal it immediately without racing on PID or handle reuse.
+    fn wait(&self, target: WaitTarget) -> bool {
+        if self.is_cancelled() {
+            self.take_and_reap(true);
+            return false;
+        }
+        match wait_unreaped(target) {
+            WaitOutcome::Exited => self.take_and_reap(false),
+            WaitOutcome::Failed => self.poll_until_exited(),
+        }
+    }
+
+    /// Fallback when `waitid` / `WaitForSingleObject` fails unexpectedly (for example `EPERM` or
+    /// `ENOSYS` in a restricted sandbox): keeps `Child` inside the mutex so `cancel()` can still
+    /// signal it, sleeping outside the lock between `try_wait` polls until it exits or errors.
+    fn poll_until_exited(&self) -> bool {
         loop {
             if self.is_cancelled() {
-                let taken = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-                if let Some(mut child) = taken {
-                    child.kill().ok();
-                    child.wait().ok();
-                }
+                self.take_and_reap(true);
                 return false;
             }
-            let (status, exited) = {
+            let (status, exited, kill) = {
                 let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(child) = guard.as_mut() else {
                     return false;
                 };
                 match child.try_wait() {
-                    Ok(Some(st)) => (Some(st.success()), guard.take()),
-                    Ok(None) => (None, None),
-                    Err(_) => (Some(false), guard.take()),
+                    Ok(Some(st)) => (Some(st.success()), guard.take(), false),
+                    Ok(None) => (None, None, false),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    #[cfg(unix)]
+                    Err(err) if err.raw_os_error() == Some(libc::ECHILD) => (Some(false), guard.take(), false),
+                    Err(_) => (Some(false), guard.take(), true),
                 }
             };
-            drop(exited);
+            match (exited, kill) {
+                (Some(mut child), true) => {
+                    child.kill().ok();
+                    child.wait().ok();
+                }
+                (other, _) => drop(other),
+            }
             if let Some(ok) = status {
                 return ok && !self.is_cancelled();
             }
@@ -247,10 +356,13 @@ impl ProcCancel {
 
     pub(super) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        let taken = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(mut child) = taken {
-            child.kill().ok();
-            child.wait().ok();
+        {
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+            // Signal while holding the mutex without taking `Child`: only `wait()` removes, reaps,
+            // and drops it so the OS keeps the PID / process handle reserved across `wait_unreaped`.
+            if let Some(child) = guard.as_mut() {
+                child.kill().ok();
+            }
         }
         self.complete(false);
     }
@@ -288,13 +400,13 @@ fn spawn_with_stdin(mut cmd: std::process::Command, input: &str, cancel: &ProcCa
     let stdin = child.stdin.take();
     // Attach child BEFORE writing stdin so cancellation kills the process and breaks the pipe
     // rather than deadlocking on large (>4 KiB) TTS text.
-    if !cancel.attach(child) {
+    let Some(target) = cancel.attach(child) else {
         return false;
-    }
+    };
     if let Some(mut stdin) = stdin {
         stdin.write_all(input.as_bytes()).ok();
     }
-    cancel.wait()
+    cancel.wait(target)
 }
 
 #[cfg(target_os = "macos")]
@@ -443,10 +555,10 @@ pub(super) fn run_linux_audio(source: AudioSource, volume: f32, cancel: &ProcCan
         let mut cmd = std::process::Command::new(bin);
         cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         if let Ok(child) = cmd.spawn() {
-            if !cancel.attach(child) {
+            let Some(target) = cancel.attach(child) else {
                 return false;
-            }
-            if cancel.wait() {
+            };
+            if cancel.wait(target) {
                 return true;
             }
             if cancel.is_cancelled() {

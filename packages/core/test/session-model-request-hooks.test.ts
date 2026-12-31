@@ -1,5 +1,14 @@
 import { describe, expect } from "bun:test"
-import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import {
+  AssistantMessage,
+  Message,
+  ReasoningPart,
+  SystemPart,
+  TextPart,
+  ToolCallPart,
+  ToolDefinition,
+  ToolResultPart,
+} from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -10,6 +19,7 @@ import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
+import type { SessionHookMessage } from "@opencode/core/session/hook-message"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
@@ -336,6 +346,92 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
+  it.effect("isolates in-place hook edits to nested message fields from the caller's messages", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const toolInput = { path: "src/a.ts", nested: { lines: [1, 2] } }
+      const toolContent = [
+        { type: "text" as const, text: "first" },
+        { type: "text" as const, text: "second" },
+      ]
+      const toolError = { type: "tool.failed", message: "boom" }
+      const native = { test: { signature: "stored", nested: { ok: true } } }
+      const metadata = { tag: "orig", nested: { count: 1 } }
+      const shared: Array<SessionHookMessage.RequestMessage> = [
+        {
+          ...Message.make({
+            id: "msg_1",
+            role: "assistant",
+            content: [
+              ReasoningPart.make("Think", { native }),
+              ToolCallPart.make({ id: "call_1", name: "read", input: toolInput }),
+              ToolCallPart.make({ id: "call_2", name: "write", input: { path: "b.ts" } }),
+            ],
+          }),
+          metadata,
+        },
+        Message.tool(
+          ToolResultPart.make({ id: "call_1", name: "read", result: { type: "content", value: toolContent } }),
+        ),
+        Message.tool(
+          ToolResultPart.make({
+            id: "call_2",
+            name: "write",
+            result: { error: toolError, content: [] },
+            resultType: "error",
+          }),
+        ),
+      ]
+
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          const first = event.messages[0]!
+          ;(first.metadata as { tag: string; nested: { count: number } }).nested.count = 99
+          for (const part of first.content) {
+            if (part.type === "reasoning") {
+              ;(part.providerMetadata as { test: { nested: { ok: boolean } } }).test.nested.ok = false
+            }
+            if (part.type === "tool-call" && part.id === "call_1") {
+              ;(part.input as { nested: { lines: number[] } }).nested.lines.push(3)
+            }
+          }
+          const okPart = event.messages[1]!.content[0]!
+          if (okPart.type === "tool-result" && okPart.result.type === "content") {
+            ;(okPart.result.value as Array<{ type: "text"; text: string }>)[0]!.text = "mutated"
+          }
+          const errPart = event.messages[2]!.content[0]!
+          if (errPart.type === "tool-result" && errPart.result.type === "error") {
+            ;(errPart.result.value as { error: { message: string } }).error.message = "mutated"
+          }
+        }),
+      )
+
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [],
+        messages: shared,
+      })
+
+      // The hook's in-place edit took effect for this request.
+      expect(prepared.request.messages[0]?.content[1]).toMatchObject({
+        type: "tool-call",
+        input: { nested: { lines: [1, 2, 3] } },
+      })
+      // The shared objects backing cached history remain untouched.
+      expect(toolInput).toEqual({ path: "src/a.ts", nested: { lines: [1, 2] } })
+      expect(toolContent).toEqual([
+        { type: "text", text: "first" },
+        { type: "text", text: "second" },
+      ])
+      expect(toolError).toEqual({ type: "tool.failed", message: "boom" })
+      expect(native).toEqual({ test: { signature: "stored", nested: { ok: true } } })
+      expect(metadata).toEqual({ tag: "orig", nested: { count: 1 } })
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
   it.effect("offers WebSocket alongside HTTP hooks and routes the WebSocket hooks", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
@@ -429,7 +525,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
   it.effect("replaces only the parallel line when full_codemode is on and execute is offered", () =>
     Effect.gen(function* () {
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const base = SessionSystemPrompt.make(["execute", "subagent"])
+      const base = SessionSystemPrompt.BASE_PROMPT
       const instructions = SystemPart.make(`Instructions note: ${SessionSystemPrompt.PARALLEL_TOOLS_LINE}`)
       const inputSystem = [SystemPart.make(base), instructions]
 
@@ -472,7 +568,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
           Effect.sync(() => {
             const first = event.system[0]
             if (!first) return
-            const rendered = SessionSystemPrompt.render(template, Object.keys(event.tools))
+            const rendered = template
             event.system[0] = {
               ...first,
               text: mode === "append" ? `${first.text}\n\n${rendered}` : rendered,
@@ -480,8 +576,8 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
           }),
         )
         const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-        const defaultBase = SessionSystemPrompt.make(["execute"])
-        const rendered = SessionSystemPrompt.render(template, ["execute"])
+        const defaultBase = SessionSystemPrompt.BASE_PROMPT
+        const rendered = template
         const familyBase = mode === "append" ? `${defaultBase}\n\n${rendered}` : rendered
 
         const prepared = yield* requests.primary({
@@ -509,7 +605,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
   it.effect("keeps the original line when full_codemode is off", () =>
     Effect.gen(function* () {
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const base = SessionSystemPrompt.make(["execute", "subagent"])
+      const base = SessionSystemPrompt.BASE_PROMPT
 
       const prepared = yield* requests.primary({
         session,
@@ -529,12 +625,43 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
     ),
   )
 
+  it.effect("keeps the original line for models outside the release allowlist", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const base = SessionSystemPrompt.BASE_PROMPT
+      const grok = SessionRunnerModel.resolved(
+        languageModel({
+          id: "grok-4.7",
+          provider: "test",
+          api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+        }),
+        {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          cost: [],
+          limit: { context: 200_000, output: 32_000 },
+        },
+      )
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: grok,
+        system: [SystemPart.make(base)],
+        messages: [],
+        tools: makeTools(["execute", "subagent"]),
+      })
+      expect(prepared.request.system[0]?.text).toBe(base)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { app: { channel: "latest" } })),
+    ),
+  )
+
   it.effect("keeps the original line when execute is not offered or removed by a hook", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
 
-      const directBase = SessionSystemPrompt.make(["read", "shell"])
+      const directBase = SessionSystemPrompt.BASE_PROMPT
       const withoutExecute = yield* requests.primary({
         session,
         agent: Agent.ID.make("build"),
@@ -550,7 +677,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
           delete event.tools.execute
         }),
       )
-      const hookRemovedBase = SessionSystemPrompt.make(["execute", "subagent"])
+      const hookRemovedBase = SessionSystemPrompt.BASE_PROMPT
       const hookRemoved = yield* requests.primary({
         session,
         agent: Agent.ID.make("build"),

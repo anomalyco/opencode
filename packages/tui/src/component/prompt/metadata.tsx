@@ -1,9 +1,14 @@
 import { RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { createMemo, createSignal, Show } from "solid-js"
+import { useData } from "../../context/data"
+import { Keymap } from "../../context/keymap"
+import { useLocal } from "../../context/local"
+import { useLocation } from "../../context/location"
 import { useTheme } from "../../context/theme"
 import { Locale } from "../../util/locale"
 import { stringWidth } from "../../util/string-width"
+import { isFreeModel } from "../model-options"
 
 export function PromptMetadataRow(props: {
   mode: "normal" | "shell"
@@ -22,8 +27,28 @@ export function PromptMetadataRow(props: {
 }) {
   const theme = useTheme()
   const dimensions = useTerminalDimensions()
+  const local = useLocal()
+  const data = useData()
+  const location = useLocation()
+  const keymap = Keymap.use()
   // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
   const [measured, setMeasured] = createSignal<number>()
+  const free = createMemo(() => {
+    const current = local.model.current()
+    if (!current || current.providerID !== "opencode") return false
+    const model = data.location.model
+      .list(location.ref ?? data.location.default())
+      ?.find((item) => item.providerID === current.providerID && item.id === current.modelID)
+    if (!model || model.name !== props.model || !isFreeModel(model)) return false
+    return !/\bfree$/i.test(props.model.trim())
+  })
+  const openModel = () => {
+    if (!local.model.current() || props.model === "No provider selected") {
+      keymap.dispatch("provider.connect")
+      return
+    }
+    keymap.dispatch("model.list")
+  }
   const layout = createMemo(() => {
     if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
     return promptMetadataLayout({
@@ -33,6 +58,7 @@ export function PromptMetadataRow(props: {
       auto: props.auto,
       model: props.model,
       provider: props.provider,
+      free: free(),
       variant: props.variant,
       limit: props.limit?.text,
     })
@@ -64,22 +90,39 @@ export function PromptMetadataRow(props: {
             <Show when={layout().agent}>
               <text fg={fade(theme.text.muted, props.modelAlpha)}>·</text>
             </Show>
-            <text
+            <box
+              id="prompt.metadata.model"
+              flexDirection="row"
+              gap={1}
               flexShrink={1}
               minWidth={0}
-              wrapMode="none"
-              truncate
-              fg={fade(props.muted ? theme.text.muted : theme.text.base, props.modelAlpha)}
+              onMouseUp={openModel}
             >
-              {layout().model}
-            </text>
-            <Show when={layout().provider}>
-              {(provider) => (
+              <text
+                flexShrink={1}
+                minWidth={0}
+                wrapMode="none"
+                truncate
+                fg={fade(props.muted ? theme.text.muted : theme.text.base, props.modelAlpha)}
+              >
+                {layout().model}
+              </text>
+              <Show when={layout().provider}>
+                {(provider) => (
+                  <text flexShrink={0} fg={fade(theme.text.muted, props.modelAlpha)}>
+                    {provider()}
+                  </text>
+                )}
+              </Show>
+              <Show when={layout().free}>
                 <text flexShrink={0} fg={fade(theme.text.muted, props.modelAlpha)}>
-                  {provider()}
+                  ·
                 </text>
-              )}
-            </Show>
+                <text flexShrink={0} fg={fade(theme.text.muted, props.modelAlpha)}>
+                  Free
+                </text>
+              </Show>
+            </box>
             <Show when={layout().variant}>
               {(variant) => (
                 <>
@@ -124,6 +167,7 @@ type Layout = {
   auto?: boolean
   model: string
   provider?: string
+  free?: boolean
   variant?: string
   limit?: string
 }
@@ -135,14 +179,17 @@ function promptMetadataLayout(input: {
   auto?: boolean
   model: string
   provider: string
+  free?: boolean
   variant?: string
   limit?: string
 }) {
   const agent = input.terminalWidth < 44 ? undefined : input.agent
   const provider = input.terminalWidth < 44 ? "" : input.provider
+  const free = input.terminalWidth < 44 ? false : input.free
   const limit = input.limit
   const selection = { variant: input.variant, limit }
   const candidates: Layout[] = [
+    { agent, auto: input.auto, model: input.model, provider, free, ...selection },
     { agent, auto: input.auto, model: input.model, provider, ...selection },
     { agent, model: input.model, provider, ...selection },
     { agent, model: input.model, ...selection },
@@ -168,6 +215,7 @@ function text(input: Layout) {
     ...(input.auto ? ["auto"] : []),
     ...(input.model ? [...(input.agent ? ["·"] : []), input.model] : []),
     ...(input.provider ? [input.provider] : []),
+    ...(input.free ? ["·", "Free"] : []),
     ...(input.variant ? ["·", input.variant] : []),
     ...(input.limit ? [` ${input.limit}`] : []),
   ].join(" ")

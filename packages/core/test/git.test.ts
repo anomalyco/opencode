@@ -208,6 +208,77 @@ describe("Git trees", () => {
     )
   })
 
+  it.live("creates the store with a SHA-256 seed's object format", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project, { recursive: true })
+        await initGit(project, "--object-format=sha256")
+        await Bun.write(path.join(project, "a.txt"), "one\n")
+        await $`git add .`.cwd(project).quiet()
+        await $`git commit -m initial`.cwd(project).quiet()
+        await $`git repack -a -d --write-midx`.cwd(project).quiet()
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+      const repository = yield* git.repo.create({
+        worktree: source.worktree,
+        gitDirectory: AbsolutePath.make(path.join(root.path, "storage")),
+        seed: source,
+      })
+      const format = yield* Effect.promise(() =>
+        $`git --git-dir ${repository.gitDirectory} rev-parse --show-object-format`.quiet().text(),
+      )
+      expect(format.trim()).toBe("sha256")
+      const before = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      yield* Effect.promise(() => Bun.write(path.join(project, "a.txt"), "two\n"))
+      const after = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      expect((yield* git.tree.diff({ repository, from: before, to: after })).map((file) => file.status)).toEqual([
+        "modified",
+      ])
+    }),
+  )
+
+  it.live("replaces an existing SHA-1 store for a SHA-256 seed", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      const storage = path.join(root.path, "storage")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project, { recursive: true })
+        await initGit(project, "--object-format=sha256")
+        await Bun.write(path.join(project, "a.txt"), "one\n")
+        await $`git add .`.cwd(project).quiet()
+        await $`git commit -m initial`.cwd(project).quiet()
+        await $`git repack -a -d --write-midx`.cwd(project).quiet()
+        // A store as earlier versions created it: SHA-1, borrowing the project's objects.
+        await $`git init --bare -q --object-format=sha1 ${storage}`.quiet()
+        await Bun.write(
+          path.join(storage, "objects", "info", "alternates"),
+          path.join(project, ".git", "objects") + "\n",
+        )
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+      const repository = yield* git.repo.create({
+        worktree: source.worktree,
+        gitDirectory: AbsolutePath.make(storage),
+        seed: source,
+      })
+      expect(yield* git.repo.objectFormat(repository)).toBe("sha256")
+      expect((yield* Effect.promise(() => fs.readdir(root.path))).sort()).toEqual(["project", "storage"])
+      const before = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      yield* Effect.promise(() => Bun.write(path.join(project, "a.txt"), "two\n"))
+      const after = yield* git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      expect((yield* git.tree.diff({ repository, from: before, to: after })).map((file) => file.status)).toEqual([
+        "modified",
+      ])
+    }),
+  )
+
   it.live("lists both sides of a rename as separate file changes", () =>
     Effect.gen(function* () {
       const root = yield* tmpdirScoped()
@@ -541,6 +612,26 @@ describe("Git capture", () => {
         $`git --git-dir ${root.path}/storage ls-tree --name-only ${first}`.text(),
       )
       expect(entries.split("\n").filter(Boolean)).toEqual(["a.txt", "b.txt"])
+    }),
+  )
+
+  it.live("reuses the last capture when only files inside an embedded repository changed", () =>
+    Effect.gen(function* () {
+      const { root, project, service, repository, capture } = yield* captureSetup
+      const inner = path.join(project, "inner")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(inner, "x.txt"), "x\n")
+        await initRepo(inner)
+        await $`git add . && git commit -q -m inner`.cwd(inner).quiet()
+      })
+      const first = yield* capture()
+      yield* Effect.promise(() => Bun.write(path.join(inner, "x.txt"), "dirty\n"))
+      const trace = path.join(root.path, "trace")
+      expect(yield* withEnv({ GIT_TRACE: trace }, () => capture())).toBe(first)
+      expect((yield* traced(trace)).toSorted()).toEqual(["diff-files", "ls-files"])
+      yield* Effect.promise(() => $`git commit -q -am moved`.cwd(inner).quiet())
+      const moved = yield* capture()
+      expect(yield* service.tree.files({ repository, from: first, to: moved })).toEqual([RelativePath.make("inner")])
     }),
   )
 

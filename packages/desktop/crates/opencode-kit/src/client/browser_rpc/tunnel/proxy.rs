@@ -1,13 +1,13 @@
 //! Authenticated local loopback HTTP/1.1 + CONNECT + WebSocket proxy forwarding remote-server
-//! browser traffic strictly through `experimental.browser/tunnel.{open,read,write,close}`
-//! (`packages/plugin-browser/src/proxy.ts`, `packages/gui-plugins/src/browser/network.ts`).
+//! browser traffic strictly through the per-server binary WebSocket tunnel
+//! (`/api/experimental/browser/tunnel{,/token,/grant}`).
 //!
 //! Security invariants:
 //! - **Remote-only egress:** Never dials any destination on the user's machine (zero local sockets
 //!   for user loopback `127.0.0.1`/`localhost`/`[::1]`, RFC 1918 private ranges, link-local
 //!   `169.254.0.0/16`/`fe80::/10`, ULA `fc00::/7`, or the app's own OpenCode ports). Every
 //!   accepted HTTP request and `CONNECT` tunnel dials exclusively via the remote server's
-//!   `experimental.browser/tunnel.open` RPC so loopback targets resolve on the remote server.
+//!   multiplexed browser tunnel so loopback targets resolve on the remote server.
 //! - **Loopback IP literal bind & fresh 384-bit credentials:** Binds strictly to `127.0.0.1:0`
 //!   (with `SO_EXCLUSIVEADDRUSE` on Windows) and OS-CSPRNG (`getrandom::fill`, fail-closed) 16 B
 //!   username + 32 B password per proxy instance (never reused across recycled ports).
@@ -39,7 +39,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use super::super::framing::{constant_time_eq, write_502_body, write_status};
 use super::super::http::AbortHandle;
 use super::super::proxy_machine::{ProxyEffect, ProxyEvent, ProxyState};
-use super::super::types::{LocationRef, MAX_TUNNELS, MuxCloseInfo, TunnelTarget, setup_failed, try_random_hex};
+use super::super::types::{MAX_TUNNELS, MuxCloseInfo, TunnelTarget, setup_failed, try_random_hex};
 use super::diag::{ProxyMethod, ProxyRejectCause, TunnelDiag, TunnelDiagSink, classify_open_error};
 use super::pool::OriginPool;
 use super::stream::TransportController;
@@ -54,7 +54,6 @@ const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const WATCHDOG_HEAD_MARGIN: Duration = Duration::from_secs(1);
 pub(super) const MAX_WS_RESP_HEAD: usize = 64 * 1024;
 pub(super) const POST_EOF_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-const CLIENT_POLL_SLICE: Duration = Duration::from_millis(500);
 const MAX_UNAUTH_CONNS: usize = MAX_TUNNELS;
 const MAX_CONCURRENT_CONNS: usize = MAX_TUNNELS;
 
@@ -163,21 +162,14 @@ pub struct TunnelProxy {
 
 impl TunnelProxy {
     /// Starts an authenticated loopback proxy bound strictly to IP literal `127.0.0.1:0` with
-    /// fresh 384-bit OS-CSPRNG credentials, forwarding all traffic through `server`'s browser
-    /// tunnel RPCs for `(location, session_id, connection_id)`.
-    pub fn start(
-        server: Server,
-        location: LocationRef,
-        session_id: String,
-        connection_id: String,
-    ) -> Result<Self, String> {
-        Self::start_with_diag(server, location, session_id, connection_id, None)
+    /// fresh 384-bit OS-CSPRNG credentials, forwarding all traffic through `server`'s per-server
+    /// binary WebSocket browser tunnel for `connection_id`.
+    pub fn start(server: Server, connection_id: String) -> Result<Self, String> {
+        Self::start_with_diag(server, connection_id, None)
     }
 
     pub fn start_with_diag(
         server: Server,
-        location: LocationRef,
-        session_id: String,
         connection_id: String,
         diag: Option<TunnelDiagSink>,
     ) -> Result<Self, String> {
@@ -192,7 +184,7 @@ impl TunnelProxy {
             "Basic {}",
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"))
         );
-        let transport = Arc::new(TransportController::new(server, location, session_id, connection_id, diag));
+        let transport = Arc::new(TransportController::new(server, connection_id, diag));
         let pool = Arc::new(OriginPool::default());
         let shared = Arc::new(Mutex::new(SharedProxy {
             state: ProxyState::Open,
@@ -234,25 +226,21 @@ impl TunnelProxy {
         })
     }
 
-    /// Activates negotiated transport once `attached` arrives: prewarms binary WebSocket `ClientMux`
-    /// when `tunnel.ws.v1` is advertised (unless `OPENCODE_BROWSER_TUNNEL_TRANSPORT=legacy`).
+    /// Activates the per-server binary WebSocket `ClientMux` prewarm.
     pub fn activate(
         &self,
-        capabilities: &[String],
         on_stream_ready: Box<dyn FnOnce() + Send + 'static>,
         on_stream_closed: Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>,
     ) {
         let pool = self.pool.clone();
         self.transport.activate(
-            capabilities,
             on_stream_ready,
             on_stream_closed,
             Arc::new(move || pool.clear()),
         );
     }
 
-    /// Issues `experimental.browser/tunnel.grant` for a trusted desktop navigation target when the
-    /// server advertised `tunnel.ws.v1`; no-op in legacy mode.
+    /// Issues `POST /api/experimental/browser/tunnel/grant` for a trusted desktop navigation target.
     pub fn grant_private_target(&self, target: TunnelTarget, extra_ports: Vec<u16>) {
         self.transport.grant_private_target(target, extra_ports);
     }

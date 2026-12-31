@@ -48,9 +48,19 @@ pub fn client() -> String {
     std::env::var("OPENCODE_CLIENT").unwrap_or_else(|_| "opencode-native".to_owned())
 }
 
+/// Whether `OPENCODE_TUI` delegates interactive TUI commands to the TypeScript binary (`ts`, trimmed,
+/// ASCII case-insensitive).
+pub fn use_ts_tui() -> bool {
+    is_ts_tui(std::env::var_os("OPENCODE_TUI").as_deref())
+}
+
+pub(crate) fn is_ts_tui(value: Option<&std::ffi::OsStr>) -> bool {
+    value.and_then(|value| value.to_str()).is_some_and(|value| value.trim().eq_ignore_ascii_case("ts"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::no_proxy;
+    use super::{is_ts_tui, no_proxy};
 
     #[test]
     fn no_proxy_merges_both_spellings_with_the_loopback_hosts() {
@@ -64,6 +74,21 @@ mod tests {
         ];
         for (upper, lower, expected) in cases {
             assert_eq!(no_proxy(upper, lower), expected, "{upper:?} {lower:?}");
+        }
+    }
+
+    #[test]
+    fn opencode_tui_selects_ts_case_insensitively() {
+        for (value, expected) in [
+            (Some("ts"), true),
+            (Some("TS"), true),
+            (Some(" Ts "), true),
+            (None, false),
+            (Some(""), false),
+            (Some("native"), false),
+            (Some("rs"), false),
+        ] {
+            assert_eq!(is_ts_tui(value.map(std::ffi::OsStr::new)), expected, "{value:?}");
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Shell › Whisper sections: the sidebar's tabs in Experimental › Sidebar sections, made up
+//! Shell › Whisper sections: the sidebar's side tabs in sections, made up
 //! (the fixture's Lumen, Harbor and Tidepool projects): one list, a tab in no section at its top,
 //! the Lumen section, a hairline, then more tabs in none. Variants: that list; two tabs selected
 //! with the bar showing; a new section being named (one plain field, on the name its tabs share);
@@ -57,9 +57,6 @@ fn setup(s: &mut App) {
     crate::open_scene(s);
     s.finish_stream();
     crate::scenes::side_tabs(s);
-    s.settings.sidebar_organize = crate::settings::Organize::List;
-    s.settings.tab_groups = Some(false);
-    s.settings.sidebar_sections = Some(true);
     let mut tabs = Vec::new();
     for (id, title) in TABS {
         if let Some(info) = s.sessions.iter_mut().find(|x| x.id == id) {

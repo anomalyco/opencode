@@ -1,5 +1,5 @@
 import { Effect } from "effect"
-import { AIError, type LLMRequest } from "../schema/index.js"
+import { AIError, type TextRequest } from "../schema/index.js"
 
 /**
  * A base URL, or an effect that builds one when a model is made: it reads the environment then, and fails on settings
@@ -7,12 +7,12 @@ import { AIError, type LLMRequest } from "../schema/index.js"
  */
 export type BaseURL = string | Effect.Effect<string, AIError>
 
-export interface EndpointInput<Body, Request = LLMRequest> {
+export interface EndpointInput<Body, Request = TextRequest> {
   readonly request: Request
   readonly body: Body
 }
 
-export type EndpointPart<Body, Request = LLMRequest> = string | ((input: EndpointInput<Body, Request>) => string)
+export type EndpointPart<Body, Request = TextRequest> = string | ((input: EndpointInput<Body, Request>) => string)
 
 /**
  * Declarative URL construction for one route.
@@ -25,24 +25,24 @@ export type EndpointPart<Body, Request = LLMRequest> = string | ((input: Endpoin
  * URL embeds the model id, region, or another body field (e.g. Bedrock,
  * Gemini). Media routes reuse the same shape with their own request type.
  */
-export interface Definition<Body, Request = LLMRequest> {
+export interface Definition<Body, Request = TextRequest> {
   readonly baseURL?: BaseURL
   readonly path: EndpointPart<Body, Request>
   readonly query?: Record<string, string>
 }
 
-export type EndpointPatch<Body, Request = LLMRequest> = Partial<Definition<Body, Request>>
+export type EndpointPatch<Body, Request = TextRequest> = Partial<Definition<Body, Request>>
 
 /** Construct an `Endpoint` from a path string or path function. */
-export function path<Body, Request = LLMRequest>(
+export function path<Body, Request = TextRequest>(
   value: EndpointPart<Body, Request>,
   options?: Omit<Resolved<Body, Request>, "path">,
 ): Resolved<Body, Request>
-export function path<Body, Request = LLMRequest>(
+export function path<Body, Request = TextRequest>(
   value: EndpointPart<Body, Request>,
   options: Omit<Definition<Body, Request>, "path">,
 ): Definition<Body, Request>
-export function path<Body, Request = LLMRequest>(
+export function path<Body, Request = TextRequest>(
   value: EndpointPart<Body, Request>,
   options: Omit<Definition<Body, Request>, "path"> = {},
 ): Definition<Body, Request> {
@@ -50,7 +50,7 @@ export function path<Body, Request = LLMRequest>(
 }
 
 /** A definition whose base URL is known; only these render. */
-export type Resolved<Body, Request = LLMRequest> = Definition<Body, Request> & { readonly baseURL?: string }
+export type Resolved<Body, Request = TextRequest> = Definition<Body, Request> & { readonly baseURL?: string }
 
 /** `endpoint` with its base URL read; bad settings fail as an invalid request. */
 export const resolve = <Body, Request>(
@@ -88,7 +88,7 @@ const renderPart = <Body, Request>(part: EndpointPart<Body, Request>, input: End
   typeof part === "function" ? part(input) : part
 
 /** `endpoint`'s URL for `input`; a base URL and path that make no valid URL fail as an invalid request. */
-export const render = <Body, Request = LLMRequest>(
+export const render = <Body, Request = TextRequest>(
   endpoint: Resolved<Body, Request>,
   input: EndpointInput<Body, Request>,
 ): Effect.Effect<URL, AIError> =>

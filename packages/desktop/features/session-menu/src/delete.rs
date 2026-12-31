@@ -9,17 +9,118 @@
 //! there next launch. The session is on its own server, whichever one the window works against
 //! (`ProjectSessionRow`'s `ctx()`).
 
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+
 use opencode_kit::client::Write;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
 use rune::machine::Effects;
+use rune::{Tx, WakeKey};
 
 use crate::DELETE_OVERLAY_ID;
+use crate::generate_title::{disarm_wake, sync_wake};
 use crate::host::{SessionMenuHost, on_server};
 
 /// `SESSION_DELETE_TIMEOUT_MS`.
 pub const TIMEOUT: f64 = 15.0;
+
+/// Unique even ASCII `WakeKey` (`b"smnu_del"`, LSB `0`) for in-flight session-delete timeouts.
+const SMENU_DELETE_WAKE_KEY: WakeKey = WakeKey::new(0x736d_6e75_5f64_656c);
+
+const INDEX_THRESHOLD: usize = 8;
+
+fn make_id_set(ids: &[String], work: usize) -> Option<HashSet<&str>> {
+    (ids.len() > INDEX_THRESHOLD && work > INDEX_THRESHOLD)
+        .then(|| ids.iter().map(String::as_str).collect())
+}
+
+fn contains_id(ids: &[String], set: Option<&HashSet<&str>>, target: &str) -> bool {
+    match set {
+        Some(set) => set.contains(target),
+        None => ids.iter().any(|id| id == target),
+    }
+}
+
+fn sending_refs_exceed(entries: &[Sending], server: &ServerKey, limit: usize) -> bool {
+    let mut count = 0usize;
+    for entry in entries {
+        if entry.server == *server {
+            count = count.saturating_add(1).saturating_add(entry.hidden.len());
+            if count > limit {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn retain_without_ids(sessions: &mut Vec<SessionInfo>, ids: &[String]) {
+    let set = make_id_set(ids, sessions.len());
+    sessions.retain(|s| !contains_id(ids, set.as_ref(), s.id.as_str()));
+}
+
+fn collect_descendant_ids(sessions: &[SessionInfo], root: &str) -> Vec<String> {
+    let mut gone = vec![root.to_owned()];
+    if sessions.len() <= INDEX_THRESHOLD {
+        let mut at = 0;
+        while at < gone.len() {
+            let cur = gone[at].as_str();
+            let mut found = [0usize; INDEX_THRESHOLD];
+            let mut found_len = 0;
+            for (idx, s) in sessions.iter().enumerate() {
+                let row_id = s.id.as_str();
+                if s.parent.as_deref() == Some(cur) && !gone.iter().any(|g| g == row_id) {
+                    found[found_len] = idx;
+                    found_len += 1;
+                }
+            }
+            for &idx in &found[..found_len] {
+                let child_id = sessions[idx].id.as_str();
+                if !gone.iter().any(|g| g == child_id) {
+                    gone.push(child_id.to_owned());
+                }
+            }
+            at += 1;
+        }
+        return gone;
+    }
+    let mut order: Vec<usize> = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| (s.parent.as_deref() == Some(root) && s.id.as_str() != root).then_some(idx))
+        .collect();
+    if order.is_empty() {
+        return gone;
+    }
+    let mut by_parent: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, s) in sessions.iter().enumerate() {
+        if let Some(parent) = s.parent.as_deref()
+            && parent != root
+        {
+            by_parent.entry(parent).or_default().push(idx);
+        }
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(order.len().saturating_add(1));
+    seen.insert(root);
+    order.retain(|&idx| seen.insert(sessions[idx].id.as_str()));
+    let mut at = 0;
+    while at < order.len() {
+        if let Some(children) = by_parent.get(sessions[order[at]].id.as_str()) {
+            for &idx in children {
+                if seen.insert(sessions[idx].id.as_str()) {
+                    order.push(idx);
+                }
+            }
+        }
+        at += 1;
+    }
+    gone.reserve(order.len());
+    for idx in order {
+        gone.push(sessions[idx].id.to_string());
+    }
+    gone
+}
 
 /// The session Delete asks about: on its server, with the title the dialog names it by
 /// (`sessionLabel(props.session)`, taken as it opens).
@@ -86,7 +187,7 @@ struct Sending {
 
 /// The deletes sent and not answered yet.
 #[derive(Clone, Debug, Default)]
-pub struct Sent(Vec<Sending>);
+pub struct Sent(Vec<Sending>, Cell<Option<f64>>);
 
 pub enum SentEvent {
     /// The toast went: the delete of `session` on `server` goes now.
@@ -101,11 +202,29 @@ pub enum SentEffect {
     /// `server` deleted them: their tabs and page go (`session.removed`).
     Removed(ServerKey, Vec<String>),
     /// Put hidden sessions back on `server`'s list, and say it failed.
-    Failed(ServerKey, Vec<SessionInfo>),
+    Failed(ServerKey, String, Vec<SessionInfo>),
     WakeAt(f64),
 }
 
 impl Sent {
+    pub(crate) fn estimated_bytes(
+        &self,
+        seen_bytes: &mut std::collections::HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+    ) -> usize {
+        let mut total = self.0.capacity().saturating_mul(size_of::<Sending>());
+        for s in &self.0 {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(&s.server, seen_bytes))
+                .saturating_add(s.session.capacity())
+                .saturating_add(s.hidden.capacity().saturating_mul(size_of::<SessionInfo>()));
+            for info in &s.hidden {
+                total = total.saturating_add(session_bytes(info, seen_bytes));
+            }
+        }
+        total
+    }
+
     pub fn step(&mut self, event: SentEvent) -> Effects<SentEffect> {
         match event {
             SentEvent::Sent { server, session, hidden, now } => {
@@ -121,14 +240,18 @@ impl Sent {
                 };
                 let s = self.0.remove(at);
                 if ok {
-                    return Effects::one(SentEffect::Removed(s.server, s.hidden.into_iter().map(|h| h.id.to_string()).collect()));
+                    let mut ids: Vec<String> = s.hidden.into_iter().map(|h| h.id.to_string()).collect();
+                    if !ids.iter().any(|id| id == &s.session) {
+                        ids.push(s.session);
+                    }
+                    return Effects::one(SentEffect::Removed(s.server, ids));
                 }
-                Effects::one(SentEffect::Failed(s.server, s.hidden))
+                Effects::one(SentEffect::Failed(s.server, s.session, s.hidden))
             }
             SentEvent::Tick { now } => {
                 let (late, waiting): (Vec<Sending>, Vec<Sending>) = std::mem::take(&mut self.0).into_iter().partition(|s| now + 1e-9 >= s.due);
                 self.0 = waiting;
-                let mut effects: Vec<SentEffect> = late.into_iter().map(|s| SentEffect::Failed(s.server, s.hidden)).collect();
+                let mut effects: Vec<SentEffect> = late.into_iter().rev().map(|s| SentEffect::Failed(s.server, s.session, s.hidden)).collect();
                 effects.extend(self.next_due().map(SentEffect::WakeAt));
                 Effects::Many(effects)
             }
@@ -143,6 +266,36 @@ impl Sent {
     /// Whether no deletes are currently waiting for a server reply.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether any in-flight delete on `server` references a session in `gone`.
+    pub fn has_match(&self, server: &ServerKey, gone: &[String]) -> bool {
+        let set: Option<HashSet<&str>> = (gone.len() > INDEX_THRESHOLD
+            && sending_refs_exceed(&self.0, server, INDEX_THRESHOLD))
+        .then(|| gone.iter().map(String::as_str).collect());
+        let is_gone = |id: &str| contains_id(gone, set.as_ref(), id);
+        self.0.iter().any(|s| {
+            s.server == *server && (is_gone(&s.session) || s.hidden.iter().any(|h| is_gone(h.id.as_str())))
+        })
+    }
+
+    /// Drops matching `(server, gone)` sessions from in-flight deletes so a subsequent failure or
+    /// timeout cannot resurrect sessions already deleted externally.
+    pub fn prune(&mut self, server: &ServerKey, gone: &[String]) {
+        let set: Option<HashSet<&str>> = (gone.len() > INDEX_THRESHOLD
+            && sending_refs_exceed(&self.0, server, INDEX_THRESHOLD))
+        .then(|| gone.iter().map(String::as_str).collect());
+        let is_gone = |id: &str| contains_id(gone, set.as_ref(), id);
+        self.0.retain_mut(|s| {
+            if s.server != *server {
+                return true;
+            }
+            if is_gone(&s.session) {
+                return false;
+            }
+            s.hidden.retain(|h| !is_gone(h.id.as_str()));
+            true
+        });
     }
 }
 
@@ -164,6 +317,7 @@ pub fn ask_delete_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &st
 /// Cancel, Escape or a press outside Delete's confirmation.
 pub fn cancel_delete(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
     dispatch(host, Event::Cancel, tx);
+    if tx.system_screen_reader() { tx.return_focus("header-more", false); }
 }
 
 /// Delete: the session the confirmation asks about and its subagents leave its server's
@@ -173,13 +327,7 @@ pub fn delete_session(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
         return;
     };
     let tree = on_server(host, &asked.server, |h| {
-        let mut gone = vec![asked.session.clone()];
-        let mut at = 0;
-        while at < gone.len() {
-            let parent = gone[at].clone();
-            gone.extend(h.sessions().iter().filter(|s| s.parent.as_deref() == Some(&parent)).map(|s| s.id.to_string()));
-            at += 1;
-        }
+        let gone = collect_descendant_ids(h.sessions(), &asked.session);
         gone.iter().filter_map(|g| h.session(g).cloned()).collect()
     })
     .unwrap_or_default();
@@ -190,11 +338,19 @@ pub fn delete_session(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
 pub fn poll_delete(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
     // Only a delete in flight hears the clock: polls leave the menus untouched otherwise, so
     // regions that read them stay reused.
-    let Some(due) = host.menus().sent.next_due() else {
+    let sent = &host.menus().sent;
+    let Some(due) = sent.next_due() else {
+        if sent.1.get().is_some() {
+            disarm_wake(&sent.1, SMENU_DELETE_WAKE_KEY, tx);
+        }
         return false;
     };
+    if !now.is_finite() {
+        disarm_wake(&sent.1, SMENU_DELETE_WAKE_KEY, tx);
+        return false;
+    }
     if now + 1e-9 < due {
-        tx.wake_at(due);
+        sync_wake(&sent.1, SMENU_DELETE_WAKE_KEY, Some(due), tx);
         return false;
     }
     sent_event(host, SentEvent::Tick { now }, "", tx);
@@ -225,12 +381,11 @@ fn dispatch(host: &mut dyn SessionMenuHost, event: Event, tx: &mut Tx) {
         match effect {
             Effect::Hide(server, ids) => {
                 let _ = on_server(host, &server, |h| {
-                    h.record_inbox_shown();
                     if let Some(sessions) = h.sessions_mut() {
-                        sessions.retain(|s| !ids.iter().any(|id| id == &s.id));
+                        retain_without_ids(sessions, &ids);
                     }
-                    h.on_sessions_hidden(&server, &ids);
                 });
+                host.on_sessions_hidden(&server, &ids, tx);
             }
             Effect::Defer { server, session, hidden } => {
                 host.offer_delete_undo(opencode_i18n::t!("rune.undo.sessionDeleted"), server, session, hidden);
@@ -241,31 +396,46 @@ fn dispatch(host: &mut dyn SessionMenuHost, event: Event, tx: &mut Tx) {
 
 /// The delete of `session` on `server` goes now: its undo toast went, or the app quits.
 pub fn send_delete(host: &mut dyn SessionMenuHost, server: ServerKey, session: String, hidden: Vec<SessionInfo>, tx: &mut Tx) {
+    send_deletes(host, vec![(server, session, hidden)], tx);
+}
+
+/// Sends a batch of deferred deletes, processing any immediate failures or stage replies in
+/// reverse order so restored tabs return to their exact prior indices.
+pub fn send_deletes(host: &mut dyn SessionMenuHost, batch: Vec<(ServerKey, String, Vec<SessionInfo>)>, tx: &mut Tx) {
     let now = host.clock();
-    sent_event(host, SentEvent::Sent { server: server.clone(), session: session.clone(), hidden, now }, "", tx);
-    // A story's write goes nowhere and a build that can't write sends none: each answers at once.
-    let sent = on_server(host, &server, |h| h.write_server(Write::Delete(session.clone()))).unwrap_or(false);
-    if host.stage_active() || !sent {
-        sent_event(host, SentEvent::Replied { session, server, ok: sent }, "", tx);
+    let stage = host.stage_active();
+    let mut immediate = Vec::new();
+    for (server, session, hidden) in batch {
+        sent_event(host, SentEvent::Sent { server: server.clone(), session: session.clone(), hidden, now }, "", tx);
+        // A story's write goes nowhere and a build that can't write sends none: each answers at once.
+        let sent = on_server(host, &server, |h| h.write_server(Write::Delete(session.clone()))).unwrap_or(false);
+        if stage || !sent {
+            immediate.push((server, session, sent));
+        }
+    }
+    for (server, session, ok) in immediate.into_iter().rev() {
+        sent_event(host, SentEvent::Replied { session, server, ok }, "", tx);
     }
 }
 
 /// Undo on a delete's toast: its sessions are listed again, nothing sent.
-pub fn undelete(host: &mut dyn SessionMenuHost, server: &ServerKey, hidden: Vec<SessionInfo>) {
-    let _ = on_server(host, server, |h| unhide(h, server, hidden));
+pub fn undelete(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, tx: &mut Tx) {
+    unhide(host, server, session, hidden, true, tx);
 }
 
-fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, hidden: Vec<SessionInfo>) {
-    if hidden.is_empty() {
-        return;
-    }
-    let missing: Vec<SessionInfo> = hidden.into_iter().filter(|h| host.session(&h.id).is_none()).collect();
-    if !missing.is_empty()
-        && let Some(sessions) = host.sessions_mut()
-    {
-        sessions.extend(missing);
-    }
-    host.on_sessions_unhidden(server);
+fn unhide(host: &mut dyn SessionMenuHost, server: &ServerKey, session: &str, hidden: Vec<SessionInfo>, restore_focus: bool, tx: &mut Tx) {
+    let _ = on_server(host, server, |h| {
+        if hidden.is_empty() {
+            return;
+        }
+        let missing: Vec<SessionInfo> = hidden.iter().filter(|s| h.session(&s.id).is_none()).cloned().collect();
+        if !missing.is_empty()
+            && let Some(sessions) = h.sessions_mut()
+        {
+            sessions.extend(missing);
+        }
+    });
+    host.on_sessions_unhidden(server, session, &hidden, restore_focus, tx);
 }
 
 /// Runs `event` through the deletes sent and carries out what it asks.
@@ -273,20 +443,19 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
     let effects = host.menus_mut().sent.step(event);
     for effect in effects {
         match effect {
-            SentEffect::WakeAt(due) => tx.wake_at(due),
+            SentEffect::WakeAt(_) => {}
             SentEffect::Removed(server, gone) => {
                 tx.instant();
                 let _ = on_server(host, &server, |h| {
-                    h.record_inbox_shown();
                     if let Some(sessions) = h.sessions_mut() {
-                        sessions.retain(|s| !gone.iter().any(|id| id == &s.id));
+                        retain_without_ids(sessions, &gone);
                     }
-                    h.on_sessions_removed(&server, &gone, tx);
                 });
+                host.on_sessions_removed(&server, &gone, tx);
             }
-            SentEffect::Failed(server, hidden) => {
+            SentEffect::Failed(server, session, hidden) => {
                 tx.instant();
-                let _ = on_server(host, &server, |h| unhide(h, &server, hidden));
+                unhide(host, &server, &session, hidden, false, tx);
                 // A refusal with the server's words has its own toast (`from_server`, in
                 // `session_write_replied`).
                 if why.is_empty() {
@@ -295,4 +464,6 @@ pub(crate) fn sent_event(host: &mut dyn SessionMenuHost, event: SentEvent, why: 
             }
         }
     }
+    let sent = &host.menus().sent;
+    sync_wake(&sent.1, SMENU_DELETE_WAKE_KEY, sent.next_due(), tx);
 }

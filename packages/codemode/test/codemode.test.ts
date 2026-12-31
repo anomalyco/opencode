@@ -1587,11 +1587,26 @@ describe("CodeMode public contract", () => {
     expect(compiled.ok).toBe(true)
     if (compiled.ok)
       expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 2 })
-    for (const code of ["const x: string = 'a'", "return (", "  \n "]) {
+    for (const code of ["enum E { A }", "return (", "  \n "]) {
       const result = await Effect.runPromise(CodeMode.execute({ code }))
       expect(result.ok).toBe(false)
       if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
     }
+  })
+})
+
+describe("CodeMode TypeScript", () => {
+  test("erases type-only syntax in programs, sessions and compiled scripts", async () => {
+    const code =
+      "const add = (a: number, b: number): number => a + b\ninterface P { x: number }\nreturn add(({ x: 1 } as P).x, 2)"
+    expect(await Effect.runPromise(CodeMode.make().execute(code))).toMatchObject({ ok: true, value: 3 })
+    const compiled = CodeMode.compile(code)
+    expect(compiled.ok).toBe(true)
+    if (compiled.ok)
+      expect(await Effect.runPromise(CodeMode.make().execute(compiled.value))).toMatchObject({ ok: true, value: 3 })
+    const session = CodeMode.make({}).experimental.session()
+    expect(await Effect.runPromise(session.eval("const n: number = 2"))).toMatchObject({ ok: true })
+    expect(await Effect.runPromise(session.eval("n! * 2"))).toMatchObject({ ok: true, value: 4 })
   })
 })
 

@@ -364,6 +364,28 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.diagnostics)).not.toContain("TOPSECRET")
   })
 
+  test("names the malformed field of a skipped provider", () => {
+    const result = normalized({
+      providers: {
+        local: {
+          models: {
+            "some-model": {
+              variants: { low: { settings: { reasoningEffort: "low" } } },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded).not.toHaveProperty("providers.local")
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "invalid",
+        path: ["providers", "local"],
+        message: "skipped malformed recognized value (invalid field models.some-model.variants)",
+      },
+    ])
+  })
+
   test("recovers list items for skills, instructions, and permissions", () => {
     const result = normalized({
       skills: { paths: ["./skills", 1], urls: [false, "https://example.com/skills"] },
@@ -463,6 +485,15 @@ describe("ConfigNormalize", () => {
     const result = normalized({ mcp: { example: server } })
     expect(result.diagnostics).toEqual([])
     expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
+  })
+
+  test.each([
+    { type: "local", command: ["example"] },
+    { type: "remote", url: "https://example.com/mcp" },
+  ])("preserves protocol for legacy $type MCP servers (#68432)", (server) => {
+    const result = normalized({ mcp: { example: { ...server, protocol: "legacy" } } })
+    expect(result.diagnostics).toEqual([])
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.protocol).toBe("legacy")
   })
 
   test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {

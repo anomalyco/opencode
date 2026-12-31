@@ -3,23 +3,29 @@ use std::sync::{Arc, Mutex};
 
 use cef::rc::Rc as _;
 use cef::{
-    Browser, CefString, Client, CommandHandler, ContextMenuHandler, DialogHandler, DictionaryValue,
+    AudioHandler, AudioParameters, Browser, CefString, Client, CommandHandler, ContextMenuHandler, DialogHandler, DictionaryValue,
     DisplayHandler, DownloadHandler, FindHandler, Frame, FrameHandler, ImplBinaryValue,
-    ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandHandler, ImplDictionaryValue, ImplFrame,
+    ImplAudioHandler, ImplBrowser, ImplBrowserHost, ImplClient, ImplCommandHandler, ImplDictionaryValue, ImplFrame,
     ImplFrameHandler, ImplListValue, ImplProcessMessage, JsdialogHandler, LifeSpanHandler,
     ListValue, LoadHandler, PermissionHandler, ProcessId, ProcessMessage, RenderHandler,
     RequestHandler, ValueType, WindowOpenDisposition, WrapClient, WrapCommandHandler,
-    WrapFrameHandler, sys, wrap_client, wrap_command_handler, wrap_frame_handler,
+    WrapAudioHandler, WrapFrameHandler, sys, wrap_audio_handler, wrap_client, wrap_command_handler, wrap_frame_handler,
 };
 
 #[derive(Clone)]
 pub struct TabNativeBridge {
     pub tab_id: u64,
     pub is_preview: bool,
+    pub host_clipboard: bool,
     pub context_ready: Arc<AtomicBool>,
     pub snap: Arc<Mutex<crate::wire::TabSnapshot>>,
+    pub media_gate: Arc<crate::media_gate::TabMediaGate>,
+    pub events: std::sync::mpsc::Sender<crate::Event>,
     pub passkeys: Arc<crate::passkeys::TabPasskeyGate>,
     pub notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
+    pub clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
+    pub host_clipboard_writes: Arc<Mutex<crate::host_clipboard::TabHostClipboardState>>,
+    pub selection: Arc<Mutex<crate::selection::TabSelectionState>>,
     pub permissions: Arc<crate::permissions::PermissionTracker>,
     pub scope_id: Option<String>,
     pub out_tx: crate::output::Output,
@@ -150,12 +156,24 @@ wrap_frame_handler! {
     }
 }
 
-/// `extra_info` for a new browser: born print-gated, every frame's context locks `window.print`
-/// in the renderer before any page script (`opencode_browser_engine_helper::lock_print`), which
-/// no CDP-attached script can race (#662-B1).
-pub fn print_gate_info(gated: bool) -> Option<DictionaryValue> {
-    let dict = cef::dictionary_value_create().filter(|_| gated)?;
-    dict.set_bool(Some(&CefString::from("opencode.print_gated")), 1);
+/// `extra_info` for a new browser:
+/// - `opencode.print_gated`: locks `window.print` in the renderer before any page script (#662-B1).
+/// - `opencode.host_clipboard`: routes `navigator.clipboard.writeText()` through the native V8
+///   bridge to the Wayland host clipboard without arming CDP on human tabs (#70903).
+pub fn browser_extra_info(print_gated: bool, host_clipboard: bool) -> Option<DictionaryValue> {
+    if !print_gated && !host_clipboard {
+        return None;
+    }
+    let dict = cef::dictionary_value_create()?;
+    if print_gated {
+        dict.set_bool(Some(&CefString::from("opencode.print_gated")), 1);
+    }
+    if host_clipboard {
+        dict.set_bool(
+            Some(&CefString::from(crate::host_clipboard::EXTRA_INFO_HOST_CLIPBOARD)),
+            1,
+        );
+    }
     Some(dict)
 }
 
@@ -193,6 +211,32 @@ wrap_command_handler! {
     }
 }
 
+// Chromium's own audible signal, which needs no script in the page: CEF asks for stream
+// parameters each time the tab becomes audible. Answering 0 declines the capture, so the sound
+// keeps playing through the speakers. This start-only signal permits a local mute control;
+// only sources that also report a stop may light up session rows or the jump command.
+wrap_audio_handler! {
+    struct TabAudioHandler {
+        snap: Arc<Mutex<crate::wire::TabSnapshot>>,
+        out_tx: crate::output::Output,
+    }
+
+    impl AudioHandler {
+        fn audio_parameters(
+            &self,
+            _browser: Option<&mut Browser>,
+            _params: Option<&mut AudioParameters>,
+        ) -> ::std::os::raw::c_int {
+            let mut s = self.snap.lock().unwrap();
+            if s.playback == crate::wire::Playback::Idle {
+                s.playback = crate::wire::Playback::Started;
+                let _ = self.out_tx.send(crate::wire::EngineMsg::TabUpdate { tab: s.clone() });
+            }
+            0
+        }
+    }
+}
+
 wrap_client! {
     pub struct SidecarTabClient {
         render: RenderHandler,
@@ -217,6 +261,10 @@ wrap_client! {
         }
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(self.display.clone())
+        }
+        fn audio_handler(&self) -> Option<AudioHandler> {
+            let bridge = self.native_bridge.as_ref()?;
+            Some(TabAudioHandler::new(bridge.snap.clone(), bridge.out_tx.clone()))
         }
         fn load_handler(&self) -> Option<LoadHandler> {
             Some(self.load.clone())
@@ -286,6 +334,16 @@ wrap_client! {
             let Some(bridge) = self.native_bridge.as_ref() else {
                 return 0;
             };
+            if crate::notification_gate::cef_string_eq_ascii(&msg_name, crate::media_gate::PLAYBACK_MSG) {
+                if frame.is_valid() != 0 && let Some(args) = msg.argument_list()
+                    && args.size() == 1 && args.get_type(0) == ValueType::BOOL
+                {
+                    let id = CefString::from(&frame.identifier()).to_string();
+                    let outcome = bridge.media_gate.frame_playback(id, args.bool(0) != 0);
+                    outcome.publish(bridge.tab_id, &bridge.snap, &bridge.out_tx, &bridge.events);
+                }
+                return 1;
+            }
             if crate::notification_gate::cef_string_eq_ascii(&msg_name, crate::notification_gate::MSG_NOTIF) {
                 // Fail closed on all iframes/subframes so a sandboxed iframe with an `https://`
                 // URL can never spoof the top-level origin.
@@ -401,6 +459,19 @@ wrap_client! {
                         kind,
                     });
                 }
+                return 1;
+            }
+            if crate::selection::handle_browser_reply(Some(frame), &msg_name, Some(msg), bridge) {
+                return 1;
+            }
+            if crate::host_clipboard::handle_browser_msg(
+                browser.as_deref(),
+                frame,
+                &msg_name,
+                msg,
+                &self.prompts,
+                bridge,
+            ) {
                 return 1;
             }
             0

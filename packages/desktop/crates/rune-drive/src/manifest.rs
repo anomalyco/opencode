@@ -16,6 +16,17 @@ pub struct Manifest {
     pub scale: f32,
     /// The system appearance (`display.theme`, `dark` or `light`), dark when absent.
     pub dark: bool,
+    /// The MP4 video Drive asks this run to record, when `recording` is present.
+    pub recording: Option<Recording>,
+}
+
+/// A video recording requested by the manifest (`recording`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recording {
+    /// Where the MP4 is written.
+    pub video: PathBuf,
+    /// Frames per second, 30 when absent, clamped to 1 through 60.
+    pub fps: u32,
 }
 
 impl Manifest {
@@ -61,11 +72,34 @@ fn decode(contents: &str) -> Result<Manifest, String> {
         Some("light") => false,
         Some(other) => return Err(format!("display.theme: expected dark or light, got {other:?}")),
     };
+    let recording = match raw.get("recording") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            if !value.is_object() {
+                return Err("recording: expected an object".into());
+            }
+            let video = value
+                .get("video")
+                .and_then(Value::as_str)
+                .filter(|video| !video.is_empty())
+                .ok_or("recording.video: expected a non-empty string path")?;
+            let fps = match value.get("fps") {
+                None | Some(Value::Null) => 30,
+                Some(value) => value
+                    .as_u64()
+                    .filter(|fps| *fps > 0)
+                    .ok_or("recording.fps: expected a positive integer")?
+                    .clamp(1, 60) as u32,
+            };
+            Some(Recording { video: PathBuf::from(video), fps })
+        }
+    };
     Ok(Manifest {
         ui,
         size: (cols.unwrap_or(1280.0) as f32, rows.unwrap_or(800.0) as f32),
         scale: scale.unwrap_or(2.0) as f32,
         dark,
+        recording,
     })
 }
 
@@ -74,3 +108,4 @@ fn endpoint(value: &str) -> Option<SocketAddr> {
     let port = value.strip_prefix("ws://127.0.0.1:")?.trim_end_matches('/');
     port.parse::<u16>().ok().map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
 }
+

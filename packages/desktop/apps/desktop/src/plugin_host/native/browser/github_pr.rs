@@ -3,12 +3,12 @@
 //! 5-minute TTL cache with in-flight deduplication and negative caching for private repos, using
 //! `net_trust::agent_config()` off the UI thread.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rune::time::Instant;
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 use url::Url;
 
@@ -90,7 +90,7 @@ enum PrEntry {
 
 #[derive(Default)]
 struct PrCache {
-    entries: FxHashMap<String, PrEntry>,
+    entries: HashMap<String, PrEntry>,
     tick: u64,
 }
 
@@ -142,6 +142,7 @@ impl PrCache {
 enum CacheEvent {
     Load { key: String, now: Instant },
     Finished { key: String, now: Instant, info: Option<PullRequestInfo> },
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     Seed { key: String, now: Instant, info: PullRequestInfo },
     Prune { now: Instant },
 }
@@ -174,6 +175,7 @@ fn step(store: &mut PrCache, event: CacheEvent) -> CacheEffect {
             store.evict_excess(now);
             CacheEffect::Updated
         }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
         CacheEvent::Seed { key, now, info } => {
             let last_used = store.next_tick();
             store.entries.insert(key, PrEntry::Cached { fetched_at: now, last_used, info: Some(info) });
@@ -323,6 +325,7 @@ pub(crate) fn prune_expired() {
 }
 
 /// Approximate heap bytes retained by the process-wide GitHub PR metadata cache.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     let Ok(guard) = cache().try_lock() else {
         return 0;
@@ -356,18 +359,24 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
     }
     let _ = rune::task::spawn("browser-github-pr", move || {
         let endpoint = format!("https://api.github.com/repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number);
-        let agent = net_trust::build_agent(
-            net_trust::agent_config()
-                .timeout_global(Some(Duration::from_secs(8)))
-                .build(),
-        );
+        static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+        let agent = AGENT.get_or_init(|| {
+            net_trust::build_agent(
+                net_trust::agent_config()
+                    .max_idle_connections(1)
+                    .max_idle_connections_per_host(1)
+                    .max_idle_age(Duration::from_secs(30))
+                    .timeout_global(Some(Duration::from_secs(8)))
+                    .build(),
+            )
+        });
         let info = agent
             .get(&endpoint)
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "OpenCode")
             .call()
             .ok()
-            .and_then(|mut resp| resp.body_mut().read_to_string().ok())
+            .and_then(|mut resp| net_trust::read_body_string_lossy_limited(resp.body_mut(), net_trust::DEFAULT_BODY_LIMIT).ok())
             .and_then(|body| decode_github_pr(&body));
         {
             let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -385,6 +394,7 @@ pub fn load(url: &str, waker: Option<rune::Waker>) {
 }
 
 /// Seeds deterministic PR metadata for offline fixture scenes.
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn seed_fixture(url: &str, info: PullRequestInfo) {
     let Some(pr) = parse_github_pr(url) else { return };
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());

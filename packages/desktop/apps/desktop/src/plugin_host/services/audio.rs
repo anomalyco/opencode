@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use opencode_plugin_runtime::audio::{Audio, AudioSource, CaptureConfig};
-use opencode_plugin_runtime::bindings::{TypedCompleter, services::audio as binding};
+use opencode_plugin_runtime::bindings::{Encoded, TypedCompleter, services::audio as binding};
 use opencode_plugin_runtime::js;
 use opencode_plugin_spec as spec;
 
@@ -123,6 +123,25 @@ impl binding::Service for AudioHost {
         self.player("Audio.Stop", Audio::stop)
     }
 
+    fn set_volume(&self, _ctx: &mut HostCtx<'_>, volume: f64) -> JsResult<()> {
+        let vol = if volume.is_finite() { (volume as f32).clamp(0.0, 1.0) } else { 1.0 };
+        self.player("Audio.SetVolume", |audio, plugin| audio.set_volume(plugin, vol))
+    }
+
+    fn position(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Encoded<Option<spec::AudioPosition>>> {
+        with_app("Audio.Position", |app| {
+            Ok(app.plugins.shared.audio.borrow().position(&self.vmx.half.id).into())
+        })
+    }
+
+    fn seek(&self, _ctx: &mut HostCtx<'_>, seconds: f64) -> JsResult<()> {
+        self.player("Audio.Seek", |audio, plugin| audio.seek(plugin, seconds))
+    }
+
+    fn set_rate(&self, _ctx: &mut HostCtx<'_>, rate: f64) -> JsResult<()> {
+        self.player("Audio.SetRate", |audio, plugin| audio.set_rate(plugin, rate as f32))
+    }
+
     fn list_input_devices_async(&self, _ctx: &mut HostCtx<'_>, done: TypedCompleter<Vec<spec::AudioInputDevice>>) -> JsResult<()> {
         on_window("Audio.ListInputDevicesAsync needs a window", |app| {
             app.plugins.shared.audio.borrow().list_input_devices(done.into_raw());
@@ -188,20 +207,19 @@ fn current_vm(vmx: &Vmx) -> Option<u64> {
 }
 
 fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
-    let key = (vmx.vm.get(), format!("Audio.Capture.{capture_id}.Level"));
-    if vmx.half.signals.borrow_mut().remove(&key).is_some() {
+    let name = format!("Audio.Capture.{capture_id}.Level");
+    if vmx.half.remove_signal(vmx.vm.get(), &name) {
         crate::plugin_host::bump_signal_epoch();
     }
 }
 
 fn start_capture(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, vmx: &Rc<Vmx>) -> JsResult<()> {
-    vmx.half.require(spec::Capability::Microphone, "Audio.StartCaptureAsync")?;
     let raw_opts = arg_val(args, 0);
     let opts = if raw_opts.is_nullish() {
         CaptureConfig::default()
     } else {
         let spec: opencode_plugin_spec::AudioCaptureOptions =
-            Data::from_val(ctx, raw_opts).decode().map_err(|e| JsError::runtime(format!("AudioCaptureOptions: {e}")))?;
+            js::decode_data(&Data::from_val(ctx, raw_opts)).map_err(|e| JsError::runtime(format!("AudioCaptureOptions: {e}")))?;
         CaptureConfig::from_spec(spec)
     };
     let vm = current_vm(vmx);

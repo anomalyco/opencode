@@ -1,16 +1,25 @@
 //! Desktop host adapter for `opencode-feature-composer-input::dropzone`
 //! (`features/composer-input`).
 
-pub use opencode_feature_composer_input::dropzone::*;
+pub use opencode_feature_composer_input::dropzone::{
+    AttachmentInput, Dropzone, DropzoneHost, Due, Effect, Event, fade,
+};
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub use opencode_feature_composer_input::dropzone::{label, layer};
 
 use std::path::{Path, PathBuf};
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_composer_input::dropzone::step;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_kernel::AppEnv;
+
+use opencode_pickers::PickerHost as _;
 use rune::{El, Tx};
 use session_view::composer::ComposerHost as _;
 use session_view::palette::Pal;
-use session_view::pickers::PickerHost as _;
 
-use crate::App;
+use crate::{App, Route};
 
 impl DropzoneHost for App {
     fn dropzone(&self) -> Dropzone {
@@ -36,43 +45,114 @@ impl DropzoneHost for App {
 pub(crate) fn accepts_attachments(s: &App) -> bool {
     s.has_composer()
         && !s.settings_open()
-        && !crate::free_limit::replaces_composer(s)
         && !crate::location_missing::replaces_composer(s)
         && !crate::plugin_host::services::ui::any_dialog_open(s)
         && !s.composer_shell_mode()
 }
 
-pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
-    if !accepts_attachments(s) {
-        opencode_feature_composer_input::dropzone::hover(s, false, tx);
+/// Rune checks this on hover and again at release. Keyboard focus may belong to a
+/// side pane or a popover; the destination is always the visible prompt on this route.
+fn accepts_drop(s: &App) -> bool {
+    accepts_attachments(s)
+        && s.composer_mounted()
+        && !s.dock_shown()
+        && match &*s.route {
+            Route::Session { id, .. } => {
+                (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+                    && s.displayed_session(id) == Some(id.as_str())
+            }
+            Route::Draft(_) => true,
+            Route::Home | Route::Automations => false,
+        }
+}
+
+/// Only the page takes workspace tree drags, so starting a drag in Files or Review
+/// doesn't immediately offer to mention the file in its own pane.
+#[cfg(not(target_arch = "wasm32"))]
+fn tree_drag(s: &App, paths: &[PathBuf]) -> bool {
+    paths.len() == 1 && s.kernel.slots.untracked(&crate::open_in::OPEN_IN).is_dragged_path(&paths[0])
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn screen(el: El, covered: bool) -> El {
+    // Rune delivers browser `File` drops through `on_drop_file_handles` and does not evaluate
+    // `accepts_drag` for opaque web drags, so check `!covered && accepts_drop(s)` in
+    // `drop_feedback` (for browser `dropEffect` and drop-time refusal), `on_drop_hover` (overlay
+    // visibility), and `drop_handles` (defense-in-depth).
+    el.on_drop_file_handles(move |s: &mut App, handles, tx| drop_handles(s, handles, tx, covered))
+        .drop_feedback(move |s: &App, _| {
+            if !covered && accepts_drop(s) {
+                rune::DropFeedback::copy()
+            } else {
+                rune::DropFeedback::none()
+            }
+        })
+        .on_drop_hover(move |s: &mut App, over, tx| {
+            let over = over && !covered && accepts_drop(s);
+            hover(s, over, tx);
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn drop_handles(s: &mut App, handles: &[rune::FileHandle], tx: &mut Tx, covered: bool) {
+    if covered || !accepts_drop(s) {
         return;
     }
-    opencode_feature_composer_input::dropzone::hover(s, over, tx);
+    self::drop(s, &[], tx);
+    if !handles.is_empty() {
+        tx.follow_edge();
+        crate::attachments::attach_handles(s, handles.to_vec());
+    }
 }
 
-fn take_dragged_tree_file(s: &App, path: &Path) -> Option<String> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn screen(el: El, covered: bool) -> El {
+    el.on_drop_files(drop)
+        .accepts_files(|path| !session_view::images::drag::is_own(path))
+        .accepts_drag(move |s: &App, paths| {
+            // Captures open even without a composer. A tree drag of a .runecap
+            // stays a mention and doesn't fall back to the diagnostic viewer.
+            if crate::diag_viewer::is_single_external_runecap_for(s, paths) {
+                return true;
+            }
+            if tree_drag(s, paths) {
+                return false;
+            }
+            !covered && accepts_drop(s)
+        })
+        .on_drop_hover(hover)
+}
+
+pub(crate) fn composer(el: El) -> El {
+    el.on_drop_files(drop)
+        .accepts_files(session_view::images::drag::is_own)
+        .accepts_drag(|s: &App, _| accepts_drop(s))
+        .on_drop_hover(hover)
+}
+
+pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        s.kernel.slots.get(&crate::open_in::OPEN_IN).take_dragged_rel(path)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (s, path);
-        None
+    let over = over && !tx.drag_paths().is_some_and(|paths| crate::diag_viewer::is_single_external_runecap_for(s, paths));
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (crate::attachments::split::eager_module().dropzone_hover)(s, over, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::attachments::split::ready_module(s) {
+        (m.dropzone_hover)(s, over, tx);
+    } else {
+        hover_unloaded(s, over, tx);
     }
 }
 
-pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
-    // A workspace file dragged from the Files/Review tree drops as an inline `@<path>` mention pill
-    // and focuses the composer (`packages/app/src/composer/attachments/attachments.ts:217-223`).
-    // Check this before external `.runecap` routing so an internal tree drag keeps its mention route.
-    if paths.len() == 1
-        && let Some(rel) = take_dragged_tree_file(s, &paths[0])
-    {
-        if !accepts_attachments(s) {
-            opencode_feature_composer_input::dropzone::hover(s, false, tx);
-            return;
-        }
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn page(el: El) -> El {
+    el.on_drop_files(mention)
+        .accepts_drag(|s: &App, paths| tree_drag(s, paths) && accepts_drop(s))
+        .on_drop_hover(hover)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mention(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
+    if let Some(rel) = s.kernel.slots.get(&crate::open_in::OPEN_IN).take_dragged_rel(&paths[0]) {
         opencode_feature_composer_input::dropzone::drop(s, &[], tx);
         let shown = crate::mentions::shown_path(&rel);
         let caret = s.composer.focus.min(s.composer.text.len());
@@ -83,28 +163,127 @@ pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
         s.composer_on_change(tx);
         tx.focus("prompt", false);
         tx.instant();
-        return;
     }
-    // Route a single external `.runecap` (case-insensitive) to the offline time-travel viewer drawer
-    // before the no-composer exit, clearing drag hover on consumption without attaching to chat.
+}
+
+pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
     if crate::diag_viewer::try_open_dropped_paths(s, paths, tx) {
-        opencode_feature_composer_input::dropzone::hover(s, false, tx);
         return;
     }
-    if !accepts_attachments(s) {
-        opencode_feature_composer_input::dropzone::hover(s, false, tx);
-        return;
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    (crate::attachments::split::eager_module().dropzone_drop)(s, paths, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::attachments::split::ready_module(s) {
+        (m.dropzone_drop)(s, paths, tx);
+    } else {
+        drop_unloaded(s, paths, tx);
     }
-    opencode_feature_composer_input::dropzone::drop(s, paths, tx);
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    opencode_feature_composer_input::dropzone::poll(s, tx)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::attachments::split::eager_module().dropzone_poll)(s, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::attachments::split::ready_module(s) {
+        (m.dropzone_poll)(s, tx)
+    } else {
+        poll_unloaded(s, tx)
+    }
 }
 
 pub fn overlay(s: &App, p: &Pal, size: (f32, f32)) -> El {
-    opencode_feature_composer_input::dropzone::overlay(s, p, size)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        (crate::attachments::split::eager_module().dropzone_overlay)(s, p, size)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = crate::attachments::split::lazy::ready_tracked(s) {
+        (m.dropzone_overlay)(s, p, size)
+    } else {
+        overlay_unloaded(s, size)
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn apply_drop_effect(effect: Option<Effect>, tx: &mut Tx) -> bool {
+    match effect {
+        Some(Effect::Fade) => tx.animated(),
+        Some(Effect::FadeUntil(due)) => {
+            tx.animated();
+            tx.wake_at(due);
+        }
+        Some(Effect::Instant) => tx.instant(),
+        None => return false,
+    }
+    true
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn hover_unloaded(s: &mut App, over: bool, tx: &mut Tx) {
+    let cur = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
+    if !over && cur == Dropzone::Idle {
+        return;
+    }
+    let event = if over {
+        Event::Enter
+    } else {
+        Event::Leave { now: tx.clock(), input: s.attachment_input() }
+    };
+    let _applied = apply_drop_effect(step(&mut s.composer_ext.attach.drop, event), tx);
+    if over {
+        crate::attachments::split::lazy::request_background_load(s, tx);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn drop_unloaded(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
+    let cur = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
+    if paths.is_empty() && cur == Dropzone::Idle {
+        return;
+    }
+    if cur != Dropzone::Idle {
+        let _applied = apply_drop_effect(step(&mut s.composer_ext.attach.drop, Event::Dropped), tx);
+    }
+    if !paths.is_empty() {
+        tx.follow_edge();
+        for p in paths {
+            s.attach_path(p);
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn poll_unloaded(s: &mut App, tx: &mut Tx) -> bool {
+    let zone = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked()).drop;
+    if !matches!(zone, Dropzone::Landed | Dropzone::Leaving { .. }) {
+        return false;
+    }
+    let now = tx.clock();
+    let event = match zone {
+        Dropzone::Landed => Event::Settled { now, input: s.attachment_input() },
+        _ => Event::Tick { now },
+    };
+    apply_drop_effect(step(&mut s.composer_ext.attach.drop, event), tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn overlay_unloaded(s: &App, (w, h): (f32, f32)) -> El {
+    let zone = s.composer_ext.attach.drop;
+    if zone.present() && w > 0.0 && h > 0.0 {
+        crate::attachments::split::lazy::maybe_schedule_background_load(s);
+    }
+    let curve = if AppEnv::reduced_motion(s) { rune::Anim::INSTANT } else { fade().into() };
+    rune::el()
+        .key("drop-layer")
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .inert()
+        .opacity(if zone.shown() { 1.0 } else { 0.0 })
+        .opacity_motion(curve)
 }
 
 impl App {

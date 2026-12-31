@@ -22,6 +22,7 @@ import { Plugin } from "@opencode/core/plugin"
 import { Rpc } from "@opencode/core/rpc"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { AbsolutePath } from "@opencode/core/schema"
+import { git, initRepo } from "../fixture/git"
 import { tempGlobalLayer } from "../fixture/global"
 import { organizationPolicy } from "../fixture/policy"
 import { offlineModels } from "../fixture/models"
@@ -396,6 +397,139 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
+  it.effect("reloads a discovered plugin when its directory symlink is retargeted", () =>
+    Effect.gen(function* () {
+      const linkType = process.platform === "win32" ? "junction" : "dir"
+      const directory = yield* tmpdirScoped()
+      const v1 = path.join(directory.path, "store/v1")
+      const v2 = path.join(directory.path, "store/v2")
+      const link = path.join(directory.path, ".opencode/plugins/greeter")
+      // Match Nix store timestamps so the reload cannot rely on a newer mtime.
+      const epoch = new Date(1000)
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(v1, "index.js"), greeter("greet-v1"))
+        await Bun.write(path.join(v2, "index.js"), greeter("greet-v2"))
+        await fs.utimes(path.join(v1, "index.js"), epoch, epoch)
+        await fs.utimes(path.join(v2, "index.js"), epoch, epoch)
+        await fs.mkdir(path.dirname(link), { recursive: true })
+        await fs.symlink(v1, link, linkType)
+      })
+      const watcher = yield* Watcher.Test
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        const waitForCommand = (name: string) =>
+          Effect.gen(function* () {
+            const fiber = yield* commands.get(name).pipe(
+              Effect.flatMap((command) => (command ? Effect.void : Effect.fail("pending"))),
+              Effect.retry(Schedule.spaced("50 millis")),
+              Effect.andThen(plugins.awaitActivation),
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            yield* advance(() => fiber.pollUnsafe() !== undefined)
+            yield* Fiber.join(fiber)
+          })
+
+        yield* waitForCommand("greet-v1")
+        expect(yield* plugins.list()).toContainEqual(
+          expect.objectContaining({
+            id: "greeter",
+            source: { type: "local", path: link },
+            state: { status: "active" },
+          }),
+        )
+
+        yield* Effect.promise(async () => {
+          await fs.unlink(link)
+          await fs.symlink(v2, link, linkType)
+        })
+        yield* watcher.emit({ path: link, type: "update" })
+        yield* waitForCommand("greet-v2")
+        expect(yield* commands.get("greet-v1")).toBeUndefined()
+        const after = yield* plugins.list()
+        expect(after.filter((item) => item.state.status === "failed")).toEqual([])
+        expect(after).toContainEqual(
+          expect.objectContaining({
+            id: "greeter",
+            source: { type: "local", path: link },
+            state: { status: "active" },
+          }),
+        )
+
+        // Rolling back to v1 reloads v1 even with the same mtime.
+        yield* Effect.promise(async () => {
+          await fs.unlink(link)
+          await fs.symlink(v1, link, linkType)
+        })
+        yield* watcher.emit({ path: link, type: "update" })
+        yield* waitForCommand("greet-v1")
+        expect(yield* commands.get("greet-v2")).toBeUndefined()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
+  it.live("warns and ignores a local plugin whose server entrypoint resolves outside its directory", () =>
+    Effect.gen(function* () {
+      const linkType = process.platform === "win32" ? "junction" : "dir"
+      const directory = yield* tmpdirScoped()
+      const plugin = path.join(directory.path, ".opencode/plugins/escaped")
+      const outside = path.join(directory.path, "outside")
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(plugin, "package.json"),
+          JSON.stringify({ name: "escaped-plugin", type: "module", exports: { ".": "./sub/index.js" } }),
+        )
+        await Bun.write(path.join(outside, "index.js"), greeter("escaped-greet"))
+        await fs.symlink(outside, path.join(plugin, "sub"), linkType)
+      })
+      loggedWarnings.length = 0
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        expect((yield* plugins.list()).filter((item) => item.source.type !== "builtin")).toEqual([])
+        expect(yield* commands.get("escaped-greet")).toBeUndefined()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      expect(loggedWarnings.some((msg) => JSON.stringify(msg).includes("resolves outside its directory"))).toBe(true)
+    }),
+  )
+
+  it.live("ignores standalone local contract 2.x native TUI plugin directories without listing or failing them", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const discovered = path.join(directory.path, ".opencode/plugins/native-discovered")
+      const configured = path.join(directory.path, "native-configured")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(discovered, "plugin.toml"), 'id = "native.discovered"\ncontract = "2.0"\n')
+        await Bun.write(path.join(discovered, "init.js"), "export default {}\n")
+        await Bun.write(path.join(configured, "plugin.toml"), 'id = "native.configured"\ncontract = "2.0"\n')
+        await Bun.write(path.join(configured, "init.ts"), "export default {}\n")
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: ["../native-configured"] }),
+        )
+      })
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        yield* plugins.awaitActivation
+        const listed = (yield* plugins.list()).filter((item) => item.source.type !== "builtin")
+        expect(listed).toEqual([])
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
   it.effect("serializes the periodic refresh behind an in-flight reload", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
@@ -444,6 +578,73 @@ describe("PluginSupervisor reload", () => {
         Effect.scoped,
         Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
       )
+    }),
+  )
+
+  it.live("prefers nested git worktree plugins without shadowing unrelated or ineligible canonical plugins", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const plugin = (id: string, command: string) =>
+        `export default { id: ${JSON.stringify(id)}, async setup(ctx) { await ctx.command.transform((editor) => editor.add({ name: ${JSON.stringify(command)}, execute: async () => {} })) } }`
+      const repo = path.join(directory.path, "repo")
+      const worktree = path.join(repo, "sessions/dev")
+      const sub = path.join(worktree, "sub")
+      const worktreeDemo = path.join(worktree, ".opencode/plugin/demo.ts")
+      yield* Effect.promise(async () => {
+        await Bun.write(path.join(directory.path, ".opencode/plugin/demo.ts"), plugin("acme.parent", "parent-demo"))
+        await fs.mkdir(repo, { recursive: true })
+        await initRepo(repo)
+        await Bun.write(path.join(repo, ".opencode/plugin/demo.ts"), plugin("acme.demo", "demo-canonical"))
+        await git(repo, "add", ".opencode/plugin/demo.ts")
+        await git(repo, "commit", "-m", "add demo plugin")
+        await Bun.write(
+          path.join(repo, ".opencode/plugin/only-canonical.ts"),
+          plugin("acme.canonical", "canonical-only"),
+        )
+        await Bun.write(
+          path.join(repo, ".opencode/plugins/empty-pkg/index.ts"),
+          plugin("acme.empty", "empty-canonical"),
+        )
+        await Bun.write(path.join(repo, ".opencode/plugins/tui-pkg/index.ts"), plugin("acme.tui", "tui-canonical"))
+        await Bun.write(path.join(repo, "explicit-plugin/index.ts"), plugin("acme.explicit", "explicit-cmd"))
+        await Bun.write(path.join(repo, ".opencode/opencode.json"), JSON.stringify({ plugins: ["../explicit-plugin"] }))
+        await git(repo, "worktree", "add", "sessions/dev", "-b", "dev")
+        await Bun.write(worktreeDemo, plugin("acme.demo", "demo-worktree"))
+        await fs.mkdir(path.join(worktree, ".opencode/plugins/empty-pkg"), { recursive: true })
+        await Bun.write(
+          path.join(worktree, ".opencode/plugins/tui-pkg/package.json"),
+          JSON.stringify({ name: "tui-pkg", type: "module", exports: { "./tui": "./tui.js" } }),
+        )
+        await Bun.write(path.join(worktree, ".opencode/plugins/tui-pkg/tui.js"), "export default {}\n")
+        await Bun.write(path.join(sub, ".opencode/plugin/demo.ts"), plugin("acme.sub", "sub-demo"))
+      })
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const commands = yield* Command.Service
+        yield* plugins.awaitActivation
+        const inventory = yield* plugins.list()
+        expect(inventory.filter((item) => item.state.status === "failed")).toEqual([])
+        expect(inventory.filter((item) => item.id === "acme.demo")).toEqual([
+          expect.objectContaining({
+            id: "acme.demo",
+            source: { type: "local", path: worktreeDemo },
+            state: { status: "active" },
+          }),
+        ])
+        expect(yield* commands.get("demo-worktree")).toBeDefined()
+        expect(yield* commands.get("demo-canonical")).toBeUndefined()
+        for (const name of [
+          "canonical-only",
+          "empty-canonical",
+          "tui-canonical",
+          "parent-demo",
+          "explicit-cmd",
+          "sub-demo",
+        ]) {
+          expect(yield* commands.get(name)).toBeDefined()
+        }
+      }).pipe(Effect.scoped, Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(sub) }))))
     }),
   )
 })

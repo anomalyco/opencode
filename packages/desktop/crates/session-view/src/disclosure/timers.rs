@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Tx, WakeKey};
 
-use super::Disclosure;
+use super::{Disclosure, Disclosures};
 
 /// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys,
 /// `line_reveal`'s `0xD1..`, `working`'s `0xD2..`, and static ASCII keys) so multiple
@@ -194,5 +194,13 @@ impl Timers {
                 tx.cancel_wake(key);
             }
         }
+    }
+}
+
+impl Disclosures {
+    /// Returns `true` when at least one disclosure holds an active deadline (`O(1)`).
+    #[inline]
+    pub(crate) fn has_timed(&self) -> bool {
+        self.3.has_timed()
     }
 }

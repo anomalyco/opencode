@@ -9,21 +9,30 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use rune_core::time::Instant;
+use rune_deflate::{Decoder, Format};
 
 use super::framing::{ChunkState, ChunkStep, down};
 use crate::client::polled::SseTransport;
-use crate::client::{Server, http, worker};
+use crate::client::{Server, http, split_base_query, worker};
 use crate::wire_error::{WireError, WireKind};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const ERROR_BODY_LIMIT: usize = 64 << 10;
 const MAX_INTERIM_RESPONSES: usize = 8;
 
+/// Negotiated `Content-Encoding` for an `/api/event` HTTP/1.1 response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::client) enum ContentEncoding {
+    Identity,
+    Gzip,
+}
+
 /// Handshaked non-blocking `/api/event` stream ready to attach to the shared poller reactor.
 pub(in crate::client) struct ConnectedSse {
     pub transport: SseTransport,
     pub leftover: Vec<u8>,
     pub chunk_state: ChunkState,
+    pub encoding: ContentEncoding,
     pub handshake_deadline: Instant,
 }
 
@@ -33,6 +42,22 @@ struct ParsedBase {
     connect_host: String,
     port: u16,
     path_prefix: String,
+    query: String,
+}
+
+impl ParsedBase {
+    /// Builds an origin-form request target (`/{path}[?query]`), stripping `#fragment`,
+    /// avoiding `//` at the join, and preserving any base query ahead of `path`'s query.
+    fn origin_target(&self, path: &str) -> String {
+        let (route, route_query) = split_base_query(path);
+        let base_path = format!("{}/{}", self.path_prefix, route.trim_start_matches('/'));
+        match (self.query.is_empty(), route_query.is_empty()) {
+            (true, true) => base_path,
+            (false, true) => format!("{base_path}?{}", self.query),
+            (true, false) => format!("{base_path}?{route_query}"),
+            (false, false) => format!("{base_path}?{}&{route_query}", self.query),
+        }
+    }
 }
 
 struct ResponseHead {
@@ -41,6 +66,7 @@ struct ResponseHead {
     location: Option<String>,
     chunked: bool,
     content_length: Option<u64>,
+    encoding: ContentEncoding,
 }
 
 /// Opens a blocking TCP + optional proxy/TLS (`net_trust`) connection to `server`'s `/api/event`
@@ -60,7 +86,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         Some(proxy) => connect_via_proxy(&proxy, &parsed, deadline)?,
         None => {
             let transport = connect_direct(&parsed, deadline)?;
-            (transport, format!("{}/api/event", parsed.path_prefix), None)
+            (transport, parsed.origin_target("/api/event"), None)
         }
     };
 
@@ -69,7 +95,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
     req.push_str(&request_target);
     req.push_str(" HTTP/1.1\r\nHost: ");
     req.push_str(&parsed.host_header);
-    req.push_str("\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+    req.push_str("\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: gzip, identity\r\nConnection: close\r\n");
     if let Some(pa) = &proxy_auth {
         req.push_str("Proxy-Authorization: ");
         req.push_str(pa);
@@ -94,13 +120,13 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         let body = if matches!(head.status, 204 | 304) || (300..=399).contains(&head.status) {
             Vec::new()
         } else {
-            read_error_body(&mut transport, &leftover, chunk_state, deadline)
+            read_error_body(&mut transport, &leftover, chunk_state, head.encoding, deadline)
         };
         let answer = http::Answer {
             status: head.status,
             content_type: head.content_type,
             location: head.location,
-            body,
+            body: http::AnswerBody::Owned(body),
             first_byte: Instant::now(),
         };
         return Err(answer
@@ -123,7 +149,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         return Err(down(WireKind::Other(format!("failed to set SSE socket non-blocking: {err}"))));
     }
 
-    Ok(ConnectedSse { transport, leftover, chunk_state, handshake_deadline: deadline })
+    Ok(ConnectedSse { transport, leftover, chunk_state, encoding: head.encoding, handshake_deadline: deadline })
 }
 
 fn select_proxy(base: &str) -> Option<ureq::Proxy> {
@@ -203,7 +229,7 @@ fn connect_via_proxy(
                     status: head.status,
                     content_type: head.content_type,
                     location: head.location,
-                    body: Vec::new(),
+                    body: http::AnswerBody::default(),
                     first_byte: Instant::now(),
                 };
                 return Err(answer
@@ -217,16 +243,16 @@ fn connect_via_proxy(
             let SseTransport::Plain(tcp) = plain else { unreachable!() };
             let rem = remaining(deadline)?;
             let tls = net_trust::TlsTcpStream::connect(tcp, &parsed.connect_host, rem).map_err(map_tls_err)?;
-            Ok((SseTransport::Tls(Box::new(tls)), format!("{}/api/event", parsed.path_prefix), None))
+            Ok((SseTransport::Tls(Box::new(tls)), parsed.origin_target("/api/event"), None))
         }
         (ureq::ProxyProtocol::Http, false) => {
-            let target = format!("http://{}{}/api/event", parsed.host_header, parsed.path_prefix);
+            let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
             Ok((SseTransport::Plain(tcp), target, proxy_auth))
         }
         (ureq::ProxyProtocol::Https, false) => {
             let rem = remaining(deadline)?;
             let tls = net_trust::TlsTcpStream::connect(tcp, proxy_host, rem).map_err(map_tls_err)?;
-            let target = format!("http://{}{}/api/event", parsed.host_header, parsed.path_prefix);
+            let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
             Ok((SseTransport::Tls(Box::new(tls)), target, proxy_auth))
         }
         (proto, _) => Err(down(WireKind::Other(format!("unsupported proxy protocol {proto:?} for SSE")))),
@@ -256,8 +282,9 @@ fn parse_base(base: &str) -> Result<ParsedBase, WireError> {
 
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    let path_raw = rest[authority_end..].split(['?', '#']).next().unwrap_or("");
+    let (path_raw, query) = split_base_query(&rest[authority_end..]);
     let path_prefix = path_raw.trim_end_matches('/').to_owned();
+    let query = query.to_owned();
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     if host_port.is_empty() {
         return Err(down(WireKind::Other(format!("missing host in server URL: {trimmed}"))));
@@ -285,7 +312,7 @@ fn parse_base(base: &str) -> Result<ParsedBase, WireError> {
     if connect_host.is_empty() {
         return Err(down(WireKind::Other(format!("missing host in server URL: {trimmed}"))));
     }
-    Ok(ParsedBase { tls, host_header: host_port.to_owned(), connect_host, port, path_prefix })
+    Ok(ParsedBase { tls, host_header: host_port.to_owned(), connect_host, port, path_prefix, query })
 }
 
 fn resolve_addrs_bounded(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, WireError> {
@@ -308,7 +335,7 @@ fn resolve_addrs_bounded(host: &str, port: u16, deadline: Instant) -> Result<Vec
     .is_ok()
     {
         match rx.recv_timeout(rem) {
-            Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs),
+            Ok(Ok(addrs)) if !addrs.is_empty() => Ok(net_trust::order_socket_addrs(addrs)),
             Ok(_) | Err(RecvTimeoutError::Disconnected) => Err(down(WireKind::Unreachable("host not found".into()))),
             Err(RecvTimeoutError::Timeout) => Err(down(WireKind::TimedOut)),
         }
@@ -320,7 +347,7 @@ fn resolve_addrs_bounded(host: &str, port: u16, deadline: Instant) -> Result<Vec
         if addrs.is_empty() {
             return Err(down(WireKind::Unreachable("host not found".into())));
         }
-        Ok(addrs)
+        Ok(net_trust::order_socket_addrs(addrs))
     }
 }
 
@@ -459,6 +486,7 @@ fn parse_response_head(raw: &[u8]) -> Result<ResponseHead, WireError> {
     let mut location = None;
     let mut chunked = false;
     let mut content_length = None;
+    let mut encoding = None;
 
     for line in lines {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -478,9 +506,35 @@ fn parse_response_head(raw: &[u8]) -> Result<ResponseHead, WireError> {
             && let Ok(n) = s.parse::<u64>()
         {
             content_length = Some(n);
+        } else if name.eq_ignore_ascii_case(b"content-encoding") {
+            let s = std::str::from_utf8(val)
+                .map_err(|_| down(WireKind::Other("invalid Content-Encoding header".into())))?;
+            for tok in s.split(',') {
+                let tok = tok.trim();
+                if tok.is_empty() {
+                    continue;
+                }
+                let next = if tok.eq_ignore_ascii_case("gzip") {
+                    ContentEncoding::Gzip
+                } else if tok.eq_ignore_ascii_case("identity") {
+                    ContentEncoding::Identity
+                } else {
+                    return Err(down(WireKind::Other(format!("unsupported SSE Content-Encoding: {tok}"))));
+                };
+                if encoding.replace(next).is_some() {
+                    return Err(down(WireKind::Other(format!("unsupported stacked SSE Content-Encoding: {s}"))));
+                }
+            }
         }
     }
-    Ok(ResponseHead { status, content_type, location, chunked, content_length })
+    Ok(ResponseHead {
+        status,
+        content_type,
+        location,
+        chunked,
+        content_length,
+        encoding: encoding.unwrap_or(ContentEncoding::Identity),
+    })
 }
 
 fn parse_status_line(line: &[u8]) -> Result<u16, WireError> {
@@ -514,17 +568,18 @@ fn read_error_body(
     transport: &mut SseTransport,
     leftover: &[u8],
     mut chunk_state: ChunkState,
+    encoding: ContentEncoding,
     deadline: Instant,
 ) -> Vec<u8> {
     let mut body = Vec::new();
     if !leftover.is_empty() {
         match chunk_state.feed(leftover, &mut |slice| push_error_body(&mut body, slice)) {
             Ok(ChunkStep::Continue) => {}
-            Ok(ChunkStep::Stopped | ChunkStep::Eof) | Err(_) => return body,
+            Ok(ChunkStep::Stopped | ChunkStep::Eof) | Err(_) => return decode_error_body(body, encoding),
         }
     }
     if chunk_state == ChunkState::Eof || body.len() >= ERROR_BODY_LIMIT {
-        return body;
+        return decode_error_body(body, encoding);
     }
     let mut tmp = [0u8; 4096];
     while body.len() < ERROR_BODY_LIMIT && chunk_state != ChunkState::Eof {
@@ -541,5 +596,20 @@ fn read_error_body(
             Err(_) => break,
         }
     }
-    body
+    decode_error_body(body, encoding)
+}
+
+fn decode_error_body(body: Vec<u8>, encoding: ContentEncoding) -> Vec<u8> {
+    if encoding != ContentEncoding::Gzip || body.is_empty() {
+        return body;
+    }
+    let mut decoded = Vec::new();
+    let mut decoder = Decoder::new(body.as_slice(), Format::Gzip).take(ERROR_BODY_LIMIT as u64 + 1);
+    match decoder.read_to_end(&mut decoded) {
+        Ok(_) => {
+            decoded.truncate(ERROR_BODY_LIMIT);
+            decoded
+        }
+        Err(_) => Vec::new(),
+    }
 }

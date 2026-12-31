@@ -206,7 +206,16 @@ impl List {
 
     /// Repaints after each store flush that touched the projects or the picker location.
     fn sync(&self, tui: &Tui, changes: &Changes) {
-        if changes.projects() || changes.location(&picker_location(tui)) {
+        // A pin read or side-thread lookup meanwhile updates the list, as `sessionMap` follows the store.
+        let pin = !tui.config().tabs.enabled && pins::list(tui).iter().any(|id| changes.has(id, Touched::INFO));
+        let side = changes.sessions()
+            && tui.data.read(|store| {
+                store
+                    .sessions()
+                    .into_iter()
+                    .any(|session| store.side_parent(&session.id).is_some() && changes.has(&session.id, Touched::INFO))
+            });
+        if pin || side || changes.projects() || changes.location(&picker_location(tui)) {
             self.refresh();
         }
     }
@@ -391,7 +400,7 @@ impl List {
         let picker = picker_location(tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
-            self.sessions(store, location).iter().find(|session| &session.id == id).map(title)
+            self.sessions(store, location).iter().find(|session| &session.id == id).or(store.session(id)).map(title)
         })
     }
 
@@ -399,9 +408,11 @@ impl List {
         let picker = picker_location(tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
+            // A pin the list left out is a row too.
             self.sessions(store, location)
                 .iter()
                 .find(|session| &session.id == id)
+                .or(store.session(id))
                 .map(|session| Location::from(&session.location))
         })
     }
@@ -472,11 +483,28 @@ impl List {
         let picker = picker_location(&tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
-            let sessions: Vec<SessionInfo> = self
+            let mut sessions: Vec<SessionInfo> = self
                 .sessions(store, location)
                 .into_iter()
-                .filter(|session| session.parent_id.is_none() || exact_id.as_deref() == Some(session.id.as_str()))
+                .filter(|session| {
+                    (session.parent_id.is_none() && store.side_parent(&session.id).is_none())
+                        || exact_id.as_deref() == Some(session.id.as_str())
+                })
                 .collect();
+            // Pins are global, even when the current directory or page excludes them.
+            let search = self.state.borrow().filter.trim().to_lowercase();
+            for id in &pinned_ids {
+                let Some(pin) = store.session(id) else { continue };
+                if sessions.iter().any(|session| &session.id == id)
+                    || pin.parent_id.is_some()
+                    || store.side_parent(id).is_some()
+                    || pin.time.archived.is_some()
+                    || !(search.is_empty() || matches(pin, &search))
+                {
+                    continue;
+                }
+                sessions.push(pin.clone());
+            }
             let by_id: HashMap<&SessionID, &SessionInfo> =
                 sessions.iter().map(|session| (&session.id, session)).collect();
             let pinned: Vec<&SessionID> = pinned_ids.iter().filter(|id| by_id.contains_key(id)).collect();
@@ -549,11 +577,14 @@ fn local_sessions(
         })
         .filter(|session| {
             query.is_empty()
-                || (session.parent_id.is_none()
-                    && (title(session).to_lowercase().contains(&query) || session.id.0.to_lowercase().contains(&query)))
+                || (session.parent_id.is_none() && store.side_parent(&session.id).is_none() && matches(session, &query))
         })
         .cloned()
         .collect()
+}
+
+fn matches(session: &SessionInfo, query: &str) -> bool {
+    title(session).to_lowercase().contains(query) || session.id.0.to_lowercase().contains(query)
 }
 
 fn list_input(location: &LocationPublicInfo, query: &str, all_projects: bool) -> SessionListInput {
@@ -747,7 +778,13 @@ pub mod pins {
         tui.data.read(|state| {
             pinned
                 .into_iter()
-                .filter(|id| state.session(id).is_some_and(|session| session.parent_id.is_none()))
+                .filter(|id| {
+                    state.session(id).is_some_and(|session| {
+                        session.parent_id.is_none()
+                            && state.side_parent(id).is_none()
+                            && session.time.archived.is_none()
+                    })
+                })
                 .take(9)
                 .collect()
         })
@@ -771,6 +808,8 @@ pub mod pins {
         }
         let key = tui.state_dir();
         PINS.with(|pins| pins.borrow_mut().insert(key.clone(), list));
+        // A pin from a search result is not in the store yet.
+        crate::features::quick_switch::read_pins(tui);
         let Some(state) = key else { return };
         let id = id.0.clone();
         static WRITER: OnceLock<Serial> = OnceLock::new();

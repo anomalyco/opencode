@@ -134,10 +134,7 @@ impl binding::Service for ImagesHost {
             {
                 let pending = app.plugins.shared.images.borrow().pending_decode(raw_id);
                 if let Some(img) = pending {
-                    let deadline = rune::time::now() + std::time::Duration::from_millis(2500);
-                    while !img.is_ready() && rune::time::now() < deadline {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
+                    wait_for_decodes(&[img]);
                 }
                 app.plugins.shared.images.borrow_mut().settle_decoded(raw_id);
             }
@@ -214,6 +211,54 @@ impl binding::Service for ImagesHost {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn update_rgba_rect(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        image: spec::ImageId,
+        x: i64,
+        y: i64,
+        width: i64,
+        height: i64,
+        bytes: Vec<u8>,
+    ) -> JsResult<bool> {
+        let x = non_neg_u32_i64(x, 2)?;
+        let y = non_neg_u32_i64(y, 3)?;
+        let width = non_neg_u32_i64(width, 4)?;
+        let height = non_neg_u32_i64(height, 5)?;
+        with_app("Images.UpdateRgbaRect", |app| {
+            Ok(app.plugins.shared.images.borrow_mut().update_rgba_rect(
+                &self.vmx.half.id,
+                image.0,
+                x,
+                y,
+                width,
+                height,
+                &bytes,
+            ))
+        })
+    }
+
+    fn update_encoded_async(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        image: spec::ImageId,
+        bytes: Vec<u8>,
+        done: opencode_plugin_runtime::bindings::TypedCompleter<bool>,
+    ) -> JsResult<()> {
+        let vm_id = Some(self.vmx.vm.get());
+        with_app("Images.UpdateEncodedAsync", |app| {
+            app.plugins.shared.images.borrow_mut().update_encoded_async(
+                &self.vmx.half.id,
+                vm_id,
+                image.0,
+                bytes,
+                done.into_raw(),
+            );
+            Ok(())
+        })
+    }
+
     fn release(&self, _ctx: &mut HostCtx<'_>, image: spec::ImageId) -> JsResult<()> {
         with_app("Images.Release", |app| {
             app.plugins.shared.images.borrow_mut().remove(&self.vmx.half.id, image.0);
@@ -245,6 +290,30 @@ fn non_neg_u32_i64(n: i64, arg: usize) -> JsResult<u32> {
     Ok(n as u64 as u32)
 }
 
+/// Waits up to 2,500 ms for `images` to finish decoding during non-realtime headless snapshots.
+///
+/// Pinned `rune::Image::wait` takes no timeout and exposes no readiness callback, so this uses
+/// synchronous bounded exponential backoff (`1..=50 ms`, at most 55 sleeps over 2,500 ms) instead
+/// of spawning an untimed worker that would stay detached on a stalled decode.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn wait_for_decodes(images: &[rune::Image]) {
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
+    const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
+    if images.is_empty() || images.iter().all(rune::Image::is_ready) {
+        return;
+    }
+    let deadline = rune::time::now() + TIMEOUT;
+    let mut delay = std::time::Duration::from_millis(1);
+    while !images.iter().all(rune::Image::is_ready) {
+        let remaining = deadline.saturating_duration_since(rune::time::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(MAX_BACKOFF);
+    }
+}
+
 fn max_size_from_opts(opts: Option<spec::ImageLoadOptions>) -> Option<u32> {
     opts.and_then(|o| o.max_size)
         .filter(|&n| n > 0)
@@ -271,10 +340,10 @@ fn load_src_scaled(app: &App, plugin: &str, src: &str, max_size: Option<u32>) ->
             let url = src.to_owned();
             (format!("web:{src}"), Box::new(move || Some(Source::Web(url))))
         } else if starts_with_ignore_ascii_case(src, "data:") {
-            use sha2::{Digest, Sha256};
+            use rune_sha::Sha256;
             let url = src.to_owned();
-            let digest = Sha256::digest(src.as_bytes());
-            (format!("data:{digest:x}"), Box::new(move || Some(Source::Data(url))))
+            let digest = rune_sha::hex_lower(&Sha256::digest(src.as_bytes()));
+            (format!("data:{digest}"), Box::new(move || Some(Source::Data(url))))
         } else if src.starts_with('/') && !src.starts_with("//") {
             let server = match &*app.source {
                 crate::Source::Live { server, .. } => Some(server.clone()),

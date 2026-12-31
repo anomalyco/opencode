@@ -10,6 +10,8 @@ use crate::dialogs::{go_upsell, usage};
 use crate::prelude::*;
 
 const DAY_MS: f64 = 86_400_000.0;
+const FREE_LIMIT_GO_URL: &str =
+    "https://opencode.ai/go?utm_source=opencode-tui&utm_medium=app&utm_campaign=free-limit-notice";
 
 pub fn message(error: &SessionStructuredError) -> String {
     if !error.message.is_empty() {
@@ -59,7 +61,7 @@ pub struct StepError {
 enum Notice {
     None,
     Plain(String),
-    FreeLimit(Option<String>),
+    FreeLimit,
     Limit(LimitNotice),
 }
 
@@ -94,12 +96,9 @@ impl StepError {
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         let notice = match &message.error {
             Some(error) if !interrupted && message.retry.is_none() => {
+                // OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is not a reset time to show.
                 if error.r#type == "provider.free-limit" {
-                    Notice::FreeLimit(free_limit_reset(
-                        error.retry_after_ms.map(|delay| delay as f64),
-                        message.time.completed.unwrap_or(message.time.created),
-                        now(),
-                    ))
+                    Notice::FreeLimit
                 } else if let Some(limit) = limit_notice(cx, message, error) {
                     Notice::Limit(limit)
                 } else {
@@ -125,25 +124,27 @@ impl StepError {
                         .child(&Text::new(app, text.as_str()).fg(theme.text.feedback.error.base)),
                 );
             }
-            Notice::FreeLimit(reset) => {
-                let first = match reset {
-                    Some(reset) => {
-                        format!("You've used today's free messages. They reset at {reset}.")
-                    }
-                    None => "You've used today's free messages.".to_owned(),
-                };
-                let second = vec![
-                    Span::styled("Upgrade to OpenCode Go → ", Style::new().fg(muted)),
+            Notice::FreeLimit => {
+                let link = Text::new(app, vec!["opencode.ai/go".fg(base).link(FREE_LIMIT_GO_URL)]).wrap(WrapMode::None);
+                let upgrade = View::new(app)
+                    .row()
+                    .flex_wrap(Wrap::Wrap)
+                    .column_gap(1)
+                    .child(&Text::new(app, "Upgrade to OpenCode Go →").fg(muted))
+                    .child(&link);
+                let actions = vec![
+                    Span::styled("Sign in → ", Style::new().fg(muted)),
                     Span::styled("/connect", Style::new().fg(base)),
-                    Span::styled(" · Switch model → ", Style::new().fg(muted)),
+                    Span::styled(" → OpenCode · Switch model → ", Style::new().fg(muted)),
                     Span::styled("/models", Style::new().fg(base)),
                 ];
                 self.notice.add(
                     &View::new(app)
                         .column()
                         .padding_edge(Edge::Left, 3)
-                        .child(&Text::new(app, first).fg(muted))
-                        .child(&Text::new(app, second).fg(muted)),
+                        .child(&Text::new(app, "You've used today's free messages.").fg(muted).wrap(WrapMode::Word))
+                        .child(&upgrade)
+                        .child(&Text::new(app, actions).fg(muted).wrap(WrapMode::Word)),
                 );
             }
             Notice::Limit(limit) => {
@@ -257,7 +258,7 @@ impl RetryInner {
     }
 }
 
-/// `useLimitNotice`: why a turn stopped at a usage limit or for lack of credits, and how to go on.
+/// `useLimitNotice`: why a turn stopped at a usage limit or for lack of balance, and how to go on.
 fn limit_notice(
     cx: &Context<'_>,
     message: &SessionMessageAssistant,
@@ -288,8 +289,8 @@ fn limit_notice(
     }
     match error.r#type.as_str() {
         "provider.go-limit" => {
-            let title = match body.and_then(|body| json_string(body, "limitName")) {
-                Some(limit) => format!("OpenCode Go {limit} usage limit reached"),
+            let title = match body.and_then(|body| json_string(body, "limitName")).filter(|name| !name.is_empty()) {
+                Some(limit) => format!("OpenCode Go {} usage limit reached", go_window_name(limit)),
                 None => "OpenCode Go usage limit reached".to_owned(),
             };
             let link = match body.and_then(|body| json_string(body, "workspace")).filter(|id| valid_workspace(id)) {
@@ -300,7 +301,7 @@ fn limit_notice(
                 title,
                 body: format!("{resets}Switch to a free model with"),
                 key,
-                links: vec![("Or turn on Extra Usage on your Go page to keep going now:".to_owned(), link)],
+                links: vec![("Or turn on Use balance on your Go page to keep going now:".to_owned(), link)],
             })
         }
         "provider.model-budget-limit" => Some(LimitNotice {
@@ -320,10 +321,11 @@ fn limit_notice(
         {
             let workspace = local.usage().flatten().and_then(|info| info.workspace.name.clone());
             Some(LimitNotice {
-                title: format!("{} is out of credits", workspace.as_deref().unwrap_or("Your workspace")),
-                body: "Paid models are paused until an admin adds credits in OpenCode Console.".to_owned(),
-                key: None,
-                links: Vec::new(),
+                title: format!("{} is out of balance", workspace.as_deref().unwrap_or("Your workspace")),
+                body: "Paid models are paused until an admin adds balance in OpenCode Console. Switch to a free model with"
+                    .to_owned(),
+                key,
+                links: vec![("Add balance in OpenCode Console:".to_owned(), "https://opencode.ai/console".to_owned())],
             })
         }
         _ => None,
@@ -337,7 +339,7 @@ fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -
     // Go model, not a step in Console's metadata.
     if error.r#type == "provider.go-active" {
         return Some(LimitNotice {
-            title: "OpenCode Go is active".to_owned(),
+            title: "Free usage limit reached".to_owned(),
             body: "Switch to an OpenCode Go model with".to_owned(),
             key: None,
             links: Vec::new(),
@@ -378,8 +380,7 @@ fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -
             return None;
         }
         let title = match refusal.limit_name.as_deref().filter(|name| !name.is_empty()) {
-            Some("5 hour") => format!("OpenCode {plan} 5-hour limit reached"),
-            Some(name) => format!("OpenCode {plan} {name} limit reached"),
+            Some(name) => format!("OpenCode {plan} {} limit reached", go_window_name(name)),
             None => format!("OpenCode {plan} limit reached"),
         };
         return Some(LimitNotice {
@@ -510,6 +511,10 @@ fn console_action(value: Option<&serde_json::Value>) -> Option<GoAction> {
     (host == "opencode.ai" || host.ends_with(".opencode.ai")).then(|| GoAction { kind, url: url.to_string() })
 }
 
+fn go_window_name(name: &str) -> &str {
+    if name == "5 hour" { "5-hour" } else { name }
+}
+
 /// `GoRefusal`'s workspace: an `org_` or `wrk_` ID.
 fn valid_workspace(workspace: &str) -> bool {
     ["org_", "wrk_"].iter().any(|prefix| {
@@ -517,18 +522,6 @@ fn valid_workspace(workspace: &str) -> bool {
             !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
         })
     })
-}
-
-pub fn free_limit_reset(delay: Option<f64>, base: f64, now: f64) -> Option<String> {
-    let delay = delay.filter(|delay| delay.is_finite() && *delay >= 0.0 && *delay <= 7.0 * DAY_MS)?;
-    let at = base + delay;
-    let date = Zone::Local.at(at as i64)?;
-    let today = Zone::Local.at(now as i64)?;
-    let time = date.short_time();
-    if date.date == today.date && at - now < DAY_MS {
-        return Some(time);
-    }
-    Some(format!("{time} · {}", date.numeric_date()))
 }
 
 fn refusal_reset(body: &str) -> Option<f64> {
@@ -576,8 +569,8 @@ pub struct LimitWatch {
 /// A limit stop to act on once the store is unlocked.
 pub struct Stop {
     recalled: Option<String>,
-    /// The free limit's reset time, for the Go offer; `None` for a Go limit, which only restores the prompt.
-    offer: Option<Option<String>>,
+    /// Whether to offer OpenCode Go: a free limit; a Go limit only restores the prompt.
+    offer: bool,
 }
 
 impl Stop {
@@ -614,18 +607,13 @@ impl LimitWatch {
                     SessionMessageInfo::User(user) if !pending(user.id.as_str()) => Some(user.text.clone()),
                     _ => None,
                 });
-            let reset = free_limit_reset(
-                error.retry_after_ms.map(|delay| delay as f64),
-                assistant.time.completed.unwrap_or(assistant.time.created),
-                now(),
-            );
-            stops.push(Stop { recalled, offer: free.then_some(reset) });
+            stops.push(Stop { recalled, offer: free });
         }
         stops
     }
 }
 
-fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
+fn stopped(tui: &Tui, recalled: Option<String>, offer: bool) {
     let Some(textarea) = tui.textarea.borrow().clone() else { return };
     if !textarea.text().trim().is_empty() {
         return;
@@ -633,8 +621,7 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
     if let Some(text) = &recalled {
         textarea.set_text(text);
     }
-    let Some(reset) = offer else { return };
-    if tui.dialogs.is_open() {
+    if !offer || tui.dialogs.is_open() {
         return;
     }
     let expected = textarea.text();
@@ -643,7 +630,6 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
     go_upsell::offer(
         &tui.local,
         go_upsell::Offer {
-            reset,
             can_continue: Rc::new(move || weak.upgrade().is_some() && check.text() == expected),
             on_subscribe: Rc::new(bind!(tui, |tui| {
                 tui.keymap.dispatch("prompt.submit", None);
@@ -657,17 +643,6 @@ fn stopped(tui: &Tui, recalled: Option<String>, offer: Option<Option<String>>) {
 mod tests {
     use super::*;
     use opencode_api::generated::SessionStructuredErrorResponse;
-
-    #[test]
-    fn free_limit_reset_drops_bad_delays() {
-        assert_eq!(free_limit_reset(None, 0.0, 0.0), None);
-        assert_eq!(free_limit_reset(Some(-1.0), 0.0, 0.0), None);
-        assert_eq!(free_limit_reset(Some(8.0 * DAY_MS), 0.0, 0.0), None);
-        let far = free_limit_reset(Some(2.0 * DAY_MS), 1_768_478_400_000.0, 1_768_478_400_000.0).unwrap();
-        assert!(far.contains(" · "), "{far}");
-        // `Locale.time` under Bun puts an ASCII space before AM/PM.
-        assert!(far.contains(" AM") || far.contains(" PM"), "{far:?}");
-    }
 
     fn refusal(r#type: &str, status: i64, body: &str) -> SessionStructuredError {
         SessionStructuredError {
@@ -708,7 +683,7 @@ mod tests {
     #[test]
     fn a_go_active_refusal_names_the_model_switch() {
         let notice = go_notice(&refusal("provider.go-active", 429, ""), "", false).unwrap();
-        assert_eq!(notice.title, "OpenCode Go is active");
+        assert_eq!(notice.title, "Free usage limit reached");
         assert_eq!(notice.body, "Switch to an OpenCode Go model with");
         assert!(notice.links.is_empty());
     }
@@ -781,12 +756,10 @@ mod tests {
         }
         let rows = [
             ("the session list, open and stash dialogs", crate::dialogs::session_list::now_ms as fn() -> f64),
-            ("the free-limit reset", now),
+            ("retry countdowns", now),
         ];
         for (screen, clock) in rows {
             assert!((clock() - FIXED).abs() < 60_000.0, "{screen}: {}", clock());
         }
-        let reset = free_limit_reset(Some(60_000.0), FIXED, now()).unwrap();
-        assert!(!reset.contains(" · "), "{reset}");
     }
 }

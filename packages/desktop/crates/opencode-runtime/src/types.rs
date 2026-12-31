@@ -5,12 +5,10 @@
 //! `annotations`, `narrow`, `projects`, `session-menu`) and `apps/desktop`.
 
 use opencode_kit::servers::{ServerKey, TabKey};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The pane a new terminal opens in beside no other (`terminalPlacement` in Desktop).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DockPlacement {
     #[default]
     Side,
@@ -36,8 +34,7 @@ impl DockPlacement {
 }
 
 /// What a notification is about, as Settings › Notifications groups them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotifyKind {
     /// The agent finished (`session.execution.succeeded`).
     Agent,
@@ -88,17 +85,18 @@ impl NotifyKind {
 }
 
 /// Which kinds notify: Settings › Notifications, saved as Desktop's `notifications` object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NotifyKinds {
     pub agent: bool,
     pub permissions: bool,
     pub questions: bool,
     pub errors: bool,
+    pub previews: bool,
 }
 
 impl Default for NotifyKinds {
     fn default() -> Self {
-        Self { agent: false, permissions: true, questions: true, errors: false }
+        Self { agent: false, permissions: true, questions: true, errors: false, previews: true }
     }
 }
 
@@ -127,6 +125,7 @@ impl NotifyKinds {
             "permissions": self.permissions,
             "questions": self.questions,
             "errors": self.errors,
+            "previews": self.previews,
         })
     }
 
@@ -137,12 +136,13 @@ impl NotifyKinds {
             permissions: v["permissions"].as_bool().unwrap_or(d.permissions),
             questions: v["questions"].as_bool().unwrap_or(d.questions),
             errors: v["errors"].as_bool().unwrap_or(d.errors),
+            previews: v["previews"].as_bool().unwrap_or(d.previews),
         }
     }
 }
 
 /// A file's lines waiting in the composer, 1-based and in order.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ContextFile {
     pub path: String,
     pub start: u32,

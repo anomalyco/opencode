@@ -1,251 +1,79 @@
-//! Fast 64-bit hash helper, zero-allocation streaming JSON scalar/key visitors (`Atom`, `KeyStr`),
-//! and lenient non-container visitor macros for OpenCode message parts, tool scanners, and
-//! discarded `native.*` histories: unexpected field value types drain cleanly via `IgnoredAny`
-//! without aborting page decoding, while syntax errors still fail with `serde_json::Error`.
+//! Model-local re-exports of [`crate::json::lenient`] plus fast 64-bit hashing and discarded
+//! `native.*` wire-field visitors (`WireCompactionNative`, `WirePartNative`).
 
-use std::borrow::Cow;
-use std::fmt;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::OnceLock;
 
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::IgnoredAny;
+use twox_hash::XxHash3_64;
 
+pub(in crate::model) use crate::json::lenient::{
+    Atom, KeyStr, drain_map, drain_seq, lenient_arms, map_visitor, seq_visitor,
+};
 use crate::model::TextPhase;
 
+/// Per-process random seed for in-memory tool payload cache/equality hashes (`input_hash`,
+/// `metadata_hash`). These hashes are never persisted across runs.
 #[inline]
-pub(in crate::model) fn hash64(val: impl Hash) -> u64 {
-    let mut h = DefaultHasher::new();
-    val.hash(&mut h);
-    h.finish()
-}
-
-pub(in crate::model) fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
-    while seq.next_element::<IgnoredAny>()?.is_some() {}
-    Ok(())
-}
-
-pub(in crate::model) fn drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
-    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-    Ok(())
-}
-
-macro_rules! lenient_arms {
-    ($ty:ty, $default:expr) => {
-        type Value = $ty;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("any JSON")
+fn hash_seed() -> u64 {
+    static SEED: OnceLock<u64> = OnceLock::new();
+    *SEED.get_or_init(|| {
+        let mut buf = [0u8; 8];
+        if getrandom::fill(&mut buf).is_ok() {
+            u64::from_le_bytes(buf)
+        } else {
+            0x9e37_79b9_7f4a_7c15
         }
-        fn visit_unit<E: serde::de::Error>(self) -> Result<$ty, E> { Ok($default) }
-        fn visit_none<E: serde::de::Error>(self) -> Result<$ty, E> { Ok($default) }
-        fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<$ty, E> { Ok($default) }
-        fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<$ty, E> { Ok($default) }
-        fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<$ty, E> { Ok($default) }
-        fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<$ty, E> { Ok($default) }
-        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<$ty, E> { Ok($default) }
-    };
+    })
 }
-pub(in crate::model) use lenient_arms;
 
-macro_rules! map_visitor {
-    ($lt:lifetime, $ty:ty, $default:expr, |$map:ident| $body:block) => {
-        impl<$lt> serde::de::Deserialize<$lt> for $ty {
-            fn deserialize<D: serde::de::Deserializer<$lt>>(d: D) -> Result<Self, D::Error> {
-                struct V;
-                impl<$lt> serde::de::Visitor<$lt> for V {
-                    $crate::model::parse::lenient::lenient_arms!($ty, $default);
-                    fn visit_seq<A: serde::de::SeqAccess<$lt>>(self, seq: A) -> Result<$ty, A::Error> {
-                        $crate::model::parse::lenient::drain_seq(seq)?;
-                        Ok($default)
-                    }
-                    fn visit_map<A: serde::de::MapAccess<$lt>>(self, mut $map: A) -> Result<$ty, A::Error> $body
-                }
-                d.deserialize_any(V)
+/// Fast, stack-only 64-bit XXH3 hash of `bytes` under the per-process seed.
+#[inline]
+pub(in crate::model) fn hash64_bytes(bytes: &[u8]) -> u64 {
+    XxHash3_64::oneshot_with_seed(hash_seed(), bytes)
+}
+
+/// Fast, stack-only 64-bit XXH3 hash of `text` under the per-process seed.
+#[inline]
+pub(in crate::model) fn hash64_str(text: &str) -> u64 {
+    hash64_bytes(text.as_bytes())
+}
+
+/// Domain-separated, stack-only 64-bit XXH3 hash of tool metadata fields
+/// `(metadata_raw, content_output, meta_output, error)`.
+#[inline]
+pub(in crate::model) fn hash64_tool_parts(
+    metadata_raw: &str,
+    content_output: Option<&str>,
+    meta_output: Option<&str>,
+    error: Option<&str>,
+) -> u64 {
+    let seed = hash_seed();
+    let mut buf = [0u8; 68];
+    let mut write_part = |slot: usize, opt: Option<&str>| {
+        let off = slot * 17;
+        match opt {
+            None => buf[off] = 0,
+            Some(s) => {
+                buf[off] = 1;
+                buf[off + 1..off + 9].copy_from_slice(&(s.len() as u64).to_le_bytes());
+                buf[off + 9..off + 17].copy_from_slice(&XxHash3_64::oneshot_with_seed(seed, s.as_bytes()).to_le_bytes());
             }
         }
     };
-}
-pub(in crate::model) use map_visitor;
-
-macro_rules! seq_visitor {
-    ($lt:lifetime, $ty:ty, $default:expr, |$seq:ident| $body:block) => {
-        impl<$lt> serde::de::Deserialize<$lt> for $ty {
-            fn deserialize<D: serde::de::Deserializer<$lt>>(d: D) -> Result<Self, D::Error> {
-                struct V;
-                impl<$lt> serde::de::Visitor<$lt> for V {
-                    $crate::model::parse::lenient::lenient_arms!($ty, $default);
-                    fn visit_map<A: serde::de::MapAccess<$lt>>(self, map: A) -> Result<$ty, A::Error> {
-                        $crate::model::parse::lenient::drain_map(map)?;
-                        Ok($default)
-                    }
-                    fn visit_seq<A: serde::de::SeqAccess<$lt>>(self, mut $seq: A) -> Result<$ty, A::Error> $body
-                }
-                d.deserialize_any(V)
-            }
-        }
-    };
-}
-pub(in crate::model) use seq_visitor;
-
-pub(in crate::model) enum Atom<'de> {
-    Null,
-    Bool(bool),
-    I64(i64),
-    U64(u64),
-    F64(f64),
-    Str(Cow<'de, str>),
-    Seq(usize),
-    Map,
+    write_part(0, Some(metadata_raw));
+    write_part(1, content_output);
+    write_part(2, meta_output);
+    write_part(3, error);
+    XxHash3_64::oneshot_with_seed(seed ^ 0x517c_c1b7_2722_0a95, &buf)
 }
 
-impl<'de> Atom<'de> {
-    #[inline]
-    pub(in crate::model) fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_ref()),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn into_cow(self) -> Option<Cow<'de, str>> {
-        match self {
-            Self::Str(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn into_string(self) -> Option<String> {
-        self.into_cow().map(Cow::into_owned)
-    }
-
-    #[inline]
-    pub(in crate::model) fn into_boxed_str(self) -> Option<Box<str>> {
-        self.into_string().map(String::into_boxed_str)
-    }
-
-    #[inline]
-    pub(in crate::model) fn as_bool(&self) -> Option<bool> {
-        match *self {
-            Self::Bool(b) => Some(b),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn as_i64(&self) -> Option<i64> {
-        match *self {
-            Self::I64(i) => Some(i),
-            Self::U64(u) => i64::try_from(u).ok(),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn as_u64(&self) -> Option<u64> {
-        match *self {
-            Self::U64(u) => Some(u),
-            Self::I64(i) => u64::try_from(i).ok(),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn as_count(&self) -> Option<u64> {
-        match *self {
-            Self::U64(u) => Some(u),
-            Self::I64(i) => Some(if i >= 0 { i as u64 } else { 0 }),
-            Self::F64(f) => Some(if f.is_finite() && f >= 0.0 { f as u64 } else { 0 }),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn seq_len(&self) -> Option<usize> {
-        match *self {
-            Self::Seq(n) => Some(n),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::model) fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-}
-
-impl<'de> de::Deserialize<'de> for Atom<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Atom<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any JSON value")
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(Atom::Null) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(Atom::Null) }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> { Ok(Atom::Bool(v)) }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(Atom::I64(v)) }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(Atom::U64(v)) }
-            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(Atom::F64(v)) }
-            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(Atom::Str(Cow::Borrowed(v)))
-            }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(Atom::Str(Cow::Owned(v.to_owned())))
-            }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(Atom::Str(Cow::Owned(v)))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut len = 0usize;
-                while seq.next_element::<IgnoredAny>()?.is_some() {
-                    len += 1;
-                }
-                Ok(Atom::Seq(len))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                drain_map(map)?;
-                Ok(Atom::Map)
-            }
-        }
-        deserializer.deserialize_any(V)
-    }
-}
-
-pub(in crate::model) struct KeyStr<'a>(pub(in crate::model) Cow<'a, str>);
-
-impl std::ops::Deref for KeyStr<'_> {
-    type Target = str;
-    #[inline]
-    fn deref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl<'de> de::Deserialize<'de> for KeyStr<'de> {
-    #[inline]
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct KeyVisitor;
-        impl<'de> Visitor<'de> for KeyVisitor {
-            type Value = KeyStr<'de>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a string key")
-            }
-            #[inline]
-            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
-                Ok(KeyStr(Cow::Borrowed(v)))
-            }
-            #[inline]
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(KeyStr(Cow::Owned(v.to_owned())))
-            }
-            #[inline]
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(KeyStr(Cow::Owned(v)))
-            }
-        }
-        deserializer.deserialize_str(KeyVisitor)
-    }
+/// Mixes a `(base_hash, ran)` pair into a 64-bit XXH3 hash.
+#[inline]
+pub(in crate::model) fn hash64_u64_i64(a: u64, b: i64) -> u64 {
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(&a.to_le_bytes());
+    buf[8..16].copy_from_slice(&b.to_le_bytes());
+    XxHash3_64::oneshot_with_seed(hash_seed() ^ 0xa076_1d64_78bd_642f, &buf)
 }
 
 #[derive(Default)]

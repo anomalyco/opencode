@@ -1,6 +1,8 @@
 //! Shared OpenCode UI typography, layout metrics, pointer/safe-area frame state, Markdown styling,
 //! Find marks, disclosure arrows, and the Soft Radar activity spinner.
 
+mod table;
+
 use std::ops::Range;
 
 use rune::{Anim, Color, El, Icon, LocalTime, TextHighlight, TextStyle, col, el, icon};
@@ -172,8 +174,10 @@ thread_local! {
     static SESSION_W: std::cell::Cell<f32> = const { std::cell::Cell::new(CONTENT_W) };
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
+    static ANY_POINTER_FINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static DIALOG_TOP_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static KEYBOARD_RESIZES_VIEWPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PERMANENT_CPU_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENDER_TIER: std::cell::Cell<Option<rune::RenderTier>> = const { std::cell::Cell::new(None) };
@@ -214,12 +218,13 @@ pub fn set_narrow(narrow: bool) { NARROW.set(narrow); }
 pub fn narrow() -> bool { NARROW.get() }
 /// Tells this frame's session views the pointer can't hover (`Cx::hover_none`), so what a
 /// mouse would reveal on hover shows, as Desktop's `@media (hover: none)` rules do.
-pub fn set_pointer(hover_none: bool, touch: bool) {
-    POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover });
-}
+pub fn set_pointer(hover_none: bool, touch: bool) { POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover }); }
 /// The pointer can't hover this frame.
 pub fn hover_none() -> bool { POINTER.get() != Pointer::Hover }
 pub fn touch_controls() -> bool { POINTER.get() == Pointer::Touch }
+/// Records whether the web host reports a fine pointer (`(any-pointer: fine)`) alongside touch.
+pub fn set_any_pointer_fine(fine: bool) { ANY_POINTER_FINE.set(fine); }
+pub fn any_pointer_fine() -> bool { ANY_POINTER_FINE.get() }
 pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
 /// The window keeps its content clear of these and lets its surfaces (the shell's panel, a
 /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.
@@ -232,6 +237,14 @@ pub fn set_keyboard_inset(v: f32) {
 /// The on-screen virtual keyboard's bottom occlusion in zoomed points (`0.0` when hidden or on
 /// desktop).
 pub fn keyboard_inset() -> f32 { KEYBOARD_INSET.get() }
+/// Sets the top titlebar/caption-control inset in zoomed points that modal dialogs must stay clear
+/// of (so custom-frame window controls such as Windows' `HTCLOSE` cannot intercept clicks on a
+/// dialog's close button). Non-finite and negative values clamp to `0.0`.
+pub fn set_dialog_top_inset(v: f32) {
+    DIALOG_TOP_INSET.set(if v.is_finite() { v.max(0.0) } else { 0.0 });
+}
+/// Top titlebar/caption-control inset in zoomed points for modal dialogs (`0.0` when absent).
+pub fn dialog_top_inset() -> f32 { DIALOG_TOP_INSET.get() }
 /// Sets whether the host currently shrank the layout viewport for an on-screen software keyboard
 /// (`Cx::keyboard_resizes_viewport`, e.g. `interactive-widget=resizes-content`).
 pub fn set_keyboard_resizes_viewport(resizes: bool) { KEYBOARD_RESIZES_VIEWPORT.set(resizes); }
@@ -300,7 +313,7 @@ pub fn sticky_top() -> f32 { STICKY_TOP.get() }
 /// A text field (`rune::text_input`), as `base.css`'s touch rule has every field: on a phone it
 /// types at 16 (iOS zooms to a smaller one) while its placeholder keeps the design's size.
 pub fn field(edit: &rune::TextEdit, style: TextStyle) -> El {
-    if !touch_controls() {
+    if !cfg!(target_arch = "wasm32") || !touch_controls() {
         return rune::text_input(edit, style);
     }
     rune::text_input(edit, TextStyle { size: 16.0, ..style }).placeholder_font(style)
@@ -382,29 +395,38 @@ pub fn nested(p: &Pal, gap: f32, content: El) -> El {
 /// Interactive nested rail strip (`nested-rail.ts`, `timeline-next.css:130-146`): 14 pt hit strip
 /// holding a 1 pt rail 2 pt in that rests at half `p.border`, brightens to full `p.border` on
 /// hover, and runs `collapse` on click without entering Tab order.
-pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.child(line)
+#[inline] pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.child(l) }
 
 /// A rail spanning a growth row. Stretching the hit strip leaves its children's layout
 /// alone, so the ink needs to follow the same presented bottom independently.
-pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.stretch_bottom().child(line.stretch_bottom())
+#[inline] pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    growing_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn growing_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.stretch_bottom().child(l.stretch_bottom()) }
 
-fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
+fn rail_parts(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().hover_motion(INSTANT, INSTANT).focusable(false).on_press(collapse);
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).a11y_hidden().on_press(collapse);
     (strip, line)
 }
 
 /// Like [`nested`], with an interactive rail strip that brightens on hover and collapses the
 /// open row on click (`nested-rail.ts`, `timeline-next.css:130-146`).
-pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let ink = nested_ink(gap);
-    nested_wrap(gap, nested_rail(p, gap + ink, ink, collapse), content)
+#[inline] pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_collapsible_inner(p, gap, content, rune::TxHandler::new(collapse))
+}
+#[inline(never)] fn nested_collapsible_inner(p: &Pal, gap: f32, content: El, collapse: rune::TxHandler) -> El { let ink = nested_ink(gap); nested_wrap(gap, nested_rail_inner(p, gap + ink, ink, collapse), content) }
+
+/// Row-scoped key for an inactive Find highlight (`Tx::read_highlights_after_layout`).
+pub fn find_hit_key(row_key: &str, i: usize) -> String {
+    if !row_key.contains(['/', '%']) {
+        return format!("find-hit:{row_key}:{i}");
+    }
+    let escaped = row_key.replace('%', "%25").replace('/', "%2F");
+    format!("find-hit:{escaped}:{i}")
 }
 
 /// Match `i` of a row in plain text, as `text_highlights` paints it (`::highlight(timeline-search-hit*)`:
@@ -417,12 +439,30 @@ pub fn text_mark(p: &Pal, r: Range<usize>, i: usize, active: bool) -> TextHighli
     }
 }
 
+/// Like [`text_mark`], keying inactive highlights with [`find_hit_key`] for row-scoped queries.
+pub fn text_mark_in(p: &Pal, r: Range<usize>, row_key: &str, i: usize, active: bool) -> TextHighlight {
+    if active {
+        text_mark(p, r, i, true)
+    } else {
+        TextHighlight::new(r, hit_bg(p)).pad(0.0).radius(0.0).vpad(0.5).key(find_hit_key(row_key, i))
+    }
+}
+
 /// Match `i` of a row in Markdown, as `markdown_highlights` paints it (`::highlight(timeline-search-hit*)`).
 pub fn markdown_mark(p: &Pal, i: usize, active: bool) -> rune_kit::Highlight {
     if active {
         rune_kit::Highlight::new().bg(p.accent).fg(p.bg_deep).pad(0.0).radius(0.0).vpad(0.5).key(ACTIVE_KEY)
     } else {
         rune_kit::Highlight::new().bg(hit_bg(p)).pad(0.0).radius(0.0).vpad(0.5).key(format!("find-hit-{i}"))
+    }
+}
+
+/// Like [`markdown_mark`], keying inactive highlights with [`find_hit_key`] for row-scoped queries.
+pub fn markdown_mark_in(p: &Pal, row_key: &str, i: usize, active: bool) -> rune_kit::Highlight {
+    if active {
+        markdown_mark(p, i, true)
+    } else {
+        rune_kit::Highlight::new().bg(hit_bg(p)).pad(0.0).radius(0.0).vpad(0.5).key(find_hit_key(row_key, i))
     }
 }
 
@@ -473,12 +513,14 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .heading_font(3, h3)
         .heading_font(4, h4);
     let md = apply_task_checkbox(md.list(32.0, 8.0).list_markers_outside(true).list_nested_indent(16.0, 28.0), p, 12.0)
-        // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
-        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
+        // Wide tables and code scroll sideways (`overflow: auto`) under `scrollbar.css`'s 4 pt
+        // transparent-track overlay thumb. Unwrapped code that runs past the card also fades over
+        // its last 12 pt (the card's right padding) instead of cutting a glyph at the border, so
+        // a clipped line reads as clipped; code that fits shows neither.
         .text_width(width)
-        .wide_fade(0.0)
+        .code_scroll_bar(rune_kit::ScrollBarStyle::table_overlay(p.border_muted, p.q.border_strong))
         .table_scroll_bar(p.border_muted, p.q.border_strong);
-    let md = apply_table_look(md, p, k)
+    let md = table::apply_table_look(md, p, k)
         .link_icons(14.0, 4.0)
         .code_block_font(CODE)
         .selection(p.timeline_selection)
@@ -532,70 +574,6 @@ pub fn user_markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .image_margin(m.image.0, m.image.1)
 }
 
-/// Configures Markdown tables for the active [`crate::readability::TableLook`].
-///
-/// The default (`ConsoleV2`) keeps OpenCode's tactile `layer_01` Console tray
-/// (`packages/session-ui/src/components/markdown.css`) while removing the double parallel outer
-/// border (fill contrast defines the 3 pt bezel; one crisp 0.5 pt inner ring frames the concentric
-/// `bg_base` body card), keeping 18 pt wrapped leading, sharing a squeezed table's width by
-/// [`crate::readability::TableColumns`], letting narrow tables hug their content, respecting
-/// column alignment, fading scrolling edges softly (`56 pt`), and leaving row hover off for
-/// read-only text.
-fn apply_table_look(md: MarkdownStyle, p: &Pal, k: &rune_kit::Kit) -> MarkdownStyle {
-    use crate::readability::{TableColumns, TableLook};
-    let body_font = TextStyle { weight: 440.0, tracking: -0.04, ..k.ty.ui_compact }.lh(18.0);
-    let hug = crate::readability::table_hug();
-    let fade = crate::readability::table_fade().points();
-    let shrink = match crate::readability::table_columns() {
-        TableColumns::Proportional => rune_kit::TableShrink::Proportional,
-        TableColumns::WidestFirst => rune_kit::TableShrink::WidestFirst,
-    };
-    let shared = |md: MarkdownStyle, header_pad_y: f32| {
-        md.table_rules(p.border_muted).table_header_text(p.muted).table_header_pad(12.0, header_pad_y)
-            .table_cell_padding(12.0, 9.0).table_font(body_font).table_tabular_figures(true)
-            .table_shrink(shrink).table_margin(16.0, 16.0).table_fade(fade)
-    };
-    let editorial = |md: MarkdownStyle, header_pad_y: f32| {
-        shared(md, header_pad_y).table_header_weight(520.0).table_full_width(!hug).table_column_align(true).table_row_hover(None)
-    };
-    match crate::readability::table_look() {
-        TableLook::ConsoleV2 => {
-            // Under forced-colors (`p.forced`), `layer_01` and `bg_base` share the same window
-            // fill, so keep solid theme `border` rings to preserve contrast.
-            let (outer_ring, inner_ring, inner_drop) = if p.forced {
-                (p.border, p.border, Color::TRANSPARENT)
-            } else {
-                (
-                    if p.dark { Color::TRANSPARENT } else { p.text.alpha(0.04) },
-                    p.text.alpha(if p.dark { 0.13 } else { 0.11 }),
-                    Color::BLACK.alpha(if p.dark { 0.34 } else { 0.06 }),
-                )
-            };
-            let shadows = [
-                rune::Shadow { y: 1.0, blur: 3.0, color: inner_drop, ..rune::Shadow::default() },
-                Pal::ring_out(inner_ring),
-            ];
-            // Concentric inside rune-kit's 6 pt frame radius (`6.0 - 3.0 = 3.0`).
-            editorial(md.table_frame(p.layer1, outer_ring, 3.0).table_body(p.bg_base, 3.0, &shadows), 7.0)
-        }
-        TableLook::TonalTray => {
-            let (tray, card) = if p.dark {
-                (crate::palette::over(p.bg_base, p.text, 0.06), crate::palette::over(p.bg_base, Color::BLACK, 0.22))
-            } else {
-                (crate::palette::over(p.bg_base, p.text, 0.05), p.bg_base)
-            };
-            let forced_ring = [Pal::ring_out(p.border)];
-            let (outer_ring, shadows): (Color, &[rune::Shadow]) = if p.forced { (p.border, &forced_ring) } else { (Color::TRANSPARENT, &[]) };
-            editorial(md.table_frame(tray, outer_ring, 3.0).table_body(card, 3.0, shadows), 7.0)
-        }
-        TableLook::Hairline => editorial(md.table_outline(None).table_header_fill(Color::TRANSPARENT).table_header_rule(p.border).table_flush_left(true), 8.0),
-        TableLook::LegacyTray => md.table_card(k).table_header_text(p.muted).table_header_weight(530.0).table_column_align(false).table_fade(0.0),
-        // Keep `Flat` full-width until upstream `anomalyco/rune#4488` shrinks ringed outline frames.
-        TableLook::Flat => shared(md.table_frame(p.bg_base, p.border_muted, 0.5).table_header_fill(p.text.alpha(if p.dark { 0.03 } else { 0.02 })), 8.0)
-            .table_full_width(true).table_header_weight(530.0).table_column_align(false),
-    }
-}
-
 /// The least a diagram in a reply shrinks to fit the column: below it labels get too small to
 /// read, so the card scrolls sideways instead.
 pub const DIAGRAM_MIN_SCALE: f32 = 0.78;
@@ -603,11 +581,12 @@ pub const DIAGRAM_MIN_SCALE: f32 = 0.78;
 // A task item's checkbox is the browser's own, disabled (`<input type="checkbox" disabled>`):
 // Chromium's grey fill and white tick when checked, a pale box in a grey outline when not.
 fn apply_task_checkbox(md: MarkdownStyle, p: &Pal, gap: f32) -> MarkdownStyle {
-    let hex = |s: &str, or: Color| rune::color::hex(s).unwrap_or(or);
-    let checked = hex(if p.dark { "#757575" } else { "#d2d2d2" }, p.layer2);
-    let unchecked = hex(if p.dark { "#3b3b3b" } else { "#f9f9f9" }, p.layer2);
-    let mark = hex(if p.dark { "#3b3b3b" } else { "#ffffff" }, p.text);
-    let border = hex(if p.dark { "#626262" } else { "#d1d1d1" }, p.border);
+    let (checked, unchecked, mark, border) = if crate::glass::is_active() {
+        (p.layer2, p.hover, p.text, p.border)
+    } else {
+        let hex = |s: &str, or: Color| rune::color::hex(s).unwrap_or(or);
+        (hex(if p.dark { "#757575" } else { "#d2d2d2" }, p.layer2), hex(if p.dark { "#3b3b3b" } else { "#f9f9f9" }, p.layer2), hex(if p.dark { "#3b3b3b" } else { "#ffffff" }, p.text), hex(if p.dark { "#626262" } else { "#d1d1d1" }, p.border))
+    };
     md.task_checkbox(13.0, 2.0, gap, Some(4.0), checked, mark, unchecked, border)
 }
 
@@ -635,28 +614,27 @@ pub fn activity_ring_sized(p: &Pal, size: f32) -> El {
     busy_glyph(&crate::palette::kit(p), size)
 }
 
-/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
-pub fn activity_ring_static(p: &Pal, size: f32) -> El {
-    let k = crate::palette::kit(p);
-    el().role("progressbar")
-        .label(rune::labels::label(rune::Label::Loading))
-        .size(size, size)
-        .pixel_snap(false)
-        .dot_cycle(rune::DotCycle { view: 16.0, color: busy_ink(&k), fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false })
-        .key("ring")
+fn static_ring(size: f32, color: Color) -> El {
+    el().role("progressbar").label(rune::labels::label(rune::Label::Loading)).size(size, size).pixel_snap(false)
+        .dot_cycle(rune::DotCycle { view: 16.0, color, fps: 1.0, dots: STATIC_RADAR_DOTS, essential: false }).key("ring")
 }
+/// Static Soft Radar busy glyph at `size` with zero animation wakes, for settled software tiers.
+pub fn activity_ring_static(p: &Pal, size: f32) -> El { static_ring(size, busy_ink(&crate::palette::kit(p))) }
 
 /// The one busy glyph, rune-kit's `Spinner` at `size` in [`busy_ink`]: every row, capsule and
-/// card that works draws this, so they all read alike at any size.
+/// card that works draws this, so they all read alike at any size (throttled to 8 Hz on settled
+/// software tiers).
 pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    rune_kit::Spinner::new().size(size).color(busy_ink(k)).build(k).key("ring")
+    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k)).essential(true);
+    (if settled_software() { s.fps(8.0) } else { s }).build(k).key("ring")
 }
 
 /// A busy tab's glyph (`TabNavItem`'s `ActivityRing data-mark="busy"`): [`busy_glyph`], but in
 /// `icon_base` in dark, where Desktop's muted dim dots vanish against the tab
-/// (`tab-nav.css:64-67`). The top and side tabs and the narrow drawer's tab list show it.
+/// (`tab-nav.css:64-67`). Holds a static frame (0 Hz) on settled software tiers.
 pub fn tab_busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    rune_kit::Spinner::new().size(size).color(if k.dark { k.c.icon_base } else { busy_ink(k) }).build(k).key("ring")
+    let color = if k.dark { k.c.icon_base } else { busy_ink(k) };
+    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).essential(true).build(k).key("ring") }
 }
 
 /// The busy glyph's ink in light and dark: `icon_muted` (`activity-ring.css`,
@@ -666,7 +644,7 @@ pub fn busy_ink(k: &rune_kit::Kit) -> Color {
 }
 
 /// A session state a navigation row marks with a dot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dot {
     Unread,
     /// A permission or question waits.

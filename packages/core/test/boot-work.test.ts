@@ -8,7 +8,7 @@ import whichPkg from "which"
 import { Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestLLM } from "../../ai/test/lib/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -149,15 +149,15 @@ const expected = {
   // Folder startup: project identity, VCS branch/remote reads and the Location's repository probe.
   "boot: git spawns": 8,
   // The step's snapshot: repository probe, snapshot init, diff, untracked files, ignore check, index and tree.
-  "turn: git spawns": 9,
+  "turn: git spawns": 7,
   // Git is resolved once per process, before this test, and every spawn uses that resolution. On Windows the shell
   // tool's ShellSelect.gitbash() looks up git once to find Git Bash (cached per process), so one lookup is allowed.
   "boot + turn: git lookups beyond one": 0,
   "boot + turn: git spawns not using the resolved executable": 0,
   // One step resolves the prompt hook model once, shared by the context, compaction and generate hooks.
   "turn: catalog lookups per step": 1,
-  // Azure is enabled without a resource name, so its model transform has nothing to rewrite.
-  "model rebuild: Azure model edits": 0,
+  // The context cap plugins update Azure's 16 large Claude models and 14 GPT models with long-context pricing.
+  "model rebuild: Azure model edits": 30,
 }
 
 describe("boot work", () => {

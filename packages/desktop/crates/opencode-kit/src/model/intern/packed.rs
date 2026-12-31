@@ -1,18 +1,32 @@
+use std::cmp::Ordering;
+use std::fmt;
+
 use crate::model::{AssistantCold, Tokens};
 
-/// Compact optional epoch-millisecond timestamp (`8 B` via `i64::MIN` sentinel).
+/// Compact optional epoch-millisecond timestamp (`6 B`, align `1`, unsigned 48-bit epoch ms).
 ///
-/// `NONE` (`i64::MIN`) orders strictly below every `Some(ms)`, matching `Option<i64>::cmp`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// `[0xFF; 6]` is the `NONE` sentinel, giving exact 1 ms precision through year `10,889 AD`
+/// (`0..=0xFFFF_FFFF_FFFE`). Negative inputs saturate to `0`; inputs above `MAX_MS` saturate to
+/// `MAX_MS`. `NONE` orders strictly below every `Some(ms)`, matching `Option<i64>::cmp`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct OptTimestamp(i64);
+pub struct OptTimestamp([u8; 6]);
 
 impl OptTimestamp {
-    pub const NONE: Self = Self(i64::MIN);
+    pub const NONE: Self = Self([0xFF; 6]);
+    const MAX_MS: u64 = (1u64 << 48) - 2;
 
     #[inline]
     pub const fn some(ms: i64) -> Self {
-        Self(if ms == i64::MIN { i64::MIN + 1 } else { ms })
+        let v = if ms <= 0 {
+            0
+        } else if (ms as u64) > Self::MAX_MS {
+            Self::MAX_MS
+        } else {
+            ms as u64
+        };
+        let b = v.to_le_bytes();
+        Self([b[0], b[1], b[2], b[3], b[4], b[5]])
     }
 
     #[inline]
@@ -25,22 +39,36 @@ impl OptTimestamp {
 
     #[inline]
     pub const fn get(self) -> Option<i64> {
-        if self.0 == i64::MIN { None } else { Some(self.0) }
+        if self.is_none() {
+            None
+        } else {
+            let b = self.0;
+            let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], 0, 0]);
+            Some(v as i64)
+        }
     }
 
     #[inline]
     pub const fn is_none(self) -> bool {
-        self.0 == i64::MIN
+        self.0[0] == 0xFF
+            && self.0[1] == 0xFF
+            && self.0[2] == 0xFF
+            && self.0[3] == 0xFF
+            && self.0[4] == 0xFF
+            && self.0[5] == 0xFF
     }
 
     #[inline]
     pub const fn is_some(self) -> bool {
-        self.0 != i64::MIN
+        !self.is_none()
     }
 
     #[inline]
     pub const fn unwrap_or(self, default: i64) -> i64 {
-        if self.0 == i64::MIN { default } else { self.0 }
+        match self.get() {
+            Some(v) => v,
+            None => default,
+        }
     }
 
     #[inline]
@@ -61,6 +89,26 @@ impl OptTimestamp {
     #[inline]
     pub fn filter(self, f: impl FnOnce(&i64) -> bool) -> Option<i64> {
         self.get().filter(f)
+    }
+}
+
+impl fmt::Debug for OptTimestamp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("OptTimestamp").field(&self.get()).finish()
+    }
+}
+
+impl PartialOrd for OptTimestamp {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for OptTimestamp {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.get().cmp(&other.get())
     }
 }
 
@@ -165,8 +213,12 @@ impl PackedTokens {
     }
 }
 
+const _: () = {
+    assert!(size_of::<OptTimestamp>() == 6);
+    assert!(std::mem::align_of::<OptTimestamp>() == 1);
+};
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<OptTimestamp>() == 8);
     assert!(size_of::<PackedTokens>() == 24);
 };

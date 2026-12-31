@@ -172,7 +172,8 @@ OpenCode salva la credenziale una volta e non esegue di nuovo il comando. Quando
 ### Comportamento
 
 - La configurazione si applica solo finché lo sviluppatore ha effettuato l'accesso. `opencode auth logout https://ai.company.example` la rimuove
-  e torna a essere applicata al primo recupero riuscito dopo un nuovo accesso.
+  e torna a essere applicata al primo recupero riuscito dopo un nuovo accesso. Senza un terminale interattivo, passa
+  anche l'etichetta o l'ID della credenziale dell'account da `opencode auth list`.
 - OpenCode recupera la configurazione remota dopo ogni accesso, poi recupera nuovamente il manifest e la configurazione remota circa ogni
   10 minuti.
 - Se un aggiornamento fallisce, resta attiva l'ultima configurazione risolta da OpenCode.
@@ -282,6 +283,9 @@ remoti che indicano l'identità inviano il relativo token con ogni richiesta e i
 Distribuiscila come qualsiasi altra configurazione: nel file di configurazione di sistema o con MDM (vedi [Distribuzione](#deploy)), oppure nel
 `config` del tuo manifest (vedi [Fornire la configurazione dal tuo dominio](#serve-config-from-your-domain)).
 
+Azure e Vertex non richiedono un'identità; vedi [Azure](/providers#azure) e [Vertex](/providers#vertex). Puoi
+comunque indicarne una per questi provider.
+
 ### Accesso
 
 - In `/connect`, ogni provider che usa l'identità offre solo **Sign in with Acme SSO**. Un server MCP remoto che
@@ -336,6 +340,7 @@ se questo valore manca.
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -415,11 +420,12 @@ ID team e assegnando i modelli che il gruppo può usare:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Dopo l'accesso, OpenCode elenca solo i modelli dei team della persona. Una richiesta per un altro modello fallisce con
-  `team_model_access_denied` di LiteLLM.
+- Dopo l'accesso, OpenCode elenca i modelli del team della persona. Per chi fa parte di più team, LiteLLM elenca i
+  modelli di un solo team, ma le richieste possono usare i modelli di uno qualsiasi dei suoi team. Una richiesta per un
+  modello che nessuno dei suoi team ha fallisce con `team_model_access_denied` di LiteLLM.
 - LiteLLM crea l'utente al primo utilizzo e contabilizza la spesa per l'utente e il team.
 - Assegna un team a ogni gruppo autorizzato ad accedere. Quando nessuno dei gruppi di una persona corrisponde a un team, LiteLLM elenca tutti i modelli ma
   rifiuta ogni richiesta.
@@ -643,12 +649,15 @@ La regola Console che limita i membri ai server MCP approvati copre solo i serve
 
 ## Versioni
 
-| Azione                                                                         | Richiede         |
-| ------------------------------------------------------------------------------ | ---------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3            |
-| `websearch.use`                                                                | 2.2.6            |
-| `tool.use` per il browser integrato                                             | 2.4.0            |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4            |
-| `experimental.server.pair`                                                     | Prossima versione |
+| Funzionalità                                                                                                          | Richiede          |
+| --------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                        | 2.2.3             |
+| `websearch.use`                                                                                                       | 2.2.6             |
+| `tool.use` per il browser integrato                                                                                   | 2.4.0             |
+| `experimental.tool.auto`, `experimental.permission.save`                                                              | 2.4.4             |
+| `experimental.server.pair`                                                                                            | 2.4.6             |
+| [Accesso aziendale](#company-sign-in) con `identities`                                                                | 2.6.0             |
+| [LiteLLM](#litellm) e [Kong AI Gateway](#kong-ai-gateway)                                                             | 2.6.0             |
+| [Portkey](/providers#portkey) e [Bifrost](/providers#bifrost), dietro `experimental.portkey` e `experimental.bifrost` | 2.6.0             |
 
-I client più vecchi ignorano queste istruzioni.
+I client più vecchi ignorano queste istruzioni e impostazioni.

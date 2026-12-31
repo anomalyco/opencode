@@ -47,11 +47,22 @@
 # debug info) into every symbol's name, and RUSTFLAGS are not in that hash.
 #   - `symbols` branch (or OPENCODE_RUNE_SYMBOLS=1): line tables and a PDB beside the binary, with
 #     the resolved PGO mode unchanged.
+#   - `OPENCODE_RUNE_SHARE_GENERICS=0`: disable `-Zshare-generics=yes` (normally enabled on
+#     non-fat-LTO, non-incremental units via `apps/desktop/scripts/rustc-share-generics.rs`
+#     when none of `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`,
+#     or `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` is set).
+#   - `OPENCODE_RUNE_REMAP_PATHS=0`: disable `--remap-path-prefix` for workspace and Cargo home
+#     prefixes (also skipped when `OPENCODE_RUNE_SYMBOLS=1`, a `symbols` branch,
+#     `OPENCODE_RUNE_KEEP_SYMBOLS=1`, debuginfo/debug-assertions, or an existing
+#     `--remap-path-prefix` is active). Appended to whichever of `CARGO_ENCODED_RUSTFLAGS`,
+#     `RUSTFLAGS`, or `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` is active so `.cargo/config.toml`'s
+#     `[target.'cfg(...)']` hybrid CRT flags stay intact when neither global var is set.
 param(
     [string] $Target = '',
     [string] $Cargo = 'cargo',
     [string] $Package = 'opencode-desktop',
     [string] $Features = '',
+    [ValidateSet('release', 'release-thin', 'release-quick')] [string] $Profile = 'release',
     [switch] $StaleProfileOk,
     [switch] $NoPgo,
     [switch] $Instrument,
@@ -61,7 +72,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$hostTriple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
+$rustcVersion = @(rustc -vV)
+if ($LASTEXITCODE -ne 0) { throw 'rustc -vV failed' }
+$hostTriple = (($rustcVersion | Select-String '^host: ').Line -replace '^host: ', '').Trim()
 $triple = if ($Target) { $Target } else { $hostTriple }
 
 $profileOverride = if ($PgoProfile) { $PgoProfile } elseif ($env:OPENCODE_RUNE_PGO_PROFILE) { $env:OPENCODE_RUNE_PGO_PROFILE } else { '' }
@@ -120,6 +133,9 @@ if ($wantOff) {
 } elseif ($branchInstrument -and $hasProfile) {
     # On `pgo-train/` PR branches, only targets that carry a profile are instrumented (Windows ARM64 stays as it is).
     $pgoMode = 'instrument'
+} elseif ($Profile -ne 'release' -and -not $profileOverride) {
+    $pgoMode = 'off'
+    $offReason = "non-release profile ($Profile)"
 } elseif ($hasProfile) {
     $pgoMode = 'use'
 } else {
@@ -156,6 +172,55 @@ function Write-PgoWarning([string] $Message) {
     } else {
         Write-Warning $Message
     }
+}
+
+function Get-RustflagsState([string] $Raw, [bool] $Encoded) {
+    $Tokens = if ($Encoded) {
+        if ([string]::IsNullOrEmpty($Raw)) { @() } else { @($Raw.Split([char]0x1f)) }
+    } else {
+        if ([string]::IsNullOrWhiteSpace($Raw)) { @() } else { @($Raw.Trim() -split '\s+') }
+    }
+    $hasRemap = $false
+    $hasDebuginfo = $false
+    $hasDebugAssertions = $false
+    $pending = ''
+    foreach ($tok in @($Tokens)) {
+        if ([string]::IsNullOrEmpty($tok)) { continue }
+        $cgVal = $null
+        if ($pending -ne '') {
+            if ($pending -ceq '-C' -or $pending -ceq '--codegen') { $cgVal = $tok }
+            $pending = ''
+        } elseif ($tok -ceq '--') {
+            break
+        } elseif ($tok -ceq '-C' -or $tok -ceq '--codegen') {
+            $pending = $tok
+        } elseif ($tok -ceq '--remap-path-prefix') {
+            $hasRemap = $true
+            $pending = $tok
+        } elseif ($tok.StartsWith('--remap-path-prefix=', [System.StringComparison]::Ordinal)) {
+            $hasRemap = $true
+        } elseif ($tok -ceq '-g') {
+            $hasDebuginfo = $true
+        } elseif ($tok.StartsWith('-C', [System.StringComparison]::Ordinal)) {
+            $cgVal = $tok.Substring(2)
+        } elseif ($tok.StartsWith('--codegen=', [System.StringComparison]::Ordinal)) {
+            $cgVal = $tok.Substring(10)
+        } elseif ($tok -cin @('-Z', '--target', '--crate-type', '--print', '--out-dir', '-o', '-L', '-l', '--extern', '--crate-name', '--cfg', '--check-cfg', '--emit', '--sysroot', '--cap-lints', '--edition', '--error-format', '--json', '--color', '--explain', '--force-warn', '-A', '-W', '-D', '-F', '--allow', '--warn', '--deny', '--forbid')) {
+            $pending = $tok
+        }
+        if ($null -ne $cgVal) {
+            if ($cgVal -ceq 'debuginfo=0' -or $cgVal -ceq 'debuginfo=none') {
+                $hasDebuginfo = $false
+            } elseif ($cgVal.StartsWith('debuginfo=', [System.StringComparison]::Ordinal)) {
+                $hasDebuginfo = $true
+            } elseif ($cgVal -cin @('debug-assertions=no', 'debug-assertions=n', 'debug-assertions=false', 'debug-assertions=off')) {
+                $hasDebugAssertions = $false
+            } elseif ($cgVal -ceq 'debug-assertions' -or $cgVal.StartsWith('debug-assertions=', [System.StringComparison]::Ordinal)) {
+                $hasDebugAssertions = $true
+            }
+        }
+    }
+    return @{ HasRemap = $hasRemap; HasDebug = ($hasDebuginfo -or $hasDebugAssertions) }
 }
 
 $isExplicitProfile = [bool]$profileOverride
@@ -321,22 +386,241 @@ switch ($pgoMode) {
     }
 }
 
+$hadEncodedRustflags = Test-Path -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS'
+$hadRustflags = Test-Path -LiteralPath 'Env:RUSTFLAGS'
+$prevEncodedRustflags = if ($hadEncodedRustflags) { [Environment]::GetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS') } else { $null }
+$prevRustflags = if ($hadRustflags) { [Environment]::GetEnvironmentVariable('RUSTFLAGS') } else { $null }
+$prevBuildRustflags = [Environment]::GetEnvironmentVariable('CARGO_BUILD_RUSTFLAGS')
+$hasEncodedRustflags = -not [string]::IsNullOrEmpty($prevEncodedRustflags)
+$hasRustflags = -not [string]::IsNullOrEmpty($prevRustflags)
+$setEncodedRustflags = $false
+$setRustflags = $false
+$prevRustcWrapper = [Environment]::GetEnvironmentVariable('RUSTC_WRAPPER')
+$setRustcWrapper = $false
 try {
+    # PowerShell 7.5+ (.NET 9+) can retain explicitly empty (`""`) Windows environment variables
+    # (for example after `SetEnvironmentVariable(name, $null)`). Cargo treats an empty global
+    # `CARGO_ENCODED_RUSTFLAGS` or `RUSTFLAGS` as an active override that suppresses
+    # `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` and `.cargo/config.toml`'s hybrid CRT flags, so remove
+    # them for the duration of the build and restore their exact original state in `finally`.
+    if ($hadEncodedRustflags -and -not $hasEncodedRustflags) {
+        Remove-Item -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS' -ErrorAction SilentlyContinue
+        $setEncodedRustflags = $true
+    }
+    if ($hadRustflags -and -not $hasRustflags) {
+        Remove-Item -LiteralPath 'Env:RUSTFLAGS' -ErrorAction SilentlyContinue
+        $setRustflags = $true
+    }
     $flags = @(
         switch ($pgoMode) {
             'instrument' { "-Cprofile-generate=$rawDir" }
             'use' { "-Cprofile-use=$profdata"; '-Cllvm-args=-no-pgo-warn-mismatch' }
             'off' { }
         }
+        # Keep dead-COMDAT stripping and identical COMDAT folding enabled on Windows release links
+        # (even when -Cdebuginfo turns /DEBUG on, which defaults both off) without slowing down
+        # dev/dev-fast links or folding symbols during debugging or PGO instrumentation.
+        if ($triple -like '*-windows-msvc' -and $pgoMode -ne 'instrument' -and $env:OPENCODE_RUNE_ICF -ne '0' -and (-not $before -or $before -notmatch '(?i)/OPT:')) {
+            '-Clink-arg=/OPT:REF,ICF'
+        }
         # After cargo's own flags, so these win over the release profile's "no debug info".
         if ($symbols) { '-Cdebuginfo=line-tables-only'; '-Cstrip=none' }
     )
-    if ($flags) { [Environment]::SetEnvironmentVariable($name, (@($before) + $flags | Where-Object { $_ }) -join ' ') }
+    $profileEnv = $Profile.ToUpperInvariant() -replace '-', '_'
+    $profileDebug = [Environment]::GetEnvironmentVariable("CARGO_PROFILE_${profileEnv}_DEBUG")
+    # `release-thin` and `release-quick` inherit from `release` in Cargo.toml; a profile-specific
+    # env var still takes precedence over `CARGO_PROFILE_RELEASE_*` when non-empty.
+    if ([string]::IsNullOrWhiteSpace($profileDebug) -and $Profile -ne 'release') {
+        $profileDebug = [Environment]::GetEnvironmentVariable('CARGO_PROFILE_RELEASE_DEBUG')
+    }
+    $profileDebugAssert = [Environment]::GetEnvironmentVariable("CARGO_PROFILE_${profileEnv}_DEBUG_ASSERTIONS")
+    if ([string]::IsNullOrWhiteSpace($profileDebugAssert) -and $Profile -ne 'release') {
+        $profileDebugAssert = [Environment]::GetEnvironmentVariable('CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS')
+    }
+    $hasProfileDebug = (-not [string]::IsNullOrWhiteSpace($profileDebug) -and $profileDebug.Trim().ToLowerInvariant() -notin @('0', 'false', 'none')) -or
+        (-not [string]::IsNullOrWhiteSpace($profileDebugAssert) -and $profileDebugAssert.Trim().ToLowerInvariant() -in @('1', 'true', 'yes', 'on'))
+    $encodedState = Get-RustflagsState $prevEncodedRustflags $true
+    $rustflagsState = Get-RustflagsState $prevRustflags $false
+    $targetState = Get-RustflagsState $before $false
+    $buildState = Get-RustflagsState $prevBuildRustflags $false
+    $activeState = if ($hasEncodedRustflags) {
+        $encodedState
+    } elseif ($hasRustflags) {
+        $rustflagsState
+    } elseif (-not [string]::IsNullOrWhiteSpace($before)) {
+        $targetState
+    } else {
+        $buildState
+    }
+    $hasCallerRemap = $encodedState.HasRemap -or $rustflagsState.HasRemap -or $targetState.HasRemap -or $buildState.HasRemap
+    if ($env:OPENCODE_RUNE_REMAP_PATHS -ne '0' -and
+        $env:OPENCODE_RUNE_KEEP_SYMBOLS -ne '1' -and
+        -not $symbols -and
+        -not $hasProfileDebug -and
+        -not $activeState.HasDebug -and
+        -not $hasCallerRemap) {
+        # Emit general -> specific (rustc applies the last matching --remap-path-prefix).
+        # Git checkouts stay mapped at `git/checkouts` (rev-independent) so bumping a pinned git
+        # revision does not change global target rustflags and invalidate every crate's fingerprint.
+        $remapPairs = [System.Collections.Generic.List[string[]]]::new()
+        $rootNorm = $root.TrimEnd('\', '/')
+        if ($rootNorm -and $rootNorm -notmatch '^[A-Za-z]:$') {
+            $remapPairs.Add([string[]]@($rootNorm, ''))
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+            $tdRaw = $env:CARGO_TARGET_DIR.Trim()
+            if ($tdRaw -match '^(?:[A-Za-z]:[/\\]|\\\\|/)') {
+                $tdNorm = [IO.Path]::GetFullPath($tdRaw).TrimEnd('\', '/')
+                if ($tdNorm -and $tdNorm -notmatch '^[A-Za-z]:$' -and $tdNorm -ne $rootNorm) {
+                    $remapPairs.Add([string[]]@($tdNorm, 'target'))
+                }
+            }
+        }
+        $cargoHomeRaw = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+            $env:CARGO_HOME.Trim()
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+            Join-Path $env:USERPROFILE '.cargo'
+        } elseif (-not [string]::IsNullOrWhiteSpace($HOME)) {
+            Join-Path $HOME '.cargo'
+        } else {
+            $null
+        }
+        if ($cargoHomeRaw -and $cargoHomeRaw -match '^(?:[A-Za-z]:[/\\]|\\\\|/)') {
+            $cargoHome = [IO.Path]::GetFullPath($cargoHomeRaw).TrimEnd('\', '/')
+            if ($cargoHome -and $cargoHome -notmatch '^[A-Za-z]:$') {
+                $regSrc = Join-Path (Join-Path $cargoHome 'registry') 'src'
+                $gitCheckouts = Join-Path (Join-Path $cargoHome 'git') 'checkouts'
+                $remapPairs.Add([string[]]@($cargoHome, 'cargo'))
+                $remapPairs.Add([string[]]@($regSrc, 'registry'))
+                # Include Cargo 1.85+'s deterministic crates.io sparse index dir up front so cold
+                # and warm runners emit identical target rustflags even before `cargo build` unpacks.
+                $defaultIdxName = 'index.crates.io-1949cf8c6b5b557f'
+                $remapPairs.Add([string[]]@((Join-Path $regSrc $defaultIdxName), ''))
+                if (Test-Path -LiteralPath $regSrc -PathType Container) {
+                    foreach ($idxDir in @(Get-ChildItem -LiteralPath $regSrc -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+                        if ($idxDir.Name -ne $defaultIdxName) {
+                            $remapPairs.Add([string[]]@((Join-Path $regSrc $idxDir.Name), ''))
+                        }
+                    }
+                }
+                $remapPairs.Add([string[]]@($gitCheckouts, 'git'))
+            }
+        }
+        $remapFlags = [System.Collections.Generic.List[string]]::new()
+        $skippedWhitespace = 0
+        $unitSep = [char]0x1f
+        foreach ($pair in $remapPairs) {
+            $from = $pair[0]
+            $to = $pair[1]
+            if ($hasEncodedRustflags) {
+                if ($from.IndexOf($unitSep) -ge 0 -or $from.IndexOf([char]0) -ge 0) { continue }
+            } elseif ($from -match '\s') {
+                $skippedWhitespace++
+                continue
+            }
+            $remapFlags.Add("--remap-path-prefix=$from=$to")
+        }
+        if ($skippedWhitespace -gt 0) {
+            Write-Warning "remap-paths: skipped $skippedWhitespace prefix(es) containing whitespace because whitespace-separated rustflags cannot encode spaces safely."
+        }
+        if ($remapFlags.Count -gt 0) {
+            if ($hasEncodedRustflags) {
+                $joined = (@($prevEncodedRustflags) + $remapFlags.ToArray()) -join $unitSep
+                [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $joined)
+                $setEncodedRustflags = $true
+            } elseif ($hasRustflags) {
+                [Environment]::SetEnvironmentVariable('RUSTFLAGS', (@($prevRustflags) + $remapFlags.ToArray() | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' ')
+                $setRustflags = $true
+            } else {
+                $flags = @($flags) + $remapFlags.ToArray()
+            }
+        }
+    }
+    if ($flags) { [Environment]::SetEnvironmentVariable($name, (@($before) + $flags | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' ') }
+    if ([string]::IsNullOrEmpty($prevRustcWrapper) -and
+        [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WRAPPER) -and
+        [string]::IsNullOrEmpty($env:RUSTC_WORKSPACE_WRAPPER) -and
+        [string]::IsNullOrEmpty($env:CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER) -and
+        $env:OPENCODE_RUNE_SHARE_GENERICS -ne '0') {
+        # Enable `-Zshare-generics=yes` on non-fat-LTO, non-incremental units through a tiny
+        # native wrapper (CreateProcessW avoids cmd.exe's 8,191-char limit and keeps
+        # RUSTC_BOOTSTRAP=1 scoped strictly to those child rustc invocations, never to
+        # build-script probes). Compiled for the build host, not `--target`.
+        $wrapperSrc = Join-Path $PSScriptRoot 'rustc-share-generics.rs'
+        if (-not (Test-Path -LiteralPath $wrapperSrc -PathType Leaf)) {
+            throw "rustc wrapper source not found: $wrapperSrc"
+        }
+        $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+        $wrapperDir = Join-Path $targetDir 'rustc-wrapper'
+        $wrapperExe = Join-Path $wrapperDir 'rustc-share-generics.exe'
+        $wrapperStamp = "$wrapperExe.version"
+        $rustcVersionText = ($rustcVersion -join "`n").Trim()
+        $needWrapperBuild = -not (Test-Path -LiteralPath $wrapperExe -PathType Leaf) -or
+            ((Get-Item -LiteralPath $wrapperSrc).LastWriteTimeUtc -gt (Get-Item -LiteralPath $wrapperExe).LastWriteTimeUtc) -or
+            -not (Test-Path -LiteralPath $wrapperStamp -PathType Leaf) -or
+            ((Get-Content -LiteralPath $wrapperStamp -Raw) -ne $rustcVersionText)
+        if ($needWrapperBuild) {
+            New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
+            $wrapperTmp = Join-Path $wrapperDir "rustc-share-generics-$PID.exe"
+            $wrapperTmpPdb = [IO.Path]::ChangeExtension($wrapperTmp, '.pdb')
+            try {
+                & rustc --edition 2021 -C opt-level=2 -C debuginfo=0 --crate-name rustc_share_generics -o $wrapperTmp $wrapperSrc
+                if ($LASTEXITCODE -ne 0) { throw "compiling $wrapperSrc failed" }
+                Move-Item -LiteralPath $wrapperTmp -Destination $wrapperExe -Force
+                Set-Content -LiteralPath $wrapperStamp -Value $rustcVersionText -NoNewline -Encoding ASCII
+            } finally {
+                foreach ($tmp in @($wrapperTmp, $wrapperTmpPdb)) {
+                    if (Test-Path -LiteralPath $tmp -PathType Leaf) {
+                        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+        $wrapperResolved = (Resolve-Path -LiteralPath $wrapperExe).Path
+        [Environment]::SetEnvironmentVariable('RUSTC_WRAPPER', $wrapperResolved)
+        $setRustcWrapper = $true
+        Write-Host "share-generics: mode=on wrapper=$wrapperResolved"
+    }
     $parts = $Cargo -split ' '
     $targetArgs = @('--target', $triple)
-    $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
-    & $parts[0] @($parts | Select-Object -Skip 1) build --release -p $Package @targetArgs @featureArgs
-    if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+    if ($Package -eq 'opencode-desktop') {
+        # Omit the default `stories` feature (storybook UI) from shipped release builds while
+        # keeping every other default feature and any caller-supplied `-Features` (for example
+        # `alloc-sites`, `frame-profile`, or opting back into `stories`).
+        $merged = [System.Collections.Generic.List[string]]::new()
+        foreach ($feat in @('embed-plugins', 'knobs', 'office', 'perf-monitor') + @($Features -split '[,\s]+' | Where-Object { $_ })) {
+            if (-not $merged.Contains($feat)) { $merged.Add($feat) }
+        }
+        $featureArgs = @('--no-default-features', '--features', ($merged -join ','))
+    } else {
+        # `opencode-desktop-library` declares no `[features]` of its own; its `Cargo.toml`
+        # already selects `opencode-desktop` without `stories`.
+        $featureArgs = if ($Features) { @('--features', $Features) } else { @() }
+    }
+    [string[]]$profileArgs = @(if ($Profile -eq 'release') { '--release' } else { '--profile', $Profile })
+    & $parts[0] @($parts | Select-Object -Skip 1) build @profileArgs -p $Package @targetArgs @featureArgs
+    if ($LASTEXITCODE -ne 0) { throw "cargo build $($profileArgs -join ' ') failed" }
 } finally {
     [Environment]::SetEnvironmentVariable($name, $before)
+    if ($setEncodedRustflags) {
+        if (-not $hadEncodedRustflags) {
+            Remove-Item -LiteralPath 'Env:CARGO_ENCODED_RUSTFLAGS' -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $prevEncodedRustflags)
+        }
+    }
+    if ($setRustflags) {
+        if (-not $hadRustflags) {
+            Remove-Item -LiteralPath 'Env:RUSTFLAGS' -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable('RUSTFLAGS', $prevRustflags)
+        }
+    }
+    if ($setRustcWrapper) {
+        if ($null -eq $prevRustcWrapper) {
+            Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable('RUSTC_WRAPPER', $prevRustcWrapper)
+        }
+    }
 }

@@ -72,26 +72,23 @@ pub(crate) fn build_bytes(tx: &Connection, bump_generation: bool) -> rusqlite::R
             {
                 push_preview_target(&mut preview_targets, server.as_str(), &session_id, true);
             } else if key == "tabs.recent"
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(value)
-                && let Some(k) = v["key"].as_str()
+                && let Some((k, routed)) = crate::boot_packet::parse_recent_tab(value)
             {
-                recent.push((name.to_owned(), k.to_owned()));
-                if let Some((server, session)) = session_of(k) {
-                    if let Some(routed) = v["routeSessionId"].as_str() {
+                if let Some((server, session)) = session_of(&k) {
+                    if let Some(routed) = routed.as_deref() {
                         push_preview_target(&mut preview_targets, server, routed, true);
                     }
                     push_preview_target(&mut preview_targets, server, session, true);
                 }
+                recent.push((name.to_owned(), k));
             } else if is_window && key == "tabs"
-                && let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(value)
+                && let Some(items) = opencode_servers::tabs::parse_session_tabs_str(value)
             {
-                for item in &items {
-                    if let Some(t) = opencode_servers::tabs::SessionTab::from_json(item) {
-                        if let Some(routed) = t.route_session_id.as_deref() {
-                            push_preview_target(&mut preview_targets, t.server.as_str(), routed, false);
-                        }
-                        push_preview_target(&mut preview_targets, t.server.as_str(), &t.session_id, false);
+                for t in items {
+                    if let Some(routed) = t.route_session_id.as_deref() {
+                        push_preview_target(&mut preview_targets, t.server.as_str(), routed, false);
                     }
+                    push_preview_target(&mut preview_targets, t.server.as_str(), &t.session_id, false);
                 }
             }
             w.push(Kind::State, name, key, value.as_bytes());
@@ -145,10 +142,6 @@ pub(crate) fn build_bytes(tx: &Connection, bump_generation: bool) -> rusqlite::R
     let plugins: Vec<(String, bool)> = tx.prepare_cached("SELECT id, enabled FROM plugin")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     for (id, on) in &plugins {
         w.push(Kind::Plugin, id, "", &[u8::from(*on)]);
-    }
-    let trust: Vec<(String, String)> = tx.prepare_cached("SELECT id, sha256 FROM plugin_trust")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-    for (id, sha) in &trust {
-        w.push(Kind::Trust, id, "", sha.as_bytes());
     }
     if let Some(loc) = super::journal::location(tx)? {
         w.push(Kind::Journal, "", "", &loc.encode());

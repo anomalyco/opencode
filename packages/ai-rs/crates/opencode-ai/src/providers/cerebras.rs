@@ -9,7 +9,7 @@ use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.cerebras.ai/v1";
 
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
-    Provider::builder("cerebras")
+    let pb = Provider::builder("cerebras")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env(["CEREBRAS_API_KEY"]))
         .api(openai_chat::api().with(|o| {
@@ -22,8 +22,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 affinity: Some(true),
                 ..Capabilities::default()
             };
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::cerebras());
+    pb.build_builtin()
 });
 
 define_provider_handle! {

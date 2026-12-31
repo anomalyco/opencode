@@ -16,13 +16,13 @@
  "routes": [],
  "steps": [
   {"type":"/find"},
-  {"checkpoint":"slash","until":"Find a turn","deviation":[{"file":"X03-automations-dialog","cells":70}],"fixture":"P.8/select-search/slash"},
+  {"checkpoint":"slash","until":"Find a turn","deviation":[{"file":"X03-automations-dialog","cells":70},{"file":"F03-btw-description","cells":79}],"fixture":"P.8/select-search/slash"},
   {"keys":["enter"]},
   {"checkpoint":"listed","until":"red fish","fixture":"P.8/select-search/listed"},
   {"type":"one"},
-  {"checkpoint":"searched","until":"someone else","masks":[{"x":26,"y":16,"width":90,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"P.8/select-search/searched"},
+  {"checkpoint":"searched","until":"someone else","fixture":"P.8/select-search/searched"},
   {"keys":["enter"]},
-  {"checkpoint":"picked","until":"picked t1","masks":[{"x":26,"y":16,"width":90,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"P.8/select-search/picked"}
+  {"checkpoint":"picked","until":"picked t1","masks":[{"x":26,"y":14,"width":90,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"P.8/select-search/picked"}
  ],
  "requests": {
   "writes": [],
@@ -30,6 +30,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/form","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/fs/list","query":{"location[directory]":["<cwd>"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},

@@ -100,7 +100,8 @@ module.exports = plugin.defineWindow((ctx) => {
             if (/^\s*$/.test(raw)) {
                 throw new Error("Missing 'path'");
             }
-            const session = Sessions.Get(context.sessionId);
+            const targetSid = context.targetSessionId || context.sessionId;
+            const session = Sessions.Get(targetSid);
             const dir = session && session.directory !== "" ? session.directory : context.directory;
             let norm = raw.replace(/\\/g, "/");
             const hadDotSlash = norm.startsWith("./");
@@ -143,7 +144,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const opts = { preview: args.preview === true };
             if (first !== null) opts.startLine = first;
             if (last !== null) opts.endLine = last;
-            Workspace.OpenFile(context.sessionId, path, opts);
+            Workspace.OpenFile(targetSid, path, opts);
             const out = { path };
             if (first !== null && last !== null) {
                 out.lines = [first, last];
@@ -162,7 +163,7 @@ module.exports = plugin.defineWindow((ctx) => {
         keybind: "file.browse",
         order: 30,
         when(sid) {
-            return Sessions.Get(sid) != null;
+            return Boolean(sid) && Sessions.Get(sid) != null;
         },
         run(sid) {
             browse(sid ?? null);

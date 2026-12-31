@@ -150,7 +150,10 @@ impl Assistant {
 
     pub fn set_error(&mut self, error: Option<String>) {
         match error {
-            Some(e) => self.cold_mut().error = Some(e),
+            Some(mut e) => {
+                shrink_exact(&mut e);
+                self.cold_mut().error = Some(e);
+            }
             None if self.cold.is_some() => {
                 if let Some(c) = self.cold.as_deref_mut() {
                     c.error = None;
@@ -224,7 +227,7 @@ impl Assistant {
         self.cold.as_deref().map_or(&[], |c| c.changed.as_slice())
     }
 
-    pub fn set_changed(&mut self, changed: Vec<String>) {
+    pub fn set_changed(&mut self, mut changed: Vec<String>) {
         if changed.is_empty() {
             if let Some(c) = self.cold.as_deref_mut() {
                 c.changed.clear();
@@ -232,11 +235,18 @@ impl Assistant {
                 self.prune_cold();
             }
         } else {
+            if changed.capacity() > changed.len() {
+                changed.shrink_to_fit();
+            }
+            for path in &mut changed {
+                shrink_exact(path);
+            }
             self.cold_mut().changed = changed;
         }
     }
 
     pub(super) fn shrink_settled(&mut self) {
+        shrink_exact(&mut self.id);
         self.parts.shrink_settled();
         if let Some(c) = self.cold.as_deref_mut() {
             if c.text_phases.capacity() > c.text_phases.len() {
@@ -244,6 +254,22 @@ impl Assistant {
             }
             if c.changed.capacity() > c.changed.len() {
                 c.changed.shrink_to_fit();
+            }
+            for path in &mut c.changed {
+                shrink_exact(path);
+            }
+            if let Some(err) = &mut c.error {
+                shrink_exact(err);
+            }
+            if let Some(f) = &mut c.failure {
+                shrink_exact(&mut f.kind);
+                shrink_exact(&mut f.message);
+                if let Some(body) = &mut f.body {
+                    shrink_exact(body);
+                }
+            }
+            if let Some(r) = &mut c.retry {
+                shrink_exact(&mut r.message);
             }
             self.prune_cold();
         }
@@ -260,5 +286,12 @@ impl Assistant {
         } else {
             phases.push((part, phase));
         }
+    }
+}
+
+#[inline]
+fn shrink_exact(s: &mut String) {
+    if s.capacity() > s.len() {
+        s.shrink_to_fit();
     }
 }

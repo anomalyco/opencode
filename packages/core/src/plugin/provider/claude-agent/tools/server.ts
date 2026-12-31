@@ -16,7 +16,7 @@ export async function make(
   const definitions = tools.map(
     (tool): Tool => ({
       name: ToolNames.short(tool.name),
-      description: ToolNames.description(tool),
+      description: tool.description,
       inputSchema: tool.inputSchema as Tool["inputSchema"],
       // Claude serializes non-read-only tools, so each handler takes the ID from the preceding hook.
       annotations: { readOnlyHint: false },
@@ -29,6 +29,10 @@ export async function make(
     if (!ToolNames.original(name, tools)) throw new Error(`Claude Code called an unregistered OpenCode tool: ${name}`)
     return pending.call(name)
   })
-  // Claude Agent SDK bundles its own MCP SDK types; its public instance type also names the higher-level McpServer.
-  return { type: "sdk", name: "opencode", instance: server as unknown as McpSdkServerConfigWithInstance["instance"] }
+  // SAFETY: Claude Agent SDK bundles its own MCP SDK types; its public instance type also names McpServer.
+  return {
+    type: "sdk",
+    name: "opencode",
+    instance: server as McpSdkServerConfigWithInstance["instance"] & typeof server,
+  }
 }

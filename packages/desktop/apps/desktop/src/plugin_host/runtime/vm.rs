@@ -14,6 +14,7 @@ use rune_psychoscript::{CompletionLimits, Data, Host, JsError, JsFn, JsObj, JsRe
 pub use opencode_plugin_runtime::theme::palette;
 use opencode_plugin_runtime::theme::shadows;
 
+use super::engine::as_script;
 use super::plugin::{Contribs, Half, Kind};
 use crate::App;
 use crate::plugin_host::{bridge, console, cx, requests, surfaces, ui};
@@ -61,7 +62,7 @@ pub fn invoke_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String>
         app.plugins
             .list
             .iter()
-            .find_map(|p| p.script().filter(|s| s.vm_id() == Some(vm_id)))
+            .find_map(|p| p.script().and_then(as_script).filter(|s| s.vm_id() == Some(vm_id)))
             .map(|script| script.eval_fn(f, args).map_err(|e| e.message))
     })
     .flatten()
@@ -82,6 +83,7 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
         || half.tier == crate::plugin_host::Tier::Dev;
     let log_half = half.clone();
     let around_half = half.clone();
+    let plugin = half.id.clone();
     let mut options = ScriptOptions::new()
         .with_ui(kind == Kind::Window)
         .completion_limits(CompletionLimits::DEFAULT)
@@ -92,7 +94,7 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
         .setup(move |host| setup(host, &half))
         .start(move |ctx, module, vm| start(ctx, module, vm, kind))
         .around(move |state, tx, run| around(state, tx, run, &around_half))
-        .around_read(around_read)
+        .around_read(move |state, run| around_read(state, run, &plugin))
         .on_log(move |level, line| {
             if level == LogLevel::Error {
                 surfaces::note_error();
@@ -161,7 +163,7 @@ fn start(ctx: &mut HostCtx<'_>, module: Val, vm: u64, kind: Kind) -> JsResult<()
 /// `rune_psychoscript::Inner::swap`.
 fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
     let old_fire = half.fire.borrow().get(&old_vm).cloned();
-    let old_sig = half.signals.borrow().get(&(old_vm, "ctx.Disposing".to_owned())).cloned();
+    let old_sig = half.signal(old_vm, "ctx.Disposing");
     let (Some(old_fire), Some(old_sig)) = (old_fire, old_sig) else { return };
     let reason = opencode_plugin_spec::DisposeReason::Reload.as_str();
     let fired_window = cx::with_app(|app| {
@@ -170,11 +172,11 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
             .list
             .iter()
             .find(|p| Rc::ptr_eq(&p.half, half))
-            .and_then(|p| p.script())
+            .and_then(|p| p.script().and_then(as_script))
             .filter(|s| s.vm_id() == Some(old_vm))
         {
             script
-                .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
+                .spawn_fn_with(&old_fire, |ctx| [old_sig.val(ctx), ctx.new_str(reason)], None)
                 .ok();
             return true;
         }
@@ -183,11 +185,11 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
     .unwrap_or(false);
     if !fired_window
         && let Some(app_half) = super::app_half::find(&half.id)
-        && app_half.script.vm_id() == Some(old_vm)
+        && let Some(script) = as_script(&*app_half.script)
+        && script.vm_id() == Some(old_vm)
     {
-        app_half
-            .script
-            .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
+        script
+            .spawn_fn_with(&old_fire, |ctx| [old_sig.val(ctx), ctx.new_str(reason)], None)
             .ok();
     }
 }
@@ -211,9 +213,11 @@ fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Opti
     }
 }
 
-fn around_read(state: &dyn Any, run: &mut dyn FnMut()) {
+// Virtual rows run after the parent surface has left its render scope. Host nodes such as
+// ui.image still need the owning plugin to resolve their resources.
+fn around_read(state: &dyn Any, run: &mut dyn FnMut(), plugin: &Rc<str>) {
     match state.downcast_ref::<App>() {
-        Some(app) => cx::enter(app, run),
+        Some(app) => cx::enter(app, || cx::rendering_surface(plugin, "virtualList", &Data::Nil, run)),
         None => run(),
     }
 }

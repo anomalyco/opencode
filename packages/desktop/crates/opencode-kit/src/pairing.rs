@@ -37,7 +37,7 @@ const MAX_REDEEM_BYTES: u64 = 64 << 10;
 
 /// Trades the link's code for a session token. The code works once: a second try, or one after
 /// it expires, is refused. Never follows redirects so the single-use code cannot leak to another host.
-pub fn redeem(link: &Link) -> Result<String, String> {
+pub async fn redeem(link: &Link) -> Result<String, String> {
     let config = net_trust::agent_config_for(&link.server)
         .timeout_global(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
@@ -50,11 +50,14 @@ pub fn redeem(link: &Link) -> Result<String, String> {
         }
         .build(),
     );
-    let mut resp = agent
+    let req = agent
         .get(format!("{}/auth/connect/{}", link.server, link.code))
-        .header("Accept", "application/json")
-        .call()
-        .map_err(|e| failed(format_args!("Can't reach {}: {e}", link.server)))?;
+        .header("Accept", "application/json");
+    #[cfg(not(target_arch = "wasm32"))]
+    let sent = req.call();
+    #[cfg(target_arch = "wasm32")]
+    let sent = req.call_async().await;
+    let mut resp = sent.map_err(|e| failed(format_args!("Can't reach {}: {e}", link.server)))?;
     match resp.status().as_u16() {
         200 => {}
         300..=399 => return Err(format!("{} redirected unexpectedly ({})", link.server, resp.status().as_u16())),
@@ -66,11 +69,7 @@ pub fn redeem(link: &Link) -> Result<String, String> {
         let got = if content_type.is_empty() { "none" } else { content_type };
         return Err(format!("{} sent unexpected content type ({got})", link.server));
     }
-    let text = resp
-        .body_mut()
-        .with_config()
-        .limit(MAX_REDEEM_BYTES)
-        .read_to_string()
+    let text = net_trust::read_body_string_limited(resp.body_mut(), MAX_REDEEM_BYTES)
         .map_err(|e| failed(format_args!("Can't read {}'s answer: {e}", link.server)))?;
     let body: Value =
         serde_json::from_str(&text).map_err(|e| failed(format_args!("{} sent something unexpected: {e}", link.server)))?;

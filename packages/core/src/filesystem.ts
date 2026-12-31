@@ -135,6 +135,25 @@ const toStreamError = (target: string, cause: Environment.NotFound | Environment
     cause,
   })
 
+/** Canonicalizes a local directory and checks readability, classifying missing and unreadable paths. */
+export const verifyDirectory = (
+  fs: FSUtil.Interface,
+  directory: AbsolutePath,
+): Effect.Effect<string, DirectoryNotFoundError | DirectoryAccessDeniedError> =>
+  fs.realPath(directory).pipe(
+    // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
+    Effect.tap((real) => fs.access(real, { readable: true })),
+    Effect.catchReason(
+      "PlatformError",
+      "NotFound",
+      (_, cause) => Effect.fail(new DirectoryNotFoundError({ directory, cause })),
+      (_, cause) =>
+        FSUtil.isAccessDenied(cause)
+          ? Effect.fail(new DirectoryAccessDeniedError({ directory, cause }))
+          : Effect.die(cause),
+    ),
+  )
+
 const baseLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -153,19 +172,7 @@ const baseLayer = Layer.effect(
     // placements keep boot realpath canonicalization and symlink containment;
     // remote reads enforce lexical containment while isolation lives at the
     // remote sandbox or worker boundary.
-    const root = environment.local
-      ? yield* fs.realPath(location.directory).pipe(
-          // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
-          Effect.tap((real) => fs.access(real, { readable: true })),
-          Effect.catch((cause): Effect.Effect<never, DirectoryNotFoundError | DirectoryAccessDeniedError> => {
-            if (cause.reason._tag === "NotFound")
-              return Effect.fail(new DirectoryNotFoundError({ directory: location.directory, cause }))
-            if (FSUtil.isAccessDenied(cause))
-              return Effect.fail(new DirectoryAccessDeniedError({ directory: location.directory, cause }))
-            return Effect.die(cause)
-          }),
-        )
-      : location.directory
+    const root = environment.local ? yield* verifyDirectory(fs, location.directory) : location.directory
 
     return Service.of({
       find: (input) =>
@@ -197,9 +204,30 @@ const baseLayer = Layer.effect(
         // Navigation can leave the cwd without activating another Location.
         const directory = envPath.resolve(location.directory, input.path ?? ".")
         const items = yield* mapMissing(environment.files.list(directory), RelativePath.make(input.path ?? "."))
-        return items
+        // Environment.files.list keeps each entry's own type; a zero-byte read follows a symlink in one
+        // round trip (without opening the file locally). Dangling, looping, or unreadable targets are
+        // omitted so one bad link does not fail the whole directory listing.
+        const resolved = yield* Effect.forEach(
+          items,
+          (item) => {
+            if (item.type !== "symlink") return Effect.succeed(item)
+            return environment.files.read(envPath.join(directory, item.name), { offset: 0, length: 0 }).pipe(
+              Effect.map((result) => ({ name: item.name, type: result.info.type })),
+              Effect.catchTag("Environment.WrongKind", (error) =>
+                Effect.succeed({ name: item.name, type: error.actual }),
+              ),
+              Effect.catchIf(
+                (error) => error._tag === "Environment.NotFound" || !error.transient,
+                () => Effect.succeed(undefined),
+              ),
+              Effect.orDie,
+            )
+          },
+          { concurrency: 8 },
+        )
+        return resolved
           .flatMap((item) => {
-            if (item.type !== "file" && item.type !== "directory") return []
+            if (!item || (item.type !== "file" && item.type !== "directory")) return []
             const absolute = envPath.join(directory, item.name)
             const relative = envPath.relative(location.directory, absolute) || "."
             return [

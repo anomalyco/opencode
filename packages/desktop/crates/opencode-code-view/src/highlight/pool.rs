@@ -15,9 +15,9 @@ use super::queue::{
 
 /// Maximum live [`SyntaxSession`] instances retained simultaneously in the shared LRU pool.
 #[cfg(not(target_arch = "wasm32"))]
-pub const SYNTAX_POOL_MAX_SESSIONS: usize = 4;
+pub const SYNTAX_POOL_MAX_SESSIONS: usize = 16;
 #[cfg(target_arch = "wasm32")]
-pub const SYNTAX_POOL_MAX_SESSIONS: usize = 2;
+pub const SYNTAX_POOL_MAX_SESSIONS: usize = 6;
 /// Maximum aggregate heap bytes across active pooled [`SyntaxSession`]s (12 MiB native / 3 MiB wasm32).
 #[cfg(not(target_arch = "wasm32"))]
 pub const SYNTAX_POOL_MAX_BYTES: usize = 12 * 1024 * 1024;

@@ -80,7 +80,7 @@ describe("acp prompt turns over the wire", () => {
         submitted.id,
         reasoningDelta(sessionID, "msg_assistant", "think-1"),
         reasoningDelta(sessionID, "msg_assistant", " continued"),
-        textDelta(sessionID, "msg_assistant", "hello", 1),
+        textDelta(sessionID, "msg_assistant", "hello"),
         reasoningDelta(sessionID, "msg_assistant", "think-2", 1),
         toolStarted(sessionID, "call_ok", "shell"),
         toolCalled(sessionID, "call_ok", { command: "printf done", workdir: "sub" }),
@@ -277,6 +277,21 @@ describe("acp prompt turns over the wire", () => {
     })
   })
 
+  test("keeps a slash command's multiline arguments verbatim (#69010)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.commands = [reviewCommand]
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    await acp.prompt(session.sessionId, '/review def greet():\n    return "hello  world"')
+    await acp.prompt(session.sessionId, "/review\n  indented first line")
+
+    expect(acp.server.submissions).toEqual([
+      expect.objectContaining({ kind: "command", name: "review", text: 'def greet():\n    return "hello  world"' }),
+      expect.objectContaining({ kind: "command", name: "review", text: "  indented first line" }),
+    ])
+  })
+
   test("reports a slash command's own failure message (#65715)", async () => {
     await using acp = await startSession({
       fetch: (request) =>
@@ -340,8 +355,8 @@ describe("acp prompt turns over the wire", () => {
   test("completes an edit whose recorded patch cannot be parsed (#54831)", async () => {
     await using dir = await tmpdir()
     await Bun.write(path.resolve(dir.path, "notes.txt"), "world\n")
-    // A newline in a file name breaks the patch header the same way.
-    const patch = createTwoFilesPatch("notes.txt\nx", "notes.txt\nx", "hello\n", "world\n")
+    // A newline in a file name breaks the patch header the same way. Core writes names unquoted, unlike `diff`.
+    const patch = createTwoFilesPatch("NAME", "NAME", "hello\n", "world\n").replaceAll("NAME", "notes.txt\nx")
     await using acp = await startWire({
       onPrompt: ({ sessionID, id }) =>
         turn(
@@ -427,6 +442,35 @@ describe("acp prompt turns over the wire", () => {
   })
 
   test.each<[string, (sessionID: string) => OpenCodeEventEncoded, object]>([
+    [
+      "an execution quota failure",
+      (sessionID) =>
+        failed(sessionID, {
+          type: "provider.quota",
+          message: "Weekly limit reached",
+          status: 429,
+          retryAfterMs: 3_600_000,
+        }),
+      {
+        code: -32003,
+        message: "Weekly limit reached",
+        data: { service: "session", errorName: "provider.quota", status: 429, retryAfterMs: 3_600_000 },
+      },
+    ],
+    [
+      "a step quota failure",
+      (sessionID) =>
+        durableEvent("session.step.failed", {
+          sessionID,
+          assistantMessageID: "msg_quota",
+          error: { type: "provider.quota", message: "Monthly limit reached", status: 429 },
+        }),
+      {
+        code: -32003,
+        message: "Monthly limit reached",
+        data: { service: "session", errorName: "provider.quota", status: 429 },
+      },
+    ],
     [
       "an execution auth failure",
       (sessionID) => failed(sessionID, { type: "provider.auth", message: "missing key" }),
@@ -610,6 +654,18 @@ describe("acp prompt turns over the wire", () => {
       { sessionUpdate: "compaction_summary_chunk", compactionId, content: { type: "text", text: "partial" } },
       { sessionUpdate: "compaction_update", compactionId, status: "cancelled", summary: null },
     ])
+  })
+
+  test("streams a later wake after cancelling a prompt without a tracked child or shell", async () => {
+    await using acp = await startSession(held)
+    const sessionID = acp.sessionId
+    const prompt = acp.prompt(sessionID, "hold")
+    await admitted(acp, sessionID)
+    await acp.notify("session/cancel", { sessionId: sessionID })
+    expect(await prompt).toMatchObject({ stopReason: "cancelled" })
+
+    acp.server.send(...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_wake", "after cancel")))
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" && update.content.text === "after cancel")
   })
 
   test("$/cancel_request on the prompt request cancels the turn like session/cancel", async () => {

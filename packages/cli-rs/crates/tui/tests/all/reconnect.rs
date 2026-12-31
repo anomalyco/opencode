@@ -125,7 +125,9 @@ fn a_reconnect_keeps_prepended_history_alongside_new_messages() {
         ]),
         limit: 2,
     });
-    let h = support::mount(100, 30, Deps { events: true, ..support::deps(server.clone()) });
+    let info = support::decode(r#"{"session":{"verbosity":"medium"}}"#);
+    let h =
+        support::mount(100, 30, Deps { config: support::config(info), events: true, ..support::deps(server.clone()) });
     h.tui.navigate(support::session_route("ses_a"));
     h.wait_for("ORIGINAL REPLY");
     assert!(!h.app.text().contains("PREPENDED OLDER"));

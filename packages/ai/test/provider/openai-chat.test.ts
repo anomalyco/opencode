@@ -4,7 +4,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   AIError,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   Media,
   Message,
@@ -597,7 +597,7 @@ describe("OpenAI Chat route", () => {
             Effect.gen(function* () {
               const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
               expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
-              expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
+              expect(web.headers.get("authorization")).toBe("Bearer request")
               expect(web.headers.get("x-custom")).toBe("yes")
               expect(decodeJson(input.text)).toMatchObject({
                 stream: true,
@@ -779,7 +779,10 @@ describe("OpenAI Chat route", () => {
         { role: "tool", tool_call_id: "call_image", content: "Image read successfully" },
         {
           role: "user",
-          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } }],
+          content: [
+            { type: "text", text: "pixel.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAECAw==" } },
+          ],
         },
       ])
       expect(JSON.stringify(prepared.body.messages)).not.toContain('"content":"AAECAw=="')
@@ -807,6 +810,64 @@ describe("OpenAI Chat route", () => {
 
       expect(prepared.body.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant", "user"])
       expect(prepared.body.messages[2]).toEqual({ role: "assistant", content: "Done." })
+    }),
+  )
+
+  it.effect("bridges a system update sent as a user message after a tool result when required (#64820)", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({ ...model, compatibility: { requireAssistantAfterTool: true } }),
+          messages: [
+            Message.user("Edit AGENTS.md."),
+            Message.assistant([ToolCallPart.make({ id: "call_edit", name: "edit", input: {} })]),
+            Message.tool({ id: "call_edit", name: "edit", result: { type: "text", value: "ok" } }),
+            Message.system("Instructions updated."),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual([
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+      ])
+      expect(prepared.body.messages[3]).toEqual({ role: "assistant", content: "Done." })
+    }),
+  )
+
+  it.effect("merges consecutive user messages when the template needs alternating roles (#73194)", () =>
+    Effect.gen(function* () {
+      const strict = languageModel({ ...model, compatibility: { requireAssistantAfterTool: true } })
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: strict,
+          messages: [
+            Message.user("Before."),
+            Message.assistant([{ type: "reasoning", text: "hidden" }]),
+            Message.user("Retry."),
+            Message.assistant("Done."),
+            Message.system("Instructions updated."),
+            Message.user([
+              { type: "text", text: "Look:" },
+              { type: "media", media: Media.base64("AAEC", "image/png") },
+            ]),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.map((message) => message.role)).toEqual(["user", "assistant", "user"])
+      expect(prepared.body.messages[0]).toEqual({ role: "user", content: "Before.\nRetry." })
+      expect(prepared.body.messages[2]).toMatchObject({
+        role: "user",
+        content: [
+          { type: "text", text: expect.stringContaining("Instructions updated.") },
+          { type: "text", text: "Look:" },
+          { type: "image_url" },
+        ],
+      })
     }),
   )
 
@@ -854,6 +915,121 @@ describe("OpenAI Chat route", () => {
           content: [
             { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
             { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("labels named hoisted tool media while skipping unnamed, empty-named, and PDF attachments", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant([
+              ToolCallPart.make({ id: "call_1", name: "read", input: { path: "first.png" } }),
+              ToolCallPart.make({ id: "call_2", name: "read", input: { path: "second.jpg" } }),
+              ToolCallPart.make({ id: "call_3", name: "read", input: { path: "clip.mp3" } }),
+              ToolCallPart.make({ id: "call_4", name: "read", input: { path: "clip.mp4" } }),
+              ToolCallPart.make({ id: "call_5", name: "read", input: { path: "report.pdf" } }),
+            ]),
+            Message.make({
+              role: "tool",
+              content: [
+                {
+                  type: "tool-result",
+                  id: "call_1",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: first.png [image/png]" },
+                      { type: "file", uri: "data:image/png;base64,AAEC", mime: "image/png", name: "first.png" },
+                      { type: "file", uri: "data:image/png;base64,AQID", mime: "image/png", name: "" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_2",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      { type: "text", text: "Image read successfully: second.jpg [image/jpeg]" },
+                      { type: "file", uri: "data:image/jpeg;base64,/9j/", mime: "image/jpeg", name: "second.jpg" },
+                      { type: "file", uri: "data:image/webp;base64,UklG", mime: "image/webp" },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_3",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [{ type: "file", uri: "data:audio/mpeg;base64,SUQz", mime: "audio/mpeg", name: "clip.mp3" }],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_4",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "https://example.com/clip.mp4",
+                        mime: "video/mp4",
+                        name: "clip.mp4",
+                      },
+                    ],
+                  },
+                },
+                {
+                  type: "tool-result",
+                  id: "call_5",
+                  name: "read",
+                  result: {
+                    type: "content",
+                    value: [
+                      {
+                        type: "file",
+                        uri: "data:application/pdf;base64,JVBERi0=",
+                        mime: "application/pdf",
+                        name: "report.pdf",
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ],
+        }),
+      )
+
+      expect(prepared.body.messages.slice(1)).toEqual([
+        { role: "tool", tool_call_id: "call_1", content: "Image read successfully: first.png [image/png]" },
+        { role: "tool", tool_call_id: "call_2", content: "Image read successfully: second.jpg [image/jpeg]" },
+        { role: "tool", tool_call_id: "call_3", content: "" },
+        { role: "tool", tool_call_id: "call_4", content: "" },
+        { role: "tool", tool_call_id: "call_5", content: "" },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "first.png" },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AAEC" } },
+            { type: "image_url", image_url: { url: "data:image/png;base64,AQID" } },
+            { type: "text", text: "second.jpg" },
+            { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+            { type: "image_url", image_url: { url: "data:image/webp;base64,UklG" } },
+            { type: "text", text: "clip.mp3" },
+            { type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } },
+            { type: "text", text: "clip.mp4" },
+            { type: "video_url", video_url: { url: "https://example.com/clip.mp4" } },
+            { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" } },
           ],
         },
       ])
@@ -1257,6 +1433,30 @@ describe("OpenAI Chat route", () => {
           raw: "stop",
           usage,
         },
+      ])
+    }),
+  )
+
+  it.effect("closes open text before flushing tool calls at stream end", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        deltaChunk({ role: "assistant", content: "Checking" }),
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }],
+        }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.events.map((event) => event.type)).toEqual([
+        "text-start",
+        "text-delta",
+        "tool-input-start",
+        "tool-input-delta",
+        "text-end",
+        "tool-input-end",
+        "tool-call",
+        "finish",
       ])
     }),
   )
@@ -1682,6 +1882,37 @@ describe("OpenAI Chat route", () => {
             function: { name: "lookup", arguments: '{"query":"weather"}' },
           },
         ],
+      })
+    }),
+  )
+
+  it.effect("does not duplicate streamed reasoning_content when a trailing reasoning.text detail repeats it", () =>
+    Effect.gen(function* () {
+      const details = [
+        {
+          type: "reasoning.text",
+          text: "Think hard.",
+          signature: "sig-abc",
+          format: "anthropic-claude-v1",
+          index: 0,
+        },
+      ]
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { choices: [{ delta: { reasoning_content: "Think " } }] },
+              { choices: [{ delta: { reasoning_content: "hard." } }] },
+              { choices: [{ delta: { reasoning_details: details } }] },
+              { choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.reasoning).toBe("Think hard.")
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
+        openai: { reasoningField: "reasoning_content", reasoningDetails: details },
       })
     }),
   )
@@ -2204,13 +2435,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2274,6 +2504,33 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("keeps parallel calls apart when each new id reuses index 0 (#71658)", () =>
+    Effect.gen(function* () {
+      // Ollama streams every parallel call at index 0 with its own id; chunks without an id continue the newest.
+      const body = sseEvents(
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_paris", function: { name: "lookup", arguments: '{"city":"Paris"}' } }],
+        }),
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_london", function: { name: "lookup", arguments: '{"city":"' } }],
+        }),
+        deltaChunk({ tool_calls: [{ index: 0, function: { arguments: 'London"}' } }] }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.events.flatMap((event) => (event.type === "tool-call" ? [[event.id, event.input]] : []))).toEqual(
+        [
+          ["call_paris", { city: "Paris" }],
+          ["call_london", { city: "London" }],
+        ],
+      )
+    }),
+  )
+
   it.effect("keeps extra content that arrives before the tool identity", () =>
     Effect.gen(function* () {
       const body = sseEvents(
@@ -2322,7 +2579,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
@@ -2369,7 +2625,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
@@ -2484,13 +2739,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2601,6 +2855,91 @@ describe("OpenAI Chat route", () => {
         yield* ai.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
       expect(events.map((event) => event.type)).toEqual(["text-start"])
+    }),
+  )
+
+  it.effect(
+    "emits standalone system messages when capabilities.systemUpdates is true to preserve prompt-cache prefix",
+    () =>
+      Effect.gen(function* () {
+        const deepseekModel = {
+          ...model,
+          capabilities: { ...model.capabilities, systemUpdates: true },
+        }
+        const step1 = yield* compileRequest(
+          ai.request({
+            model: deepseekModel,
+            messages: [Message.user("Before.")],
+          }),
+        )
+        const step2 = yield* compileRequest(
+          ai.request({
+            model: deepseekModel,
+            messages: [Message.user("Before."), Message.system("New instructions."), Message.assistant("After.")],
+          }),
+        )
+
+        // Message 0 stays byte-for-byte identical across steps instead of merging the update backwards into it.
+        expect(step2.body.messages[0]).toEqual(step1.body.messages[0])
+        expect(step2.body.messages).toEqual([
+          { role: "user", content: "Before." },
+          { role: "system", content: "New instructions." },
+          { role: "assistant", content: "After." },
+        ])
+      }),
+  )
+
+  it.effect("defers mid-conversation system updates across pending tool calls", () =>
+    Effect.gen(function* () {
+      const deepseekModel: Model = {
+        ...model,
+        id: "deepseek-v4.1-flash",
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const toolSeq = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [
+            Message.user("Check file"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: { path: "a.ts" } })]),
+            Message.system("Background reminder."),
+            Message.tool([{ id: "call_1", name: "read", result: { type: "text", value: "ok" } }]),
+          ],
+        }),
+      )
+      expect(toolSeq.body.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "system"])
+    }),
+  )
+
+  it.effect("does not finalize pending tool calls when finish_reason is unrecognized", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({
+                tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: '{"q":"a"}' } }],
+              }),
+              deltaChunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(response.toolCalls).toEqual([])
+      expect(response.finish).toEqual({ reason: "unknown", raw: "paused" })
+
+      const missingIdentity = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({ tool_calls: [{ index: 0, id: "call_2", function: { arguments: "{}" } }] }),
+              deltaChunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(missingIdentity.toolCalls).toEqual([])
+      expect(missingIdentity.finish).toEqual({ reason: "unknown", raw: "paused" })
     }),
   )
 })

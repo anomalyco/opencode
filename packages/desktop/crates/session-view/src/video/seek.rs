@@ -1,14 +1,18 @@
 //! Pointer position and playback position are separate. Hover reads a time without sending
 //! a seek; a captured drag seeks the existing player and shows its frame in the loupe.
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{cell::Cell, rc::Rc};
-use rune::{Align, Color, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, el, text};
+use rune::{Align, Color, Direction, Drag, El, Key, Live, LiveText, Phase, Player, SurfaceFit, Tx, WakeKey, el, text};
 
-use super::{Clip, transport::material};
+use opencode_ui::video_overlay;
+use super::Clip;
 use crate::media::{format_clock, toggle_player};
+use crate::palette::Pal;
 use crate::{TimelineHost, style::UI_SMALL};
 
 const INSET: f32 = 14.0;
-const MID: f32 = 35.0;
+// Keep the audio hit area inside the bar; movies have room above the track.
+fn mid(player: &Player) -> f32 { if player.is_audio() { 15.0 } else { 35.0 } }
 const GRIP: f32 = 12.0;
 const STAMP_W: f32 = 64.0;
 const FRAME_W: f32 = 124.0;
@@ -74,8 +78,25 @@ impl Scrub {
     }
 }
 
+/// Per-`Track` even `WakeKey` allocator (`0x0700_0700_...`, step `+2`) for scrub preview wakes.
+static NEXT_VIDEO_SEEK_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0700_0000_0000);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Layout {
+    Tiny,
+    Compact,
+    Standard,
+    Volume,
+    Full,
+}
+
+impl Layout {
+    pub(super) fn compact(self) -> bool { matches!(self, Self::Tiny | Self::Compact) }
+}
+
 pub(super) struct Track {
     state: Cell<Scrub>,
+    wake_key: WakeKey,
     width: Cell<f32>,
     rail: Live<[f32; 4]>,
     fill: Live<[f32; 4]>,
@@ -92,7 +113,9 @@ pub(super) struct Track {
 impl Default for Track {
     fn default() -> Self {
         Self {
-            state: Cell::default(), width: Cell::default(), rail: Live::new([0.0; 4]), fill: Live::new([0.0; 4]),
+            state: Cell::default(),
+            wake_key: WakeKey::new(NEXT_VIDEO_SEEK_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            width: Cell::default(), rail: Live::new([0.0; 4]), fill: Live::new([0.0; 4]),
             grip: Live::new([0.0; 4]), marker: Live::new([0.0; 2]), peek_offset: Live::new([0.0; 2]),
             peek_alpha: Live::new(0.0), seconds: Cell::default(), pointed_second: Cell::default(),
             time: LiveText::new("0:00 / –:––"), stamp: LiveText::new("0:00"),
@@ -107,9 +130,15 @@ impl Track {
         match self.state.get() { Scrub::Dragging { resume, .. } => resume, _ => player.is_playing() }
     }
 
-    pub(super) fn compact(&self, player: &Player) -> bool {
+    pub(super) fn layout(&self, player: &Player) -> Layout {
         let width = self.width.get();
-        width > 0.0 && width < if player.duration().is_some_and(|s| s >= 3600.0) { 275.0 } else { 249.0 }
+        let extra = if player.duration().is_some_and(|s| s >= 3600.0) { 30.0 } else { 0.0 };
+        if width <= 0.0 { return Layout::Full; }
+        if width < 212.0 { Layout::Tiny }
+        else if width < 270.0 + extra { Layout::Compact }
+        else if width < 342.0 + extra { Layout::Standard }
+        else if width < 430.0 + extra { Layout::Volume }
+        else { Layout::Full }
     }
 
     pub(super) fn position(&self, player: &Player) -> f64 {
@@ -124,7 +153,7 @@ impl Track {
     pub(super) fn sync(&self, player: &Player) {
         let at = self.position(player);
         let duration = player.duration();
-        let seconds = (at as u64, duration.map(|v| v as u64), self.compact(player));
+        let seconds = (at as u64, duration.map(|v| v as u64), self.layout(player).compact());
         if self.seconds.replace(Some(seconds)) != Some(seconds) {
             let elapsed = format_clock(seconds.0);
             self.time.set(if seconds.2 { elapsed } else {
@@ -138,12 +167,12 @@ impl Track {
         let point = match self.state.get() {
             Scrub::Idle => None,
             Scrub::Pointing(target) => Some((target, STAMP_W)),
-            Scrub::Dragging { preview, .. } => Some((preview.at(), frame_box(player)[0])),
+            Scrub::Dragging { preview, .. } => Some((preview.at(), if player.is_audio() { STAMP_W } else { frame_box(player)[0] })),
         };
         let (thick, grip) = if point.is_some() { (4.0, GRIP) } else { (3.0, 8.0) };
-        self.rail.set([INSET, MID - thick / 2.0, span, thick]);
-        self.fill.set([INSET, MID - thick / 2.0, x(at), thick]);
-        self.grip.set([INSET + x(at) - grip / 2.0, MID - grip / 2.0, grip, grip]);
+        self.rail.set([INSET, mid(player) - thick / 2.0, span, thick]);
+        self.fill.set([INSET, mid(player) - thick / 2.0, x(at), thick]);
+        self.grip.set([INSET + x(at) - grip / 2.0, mid(player) - grip / 2.0, grip, grip]);
         if let Some((target, bubble_width)) = point {
             let px = INSET + x(target);
             self.marker.set([px, 0.0]);
@@ -186,11 +215,18 @@ impl Track {
     }
 }
 
-fn peek(c: &Clip) -> El {
-    let frame = c.track.dragging();
+fn peek(p: &Pal, c: &Clip) -> El {
+    let frame = !c.player.is_audio() && c.track.dragging();
     let [fw, fh] = frame_box(&c.player);
-    let (w, h) = if frame { (fw, fh + 21.0) } else { (STAMP_W, 23.0) };
-    let mut tip = material(el().key("peek").absolute(0.0, MID - h - 11.0).size(w, h), 7.0)
+    // Fit the audio timestamp between the scrubber and the preceding gallery tile.
+    let (w, h, y) = if c.player.is_audio() {
+        (STAMP_W, 18.0, -10.0)
+    } else {
+        let (w, h) = if frame { (fw, fh + 21.0) } else { (STAMP_W, 23.0) };
+        (w, h, mid(&c.player) - h - 11.0)
+    };
+    let mut tip = el().key("peek").absolute(0.0, y).size(w, h).radius(7.0).continuous_corners()
+        .fill(p.bg_base).box_shadow(Pal::ring_in(p.border))
         .clip_rounded(7.0).live_offset(&c.track.peek_offset).live_opacity(&c.track.peek_alpha)
         .a11y_hidden().inert();
     if frame {
@@ -201,40 +237,123 @@ fn peek(c: &Clip) -> El {
     }
     tip.child(el().pin(Some(0.0), None, Some(0.0), Some(0.0)).h(if frame { 21.0 } else { h }).center()
         .child(text("0:00:00").key("preview-time").w(w).align(Align::Center)
-            .font(UI_SMALL.features("'tnum' 1")).color(Color::WHITE).live_text(&c.track.stamp)))
+            .font(UI_SMALL.features("'tnum' 1")).color(p.text).live_text(&c.track.stamp)))
 }
 
-pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
+#[inline(never)]
+fn handle_layout(c: &Clip, w: f32) -> bool {
+    let layout = c.track.layout(&c.player);
+    c.track.width.set(w);
+    c.track.sync(&c.player);
+    layout != c.track.layout(&c.player)
+}
+
+#[inline(never)]
+fn handle_drag(c: &Clip, d: &Drag, tx: &mut Tx) -> bool {
+    let was = c.track.dragging();
+    c.track.drag(&c.player, d);
+    if d.phase == Phase::Move {
+        let due = tx.clock();
+        if due.is_finite() { tx.wake_at_key(c.track.wake_key, due); } else { tx.cancel_wake(c.track.wake_key); }
+    } else if was && !c.track.dragging() {
+        tx.cancel_wake(c.track.wake_key);
+    }
+    was != c.track.dragging()
+}
+
+#[inline(never)]
+fn handle_step(c: &Clip, dir: i32) {
+    c.player.seek(c.player.time() + f64::from(dir));
+    c.track.sync(&c.player);
+}
+
+#[inline(never)]
+fn handle_step_limit(c: &Clip, end: bool) {
+    c.player.seek(if end { c.player.duration().unwrap_or_default() } else { 0.0 });
+    c.track.sync(&c.player);
+}
+
+#[inline(never)]
+fn handle_key(c: &Clip, key: &rune::KeyEvent) -> bool {
+    if key.mods != rune::Mods::default() || !matches!(&key.key, Key::Text(t) if t == " ") {
+        return false;
+    }
+    toggle_player(&c.player);
+    true
+}
+
+mod ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use rune::{El, Tx};
+
+    use super::{Clip, handle_drag, handle_key, handle_layout, handle_step, handle_step_limit};
+    use crate::TimelineHost;
+
+    pub(super) struct Wire<S>(PhantomData<fn(&mut S)>);
+
+    pub(super) const fn wire<S: TimelineHost>() -> Wire<S> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait SeekOps: 'static {
+        fn wire_layout(&self, el: El, c: Rc<Clip>) -> El;
+        fn wire_input(&self, el: El, c: &Rc<Clip>) -> El;
+    }
+
+    const _: Option<&dyn SeekOps> = None;
+
+    impl<S: TimelineHost> SeekOps for Wire<S> {
+        fn wire_layout(&self, el: El, layout: Rc<Clip>) -> El {
+            el.on_layout_tx(move |s: &mut S, [_, _, w, _], tx| {
+                if handle_layout(&layout, w) { layout.refresh(s, tx); } else { tx.live_only(); }
+            })
+        }
+
+        fn wire_input(&self, el: El, c: &Rc<Clip>) -> El {
+            let (drag, step, limit, keyboard) = (c.clone(), c.clone(), c.clone(), c.clone());
+            el.touch_drags_at_once()
+                .on_drag(move |s: &mut S, d, tx| {
+                    if handle_drag(&drag, d, tx) { drag.refresh(s, tx); } else { tx.live_only(); }
+                })
+                .on_step(move |s: &mut S, dir, tx| {
+                    handle_step(&step, dir);
+                    step.refresh(s, tx);
+                })
+                .on_step_limit(move |s: &mut S, end, tx| {
+                    handle_step_limit(&limit, end);
+                    limit.refresh(s, tx);
+                })
+                .on_key(move |s: &mut S, key, tx: &mut Tx| {
+                    if handle_key(&keyboard, key) { keyboard.refresh(s, tx); true } else { false }
+                })
+        }
+    }
+}
+
+#[inline(never)]
+fn view_inner(p: &Pal, c: &Rc<Clip>, name: &str, wire: &dyn ops::SeekOps) -> El {
     let t = &c.track;
     let line = |key, color, rect: &Live<[f32; 4]>, radius| {
         el().key(key).absolute(0.0, 0.0).size(1.0, 1.0).radius(radius).fill(color).live_rect(rect).inert()
     };
     // A message row may spring its children into place; the rail belongs to the
     // pointer, so never add that row motion to its live rects.
-    let mut slider = el().key("seek").w_full().h(44.0).instant_changes().role("slider").focusable(true)
+    let progress = video_overlay::progress(p, &c.player);
+    let mut slider = el().key("seek").w_full().h(if c.player.is_audio() { 24.0 } else { 44.0 }).instant_changes().role("slider").dir(Direction::Ltr).focusable(true)
         .label(format!("{}: {name}", opencode_i18n::t!("rune.video.seek")))
         .range_value(t.position(&c.player), 0.0, c.player.duration().unwrap_or_default()).range_step(1.0)
-        .focus_ring(1.0, -3.0, Color::WHITE.alpha(0.8))
-        .child(line("rail", Color::WHITE.alpha(0.28), &t.rail, 2.0))
-        .child(line("elapsed", Color::WHITE, &t.fill, 2.0))
-        .child(line("thumb", Color::WHITE, &t.grip, GRIP / 2.0));
+        .focus_ring(1.0, -3.0, p.v2.border_focus)
+        .child(line("rail", p.q.border_strong, &t.rail, 2.0))
+        .child(line("elapsed", progress, &t.fill, 2.0))
+        .child(line("thumb", progress, &t.grip, GRIP / 2.0));
     if !t.dragging() {
-        slider.push_child(el().key("hover-mark").absolute(-1.0, MID - 4.0).size(2.0, 8.0)
-            .radius(1.0).fill(Color::WHITE.alpha(0.8)).live_offset(&t.marker).live_opacity(&t.peek_alpha).inert());
+        slider.push_child(el().key("hover-mark").absolute(-1.0, mid(&c.player) - 4.0).size(2.0, 8.0)
+            .radius(1.0).fill(p.icon).live_offset(&t.marker).live_opacity(&t.peek_alpha).inert());
     }
-    let layout = c.clone();
-    let hover = c.clone();
-    let leave = c.clone();
-    let drag = c.clone();
-    let step = c.clone();
-    let limit = c.clone();
-    let keyboard = c.clone();
-    slider.child(peek(c))
-        .on_layout_tx(move |s: &mut S, [_, _, w, _], tx| {
-            let compact = layout.track.compact(&layout.player);
-            layout.track.width.set(w); layout.track.sync(&layout.player);
-            if compact != layout.track.compact(&layout.player) { layout.refresh(s, tx); } else { tx.live_only(); }
-        })
+    let (hover, leave) = (c.clone(), c.clone());
+    let slider = wire.wire_layout(slider.child(peek(p, c)), c.clone())
         .on_pointer_move_any(move |p, tx| {
             if !crate::style::hover_none() && !hover.track.dragging() && let Some(at) = hover.track.time_at(p.x, &hover.player) {
                 hover.track.event(&hover.player, Event::Point(at));
@@ -244,22 +363,11 @@ pub(super) fn view<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         .on_hover_change_any(move |inside, tx| {
             if !inside { leave.track.event(&leave.player, Event::Leave); }
             tx.live_only();
-        })
-        .touch_drags_at_once().on_drag(move |s: &mut S, d, tx| {
-            let was = drag.track.dragging();
-            drag.track.drag(&drag.player, d);
-            if d.phase == Phase::Move { tx.wake_at(tx.clock()); }
-            if was != drag.track.dragging() { drag.refresh(s, tx); } else { tx.live_only(); }
-        })
-        .on_step(move |s: &mut S, dir, tx| {
-            step.player.seek(step.player.time() + f64::from(dir)); step.track.sync(&step.player); step.refresh(s, tx);
-        })
-        .on_step_limit(move |s: &mut S, end, tx| {
-            limit.player.seek(if end { limit.player.duration().unwrap_or_default() } else { 0.0 });
-            limit.track.sync(&limit.player); limit.refresh(s, tx);
-        })
-        .on_key(move |s: &mut S, key, tx: &mut Tx| {
-            if key.mods != rune::Mods::default() || !matches!(&key.key, Key::Text(t) if t == " ") { return false; }
-            toggle_player(&keyboard.player); keyboard.refresh(s, tx); true
-        })
+        });
+    wire.wire_input(slider, c)
+}
+
+#[inline]
+pub(super) fn view<S: TimelineHost>(p: &Pal, c: &Rc<Clip>, name: &str) -> El {
+    view_inner(p, c, name, &ops::wire::<S>())
 }

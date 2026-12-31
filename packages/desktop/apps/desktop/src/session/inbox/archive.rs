@@ -3,6 +3,7 @@
 //! `crate::undo` offers an archive back (its toast, ⌘Z).
 
 use opencode_kit::model::SessionInfo;
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use crate::{App, Route};
@@ -22,8 +23,6 @@ impl App {
         if self.session(id).is_none_or(|s| s.parent.is_some()) {
             return;
         }
-        // Capture the pre-archive inbox row order before marking the session archived (`opencode#66558`).
-        self.record_inbox_shown();
         let gone_key = crate::tabs::session_uid(&here, id);
         let archive_current = self.nav_current().as_deref() == Some(gone_key.as_str())
             || matches!(&*self.route, Route::Session { server, id: rid }
@@ -33,34 +32,33 @@ impl App {
         info.set_archived(at);
         let info = info.clone();
         self.inbox_file(info);
+        let session_list = self.session_list_surface();
         let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
-        let was = match &tab {
-            None => super::moves::TabWas::Absent,
-            Some(uid) if self.current_tab().as_deref() == Some(uid.as_str()) => super::moves::TabWas::Shown,
-            Some(_) => super::moves::TabWas::Behind,
+        let was = if session_list {
+            if archive_current { super::moves::TabWas::Shown } else { super::moves::TabWas::Absent }
+        } else {
+            match &tab {
+                None => super::moves::TabWas::Absent,
+                Some(uid) if self.current_tab().as_deref() == Some(uid.as_str()) => super::moves::TabWas::Shown,
+                Some(_) => super::moves::TabWas::Behind,
+            }
         };
-        let successor = archive_current
-            .then(|| self.pick_inbox_successor(&here, &[id.to_owned()]))
-            .flatten();
-        let has_successor = successor.is_some();
-        if let Some(next) = successor {
-            // Open the successor before closing the archived tab (`opencode#66558`).
-            self.open_inbox_session(&next, tx);
-        }
-        if let Some(uid) = &tab {
+        let close = if session_list { None } else { tab.as_deref() };
+        if let Some(uid) = close {
             // Its page goes now, the tab next frame, on its springs (`tabs::strip_motion`).
             crate::tabs::strip_motion::close(self, uid, tx);
         } else {
-            if archive_current && !has_successor {
+            if archive_current {
                 self.go_home(tx);
             }
-            let routed_family = matches!(&*self.route, Route::Session { id: rid, .. }
-                if rid == id
-                    || self.ancestors(rid).any(|a| a == id)
-                    || self.ancestors(id).any(|a| a == rid.as_str())
+            let routed_family = matches!(&*self.route, Route::Session { server, id: rid }
+                if *server == here
+                    && (rid == id
+                        || self.ancestors(rid).any(|a| a == id)
+                        || self.ancestors(id).any(|a| a == rid.as_str()))
             );
-            if !routed_family {
-                self.hibernate_browser_tabs_for_session(id);
+            if !routed_family && !(session_list && tab.is_some()) {
+                self.hibernate_browser_tabs_for_session(&here, id);
             }
         }
         let sent = crate::servers::runtime::with_server(self, &here, |s| {
@@ -71,10 +69,44 @@ impl App {
         .unwrap_or(false);
         if sent {
             // Beyond Desktop: the toast offers it back, tab and all, and so does ⌘Z.
-            // As it showed: the page shown (a tab or not, as under the Inbox layout), a tab behind it, or neither.
+            // As it showed: the page shown (a tab or not), a tab behind it, or neither.
             let shown = if archive_current { super::moves::TabWas::Shown } else { was };
             crate::undo::archived(self, (here, id.to_owned()), shown, by);
         }
+    }
+
+    /// A session archived elsewhere (`session.archived`): its open tabs close through
+    /// [`crate::tabs::strip_motion::close`], so the page switches away and the tabs stay in
+    /// Recently closed (⇧⌘T), unless an archive or unarchive of it made here is still in flight
+    /// (an Archive followed by Undo before the echo arrives keeps its restored tab). Returns
+    /// `(moved, closed)`: whether the page switched away, and whether any tab closed.
+    pub(crate) fn close_archived_session_tabs(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) -> (bool, bool) {
+        if self.sidebar_inbox.moves.pending(server, id) {
+            return (false, false);
+        }
+        if self.session_list_surface() {
+            let archived_current = self.nav_current().as_deref() == Some(crate::tabs::session_uid(server, id).as_str())
+                || matches!(&*self.route, Route::Session { server: on, id: rid }
+                    if !self.settings_open() && on == server && self.ancestors(rid).any(|a| a == id));
+            if archived_current {
+                self.go_home(tx);
+            }
+            return (archived_current, false);
+        }
+        let uids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.is_draft() && t.server == *server && t.id == id && !crate::tabs::strip_motion::closing(self, t))
+            .map(crate::tabs::Tab::uid)
+            .collect();
+        if uids.is_empty() {
+            return (false, false);
+        }
+        let moved = self.current_tab_str().is_some_and(|cur| uids.iter().any(|u| u.as_str() == cur));
+        for uid in &uids {
+            crate::tabs::strip_motion::close(self, uid, tx);
+        }
+        (moved, true)
     }
 
     /// Moves an archived root session to the front of the archived list (`inbox-archive.ts`, `opencode#67546`).
@@ -82,6 +114,8 @@ impl App {
         if info.parent.is_some() { return; }
         let here = crate::servers::runtime::active(self).clone();
         let id_owned = info.id.to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::restore::copies::meta::update_if_cached(self, &here, &id_owned, crate::restore::session_meta_of(&info));
         self.hide_home_project_sessions(&here, std::slice::from_ref(&id_owned));
         let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
         match filed.iter().position(|a| a.id == info.id) {
@@ -128,6 +162,9 @@ impl App {
                 self.sessions.insert(0, info);
             },
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::restore::copies::meta::set_archived_if_cached(self, &here, id, false);
+        self.note_tab_titles();
         self.invalidate_home_project_sessions(&here);
     }
 }

@@ -2,11 +2,16 @@
 
 use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use opencode_api::generated::SessionMessageInfo;
+use opencode_api::generated::{SessionID, SessionMessageInfo, V2Event};
 use opencode_local::cli_config::{Info, Session, Verbosity};
 use opencode_tui::{Deps, Route};
+use opencode_tui_ui::keymap::{Bind, KeymapLayer, TuiCommand};
+use opentui::prelude::{Event, Modifiers, MouseButton, MouseEvent, MouseEventKind, Widget};
+use opentui::testing::TestApp;
 use serde_json::{Value, json};
 
 const ID: &str = "ses_m";
@@ -124,7 +129,7 @@ fn compactions_show_their_status_summary_and_queue() {
         "id": "msg_9", "type": "compaction", "sessionID": ID, "time": { "created": 6000 },
         "payload": {}, "delivery": "queue",
     })];
-    let h = open(40, session(json!({})), messages, inbox, Info::default());
+    let h = open(40, session(json!({})), messages, inbox, folding("medium"));
     // With no config, the completed summary is folded.
     let screen = h.wait_for_all(&[
         "─ + Compaction · 1.3K in · 300 out ─",
@@ -294,7 +299,7 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
             "metadata": { "source": "shell", "state": "completed" },
         }),
     ];
-    let h = open(50, session(json!({})), messages, Vec::new(), Info::default());
+    let h = open(50, session(json!({})), messages, Vec::new(), folding("medium"));
     let screen = h.wait_for("Explore: Review");
     // A long completion summary is cut to the row.
     let finished = screen.lines().find(|line| line.contains("Shell finished")).unwrap_or_default();
@@ -346,7 +351,7 @@ fn errors_notices_and_retries_follow_the_footer_rules() {
         failed(
             "msg_4",
             3000,
-            json!({ "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_600_000 }),
+            json!({ "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_700_000 }),
         ),
         failed(
             "msg_5",
@@ -362,10 +367,17 @@ fn errors_notices_and_retries_follow_the_footer_rules() {
     let screen = h.wait_for("Retry due");
     assert!(screen.contains("   Error: bad request"), "{screen}");
     assert!(screen.contains("   Error: the runner crashed"), "{screen}");
-    // The free messages reset after the delay the server sent; a usage limit at the time the console's refusal names.
+    // The free limit names no time, as Console jitters its retry-after; a usage limit resets when the refusal names.
     let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(words.contains("You've used today's free messages. They reset at"), "{screen}");
-    assert!(screen.contains("   Upgrade to OpenCode Go → /connect · Switch model → /models"), "{screen}");
+    assert!(words.contains("You've used today's free messages."), "{screen}");
+    assert!(!words.contains("reset at"), "{screen}");
+    assert!(screen.contains("   Upgrade to OpenCode Go → opencode.ai/go"), "{screen}");
+    assert!(screen.contains("   Sign in → /connect → OpenCode · Switch model → /models"), "{screen}");
+    let (x, y) = h.find("opencode.ai/go");
+    assert_eq!(
+        opencode_tui::features::links::link_at(h.app.app(), x, y).as_deref(),
+        Some("https://opencode.ai/go?utm_source=opencode-tui&utm_medium=app&utm_campaign=free-limit-notice"),
+    );
     // A usage limit is a bordered notice with the model-list key.
     assert!(screen.contains("  ┃ Usage limit reached"), "{screen}");
     assert!(screen.contains("  ┃ Resets "), "{screen}");
@@ -487,6 +499,48 @@ fn a_402_from_another_provider_stays_a_plain_error() {
     assert!(screen.contains("   Error: payment required"), "{screen}");
     assert!(!screen.contains("Your balance is empty"), "{screen}");
     assert!(!screen.contains("Add balance"), "{screen}");
+}
+
+#[test]
+fn console_402_and_go_limit_fallbacks_mention_balance() {
+    let failed = |id: &str, created: u64, error: Value| {
+        support::merge(
+            assistant(id, created, json!([])),
+            json!({ "model": { "providerID": "opencode", "id": "paid" }, "error": error, "time": { "created": created, "completed": created + 1 } }),
+        )
+    };
+    let go = failed(
+        "msg_2",
+        2,
+        json!({ "type": "provider.go-limit", "message": "limit", "status": 429, "response": { "body": r#"{"error":{"limitName":"5 hour"}}"# } }),
+    );
+    let pay = failed("msg_3", 4, json!({ "type": "provider.error", "message": "Payment required", "status": 402 }));
+    let ses =
+        support::merge(support::catalog_session(), json!({ "model": { "providerID": "opencode", "id": "paid" } }));
+    let limits = json!({ "workspace": { "id": "wrk_1", "name": "Acme", "usageURL": "https://opencode.ai/wrk_1/activity/overview" }, "budgets": [] });
+    let provider = json!([{ "id": "opencode", "integrationID": "opencode", "name": "OpenCode", "activation": "auto", "package": "opencode" }]);
+    let h = crate::prompt::Setup::serving(
+        crate::prompt::session_route(),
+        vec![
+            ("/api/session", json!({ "data": [ses.clone()], "cursor": {} })),
+            ("/api/session/ses_a", json!({ "data": ses })),
+            ("/api/session/ses_a/message", json!({ "data": [pay, go, user("msg_1", 1, "Go")], "cursor": {} })),
+            ("/api/provider", support::list("/project", provider)),
+            ("/api/model", support::list("/project", json!([support::model("opencode", "paid", "Paid")]))),
+            ("/api/experimental/usage/limits", support::list("/project", limits)),
+        ],
+        110,
+    );
+    h.app.resize(110, 40);
+    let screen = h.wait_for("Acme is out of balance");
+    let words = screen.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("OpenCode Go 5-hour usage limit reached"), "{screen}");
+    assert!(words.contains("Or turn on Use balance on your Go page to keep going now:"), "{screen}");
+    assert!(words.contains("adds balance in OpenCode Console. Switch to a free model with"), "{screen}");
+    assert!(words.contains("Add balance in OpenCode Console: https://opencode.ai/console"), "{screen}");
+    opencode_tui::dialogs::usage::show(&h.tui.local);
+    let usage = h.wait_for("No limits apply to your models");
+    assert!(usage.contains("runs out of balance."), "{usage}");
 }
 
 #[test]
@@ -674,6 +728,145 @@ fn a_long_running_shell_call_shows_the_background_hint() {
     assert!(h.app.wait_until(WAIT, || { !h.app.text().contains("background") }));
 }
 
+/// A transcript whose last turn runs a shell, after `filler` prompts, mounted with the app's own options: a click moves
+/// no focus, so the prompt keeps it for `session.background`.
+fn hinted(session: Value, filler: usize) -> Screen {
+    let tool = json!({
+        "type": "tool", "id": "call_1", "name": "bash", "time": { "created": 2000, "ran": 2000 },
+        "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
+    });
+    let mut messages: Vec<Value> =
+        (0..filler).map(|n| user(&format!("msg_0{n:02}"), 100 + n as u64, "Earlier")).collect();
+    messages.extend([user("msg_1", 1000, "Build it"), assistant("msg_2", 2000, json!([tool]))]);
+    let fake = fake(session, messages, Vec::new());
+    let log = fake.log();
+    let deps = Deps {
+        config: support::config(Info { animations: Some(false), ..Info::default() }),
+        route: Route::Session { id: SessionID(ID.into()) },
+        ..support::deps(Arc::new(fake))
+    };
+    let options = opentui::AppOptions { capture_stderr: false, ..opencode_tui::app::options() };
+    let harness = support::mount_on(TestApp::with_options(80, 30, options), deps, opencode_tui::Args::default());
+    harness.wait_for_all(&["Messages", "Press ctrl+b"]);
+    Screen { harness, log }
+}
+
+impl Screen {
+    fn running(&self) {
+        self.tui.data.set_status(&SessionID(ID.into()), opencode_store::SessionStatus::Running);
+        self.wait_for("esc interrupt");
+    }
+
+    fn posts(&self) -> usize {
+        let path = format!("/api/session/{ID}/background");
+        self.log.lock().unwrap().iter().filter(|seen| seen.path == path).count()
+    }
+
+    /// Counts `session.background`'s dispatches, ahead of the commands that run it.
+    fn dispatches(&self) -> (Rc<Cell<u32>>, opentui::keymap::Disposer) {
+        let count = Rc::new(Cell::new(0));
+        let counted = count.clone();
+        // No key of its own: it counts what the session's bindings and the hint dispatch.
+        let spy = TuiCommand::new("session.background", move |_, _| {
+            counted.set(counted.get() + 1);
+            false
+        })
+        .bind(Bind::Off);
+        (count, self.tui.keymap.layer(KeymapLayer::global(vec![spy]).priority(10)).unwrap())
+    }
+}
+
+#[test]
+fn a_click_on_the_background_hint_moves_the_running_work() {
+    let h = hinted(session(json!({})), 0);
+    h.running();
+    let (x, y) = h.find("Press ctrl+b");
+    h.app.hover(x + 10, y);
+    assert_eq!(h.app.mouse_pointer(), opentui::prelude::MousePointer::POINTER);
+    h.app.click(x + 10, y);
+    h.wait("the click moved nothing", || h.posts() == 1);
+}
+
+/// TS's prompt command keeps the key while a completion shows (`auto()?.visible`).
+#[test]
+fn a_click_on_the_background_hint_waits_for_an_open_completion() {
+    let h = hinted(session(json!({})), 0);
+    h.running();
+    h.app.type_text("/");
+    h.wait_for("/compact");
+    let (x, y) = h.find("Press ctrl+b");
+    h.app.click(x + 10, y);
+    h.app.press("escape");
+    h.wait_gone("/compact");
+    assert_eq!(h.posts(), 0, "a click with the completion open moved the work");
+    h.app.advance(std::time::Duration::from_millis(600));
+    h.app.click(x + 10, y);
+    h.wait("the click moved nothing", || h.posts() == 1);
+    assert_eq!(h.posts(), 1);
+}
+
+/// A read-only child has no prompt; the session route's command moves the work (TS's route `session.background`).
+#[test]
+fn a_click_on_the_background_hint_of_a_read_only_child_moves_the_work() {
+    let h = hinted(session(json!({ "parentID": "ses_parent" })), 0);
+    // Running, so the prompt's command would take the click if it stayed enabled without its prompt.
+    h.tui.data.set_status(&SessionID(ID.into()), opencode_store::SessionStatus::Running);
+    h.wait_for("⠋");
+    let (x, y) = h.find("Press ctrl+b");
+    assert!(!h.textarea().is_shown(), "the child shows a prompt:\n{}", h.app.text());
+    h.app.click(x + 10, y);
+    h.wait("the click moved nothing", || h.posts() == 1);
+}
+
+/// Ctrl+B in a session is `session.background` even while idle, as in TS (recorded: `abc`, Ctrl+B, `X` leaves
+/// `abcX` and posts); an open completion takes the base bindings away, so it moves the cursor (`/co` → `/cYo`).
+#[test]
+fn ctrl_b_moves_the_work_but_not_past_an_open_completion() {
+    let h = hinted(session(json!({})), 0);
+    let (dispatched, _spy) = h.dispatches();
+    h.app.type_text("abc");
+    h.app.press("ctrl+b");
+    h.app.type_text("X");
+    assert_eq!(h.textarea().text(), "abcX");
+    assert_eq!(dispatched.get(), 1);
+    h.wait("Ctrl+B moved nothing", || h.posts() == 1);
+    h.textarea().set_text("");
+    h.app.type_text("/co");
+    h.wait_for("/compact");
+    h.app.press("ctrl+b");
+    h.app.type_text("Y");
+    assert_eq!(h.textarea().text(), "/cYo");
+    assert_eq!(dispatched.get(), 1, "Ctrl+B with the completion open ran session.background");
+}
+
+/// A release after the wheel moved the hint away from the pressed cell is no click on it.
+#[test]
+fn a_click_on_the_background_hint_needs_the_release_on_the_hint() {
+    let h = hinted(session(json!({})), 20);
+    h.running();
+    let (dispatched, _spy) = h.dispatches();
+    let (x, y) = h.find("Press ctrl+b");
+    h.app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        x: x + 10,
+        y,
+        modifiers: Modifiers::NONE,
+    }));
+    h.app.scroll(x + 10, y, false);
+    let row = h.app.text().lines().position(|line| line.contains("Press ctrl+b"));
+    assert_ne!(row, Some(y as usize), "the wheel did not move the hint:\n{}", h.app.text());
+    h.app.mouse(MouseEventKind::Up(MouseButton::Left), x + 10, y);
+    assert_eq!(dispatched.get(), 0, "a release off the hint ran session.background");
+    // Back at the bottom, the same cell is a click on the hint again.
+    h.app.scroll(x + 10, y, true);
+    h.wait("the wheel did not bring the hint back", || {
+        h.app.text().lines().nth(y as usize).is_some_and(|line| line.contains("Press ctrl+b"))
+    });
+    h.app.advance(std::time::Duration::from_millis(600));
+    h.app.click(x + 10, y);
+    assert_eq!(dispatched.get(), 1);
+}
+
 #[test]
 fn image_previews_show_three_and_count_the_rest() {
     let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -735,11 +928,12 @@ fn a_live_free_limit_stop_restores_the_prompt_and_offers_go() {
         1,
         json!({
             "sessionID": ID, "assistantMessageID": "msg_2",
-            "error": { "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_600_000 },
+            "error": { "type": "provider.free-limit", "message": "free limit", "retryAfterMs": 3_700_000 },
         }),
     );
     let screen = h.wait_for("Free limit reached");
     assert!(screen.contains("You've used today's free messages."), "{screen}");
+    assert!(!screen.contains("Resets at"), "{screen}");
     let prompt = h.tui.textarea.borrow().clone().expect("the prompt is focused");
     assert_eq!(prompt.text(), "Write the tests");
 }
@@ -772,4 +966,97 @@ fn a_wrapped_url_in_a_prompt_opens_in_full_from_any_row_without_the_message_dial
     h.app.click(column(tail, "Then reply") + 2, tail);
     assert!(h.tui.dialogs.is_open(), "{}", h.app.text());
     assert_eq!(capture.0.opened.borrow().len(), 1);
+}
+
+/// An open group's rows follow its calls in order as one comes, changes in
+/// place, waits on a permission request after the group, and comes back to its place (`GroupView::children`).
+#[test]
+fn an_open_groups_rows_follow_its_calls_in_place() {
+    let read = |id: &str, path: &str| {
+        json!({
+            "type": "tool", "id": id, "name": "read", "time": { "created": 2000, "ran": 2000 },
+            "state": { "status": "completed", "input": { "path": path }, "content": [] },
+        })
+    };
+    let reads = json!([read("call_a", "/project/alpha.rs"), read("call_b", "/project/beta.rs")]);
+    let messages = vec![user("msg_1", 1000, "Look"), assistant("msg_2", 2000, reads)];
+    let h = open(30, session(json!({})), messages, Vec::new(), folding("high"));
+    h.wait_for("Exploring: 2 reads");
+    h.leader("d");
+    in_order(&h.wait_for("beta.rs"), &["alpha.rs", "beta.rs"]);
+    let call = |seq: u64, kind: &str, data: Value| {
+        h.apply(
+            kind,
+            seq,
+            support::merge(json!({ "sessionID": ID, "assistantMessageID": "msg_2", "id": "call_c" }), data),
+        );
+    };
+    call(1, "session.tool.input.started", json!({ "name": "read" }));
+    call(2, "session.tool.called", json!({ "input": { "path": "/project/gamma.rs" }, "executed": true }));
+    in_order(&h.wait_for("gamma.rs"), &["alpha.rs", "beta.rs", "gamma.rs"]);
+    call(
+        3,
+        "session.tool.success",
+        json!({ "executed": true, "content": [{ "type": "text", "text": "fn main() {}" }] }),
+    );
+    h.app.render();
+    in_order(&h.app.text(), &["alpha.rs", "beta.rs", "gamma.rs"]);
+
+    let event = |value: Value| h.tui.data.apply(vec![serde_json::from_value::<V2Event>(value).unwrap()]);
+    event(json!({
+        "id": "evt_ask", "created": 10, "type": "permission.asked",
+        "data": {
+            "id": "per_1", "sessionID": ID, "action": "read", "resources": ["*"], "save": [],
+            "source": { "type": "tool", "messageID": "msg_2", "id": "call_a" },
+        },
+    }));
+    let waits = |screen: &str| screen.find("gamma.rs") < screen.find("alpha.rs");
+    assert!(h.app.wait_until(WAIT, || waits(&h.app.text())), "{}", h.app.text());
+    in_order(&h.app.text(), &["beta.rs", "gamma.rs", "alpha.rs"]);
+    event(json!({
+        "id": "evt_reply", "created": 11, "type": "permission.replied",
+        "data": { "sessionID": ID, "requestID": "per_1", "reply": "once" },
+    }));
+    assert!(h.app.wait_until(WAIT, || !waits(&h.app.text())), "{}", h.app.text());
+    in_order(&h.app.text(), &["alpha.rs", "beta.rs", "gamma.rs"]);
+}
+
+#[test]
+fn side_thread_notice_hides_copied_history_and_stops_paging() {
+    use opencode_tui::routes::session::messages::list::{has_more_history, side_thread_notice_index};
+    let page = vec![
+        user("msg_4", 4, "Own question"),
+        json!({ "id": "msg_3", "type": "synthetic", "text": "<side-thread/>", "description": "/btw side thread", "metadata": { "notice": "side-thread" }, "time": { "created": 3 } }),
+        json!({ "id": "msg_2", "type": "synthetic", "text": "Note", "description": "copied note", "time": { "created": 2 } }),
+        user("msg_1", 1, "Copied earlier"),
+    ];
+    let pending = json!([{
+        "id": "msg_5", "sessionID": ID, "type": "synthetic", "delivery": "steer", "time": { "created": 5 },
+        "payload": { "text": "<side-thread/>", "description": "pending notice", "metadata": { "notice": "side-thread" } },
+    }]);
+    let fake = Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+        ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+        ("GET", "/api/session/ses_m") => (200, json!({ "data": session(json!({})) })),
+        ("GET", "/api/session/ses_m/message") => (200, json!({ "data": page, "cursor": { "next": "older" } })),
+        ("GET", "/api/session/ses_m/inbox") => (200, json!({ "data": pending })),
+        _ => support::not_found(),
+    });
+    let log = fake.log();
+    let deps = Deps {
+        config: support::config(Info { animations: Some(false), ..Info::default() }),
+        route: Route::Session { id: SessionID(ID.into()) },
+        ..support::deps(Arc::new(fake))
+    };
+    let h = support::mount(100, 30, deps);
+    h.wait_for("Own question");
+    assert!(h.app.wait_until(WAIT, || h.tui.data.read(|s| !s.pending(&SessionID(ID.into())).is_empty())));
+    let screen = h.app.render().text();
+    for hidden in ["Copied earlier", "copied note", "/btw side thread", "pending notice"] {
+        assert!(!screen.contains(hidden), "leaked {hidden}:\n{screen}");
+    }
+    let sid = SessionID(ID.into());
+    assert!(h.tui.data.read(|s| {
+        side_thread_notice_index(s.messages(&sid)) == Some(2) && s.has_more_messages(&sid) && !has_more_history(s, &sid)
+    }));
+    assert_eq!(log.lock().unwrap().iter().filter(|r| r.path == "/api/session/ses_m/message").count(), 1);
 }

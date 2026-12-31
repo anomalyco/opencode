@@ -1,7 +1,6 @@
 //! What the app keeps for plugins: each plugin's enabled override (`plugin`, Desktop's
-//! `enable-state.ts`) and the files a third-party plugin's user trusted (`plugin_trust`), written
-//! together as one Tier 0 record; each plugin's own values are `state` rows under
-//! [`crate::plugin_namespace`] (Desktop's `plugin/storage.ts:31`).
+//! `enable-state.ts`), written as one Tier 0 record; each plugin's own values are `state` rows
+//! under [`crate::plugin_namespace`] (Desktop's `plugin/storage.ts:31`).
 //!
 //! The first frame's plugins read their values from the boot record ([`boot_slice`]): every
 //! plugin's global values and the values of the sessions the windows show, small ones only, with
@@ -21,15 +20,13 @@ pub(crate) const SLICE_CAP: usize = 16 * 1024;
 /// Host bookkeeping keys in plugin namespaces (`rune.recent:<name>`): never in the record.
 pub const HOST_KEY_PREFIX: &str = "rune.";
 
-/// One plugin's record: its enabled override (none: as shipped, on) and the SHA-256 of the
-/// files the user trusted (none: never trusted, or no longer).
+/// One plugin's record: its enabled override (none: default, on).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginRecord {
     pub enabled: Option<bool>,
-    pub trusted: Option<String>,
 }
 
-/// Plugin enable overrides and trust, Tier 0.
+/// Plugin enable overrides, Tier 0.
 pub struct PluginStore<'a> {
     pub(crate) storage: &'a Storage,
 }
@@ -45,15 +42,6 @@ impl PluginStore<'_> {
         self.storage.cache().plugins.iter().map(|(id, on)| (id.clone(), *on)).collect()
     }
 
-    /// The SHA-256 the user trusted for plugin `id`'s files.
-    pub fn trusted(&self, id: &str) -> Option<String> {
-        self.storage.cache().trust.get(id).cloned()
-    }
-
-    pub fn trusted_all(&self) -> Vec<(String, String)> {
-        self.storage.cache().trust.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-    }
-
     /// Writes plugin `id`'s whole record in one durable transaction; `done` runs once it is
     /// (`synchronous = FULL`), or with why it isn't.
     pub fn record(&self, id: &str, record: PluginRecord, done: Option<Done>) {
@@ -62,10 +50,6 @@ impl PluginStore<'_> {
             match record.enabled {
                 Some(on) => cache.plugins.insert(id.to_owned(), on),
                 None => cache.plugins.remove(id),
-            };
-            match &record.trusted {
-                Some(sha) => cache.trust.insert(id.to_owned(), sha.clone()),
-                None => cache.trust.remove(id),
             };
         }
         self.storage.send(Cmd::PluginRecord { id: id.to_owned(), record, done });
@@ -79,15 +63,18 @@ fn session_of_key(key: &str) -> Option<&str> {
     scoped.rsplit('/').next()
 }
 
-/// Whether the record carries plugin value `name`/`key` when it fits: a global value or a shown
-/// session's, of a plugin namespace the record doesn't carry whole already (and never a lazy one
-/// such as `plugin.terminal`).
-pub(crate) fn wanted(name: &str, key: &str, shown: &[&str]) -> bool {
+fn is_wanted_key(name: &str, key: &str) -> bool {
     name.starts_with("plugin.")
         && !crate::is_boot_namespace(name)
         && !crate::is_lazy_plugin_namespace(name)
         && !key.starts_with(HOST_KEY_PREFIX)
-        && session_of_key(key).is_none_or(|s| shown.contains(&s))
+}
+
+/// Whether the record carries plugin value `name`/`key` when it fits: a global value or a shown
+/// session's, of a plugin namespace the record doesn't carry whole already (and never a lazy one
+/// such as `plugin.terminal`).
+pub(crate) fn wanted(name: &str, key: &str, shown: &[&str]) -> bool {
+    is_wanted_key(name, key) && session_of_key(key).is_none_or(|s| shown.contains(&s))
 }
 
 /// Writes the plugin slice: `Covered` when the record is authoritative for plugins, the shown
@@ -115,10 +102,10 @@ pub(crate) fn boot_slice<'a>(w: &mut Writer, covered: bool, shown: &[&str], rows
 }
 
 impl BootPacket {
-    /// Whether the record knows the plugins' overrides, trust and values (the plugin files were
+    /// Whether the record knows the plugins' overrides and values (the plugin files were
     /// imported, or there were none): otherwise only the database does.
     pub fn plugins_covered(&self) -> bool {
-        self.of(Kind::Covered).next().is_some()
+        self.is_plugins_covered()
     }
 
     /// A plugin value: `Ready` when the record answers for it (its value, or none stored),
@@ -130,12 +117,13 @@ impl BootPacket {
         if crate::is_boot_namespace(name) {
             return Lookup::Ready(self.state(name, key).map(Into::into));
         }
-        if let Some(e) = self.of(Kind::PluginValue).find(|e| self.str_of(&e.a) == name && self.str_of(&e.b) == key) {
+        if let Some(e) = self.find_pair(Kind::PluginValue, name, key) {
             return Lookup::Ready(Some(self.str_of(&e.value).into()));
         }
-        let shown: Vec<&str> = self.of(Kind::Shown).map(|e| self.str_of(&e.a)).collect();
-        let omitted = self.of(Kind::Omitted).any(|e| self.str_of(&e.a) == name && self.str_of(&e.b) == key);
-        if omitted || !wanted(name, key, &shown) {
+        if !is_wanted_key(name, key)
+            || session_of_key(key).is_some_and(|s| !self.has_shown(s))
+            || self.find_pair(Kind::Omitted, name, key).is_some()
+        {
             return Lookup::Pending;
         }
         Lookup::Ready(None)
@@ -147,7 +135,7 @@ impl BootPacket {
     }
 
     /// The plugin values the record holds, by namespace and key.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn plugin_values(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.of(Kind::PluginValue).map(|e| (self.str_of(&e.a), self.str_of(&e.b), self.str_of(&e.value)))
     }

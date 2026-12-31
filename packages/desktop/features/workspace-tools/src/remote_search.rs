@@ -6,12 +6,15 @@
 
 use std::collections::HashSet;
 
+use opencode_kit::async_task::AsyncLatest;
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::async_task::block_on_fast;
 use opencode_kit::client::Server;
-use opencode_kit::model::{self, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Seq};
-use rune::{Latest, Waker};
+use rune::Waker;
 
 use crate::home_search::looks_like_session_id;
 
@@ -28,6 +31,15 @@ pub struct RemoteTarget {
     pub scope: String,
     pub directories: Option<Vec<String>>,
     pub archived: bool,
+}
+
+/// Borrowed view of a [`RemoteTarget`] for allocation-free matching during polls.
+#[derive(Clone, Copy)]
+pub(crate) struct RemoteTargetRef<'a> {
+    pub(crate) server: &'a ServerKey,
+    pub(crate) scope: &'a str,
+    pub(crate) directories: Option<&'a [String]>,
+    pub(crate) archived: bool,
 }
 
 /// Debounced background server title search with placeholder retention across keystrokes on the
@@ -47,7 +59,7 @@ pub struct RemoteSearch {
     results_key: Option<(String, bool)>,
     results: Vec<SessionInfo>,
     seq: Seq,
-    worker: Latest<(Attempt, Option<Vec<SessionInfo>>)>,
+    worker: AsyncLatest<(Attempt, Option<Vec<SessionInfo>>)>,
 }
 
 impl Default for RemoteSearch {
@@ -62,14 +74,14 @@ impl Default for RemoteSearch {
             results_key: None,
             results: Vec::new(),
             seq: Seq::default(),
-            worker: Latest::default(),
+            worker: AsyncLatest::default(),
         }
     }
 }
 
 impl RemoteSearch {
     pub fn set_waker(&mut self, waker: Waker) {
-        self.worker = Latest::new(waker);
+        self.worker = AsyncLatest::new(waker);
     }
 
     pub fn take_ready(&self) -> Option<(Attempt, Option<Vec<SessionInfo>>)> {
@@ -186,16 +198,43 @@ impl RemoteSearch {
         self.results_key = None;
     }
 
-    /// True when `poll_with` would change state, start/cancel work, or arm a timer.
-    pub fn needs_sync(&self, query: &str, target: &RemoteTarget, connected: bool, now: f64) -> bool {
-        let active = !query.is_empty() && !looks_like_session_id(query);
-        if !active {
+    /// Whether a trimmed `query` triggers a debounced server-side title search (non-empty and not
+    /// a session ID).
+    pub(crate) fn is_active_query(query: &str) -> bool {
+        !query.is_empty() && !looks_like_session_id(query)
+    }
+
+    /// Borrowed equivalent of [`Self::needs_sync`] so callers can compare against the cached target
+    /// without constructing an owned [`RemoteTarget`].
+    pub(crate) fn needs_sync_ref(&self, query: &str, target: RemoteTargetRef<'_>, connected: bool, now: f64) -> bool {
+        if !Self::is_active_query(query) {
             return self.needs_clear();
         }
-        if self.query != query || self.target.as_ref() != Some(target) || self.connected != connected {
+        let target_matches = self.target.as_ref().is_some_and(|t| {
+            t.server == *target.server
+                && t.scope == target.scope
+                && t.directories.as_deref() == target.directories
+                && t.archived == target.archived
+        });
+        if self.query != query || !target_matches || self.connected != connected {
             return true;
         }
         self.due.is_some_and(|d| now + 1e-9 >= d)
+    }
+
+    /// True when `poll_with` would change state, start/cancel work, or arm a timer.
+    pub fn needs_sync(&self, query: &str, target: &RemoteTarget, connected: bool, now: f64) -> bool {
+        self.needs_sync_ref(
+            query,
+            RemoteTargetRef {
+                server: &target.server,
+                scope: &target.scope,
+                directories: target.directories.as_deref(),
+                archived: target.archived,
+            },
+            connected,
+            now,
+        )
     }
 
     /// Advances debounce, scope changes, and in-flight worker completion. Returns `true` when
@@ -221,7 +260,7 @@ impl RemoteSearch {
             changed = true;
         }
 
-        let active = !query.is_empty() && !looks_like_session_id(query);
+        let active = Self::is_active_query(query);
         if !active {
             if self.needs_clear() {
                 self.clear();
@@ -290,8 +329,8 @@ impl RemoteSearch {
                 }
                 self.in_flight = Some(attempt);
                 let req = (self.query.clone(), target.directories, target.archived);
-                self.worker.request(req, move |(q, dirs, archived)| {
-                    (attempt, fetch_remote_search(&srv, &q, dirs.as_deref(), archived))
+                self.worker.request(req, move |(q, dirs, archived)| async move {
+                    (attempt, fetch_remote_search(&srv, &q, dirs.as_deref(), archived).await)
                 });
                 changed = true;
             }
@@ -301,7 +340,7 @@ impl RemoteSearch {
     }
 }
 
-fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: bool) -> Option<Vec<SessionInfo>> {
+async fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: bool) -> Option<Vec<SessionInfo>> {
     let mut path = format!(
         "/api/session?parentID=null&search={}&archived={}&limit={HOME_SESSION_SEARCH_LIMIT}",
         percent_encode(query),
@@ -312,14 +351,15 @@ fn fetch_search_page(server: &Server, query: &str, dir: Option<&str>, archived: 
         path.push_str(&percent_encode(d));
     }
     server
-        .get(&path)
+        .fetch_sessions(&path)
+        .await
         .ok()
-        .map(|v| model::parse_sessions(&v).into_iter().filter(|s| s.parent.is_none()).collect())
+        .map(|sessions| sessions.into_iter().filter(|s| s.parent.is_none()).collect())
 }
 
 /// Fetches server title matches across selected project directories (or the whole server) and
 /// active / archived pages concurrently on native (`searchHomeSessions`, `opencode#68892`).
-fn fetch_remote_search(
+async fn fetch_remote_search(
     server: &Server,
     query: &str,
     dirs: Option<&[String]>,
@@ -353,7 +393,7 @@ fn fetch_remote_search(
         let results: Vec<Option<Vec<SessionInfo>>> = std::thread::scope(|scope| {
             let handles: Vec<_> = requests
                 .into_iter()
-                .map(|(dir, a)| scope.spawn(move || fetch_search_page(server, query, dir, a)))
+                .map(|(dir, a)| scope.spawn(move || block_on_fast(fetch_search_page(server, query, dir, a))))
                 .collect();
             handles.into_iter().map(|h| h.join().ok().flatten()).collect()
         });
@@ -364,7 +404,7 @@ fn fetch_remote_search(
     }
 
     for (dir, a) in requests {
-        collect(fetch_search_page(server, query, dir, a));
+        collect(fetch_search_page(server, query, dir, a).await);
     }
     any_ok.then_some(out)
 }

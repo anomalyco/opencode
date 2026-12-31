@@ -2,228 +2,29 @@
 //! wrapped diff/note rows share ONE `El::virtual_rows` list owned by the outer scroll container
 //! (zero nested scrollbars, O(viewport) row builds, O(log F) prefix-sum lookup).
 
-use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+mod plan;
+
+use std::cell::RefCell;
 use std::rc::Rc;
 
-use opencode_code_view::diff::view::{
-    DiffRowRenderer, MAX_WHOLE_ROWS, row_base_height, row_count, row_key_into,
-};
-use opencode_code_view::notes::{LineNotes, LineRange};
-use opencode_code_view::{CodeLook, DiffDocState, DiffViewer, EDGE_FADE, LINE_H};
-use opencode_ui::focus::FocusExt;
+use opencode_code_view::diff::view::{DiffRowRenderer, MAX_WHOLE_ROWS, row_count};
+use opencode_code_view::notes::LineNotes;
+use opencode_code_view::data::review::ReviewFileMeta;
+use opencode_code_view::{CodeLook, DiffViewer};
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{INSTANT, UI_MED, UI_SMALL};
-use rune::{Color, El, GrowthSpec, SelectedText, Tx, col, el, memo, row, text};
-use rune_kit::diff::Side;
+use rune::{El, Tx, col, el, memo};
 
-use super::{list_container, summary, summary_height, trigger, trigger_height};
+pub(super) use self::plan::NarrowPlan;
+use self::plan::{
+    FlatEntry, NarrowMode, diff_viewer_key, encode_file_key,
+    extract_narrow_selection, finish_virtual_list, on_expand_unwrapped, prepare_unwrapped_list,
+    read_narrow_diff, read_narrow_diff_mut, unwrapped_diff_container, unwrapped_item_frame,
+    unwrapped_more_button_face, unwrapped_open_button_face, unwrapped_row_limit,
+    unwrapped_rows_base, unwrapped_window_footer, virtual_list_base, with_row_key,
+    wrap_unwrapped_content,
+};
+use super::{list_container, summary, trigger};
 use crate::{ReviewHost, SessionReview};
-
-/// Explicit presentation mode for the narrow Changes list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NarrowMode {
-    /// Wrapped diffs (default): flatten headers, summaries, and open diff/note rows into one
-    /// `El::virtual_rows` owned directly by `narrow-review-scroll-{id}`.
-    FlatVirtual,
-    /// Unwrapped diffs (`Settings › Wrap lines` off): each open diff keeps its own horizontal
-    /// scroll (`scroll_xy`) inside the outer vertical scroll so wide lines pan without moving
-    /// headers or summaries.
-    UnwrappedAccordion,
-}
-
-impl NarrowMode {
-    fn for_session(wrap_lines: bool, sr: &SessionReview) -> Self {
-        if wrap_lines && sr.narrow.open_diffs().iter().all(|(_, d)| d.wrap()) {
-            Self::FlatVirtual
-        } else {
-            Self::UnwrappedAccordion
-        }
-    }
-}
-
-struct FileSlot {
-    meta_idx: usize,
-    open_idx: Option<usize>,
-    start_row: usize,
-    diff_rows: usize,
-    encoded: Rc<str>,
-}
-
-enum FlatEntry {
-    Trigger {
-        file_pos: usize,
-        meta_idx: usize,
-        open: bool,
-        last: bool,
-        prev_open: bool,
-    },
-    Summary {
-        file_pos: usize,
-        meta_idx: usize,
-    },
-    DiffRow {
-        file_pos: usize,
-        meta_idx: usize,
-        open_idx: usize,
-        row_idx: usize,
-    },
-}
-
-struct NarrowPlan {
-    slots: Vec<FileSlot>,
-    total_rows: usize,
-    open_count: usize,
-    keys_version: u64,
-}
-
-impl NarrowPlan {
-    fn build(sr: &SessionReview, touch: bool) -> Self {
-        let mut order: Vec<usize> = (0..sr.meta.len()).collect();
-        order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
-        let open_diffs = sr.narrow.open_diffs();
-        let open_map: Option<HashMap<&str, usize>> = (open_diffs.len() > 8)
-            .then(|| open_diffs.iter().enumerate().map(|(i, (p, _))| (p.as_str(), i)).collect());
-        let mut slots = Vec::with_capacity(order.len());
-        let mut cursor = 0usize;
-        let mut hasher = DefaultHasher::new();
-        (order.len(), touch).hash(&mut hasher);
-        for meta_idx in order {
-            let path = sr.meta[meta_idx].path.as_str();
-            let open_idx = match &open_map {
-                Some(map) => map.get(path).copied(),
-                None => open_diffs.iter().position(|(p, _)| p == path),
-            };
-            let (diff_rows, doc_keys_rev) = match open_idx.and_then(|oi| open_diffs.get(oi)) {
-                Some((_, doc)) => (row_count(doc), doc.keys_rev()),
-                None => (0, 0),
-            };
-            let encoded: Rc<str> = encode_file_key(path).into();
-            (encoded.as_ref(), open_idx.is_some(), diff_rows, doc_keys_rev).hash(&mut hasher);
-            slots.push(FileSlot { meta_idx, open_idx, start_row: cursor, diff_rows, encoded });
-            cursor = cursor.saturating_add(if open_idx.is_some() { 2usize.saturating_add(diff_rows) } else { 1 });
-        }
-        Self { slots, total_rows: cursor, open_count: open_diffs.len(), keys_version: hasher.finish() }
-    }
-
-    fn resolve(&self, flat_idx: usize) -> Option<FlatEntry> {
-        if self.slots.is_empty() || flat_idx >= self.total_rows {
-            return None;
-        }
-        let file_pos = self.slots.partition_point(|s| s.start_row <= flat_idx).saturating_sub(1);
-        let slot = self.slots.get(file_pos)?;
-        let local = flat_idx - slot.start_row;
-        let open = slot.open_idx.is_some();
-        match local {
-            0 => Some(FlatEntry::Trigger {
-                file_pos,
-                meta_idx: slot.meta_idx,
-                open,
-                last: file_pos + 1 == self.slots.len() && !open,
-                prev_open: file_pos > 0 && self.slots[file_pos - 1].open_idx.is_some(),
-            }),
-            1 if open => Some(FlatEntry::Summary { file_pos, meta_idx: slot.meta_idx }),
-            n if open && n - 2 < slot.diff_rows => Some(FlatEntry::DiffRow {
-                file_pos,
-                meta_idx: slot.meta_idx,
-                open_idx: slot.open_idx?,
-                row_idx: n - 2,
-            }),
-            _ => None,
-        }
-    }
-}
-
-/// Injective `/`- and `:`-free key encoding for file paths so virtual row keys stay collision-free
-/// and never require Rune element-path segment escaping (`~` -> `~0`, `/` -> `~1`, `:` -> `~2`).
-fn encode_file_key(path: &str) -> String {
-    let mut out = String::with_capacity(path.len() + 8);
-    let mut start = 0usize;
-    for (i, b) in path.bytes().enumerate() {
-        let esc = match b {
-            b'~' => "~0",
-            b'/' => "~1",
-            b':' => "~2",
-            _ => continue,
-        };
-        out.push_str(&path[start..i]);
-        out.push_str(esc);
-        start = i + 1;
-    }
-    out.push_str(&path[start..]);
-    out
-}
-
-fn decode_file_key(encoded: &str) -> Option<String> {
-    if !encoded.as_bytes().contains(&b'~') {
-        return Some(encoded.to_owned());
-    }
-    let bytes = encoded.as_bytes();
-    let mut out = String::with_capacity(encoded.len());
-    let mut i = 0usize;
-    let mut start = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'~' {
-            let ch = match *bytes.get(i + 1)? {
-                b'0' => '~',
-                b'1' => '/',
-                b'2' => ':',
-                _ => return None,
-            };
-            out.push_str(&encoded[start..i]);
-            out.push(ch);
-            i += 2;
-            start = i;
-            continue;
-        }
-        i += 1;
-    }
-    out.push_str(&encoded[start..]);
-    Some(out)
-}
-
-fn narrow_doc<'a>(sr: &'a SessionReview, path: &str, open_idx: usize) -> Option<&'a DiffDocState> {
-    sr.narrow
-        .open_diffs()
-        .get(open_idx)
-        .filter(|(p, _)| p == path)
-        .map(|(_, d)| d)
-        .or_else(|| sr.narrow.diff(path))
-}
-
-fn format_row_key(kind: char, encoded: &str, suffix: Option<&str>) -> String {
-    let extra = suffix.map_or(0, |s| 1 + s.len());
-    let mut out = String::with_capacity(5 + encoded.len() + extra);
-    out.push_str("nr:");
-    out.push(kind);
-    out.push(':');
-    out.push_str(encoded);
-    if let Some(s) = suffix {
-        out.push(':');
-        out.push_str(s);
-    }
-    out
-}
-
-fn decode_narrow_text(t: &SelectedText) -> Option<(&str, Option<Side>, u32)> {
-    let key = t.key()?;
-    let mut parts = key.strip_prefix("source:")?.split(':');
-    let _file = parts.next()?.parse::<usize>().ok()?;
-    let side = match parts.next()? {
-        "file" => None,
-        "old" => Some(Side::Old),
-        "new" => Some(Side::New),
-        _ => return None,
-    };
-    let line = parts.next()?.parse::<u32>().ok()?;
-    let encoded = t
-        .path()
-        .rsplit('/')
-        .find_map(|seg| seg.strip_prefix("nr:d:")?.split_once(':').map(|(enc, _)| enc))?;
-    Some((encoded, side, line))
-}
 
 fn observe_narrow_selection<H: ReviewHost + 'static>(
     rows: El,
@@ -231,22 +32,7 @@ fn observe_narrow_selection<H: ReviewHost + 'static>(
     notes: Rc<dyn LineNotes<H>>,
 ) -> El {
     rows.on_selection_change(move |s: &mut H, change, tx| {
-        let selected = change.selection().filter(|_| !change.dragging()).and_then(|sel| {
-            let mut texts = sel.texts().iter().filter(|t| t.is_selected());
-            let first = texts.next()?;
-            let last = texts.next_back().unwrap_or(first);
-            let (enc, side, start) = decode_narrow_text(first)?;
-            let (end_enc, end_side, end) = decode_narrow_text(last)?;
-            if enc != end_enc {
-                return None;
-            }
-            let path = decode_file_key(enc)?;
-            Some((
-                path,
-                LineRange { start, end, side, end_side: end_side.filter(|_| side != end_side) },
-                sel.backward(),
-            ))
-        });
+        let selected = extract_narrow_selection(change);
         notes.text_selection(
             s,
             &viewer,
@@ -272,141 +58,259 @@ pub(super) fn list<H: ReviewHost + 'static>(
     }
 }
 
+struct FlatBuildCtx {
+    plan: Rc<NarrowPlan>,
+    sid: String,
+    pal: Pal,
+    look: Rc<CodeLook>,
+    touch: bool,
+}
+
+struct TriggerArgs<'a> {
+    sid: &'a str,
+    meta: &'a ReviewFileMeta,
+    open: bool,
+    last: bool,
+    prev_open: bool,
+    touch: bool,
+}
+
+mod flat_ops {
+    use std::rc::Rc;
+
+    use opencode_code_view::LINE_H;
+    use opencode_code_view::data::review::ReviewFileMeta;
+    use opencode_code_view::notes::LineNotes;
+    use opencode_ui::palette::Pal;
+    use rune::{El, Tx};
+
+    use super::plan::{emit_flat_row_key, estimate_flat_row};
+    use super::{
+        FlatBuildCtx, RendererCache, TriggerArgs, build_flat_row, make_row_renderer,
+        observe_narrow_selection, summary, trigger,
+    };
+    use crate::ReviewHost;
+
+    pub(super) struct ListOps<H>(pub(super) Option<Rc<dyn LineNotes<H>>>);
+
+    struct RowOps<'a, H> {
+        s: &'a H,
+        renderers: &'a RendererCache<H>,
+        notes: &'a Option<Rc<dyn LineNotes<H>>>,
+    }
+
+    pub(super) trait FlatRowOps {
+        fn build_trigger(&self, p: &Pal, a: TriggerArgs<'_>) -> El;
+        fn build_summary(&self, p: &Pal, meta: &ReviewFileMeta, touch: bool) -> El;
+        fn build_diff_row(
+            &self,
+            ctx: &FlatBuildCtx,
+            path: &str,
+            encoded: &str,
+            open_idx: usize,
+            row_idx: usize,
+        ) -> El;
+    }
+
+    const _: Option<&dyn FlatRowOps> = None;
+
+    pub(super) trait FlatListOps {
+        fn wire_selection(&self, list: El, scroll_key: String) -> El;
+        fn attach_virtual(&self, list: El, ctx: FlatBuildCtx, density: &'static str) -> El;
+        fn wire_pointer_move(&self, scroll: El) -> El;
+    }
+
+    const _: Option<&dyn FlatListOps> = None;
+
+    impl<H: ReviewHost + 'static> FlatRowOps for RowOps<'_, H> {
+        fn build_trigger(&self, p: &Pal, a: TriggerArgs<'_>) -> El {
+            trigger::<H>(p, a.sid, a.meta, a.open, a.last, a.prev_open, a.touch)
+        }
+
+        fn build_summary(&self, p: &Pal, meta: &ReviewFileMeta, touch: bool) -> El {
+            summary::<H>(p, meta, touch)
+        }
+
+        fn build_diff_row(
+            &self,
+            ctx: &FlatBuildCtx,
+            path: &str,
+            encoded: &str,
+            open_idx: usize,
+            row_idx: usize,
+        ) -> El {
+            let renderer = self.renderers.get_or_init(open_idx, || {
+                make_row_renderer::<H>(
+                    &ctx.pal,
+                    Rc::clone(&ctx.look),
+                    &ctx.sid,
+                    path,
+                    encoded,
+                    self.notes.clone(),
+                )
+            });
+            renderer.row(self.s, row_idx)
+        }
+    }
+
+    impl<H: ReviewHost + 'static> FlatListOps for ListOps<H> {
+        fn wire_selection(&self, list: El, scroll_key: String) -> El {
+            match self.0.clone() {
+                Some(n) => observe_narrow_selection(list, scroll_key, n),
+                None => list,
+            }
+        }
+
+        fn attach_virtual(&self, list: El, ctx: FlatBuildCtx, density: &'static str) -> El {
+            let (total_rows, open_count) = (ctx.plan.total_rows, ctx.plan.open_count);
+            let renderers = Rc::new(RendererCache::<H>::new(open_count));
+            let (key_plan, key_sid) = (Rc::clone(&ctx.plan), ctx.sid.clone());
+            let (est_plan, est_sid, touch) = (Rc::clone(&ctx.plan), ctx.sid.clone(), ctx.touch);
+            let build_notes = self.0.clone();
+            list.virtual_rows_key_with(
+                total_rows,
+                LINE_H,
+                move |s: &H, flat_idx, emit| {
+                    emit_flat_row_key(s, &key_plan, &key_sid, density, flat_idx, emit);
+                },
+                move |s: &H, flat_idx: usize| -> El {
+                    build_flat_row(
+                        s,
+                        &ctx,
+                        flat_idx,
+                        &RowOps { s, renderers: &renderers, notes: &build_notes },
+                    )
+                },
+            )
+            .virtual_row_estimates(move |s: &H, flat_idx: usize| -> f32 {
+                estimate_flat_row(s, &est_plan, &est_sid, touch, flat_idx)
+            })
+        }
+
+        fn wire_pointer_move(&self, scroll: El) -> El {
+            match self.0.clone() {
+                Some(n) => scroll.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| {
+                    n.pointer_moved(s, tx)
+                }),
+                None => scroll,
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn build_flat_row(
+    s: &dyn ReviewHost,
+    ctx: &FlatBuildCtx,
+    flat_idx: usize,
+    ops: &dyn flat_ops::FlatRowOps,
+) -> El {
+    let live_base = s.live_server().map(|srv| srv.base.as_str());
+    let Some(sr) = s.review().session_for(&ctx.sid, live_base) else {
+        return el();
+    };
+    let Some(entry) = ctx.plan.resolve(flat_idx) else {
+        return el();
+    };
+    let density = if ctx.touch { "t" } else { "m" };
+    match entry {
+        FlatEntry::Trigger { file_pos, meta_idx, open, last, prev_open } => {
+            let Some(m) = sr.meta.get(meta_idx) else {
+                return el();
+            };
+            with_row_key(b"nr:h:", &ctx.plan.slots[file_pos].encoded, Some(density), |row_key| {
+                memo(
+                    row_key,
+                    (
+                        ctx.sid.as_str(),
+                        ctx.look.version,
+                        m.path.as_str(),
+                        m.additions,
+                        m.deletions,
+                        open,
+                        last,
+                        prev_open,
+                        ctx.touch,
+                    ),
+                    || {
+                        ops.build_trigger(
+                            &ctx.pal,
+                            TriggerArgs {
+                                sid: &ctx.sid,
+                                meta: m,
+                                open,
+                                last,
+                                prev_open,
+                                touch: ctx.touch,
+                            },
+                        )
+                    },
+                )
+            })
+        }
+        FlatEntry::Summary { file_pos, meta_idx } => {
+            let Some(m) = sr.meta.get(meta_idx) else {
+                return el();
+            };
+            with_row_key(b"nr:s:", &ctx.plan.slots[file_pos].encoded, Some(density), |row_key| {
+                memo(
+                    row_key,
+                    (
+                        ctx.sid.as_str(),
+                        ctx.look.version,
+                        opencode_i18n::locale().id(),
+                        m.path.as_str(),
+                        m.status,
+                        m.additions,
+                        m.deletions,
+                        ctx.touch,
+                    ),
+                    || ops.build_summary(&ctx.pal, m, ctx.touch),
+                )
+            })
+        }
+        FlatEntry::DiffRow { file_pos, meta_idx, open_idx, row_idx } => {
+            let Some(m) = sr.meta.get(meta_idx) else {
+                return el();
+            };
+            let enc = &ctx.plan.slots[file_pos].encoded;
+            ops.build_diff_row(ctx, &m.path, enc, open_idx, row_idx)
+        }
+    }
+}
+
+#[inline(never)]
+fn list_virtual_inner(
+    p: &Pal,
+    id: &str,
+    sr: &SessionReview,
+    ops: &dyn flat_ops::FlatListOps,
+) -> El {
+    let scroll_key = format!("narrow-review-scroll-{id}");
+    let touch = opencode_ui::style::touch_controls();
+    let plan = sr.narrow.plan(sr, touch);
+    let look = Rc::new(CodeLook::new(p));
+    #[cfg(target_arch = "wasm32")]
+    let keys_version = plan.keys_version
+        ^ opencode_code_view::diff::split_bridge::ready_rev().wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    #[cfg(not(target_arch = "wasm32"))]
+    let keys_version = plan.keys_version;
+    let density = if touch { "t" } else { "m" };
+    let ctx = FlatBuildCtx { plan, sid: id.to_owned(), pal: *p, look, touch };
+    let list = ops.wire_selection(virtual_list_base(), scroll_key.clone());
+    let list = ops.attach_virtual(list, ctx, density);
+    let scroll = finish_virtual_list(p, scroll_key, list, keys_version);
+    ops.wire_pointer_move(scroll)
+}
+
+#[inline]
 fn list_virtual<H: ReviewHost + 'static>(
     p: &Pal,
     id: &str,
     sr: &SessionReview,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let scroll_key = format!("narrow-review-scroll-{id}");
-    let touch = opencode_ui::style::touch_controls();
-    let plan = Rc::new(NarrowPlan::build(sr, touch));
-    let look = Rc::new(CodeLook::new(p));
-    let pal = *p;
-    let total_rows = plan.total_rows;
-    let keys_version = plan.keys_version;
-    let renderers = Rc::new(RendererCache::<H>::new(plan.open_count));
-
-    let key_fn = row_keys::<H>(Rc::clone(&plan), id.to_owned(), touch);
-
-    let est_plan = Rc::clone(&plan);
-    let est_sid = id.to_owned();
-    let estimate_fn = move |s: &H, flat_idx: usize| -> f32 {
-        match est_plan.resolve(flat_idx) {
-            Some(FlatEntry::Trigger { .. }) => trigger_height(touch),
-            Some(FlatEntry::Summary { .. }) => summary_height(touch),
-            Some(FlatEntry::DiffRow { meta_idx, open_idx, row_idx, .. }) => s
-                .review()
-                .sessions
-                .get(&est_sid)
-                .and_then(|sr| {
-                    let path = &sr.meta.get(meta_idx)?.path;
-                    let doc = narrow_doc(sr, path, open_idx)?;
-                    Some(row_base_height(doc, row_idx))
-                })
-                .unwrap_or(LINE_H),
-            None => LINE_H,
-        }
-    };
-
-    let build_plan = Rc::clone(&plan);
-    let build_sid = id.to_owned();
-    let build_notes = notes.clone();
-    let build_fn = move |s: &H, flat_idx: usize| -> El {
-        let Some(sr) = s.review().sessions.get(&build_sid) else {
-            return el();
-        };
-        let Some(entry) = build_plan.resolve(flat_idx) else {
-            return el();
-        };
-        match entry {
-            FlatEntry::Trigger { file_pos, meta_idx, open, last, prev_open } => {
-                let Some(m) = sr.meta.get(meta_idx) else { return el() };
-                let density = if touch { "t" } else { "m" };
-                let row_key = format_row_key('h', &build_plan.slots[file_pos].encoded, Some(density));
-                memo(
-                    &row_key,
-                    (build_sid.as_str(), look.version, m.path.as_str(), m.additions, m.deletions, open, last, prev_open, touch),
-                    || trigger::<H>(&pal, &build_sid, m, open, last, prev_open, touch),
-                )
-            }
-            FlatEntry::Summary { file_pos, meta_idx } => {
-                let Some(m) = sr.meta.get(meta_idx) else { return el() };
-                let density = if touch { "t" } else { "m" };
-                let row_key = format_row_key('s', &build_plan.slots[file_pos].encoded, Some(density));
-                memo(
-                    &row_key,
-                    (build_sid.as_str(), look.version, opencode_i18n::locale().id(), m.path.as_str(), m.status, m.additions, m.deletions, touch),
-                    || summary::<H>(&pal, m, touch),
-                )
-            }
-            FlatEntry::DiffRow { file_pos, meta_idx, open_idx, row_idx } => {
-                let Some(m) = sr.meta.get(meta_idx) else { return el() };
-                let enc = &build_plan.slots[file_pos].encoded;
-                let renderer = renderers.get_or_init(open_idx, || {
-                    make_row_renderer::<H>(&pal, Rc::clone(&look), &build_sid, &m.path, enc, build_notes.clone())
-                });
-                renderer.row(s, row_idx)
-            }
-        }
-    };
-
-    let list = col()
-        .key("narrow-review-list")
-        .w_full()
-        .growth(GrowthSpec::default())
-        .selection_group(true)
-        .role("list")
-        .label_static(opencode_i18n::t!("rune.diff.label"));
-    let list = match notes.clone() {
-        Some(n) => observe_narrow_selection(list, scroll_key.clone(), n),
-        None => list,
-    };
-    let list = list
-        .virtual_rows(total_rows, LINE_H, key_fn, build_fn)
-        .virtual_overscan(0.5, 0.25)
-        .virtual_rows_version(keys_version)
-        .virtual_row_estimates(estimate_fn)
-        .virtual_row_estimates_version(keys_version);
-    let scroll = list_container(p, scroll_key, list);
-    match notes {
-        Some(n) => scroll.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| n.pointer_moved(s, tx)),
-        None => scroll,
-    }
-}
-
-fn row_keys<H: ReviewHost + 'static>(
-    plan: Rc<NarrowPlan>,
-    sid: String,
-    touch: bool,
-) -> impl for<'a> Fn(&'a H, usize) -> Cow<'a, str> + 'static {
-    let density = if touch { "t" } else { "m" };
-    move |s, flat_idx| {
-        let Some(entry) = plan.resolve(flat_idx) else {
-            return Cow::Owned(format!("nr-stale-{flat_idx}"));
-        };
-        match entry {
-            FlatEntry::Trigger { file_pos, .. } => {
-                Cow::Owned(format_row_key('h', &plan.slots[file_pos].encoded, Some(density)))
-            }
-            FlatEntry::Summary { file_pos, .. } => {
-                Cow::Owned(format_row_key('s', &plan.slots[file_pos].encoded, Some(density)))
-            }
-            FlatEntry::DiffRow { file_pos, meta_idx, open_idx, row_idx } => {
-                let enc = &plan.slots[file_pos].encoded;
-                let mut buf = [0u8; 32];
-                let suffix = s.review().sessions.get(&sid).and_then(|sr| {
-                    let path = &sr.meta.get(meta_idx)?.path;
-                    let doc = narrow_doc(sr, path, open_idx)?;
-                    row_key_into(doc, row_idx, &mut buf)
-                });
-                match suffix {
-                    Some(k) => Cow::Owned(format_row_key('d', enc, Some(k))),
-                    None => Cow::Owned(format!("nr:d:{enc}:stale-{row_idx}")),
-                }
-            }
-        }
-    }
+    list_virtual_inner(p, id, sr, &flat_ops::ListOps(notes))
 }
 
 type RendererSlots<H> = Vec<Option<Rc<DiffRowRenderer<H>>>>;
@@ -418,7 +322,11 @@ impl<H> RendererCache<H> {
         Self(RefCell::new(vec![None; len]))
     }
 
-    fn get_or_init(&self, idx: usize, init: impl FnOnce() -> DiffRowRenderer<H>) -> Rc<DiffRowRenderer<H>> {
+    fn get_or_init(
+        &self,
+        idx: usize,
+        init: impl FnOnce() -> DiffRowRenderer<H>,
+    ) -> Rc<DiffRowRenderer<H>> {
         let mut slots = self.0.borrow_mut();
         if let Some(Some(existing)) = slots.get(idx) {
             return Rc::clone(existing);
@@ -439,81 +347,22 @@ fn make_row_renderer<H: ReviewHost + 'static>(
     encoded: &str,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> DiffRowRenderer<H> {
-    let (get_sid, get_path, mut_sid, mut_path) =
-        (id.to_owned(), path.to_owned(), id.to_owned(), path.to_owned());
+    let (get_sid, get_path, mut_sid, mut_path) = (
+        id.to_owned(),
+        path.to_owned(),
+        id.to_owned(),
+        path.to_owned(),
+    );
     let mut viewer = DiffViewer::new(
-        format!("narrow-review-diff-{id}-{}", path.replace(['/', '\\', ':'], "_")),
-        move |s: &H| {
-            let review = s.review();
-            review
-                .sessions
-                .get(&get_sid)
-                .and_then(|sr| sr.narrow.diff(&get_path))
-                .unwrap_or(&review.empty_diffs)
-        },
-        move |s: &mut H| {
-            let review = s.review_mut();
-            match review.sessions.get_mut(&mut_sid).and_then(|sr| sr.narrow.diff_mut(&mut_path)) {
-                Some(d) => d,
-                None => &mut review.empty_diffs,
-            }
-        },
+        diff_viewer_key(id, path),
+        move |s: &H| read_narrow_diff(s, &get_sid, &get_path),
+        move |s: &mut H| read_narrow_diff_mut(s, &mut_sid, &mut_path),
     )
     .sticky_headers(false);
     if let Some(notes) = notes {
         viewer = viewer.notes(notes);
     }
     viewer.into_row_renderer(p, look, format!("nr:d:{encoded}:"))
-}
-
-thread_local! {
-    static UNWRAPPED_ROW_LIMITS: RefCell<HashMap<(String, String), usize>> = RefCell::new(HashMap::new());
-    static UNWRAPPED_LIMITS_REST: Cell<bool> = const { Cell::new(false) };
-}
-
-fn ensure_unwrapped_limits_rest_hook() {
-    UNWRAPPED_LIMITS_REST.with(|done| {
-        if !done.get() {
-            done.set(true);
-            rune::register_thread_rest_hook(|| {
-                let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
-                    if let Ok(mut map) = cell.try_borrow_mut() {
-                        map.clear();
-                        map.shrink_to_fit();
-                    }
-                });
-            });
-        }
-    });
-}
-
-fn prune_unwrapped_limits(sid: &str, sr: &SessionReview) {
-    let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
-        if let Ok(mut map) = cell.try_borrow_mut() {
-            map.retain(|(s, p), _| s != sid || sr.narrow.is_open(p));
-        }
-    });
-}
-
-fn unwrapped_row_limit(sid: &str, path: &str) -> usize {
-    ensure_unwrapped_limits_rest_hook();
-    UNWRAPPED_ROW_LIMITS.with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|map| map.get(&(sid.to_owned(), path.to_owned())).copied())
-            .unwrap_or(MAX_WHOLE_ROWS)
-            .max(MAX_WHOLE_ROWS)
-    })
-}
-
-fn expand_unwrapped_row_limit(sid: &str, path: &str, total: usize) {
-    ensure_unwrapped_limits_rest_hook();
-    let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
-        if let Ok(mut map) = cell.try_borrow_mut() {
-            let entry = map.entry((sid.to_owned(), path.to_owned())).or_insert(MAX_WHOLE_ROWS);
-            *entry = entry.saturating_add(MAX_WHOLE_ROWS).min(total);
-        }
-    });
 }
 
 fn list_unwrapped<H: ReviewHost + 'static>(
@@ -523,42 +372,31 @@ fn list_unwrapped<H: ReviewHost + 'static>(
     sr: &SessionReview,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    prune_unwrapped_limits(id, sr);
-    let scroll_key = format!("narrow-review-scroll-{id}");
+    let (scroll_key, touch, order) = prepare_unwrapped_list(id, sr);
     let look = Rc::new(CodeLook::new(p));
-    let touch = opencode_ui::style::touch_controls();
     let n = sr.meta.len();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
-    let items = order.into_iter().enumerate().fold(col().key("narrow-review-list").w_full(), |list, (i, meta_idx)| {
-        let m = &sr.meta[meta_idx];
-        let open = sr.narrow.is_open(&m.path);
-        let item = col()
-            .key(format!("narrow-review-item-{}", m.path))
-            .w_full()
-            .child(trigger::<H>(p, id, m, open, i + 1 == n && !open, false, touch));
-        let item = if open {
-            item.child(summary::<H>(p, m, touch))
-                .child(unwrapped_diff(s, p, &look, id, &m.path, i + 1 == n, touch, notes.clone()))
-        } else {
-            item
-        };
-        list.child(item)
-    });
+    let items = order.into_iter().enumerate().fold(
+        col().key("narrow-review-list").w_full(),
+        |list, (i, meta_idx)| {
+            let m = &sr.meta[meta_idx];
+            let open = sr.narrow.is_open(&m.path);
+            let trig = trigger::<H>(p, id, m, open, i + 1 == n && !open, false, touch);
+            let open_children = open.then(|| {
+                (
+                    summary::<H>(p, m, touch),
+                    unwrapped_diff(s, p, &look, id, &m.path, i + 1 == n, touch, notes.clone()),
+                )
+            });
+            list.child(unwrapped_item_frame(&m.path, trig, open_children))
+        },
+    );
     let scroll = list_container(p, scroll_key, items);
     match notes {
-        Some(n) => scroll.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| n.pointer_moved(s, tx)),
+        Some(n) => {
+            scroll.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| n.pointer_moved(s, tx))
+        }
         None => scroll,
     }
-}
-
-fn unwrapped_diff_container(p: &Pal, last: bool, body: Option<El>) -> El {
-    col()
-        .key("content")
-        .w_full()
-        .fill(p.layer1)
-        .border_sides([0.0, 0.0, if last { 0.0 } else { 1.0 }, 0.0], if last { Color::TRANSPARENT } else { p.border })
-        .children(body)
 }
 
 /// An unwrapped file's unified diff, scrolling strictly sideways (`El::scroll_x`) inside the
@@ -576,97 +414,33 @@ fn unwrapped_diff<H: ReviewHost + 'static>(
     touch: bool,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let doc = s.review().sessions.get(id).and_then(|sr| sr.narrow.diff(path));
+    let live_base = s.live_server().map(|srv| srv.base.as_str());
+    let doc = s.review().session_for(id, live_base).and_then(|sr| sr.narrow.diff(path));
     let body = doc.map(|d| {
         let total = row_count(d);
         let shown = unwrapped_row_limit(id, path).min(total);
         let encoded = encode_file_key(path);
-        let renderer = make_row_renderer::<H>(p, Rc::clone(look), id, path, &encoded, notes.clone());
-        let rows = col()
-            .key("rows")
-            .w_full()
-            .selection_group(true)
-            .role("list")
-            .label_static(opencode_i18n::t!("rune.diff.label"))
-            .children((0..shown).map(|i| renderer.row(s, i)));
+        let renderer =
+            make_row_renderer::<H>(p, Rc::clone(look), id, path, &encoded, notes.clone());
+        let rows = unwrapped_rows_base().children((0..shown).map(|i| renderer.row(s, i)));
         let rows = match notes {
             Some(n) => observe_narrow_selection(rows, format!("narrow-review-scroll-{id}"), n),
             None => rows,
         };
-        let content = if d.wrap() {
-            rows
-        } else {
-            // Horizontal-only viewport (`ScrollAxes::X`): vertical touch/trackpad gestures pass
-            // straight through to the outer `narrow-review-scroll` without trapping.
-            el().key(format!("narrow-review-diff-x-{}", path.replace(['/', '\\', ':'], "_")))
-                .w_full()
-                .scroll_x()
-                .scroll_edge_fade(EDGE_FADE)
-                .child(rows)
-        };
+        let content = wrap_unwrapped_content(path, d.wrap(), rows);
         let remaining = total.saturating_sub(shown);
         if remaining == 0 {
             return content;
         }
         let step = remaining.min(MAX_WHOLE_ROWS);
         let (sid_more, path_more, path_open) = (id.to_owned(), path.to_owned(), path.to_owned());
-        let btn_h = if touch { 44.0 } else { 26.0 };
-        let more_label = opencode_i18n::t!("rune.diff.showBelow", count = step);
-        let open_label = opencode_i18n::t!("ui.sessionReview.openFile");
-        let more_btn = row()
-            .key("show-more")
-            .role("button")
-            .label(more_label.clone())
-            .focusable(true)
-            .focus_default(p)
-            .min_h(btn_h)
-            .px(10.0)
-            .center()
-            .radius(5.0)
-            .fill(p.layer2)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                expand_unwrapped_row_limit(&sid_more, &path_more, total);
-                if let Some(sr) = s.review_mut().sessions.get_mut(&sid_more) {
-                    sr.stamp = sr.stamp.wrapping_add(1);
-                }
-                s.on_review_changed(&sid_more);
-                tx.instant();
-            })
-            .child(text(more_label).font(UI_MED).color(p.text));
-        let open_btn = row()
-            .key("open-full-diff")
-            .role("button")
-            .label_static(open_label)
-            .focusable(true)
-            .focus_default(p)
-            .min_h(btn_h)
-            .px(10.0)
-            .center()
-            .radius(5.0)
-            .fill(p.layer2)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
-            .on_press(move |s: &mut H, tx: &mut Tx| super::open_file(s, &path_open, tx))
-            .child(text(open_label).font(UI_MED).color(p.text));
-        let footer = row()
-            .key("window-footer")
-            .w_full()
-            .px(12.0)
-            .py(8.0)
-            .gap(8.0)
-            .center_y()
-            .fill(p.bg_base)
-            .border_sides([0.5, 0.0, 0.0, 0.0], p.border)
-            .border_layout()
-            .child(text(opencode_i18n::t!("rune.terminal.paste.more", count = remaining)).font(UI_SMALL).color(p.muted))
-            .child(el().grow(1.0))
-            .child(more_btn)
-            .child(open_btn);
-        col().w_full().child(content).child(footer)
+        let more_btn =
+            unwrapped_more_button_face(p, step, touch).on_press(move |s: &mut H, tx: &mut Tx| {
+                on_expand_unwrapped(s, &sid_more, &path_more, total, tx)
+            });
+        let open_btn = unwrapped_open_button_face(p, touch)
+            .on_press(move |s: &mut H, tx: &mut Tx| super::open_file(s, &path_open, tx));
+        unwrapped_window_footer(p, content, remaining, more_btn, open_btn)
     });
     unwrapped_diff_container(p, last, body)
 }

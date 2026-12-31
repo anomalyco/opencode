@@ -35,7 +35,7 @@ impl CallActivity {
 /// a clock on an earlier failed step.
 pub fn owns_call(t: &Transcript, id: &str) -> bool {
     let last = t.messages.iter().rev().find(|m| match m {
-        Message::Notice(n) => matches!(n.kind, NoticeKind::Idle),
+        Message::Notice(n) => matches!(n.kind, NoticeKind::Idle(_)),
         _ => true,
     });
     matches!(last, Some(Message::Assistant(step)) if step.completed.is_none() && !step.has_error()

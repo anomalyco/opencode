@@ -6,6 +6,7 @@
 //! (`settings.search.focus`) focuses the field; Escape clears it, then leaves Settings. The same
 //! index answers the command palette's Settings results ([`palette`], [`reveal`]).
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use opencode_i18n::{key, t};
@@ -19,7 +20,9 @@ use crate::pages::{self, ExtensionsTab, Page};
 mod cache;
 mod view;
 
+pub(crate) use cache::Snapshot;
 pub use view::{field, results};
+pub(crate) use view::results_with;
 
 /// How many results show before "Narrow your search" (`shown`'s 60).
 const SHOWN: usize = 60;
@@ -203,12 +206,12 @@ pub fn find_by_id(s: &dyn SettingsHost, id: &str) -> Option<Entry> {
     cache::find_by_id(s, id)
 }
 
-fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> {
+fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Entry> {
     let mut out = Vec::new();
-    let servers = &inputs.servers;
-    let selected = &inputs.selected;
+    let servers = inputs.servers;
+    let selected = inputs.selected;
     let multiple = servers.len() > 1;
-    for page in crate::shell::groups(s).into_iter().flatten() {
+    for page in crate::shell::groups_with(s, inputs.plugin_pages).into_iter().flatten() {
         let label = match &page {
             Page::Plugin(id) => inputs
                 .plugin_pages
@@ -226,7 +229,9 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
             Page::Providers => "connect api key credentials",
             Page::Models => "model picker visibility",
             Page::Roles => "subagents agents general explore title model",
-            Page::Secrets => "env environment api key secret token",
+            Page::General => "preferences language spellcheck updates background tray",
+            Page::Chat => "sessions timeline messages composer defaults transcript detail code wrap",
+            Page::Terminal => "shell console font leader marks integration",
             _ => "",
         };
         let id = format!("{}::{label}", page.id());
@@ -234,18 +239,15 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
     }
     let mut add = |page: Page, target: &str, title: opencode_i18n::Key, section: Option<opencode_i18n::Key>, description: Option<opencode_i18n::Key>, keywords: &str| {
         let text = |key: opencode_i18n::Key| opencode_i18n::I18N.text(key);
-        let where_ = match (&page, section) {
-            (Page::General, s) => format!("{} / {}", Page::General.label(), s.map_or(t!("settings.general.section.general"), text)),
-            (_, Some(s)) => text(s).to_owned(),
-            _ => page.label().to_owned(),
+        let where_ = match section {
+            Some(s) => format!("{} / {}", page.label(), text(s)),
+            None => page.label().to_owned(),
         };
         let id = format!("{}:{target}", page.id());
         out.push(entry(id, &page, text(title), &where_, Some(target), keywords, description.map_or("", text), false));
     };
     // A server's own rows are indexed only for the server its pages show, while they can load
     // (`canIndexServerSettings`).
-    let new_nav = s.settings().new_navigation_enabled();
-    let proto = !new_nav && s.settings().navigation_prototype();
     // Single-source switch and choice rows share titles, descriptions, keywords, and visibility
     // predicates with their page renderers (`crate::preferences`).
     for row in crate::preferences::all() {
@@ -256,10 +258,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         add(row.page.to_page(), row.key.target, row.title, row.section, row.search_description_key(), meta.keywords);
     }
     for (page, target, title, section, description, keywords) in CUSTOM_ROWS {
-        if matches!(page, Page::Servers) && !selected.availability.can_index() {
-            continue;
-        }
-        if (proto || new_nav) && *target == "settings-tab-layout" {
+        if *target == "settings-shell" && !selected.availability.can_index() {
             continue;
         }
         add(page.clone(), target, *title, *section, *description, keywords);
@@ -297,37 +296,37 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
             "title name thread regenerate ai model automatic small",
         );
     }
-    if new_nav {
-        add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar");
-        if s.settings().new_navigation.mode != crate::new_navigation::NavMode::Tabs {
-            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed custom row details layout");
-            add(Page::General, "settings-navigation-show", key!("navigation.setting.show.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.show.description")), "show sessions window day week month custom days all");
-            add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
-        }
+    add(Page::Appearance, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("rune.settings.appearance.section.window")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal window");
+    if cfg!(windows) {
+        add(Page::Terminal, "terminal-marks", key!("rune.settings.terminal.shellIntegration.title"), None, Some(key!("rune.settings.terminal.shellIntegration.description")), "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
     }
-    if proto {
+    add(Page::Terminal, "terminal-placement", key!("rune.settings.general.row.terminalPlacement.title"), None, Some(key!("rune.settings.general.row.terminalPlacement.description")), "terminal dock side bottom");
+    if pages::experimental::mcp_apps_visible(s) {
         add(
-            Page::General,
-            "settings-navigation",
-            key!("settings.general.row.navigation.title"),
+            Page::Experimental,
+            "settings-mcp-apps",
+            key!("rune.settings.experimental.row.mcpApps.title"),
             None,
-            Some(key!("settings.general.row.navigation.description")),
-            "tabs list navigation sidebar mode layout vertical horizontal",
+            Some(key!("rune.settings.experimental.row.mcpApps.description")),
+            "mcp apps interactive views ui tools widgets",
         );
     }
-    if cfg!(windows) {
-        add(Page::General, "terminal-marks-pwsh", key!("rune.settings.general.row.terminalMarks.search"), None, None, "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
-    }
-    add(Page::General, "terminal-placement", key!("rune.settings.general.row.terminalPlacement.title"), None, Some(key!("rune.settings.general.row.terminalPlacement.description")), "terminal dock side bottom");
-    add(
-        Page::Shortcuts,
-        "terminal-leader-key",
-        key!("rune.settings.shortcuts.leader.title"),
-        None,
-        Some(key!("rune.settings.shortcuts.leader.description")),
-        "leader terminal prefix shortcuts keybind chord tmux",
-    );
     add(Page::Experimental, "record-glitches", key!("rune.settings.developer.rewind.title"), Some(key!("rune.settings.developer.title")), None, "glitch record frames developer");
+    if selected.availability.can_index() && pages::extensions::remote_gui_plugins_visible(s) {
+        add(
+            Page::Extensions,
+            pages::extensions::REMOTE_GUI_TARGET,
+            key!("rune.settings.extensions.remoteGuiPlugins.title"),
+            Some(key!("settings.extensions.tab.plugins")),
+            Some(key!("rune.settings.extensions.remoteGuiPlugins.description")),
+            "allow load remote gui plugins web bundle server ui",
+        );
+        if let Some(e) = out.last_mut() { e.subtab = Some(ExtensionsTab::Plugins); }
+    }
+    if s.settings().model_roles() {
+        out.push(entry("models:roles".into(), &Page::Roles, t!("settings.roles.title"), Page::Models.label(), None, "subagents agents general explore title model", "", false));
+    }
+    out.push(entry("projects:worktrees".into(), &Page::Worktrees, t!("settings.tab.workspaces"), Page::Projects.label(), None, "workspaces disk usage cleanup delete", "", false));
     for (tab, id, title, keywords) in [
         (ExtensionsTab::Mcps, "mcps", t!("settings.extensions.tab.mcps"), "model context protocol tools"),
         (ExtensionsTab::Plugins, "plugins", t!("settings.extensions.tab.plugins"), "extension gui built-in"),
@@ -337,11 +336,8 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         e.subtab = Some(tab);
         out.push(e);
     }
-    for b in keymap::all().iter().filter(|b| b.listed) {
-        let target = format!("shortcut-{}", b.id);
-        out.push(entry(format!("shortcut:{}", b.id), &Page::Shortcuts, &b.title(), Page::Shortcuts.label(), Some(&target), "shortcut keybind", "", false));
-    }
-    plugin_entries(s, &inputs.plugin_search, &mut out);
+    append_shortcut_entries(s, &mut out);
+    plugin_entries(s, inputs.plugin_search, inputs.resolved_pages, &mut out);
     for e in out.iter_mut().filter(|e| e.page.per_server() || e.target.as_deref() == Some("settings-shell")) {
         if multiple {
             e.owner = selected.name.clone();
@@ -365,7 +361,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
         out.push(e);
     }
     // The projects of the server the pages show, once the window has read them.
-    if selected.availability.can_index() && inputs.active_server_key == selected.key {
+    if selected.availability.can_index() && *inputs.active_server_key == selected.key {
         for project in s.projects() {
             let name = pages::projects::name(project);
             let target = format!("project-{}", project.directory);
@@ -409,16 +405,85 @@ fn entry(id: String, page: &Page, title: &str, where_: &str, target: Option<&str
     }
 }
 
+/// Appends the terminal leader key and every listed shortcut from `cached_shortcut_entries(s)`
+/// with live chord labels and searchable keywords (command id, formatted labels, or unassigned).
+fn append_shortcut_entries(s: &dyn SettingsHost, out: &mut Vec<Entry>) {
+    let shortcuts_label = Page::Shortcuts.label();
+    let unassigned = t!("settings.shortcuts.unassigned");
+    let leader_label = s.settings().terminal_leader_key().map(keymap::label).unwrap_or_default();
+    let mut leader_keywords = String::from("leader terminal prefix shortcuts keybind chord tmux ");
+    leader_keywords.push_str(if leader_label.is_empty() { unassigned } else { &leader_label });
+    let terminal_label = Page::Terminal.label();
+    let leader_where = if leader_label.is_empty() {
+        Cow::Borrowed(terminal_label)
+    } else {
+        Cow::Owned(format!("{terminal_label} · {leader_label}"))
+    };
+    out.push(entry(
+        format!("{}:terminal-leader-key", Page::Terminal.id()),
+        &Page::Terminal,
+        t!("rune.settings.shortcuts.leader.title"),
+        &leader_where,
+        Some("terminal-leader-key"),
+        &leader_keywords,
+        t!("rune.settings.shortcuts.leader.description"),
+        false,
+    ));
+    let cached = pages::shortcuts::cached_shortcut_entries(s);
+    let mut keywords = String::with_capacity(64);
+    for e in cached.entries.iter() {
+        keywords.clear();
+        keywords.push_str("shortcut keybind ");
+        keywords.push_str(&e.id);
+        let mut first_label = "";
+        for raw in e.labels.iter() {
+            let chord_label: &str = raw.as_ref();
+            if chord_label.is_empty() {
+                continue;
+            }
+            if first_label.is_empty() {
+                first_label = chord_label;
+            }
+            keywords.push(' ');
+            keywords.push_str(chord_label);
+        }
+        if first_label.is_empty() {
+            keywords.push(' ');
+            keywords.push_str(unassigned);
+        }
+        let target = format!("shortcut-{}", e.id);
+        let where_ = if first_label.is_empty() {
+            Cow::Borrowed(shortcuts_label)
+        } else {
+            Cow::Owned(format!("{shortcuts_label} · {first_label}"))
+        };
+        out.push(entry(
+            format!("shortcut:{}", e.id),
+            &Page::Shortcuts,
+            &e.title,
+            &where_,
+            Some(&target),
+            &keywords,
+            "",
+            false,
+        ));
+    }
+}
+
 /// What plugins declare: their manifests' `[[settings_search]]` rows (known before they load),
 /// their settings rows (Extensions › Plugins) and their pages' entries.
-fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], out: &mut Vec<Entry>) {
+fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], resolved: &[cache::ResolvedPage<'_>], out: &mut Vec<Entry>) {
     for e in items {
         let (page, where_) = match e.page.as_str() {
             "general" => (Page::General, format!("{} / {}", Page::General.label(), e.owner)),
             "plugins" => (Page::Extensions, Page::Extensions.label().to_owned()),
             "servers" => (Page::Servers, Page::Servers.label().to_owned()),
             id => {
-                let (key, title) = s.resolve_plugin_page(id);
+                let (key, title) = resolved
+                    .iter()
+                    .find(|(page, _)| *page == id)
+                    .map(|(_, (key, title))| (key.clone(), title.clone()))
+                    .unwrap_or_else(|| s.resolve_plugin_page(id));
                 (Page::Plugin(key), title.unwrap_or_else(|| e.owner.clone()))
             }
         };
@@ -431,22 +496,19 @@ fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], out: &mut Ve
 /// (radio cards, scale sliders, font inputs, theme picker, server-scoped controls).
 type Row = (Page, &'static str, opencode_i18n::Key, Option<opencode_i18n::Key>, Option<opencode_i18n::Key>, &'static str);
 
-const TIMELINE: Option<opencode_i18n::Key> = Some(key!("settings.timeline.title"));
-
 const CUSTOM_ROWS: &[Row] = &[
-    (Page::General, "settings-tab-layout", key!("settings.general.row.interfaceMode.title"), None, None, "top side tabs inbox sidebar mode layout vertical horizontal focus pro"),
-    (Page::General, "settings-timeline-detail", key!("settings.timeline.detail"), TIMELINE, None, "thinking reasoning tools timeline summary detailed"),
+    (Page::Chat, "settings-timeline-detail", key!("settings.timeline.detail"), Some(key!("settings.timeline.title")), None, "thinking reasoning tools timeline detail summary detailed"),
     (Page::Appearance, "settings-theme", key!("settings.general.row.theme.title"), None, None, ""),
     (Page::Appearance, "settings-ui-font", key!("settings.general.row.uiFont.title"), None, None, "interface typeface"),
     (Page::Appearance, "settings-code-font", key!("settings.general.row.font.title"), None, None, "code typeface"),
-    (Page::Appearance, "settings-terminal-font", key!("settings.general.row.terminalFont.title"), None, None, "terminal typeface"),
+    (Page::Terminal, "settings-terminal-font", key!("settings.general.row.terminalFont.title"), None, None, "terminal typeface"),
     (Page::Appearance, "settings-zoom", key!("settings.appearance.row.zoom.title"), None, None, "scale size text font larger bigger accessibility"),
     (Page::Appearance, "settings-text-renderer", key!("rune.textRendering.title"), None, Some(key!("rune.textRendering.description")), "font antialiasing smoothing windfoil directwrite cleartype retina"),
     #[cfg(not(target_arch = "wasm32"))]
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description")), "graphics gpu cpu software hardware acceleration memory remote desktop rdp vm restart"),
     #[cfg(target_arch = "wasm32")]
     (Page::Appearance, "settings-renderer", key!("rune.renderer.title"), None, Some(key!("rune.renderer.description.web")), "graphics gpu cpu software hardware acceleration memory webgpu canvas reload"),
-    (Page::Servers, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
+    (Page::Terminal, "settings-shell", key!("settings.general.row.shell.title"), None, Some(key!("settings.general.row.shell.description")), "bash zsh powershell"),
 ];
 
 /// `rankSettings`: entries any of whose words the query names, the pages first, then the
@@ -519,9 +581,7 @@ fn normalize_into(out: &mut String, value: &str) {
             out.push_str(word);
             out[start..].make_ascii_lowercase();
         } else {
-            for ch in word.chars() {
-                out.extend(ch.to_lowercase());
-            }
+            out.push_str(&opencode_search::SearchFold::default().fold(word));
         }
     }
 }
@@ -558,6 +618,10 @@ fn category_label(group: &str) -> &'static str {
 /// The results as shown: the first 60, each group's together in the order they first rank.
 fn shown(s: &dyn SettingsHost) -> (Rc<[Entry]>, bool) {
     cache::shown_cached(s)
+}
+
+fn shown_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> (Rc<[Entry]>, bool) {
+    cache::shown_cached_with(s, snap)
 }
 
 /// Opens result `e`: its page, its row scrolled to the middle and lit.
@@ -628,6 +692,7 @@ pub fn palette_settings(s: &dyn SettingsHost, query: &str) -> Vec<Entry> {
 pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if Bind::SettingsSearch.matches_tx(ev, tx) {
         tx.instant();
+        crate::pages::shortcuts::cancel_on_input_focus(s, tx);
         let pages = s.settings_pages_mut();
         pages.search.focused = false;
         pages.shortcuts.filter.focused = false;
@@ -652,23 +717,26 @@ pub fn key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !focused || !active(s) {
         return false;
     }
-    if s.settings_pages().find.collapsed_narrow
-        && matches!(ev.key, Key::Down | Key::Up)
-        && !(ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt)
-    {
+    let step = opencode_ui::popover::nav_step_tx(ev, false, tx);
+    if s.settings_pages().find.collapsed_narrow && step.is_some() {
         tx.instant();
         s.settings_pages_mut().find.collapsed_narrow = false;
         return true;
     }
     let (list, _) = shown(s);
     let at = active_index(&list, s.settings_pages().find.highlighted.as_deref());
-    let next = match ev.key {
-        _ if list.is_empty() || ev.mods.shift || ev.mods.ctrl || ev.mods.cmd || ev.mods.alt => None,
-        Key::Down => Some((at + 1) % list.len()),
-        Key::Up => Some(if at == 0 { list.len() - 1 } else { at - 1 }),
-        Key::Home => Some(0),
-        Key::End => Some(list.len() - 1),
-        _ => None,
+    let next = if list.is_empty() {
+        None
+    } else if let Some(step) = step {
+        Some(opencode_ui::popover::cycle(list.len(), Some(at), step))
+    } else if ev.mods != Default::default() {
+        None
+    } else {
+        match ev.key {
+            Key::Home => Some(0),
+            Key::End => Some(list.len() - 1),
+            _ => None,
+        }
     };
     if let Some(next) = next {
         tx.instant();

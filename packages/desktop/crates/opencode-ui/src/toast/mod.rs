@@ -13,6 +13,7 @@
 //! [`hotkey`], [`key`]) and
 //! rendering ([`view`]) operate over any host implementing [`ToastHost`].
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use rune::{Anim, Curve, Easing, El, Icon, LiveRegion, Tx};
@@ -20,11 +21,14 @@ use rune_kit::ToastStack;
 use rune_kit::toast_stack::{CONTENT_FADE_SECS, FADE_SECS, MOVE_SECS};
 use crate::palette::Pal;
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub mod split;
 mod state;
 mod view;
 
 pub use state::{
-    dismiss, dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, raise_id,
+    dismiss, dismiss_id, fail, fail_details, fail_id, from_server, hotkey, key, noted, plain, poll, raise_id,
     retitle, say, show, succeed, update_id, uploads_shown, visibility, waiting, write_title,
 };
 pub use view::{neutral_lift, view};
@@ -56,7 +60,7 @@ pub struct ActionMeta {
 /// How the toast stack clears a bottom composer or dock surface when placed in [`view`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerClearance {
-    /// No composer on screen: stay at the standard bottom offset (48 pt desktop, 16 pt narrow).
+    /// No composer on screen: stay at the standard bottom offset (32 pt desktop, 16 pt narrow).
     #[default]
     None,
     /// Active session view: lift 8 pt above `"dock"` / `"composer"` when horizontally overlapping.
@@ -150,10 +154,16 @@ pub struct Entry<C = ()> {
 
 impl<C> Entry<C> {
     /// Creates a minimal toast entry with `title`, optional `description`, and `persistent` flag.
+    #[inline]
     pub fn new(title: impl Into<String>, description: Option<String>, persistent: bool) -> Self {
+        Self::new_inner(title.into(), description, persistent)
+    }
+
+    #[inline(never)]
+    fn new_inner(title: String, description: Option<String>, persistent: bool) -> Self {
         Self {
             id: 0,
-            title: title.into(),
+            title,
             description,
             quote: None,
             next: None,
@@ -180,6 +190,9 @@ pub enum Shown<C = ()> {
 pub struct StatusToast<C = ()> {
     pub stack: ToastStack<Shown<C>>,
     pulse: state::Pulse,
+    /// Earliest pending pulse or expiry deadline currently armed under `TOAST_WAKE_KEY`
+    /// (`Cell` so syncing never dirties `rune::Tracked<StatusToast>`).
+    armed_wake: Cell<Option<f64>>,
 }
 
 impl<C> Default for StatusToast<C> {
@@ -190,7 +203,11 @@ impl<C> Default for StatusToast<C> {
 
 impl<C> StatusToast<C> {
     pub fn new() -> Self {
-        Self { stack: ToastStack::default(), pulse: state::Pulse::default() }
+        Self {
+            stack: ToastStack::default(),
+            pulse: state::Pulse::default(),
+            armed_wake: Cell::new(None),
+        }
     }
 
     /// The newest status toast.

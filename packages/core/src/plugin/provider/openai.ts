@@ -62,7 +62,7 @@ const browser = (app: App.Info) =>
     method: {
       id: browserMethodID,
       type: "oauth",
-      label: "Codex browser (legacy)",
+      label: "Codex browser",
     },
     authorize: () =>
       Effect.gen(function* () {
@@ -77,7 +77,7 @@ const browser = (app: App.Info) =>
             response.writeHead(404).end("Not found")
             return
           }
-          const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+          const error = url.searchParams.get("error_description") || url.searchParams.get("error")
           const value = url.searchParams.get("code")
           if (error) {
             Deferred.doneUnsafe(code, Exit.fail(new Error(error)))
@@ -136,7 +136,7 @@ function listen(server: Server) {
               Effect.catchIf(addressInUse, () =>
                 Effect.fail(
                   new Error(
-                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code, then try again.`,
                   ),
                 ),
               ),
@@ -188,7 +188,7 @@ const headless = (app: App.Info) =>
     method: {
       id: headlessMethodID,
       type: "oauth",
-      label: "Codex device code (legacy)",
+      label: "Codex device code",
     },
     authorize: () =>
       Effect.gen(function* () {
@@ -292,28 +292,20 @@ export const OpenAIPlugin = define({
       })
     })
     yield* ctx.model.transform((models) => {
+      if (!chatgpt) return
       for (const model of models.list(Provider.ID.openai)) {
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
           const apiID = draft.modelID ?? draft.id
-          if (apiID === "gpt-6.3-astra" && !draft.variants.some((variant) => variant.id === "persistent")) {
-            draft.variants = [
-              ...draft.variants,
-              {
-                id: Model.VariantID.make("persistent"),
-                settings: {
-                  reasoningEffort: "disabled",
-                  reasoningSummary: "auto",
-                  include: ["reasoning.encrypted_content"],
-                },
-              },
-            ]
-          }
-          if (!chatgpt) return
           if (plan.current) {
-            if (plan.current.has(draft.id)) draft.cost = []
-            else draft.enabled = false
+            if (!plan.current.has(draft.id)) {
+              draft.enabled = false
+              return
+            }
+            const modalities = plan.current.get(draft.id)
+            if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
+            draft.cost = []
             return
           }
           if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(draft.body?.reasoning)) {
@@ -357,7 +349,7 @@ export const OpenAIPlugin = define({
       Effect.sync(() => {
         delete evt.options.maxTokens
       })
-    for (const name of ["context", "compaction"] as const)
+    for (const name of ["context", "compaction", "generate"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
     yield* ProviderRefresh.onSwitch(
       "openai",

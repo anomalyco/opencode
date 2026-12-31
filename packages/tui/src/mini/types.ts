@@ -179,7 +179,7 @@ export type FooterState = {
   status: string
   notice: string
   model: string
-  usage: { tokens: number; percent?: number; cost?: number } | undefined
+  usage: { tokens: number; percent?: number; cacheHitPercent?: number; cost?: number } | undefined
   first: boolean
   interrupt: number
   exit: number

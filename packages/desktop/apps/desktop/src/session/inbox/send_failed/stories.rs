@@ -56,6 +56,21 @@ pub(crate) fn queued_long(s: &mut App) {
     s.send_failed(FIRST, &opencode_kit::wire_error::WireError::new("POST", "/prompt", opencode_kit::wire_error::WireKind::TimedOut));
 }
 
+/// A steer sent during a turn, still waiting for the server's receipt.
+fn slow(s: &mut App) {
+    crate::scenes::busy_scene(s);
+    s.fixture_run.playback.clear();
+    let Route::Session { id: sid, .. } = (*s.route).clone() else { return };
+    let body = "And then take the train on Sunday.";
+    s.inboxes.entry(sid.clone()).or_default().upsert(opencode_kit::model::InboxItem {
+        id: FIRST.into(), text: body.into(), delivery: opencode_kit::model::Delivery::Steer, files: vec![],
+    });
+    let mut sent = Sent::new(&sid, FIRST, Entry::of(&TextEdit::new(body)), vec![], vec![], true);
+    sent.journaled = true;
+    sent.phase = super::Phase::Sending { by: 0, then: None, handoff: 1, slow: super::SlowSend::Slow };
+    s.unsent.note(sent);
+}
+
 fn open(s: &mut App, _: &mut Play<App>) { setup(s); }
 
 fn offline(s:&mut App) {
@@ -96,6 +111,7 @@ fn waiting(s: &mut App) {
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+    ("send-slow", slow),
     ("send-unconfirmed", setup),
     ("outbox-offline", offline),
     ("outbox-waiting", waiting),

@@ -361,20 +361,98 @@ pub fn workspace_removed_since(after_seq: u64) -> (u64, Vec<(String, String)>) {
 
 // ── Plugin options from opencode.json / /api/config ──────────────────────────────────────────────
 
-static SERVER_OPTIONS: OnceLock<Mutex<BTreeMap<String, Value>>> = OnceLock::new();
-#[cfg(not(target_arch = "wasm32"))]
-static LOCAL_OPTIONS: OnceLock<BTreeMap<String, Value>> = OnceLock::new();
+#[derive(Default)]
+struct ServerOptions {
+    content_id: u64,
+    values: BTreeMap<String, Value>,
+}
 
-/// Extracts per-plugin options from `/api/config` documents (called when config loads).
-pub fn update_from_config(config: &Value) {
+static SERVER_OPTIONS: OnceLock<Mutex<ServerOptions>> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CachedLocalOptions {
+    stamp: u64,
+    rev: u64,
+    values: BTreeMap<String, Value>,
+    dirty: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static LOCAL_OPTIONS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+#[cfg(not(target_arch = "wasm32"))]
+static LOCAL_OPTIONS: Mutex<Option<CachedLocalOptions>> = Mutex::new(None);
+
+/// Marks cached local `opencode.json` plugin options stale so the next read re-checks file mtimes.
+pub fn invalidate_local_options() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        LOCAL_OPTIONS_REV.fetch_add(1, std::sync::atomic::Ordering::Release);
+        let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(cached) = guard.as_mut() {
+            cached.dirty = true;
+        }
+    }
+}
+
+fn collect_config_options(config: &Value) -> BTreeMap<String, Value> {
     let docs = config.as_array().or_else(|| config["data"].as_array());
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
     for entry in docs.into_iter().flatten() {
         let info = if entry["type"] == "document" { &entry["info"] } else { entry };
         extract_plugin_options(info, &mut merged);
     }
-    let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    *store.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = merged;
+    merged
+}
+
+/// Extracts per-plugin options from `/api/config` documents (called when config loads).
+pub fn update_from_config(config: &Value) {
+    update_from_config_cached(0, config);
+}
+
+/// Extracts per-plugin options from `/api/config` documents and tags them with `content_id`
+/// so subsequent server switches can detect when process-global plugin options match.
+pub fn update_from_config_cached(content_id: u64, config: &Value) {
+    let merged = collect_config_options(config);
+    let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(ServerOptions::default()));
+    let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.content_id = content_id;
+    guard.values = merged;
+}
+
+/// Whether cached server plugin options already reflect `content_id`.
+pub fn has_config_content_id(content_id: u64) -> bool {
+    if content_id == 0 {
+        return false;
+    }
+    let Some(store) = SERVER_OPTIONS.get() else {
+        return false;
+    };
+    let guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.content_id == content_id
+}
+
+/// Updates cached server plugin options directly from a compact `/api/config` JSON string,
+/// returning in O(1) with zero allocations when `content_id` matches the last applied config
+/// or when `raw` contains no plugin option keys.
+pub fn update_from_config_str(content_id: u64, raw: &str) {
+    let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(ServerOptions::default()));
+    {
+        let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if content_id != 0 && guard.content_id == content_id {
+            return;
+        }
+        if !raw.contains("plugin") && !raw.contains("\\u") {
+            guard.values.clear();
+            guard.content_id = content_id;
+            return;
+        }
+    }
+    let merged = serde_json::from_str::<Value>(raw)
+        .map(|val| collect_config_options(&val))
+        .unwrap_or_default();
+    let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.values = merged;
+    guard.content_id = content_id;
 }
 
 /// Returns the user-configured options object for `plugin_id` from cached `opencode.json` +
@@ -383,15 +461,37 @@ pub fn update_from_config(config: &Value) {
 pub fn plugin_options(plugin_id: &str) -> Value {
     let mut merged = Map::new();
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(local) = LOCAL_OPTIONS.get_or_init(load_all_local_options).get(plugin_id)
-        && let Some(obj) = local.as_object()
     {
-        // `merged` is still empty: one `Map` clone keeps `preserve_order` key order exactly.
-        merged.clone_from(obj);
+        let (need_check, prev_stamp, rev) = {
+            let guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                guard.as_ref().is_none_or(|c| c.dirty),
+                guard.as_ref().map(|c| c.stamp),
+                LOCAL_OPTIONS_REV.load(std::sync::atomic::Ordering::Acquire),
+            )
+        };
+        if need_check {
+            // Compute filesystem mtimes and parse JSON strictly off-lock.
+            let stamp = local_options_stamp();
+            let reloaded = if prev_stamp != Some(stamp) { Some(load_all_local_options()) } else { None };
+            let cur_rev = LOCAL_OPTIONS_REV.load(std::sync::atomic::Ordering::Acquire);
+            let mut guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let still_fresh = cur_rev == rev && guard.as_ref().is_none_or(|c| c.rev <= rev);
+            if still_fresh {
+                match reloaded {
+                    Some(values) => *guard = Some(CachedLocalOptions { stamp, rev, values, dirty: false }),
+                    None => if let Some(c) = guard.as_mut() { c.rev = rev; c.dirty = false; },
+                }
+            }
+        }
+        let guard = LOCAL_OPTIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(obj) = guard.as_ref().and_then(|c| c.values.get(plugin_id)).and_then(Value::as_object) {
+            merged.clone_from(obj);
+        }
     }
     if let Some(store) = SERVER_OPTIONS.get() {
         let guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(obj) = guard.get(plugin_id).and_then(Value::as_object) {
+        if let Some(obj) = guard.values.get(plugin_id).and_then(Value::as_object) {
             // Overrides keep a local key's slot (`IndexMap::insert`), new keys append.
             for (k, v) in obj {
                 merged.insert(k.clone(), v.clone());
@@ -449,23 +549,64 @@ fn merge_into(out: &mut BTreeMap<String, Value>, id: &str, val: &Value) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn load_all_local_options() -> BTreeMap<String, Value> {
-    let mut dirs = Vec::new();
+fn local_option_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::with_capacity(3);
+    // Keep the last occurrence of any duplicate path because `load_all_local_options`
+    // merges entries in order with later directories overriding earlier ones.
+    let mut push_last = |p: PathBuf| {
+        dirs.retain(|d| d.as_path() != p.as_path());
+        dirs.push(p);
+    };
     if let Some(cfg_dir) = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        dirs.push(PathBuf::from(cfg_dir));
+        push_last(PathBuf::from(cfg_dir));
     }
     let home = crate::dirs::home();
     if !home.is_empty() {
-        dirs.push(PathBuf::from(&home).join(".config").join("opencode"));
+        push_last(PathBuf::from(&home).join(".config").join("opencode"));
     }
     if let Some(cfg) = crate::dirs::config() {
-        dirs.push(cfg);
+        push_last(cfg);
     }
+    dirs
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_options_stamp() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for dir in local_option_dirs() {
+        for name in ["opencode.json", "opencode.jsonc"] {
+            let path = dir.join(name);
+            path.hash(&mut h);
+            if let Ok(meta) = std::fs::metadata(&path) {
+                true.hash(&mut h);
+                meta.len().hash(&mut h);
+                if let Ok(mtime) = meta.modified()
+                    && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                {
+                    (dur.as_secs(), dur.subsec_nanos()).hash(&mut h);
+                }
+            } else {
+                false.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_all_local_options() -> BTreeMap<String, Value> {
     let mut merged: BTreeMap<String, Value> = BTreeMap::new();
-    for dir in dirs {
+    for dir in local_option_dirs() {
         for name in ["opencode.json", "opencode.jsonc"] {
             let path = dir.join(name);
             let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+            // All four keys read by `extract_plugin_options` (`plugin_options`, `pluginOptions`,
+            // `plugin`, `plugins`) share the lowercase ASCII prefix `"plugin"`, and parse errors
+            // are ignored below, so only `\uXXXX` escapes can match without that literal substring.
+            if !raw.contains("plugin") && !raw.contains("\\u") {
+                continue;
+            }
             let stripped = strip_jsonc(&raw);
             if let Ok(doc) = serde_json::from_str::<Value>(&stripped) {
                 extract_plugin_options(&doc, &mut merged);

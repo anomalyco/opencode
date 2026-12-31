@@ -8,10 +8,11 @@
 
 use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
-use serde_json::Value;
 use session_view::turn_diff::{State as View, TurnDiffFile};
 
 use crate::App;
@@ -37,14 +38,14 @@ const OFF_THREAD_DROP_BYTES: usize = 256 << 10;
 /// Minimum `HashMap` capacity kept before `shrink_to_fit` runs on `states`.
 const STATES_SHRINK_FLOOR: usize = 16;
 
-/// Lookup trait enabling allocation-free `(session, from)` queries into `TurnDiffs::states`.
+/// Lookup trait enabling allocation-free `(server, session, from)` queries into `TurnDiffs::states`.
 trait PromptKey {
-    fn pair(&self) -> (&str, &str);
+    fn triple(&self) -> (&str, &str, &str);
 }
 
 impl PartialEq for dyn PromptKey + '_ {
     fn eq(&self, other: &Self) -> bool {
-        self.pair() == other.pair()
+        self.triple() == other.triple()
     }
 }
 
@@ -52,34 +53,34 @@ impl Eq for dyn PromptKey + '_ {}
 
 impl Hash for dyn PromptKey + '_ {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.pair().hash(state);
+        self.triple().hash(state);
     }
 }
 
 #[derive(Clone, Eq)]
-struct Key(Box<str>, Box<str>);
+struct Key(ServerKey, Box<str>, Box<str>);
 
 impl Key {
-    fn new(session: &str, from: &str) -> Self {
-        Self(session.into(), from.into())
+    fn new(server: ServerKey, session: &str, from: &str) -> Self {
+        Self(server, session.into(), from.into())
     }
 }
 
 impl PromptKey for Key {
-    fn pair(&self) -> (&str, &str) {
-        (&self.0, &self.1)
+    fn triple(&self) -> (&str, &str, &str) {
+        (self.0.as_str(), &self.1, &self.2)
     }
 }
 
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        self.pair() == other.pair()
+        self.triple() == other.triple()
     }
 }
 
 impl Hash for Key {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.pair().hash(state);
+        self.triple().hash(state);
     }
 }
 
@@ -89,11 +90,11 @@ impl<'a> Borrow<dyn PromptKey + 'a> for Key {
     }
 }
 
-struct KeyRef<'a>(&'a str, &'a str);
+struct KeyRef<'a>(&'a str, &'a str, &'a str);
 
 impl PromptKey for KeyRef<'_> {
-    fn pair(&self) -> (&str, &str) {
-        (self.0, self.1)
+    fn triple(&self) -> (&str, &str, &str) {
+        (self.0, self.1, self.2)
     }
 }
 
@@ -103,10 +104,49 @@ enum State {
     Failed { seq: Cell<u64> },
 }
 
-/// Converts raw `FileDiff.Info` JSON objects into exact-fit typed `TurnDiffFile` entries on the
-/// worker thread so `serde_json` `IndexMap`s are dropped before touching `TurnDiffs`.
-fn parse_turn_diffs(raw: Vec<Value>) -> Box<[TurnDiffFile]> {
-    raw.into_iter().map(TurnDiffFile::from_value).collect::<Vec<_>>().into_boxed_slice()
+enum StateEvent {
+    Start,
+    Loaded { diffs: Box<[TurnDiffFile]>, bytes: usize, seq: u64, seen_epoch: u64 },
+    Failed { seq: u64 },
+    CancelLoading,
+    Forget,
+}
+
+enum StateEffect {
+    Retire { diffs: Box<[TurnDiffFile]>, bytes: usize },
+}
+
+impl State {
+    /// Explicit transition for a single diff cache entry (`None` represents the idle/absent slot).
+    fn step(slot: &mut Option<Self>, event: StateEvent) -> Option<StateEffect> {
+        if matches!(event, StateEvent::CancelLoading) && !matches!(slot, Some(Self::Loading)) {
+            return None;
+        }
+        let next = match event {
+            StateEvent::Start => Some(Self::Loading),
+            StateEvent::Loaded { diffs, bytes, seq, seen_epoch } => {
+                Some(Self::Ready { diffs, bytes, seq: Cell::new(seq), seen_epoch: Cell::new(seen_epoch) })
+            }
+            StateEvent::Failed { seq } => Some(Self::Failed { seq: Cell::new(seq) }),
+            StateEvent::CancelLoading | StateEvent::Forget => None,
+        };
+        match std::mem::replace(slot, next) {
+            Some(Self::Ready { diffs, bytes, .. }) => Some(StateEffect::Retire { diffs, bytes }),
+            _ => None,
+        }
+    }
+}
+
+fn step_occupied(state: &mut State, event: StateEvent) -> (bool, Option<StateEffect>) {
+    let mut slot = Some(std::mem::replace(state, State::Loading));
+    let effect = State::step(&mut slot, event);
+    match slot {
+        Some(next) => {
+            *state = next;
+            (true, effect)
+        }
+        None => (false, effect),
+    }
 }
 
 /// Exact heap bytes owned by the typed `TurnDiffFile` slice and its boxed strings.
@@ -134,13 +174,15 @@ fn maybe_shrink_states(states: &mut FxHashMap<Key, State>) {
     }
 }
 
-/// By session and first prompt.
+/// By server, session, and first prompt.
 #[derive(Default)]
 pub struct TurnDiffs {
     states: FxHashMap<Key, State>,
     seq: Cell<u64>,
-    /// Incremented by `poll_turn_diffs` only when at least one `view()` ran since the previous
-    /// poll, so idle ticks and async completions never age out still-mounted rows.
+    /// Incremented by `evict_stale_turn_diffs` on each poll when at least one `view()` ran since
+    /// the previous poll (via `Cell<u64>`, without bumping `Tracked<TurnDiffs>`), so idle ticks and
+    /// async completions never age out still-mounted rows while cached-only views still age out
+    /// cold ones.
     epoch: Cell<u64>,
     view_stamp: Cell<u64>,
     last_poll_view_stamp: Cell<u64>,
@@ -151,6 +193,7 @@ pub struct TurnDiffs {
 
 impl TurnDiffs {
     /// Sum of cached heap bytes across all `State::Ready` turn-diff entries.
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
         self.states.values().fold(0usize, |acc, st| match st {
             State::Ready { bytes, .. } => acc.saturating_add(*bytes),
@@ -237,13 +280,33 @@ impl TurnDiffs {
         }
     }
 
+    fn step_key(&mut self, key: Key, event: StateEvent) -> Option<StateEffect> {
+        match self.states.entry(key) {
+            Entry::Occupied(mut occ) => {
+                let (stay, effect) = step_occupied(occ.get_mut(), event);
+                if !stay {
+                    occ.remove();
+                }
+                effect
+            }
+            Entry::Vacant(vac) => {
+                let mut slot = None;
+                let effect = State::step(&mut slot, event);
+                if let Some(next) = slot {
+                    vac.insert(next);
+                }
+                effect
+            }
+        }
+    }
+
     fn insert_ready(&mut self, key: Key, diffs: Box<[TurnDiffFile]>, bytes: usize) {
-        let seq = Cell::new(self.next_seq());
-        let seen_epoch = Cell::new(self.epoch.get());
+        let seq = self.next_seq();
+        let seen_epoch = self.epoch.get();
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
-        if let Some(State::Ready { diffs: old, bytes: old_bytes, .. }) =
-            self.states.insert(key.clone(), State::Ready { diffs, bytes, seq, seen_epoch })
+        if let Some(StateEffect::Retire { diffs: old, bytes: old_bytes }) =
+            self.step_key(key.clone(), StateEvent::Loaded { diffs, bytes, seq, seen_epoch })
         {
             evicted_bytes = evicted_bytes.saturating_add(old_bytes);
             evicted.push(old);
@@ -254,10 +317,10 @@ impl TurnDiffs {
     }
 
     fn insert_failed(&mut self, key: Key) {
-        let seq = Cell::new(self.next_seq());
+        let seq = self.next_seq();
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
-        if let Some(State::Ready { diffs, bytes, .. }) = self.states.insert(key.clone(), State::Failed { seq }) {
+        if let Some(StateEffect::Retire { diffs, bytes }) = self.step_key(key.clone(), StateEvent::Failed { seq }) {
             evicted_bytes = bytes;
             evicted.push(diffs);
         }
@@ -282,8 +345,12 @@ impl TurnDiffs {
 
     pub fn view(&self, session: &str, from: &str) -> View<'_> {
         self.view_stamp.set(self.view_stamp.get().wrapping_add(1));
-        let lookup: &dyn PromptKey = &KeyRef(session, from);
-        match self.states.get(lookup) {
+        let server = crate::servers::runtime::current();
+        let entry = {
+            let lookup: &dyn PromptKey = &KeyRef(server.as_str(), session, from);
+            self.states.get(lookup)
+        };
+        match entry {
             Some(State::Ready { diffs, seq, seen_epoch, .. }) => {
                 seq.set(self.next_seq());
                 seen_epoch.set(self.epoch.get());
@@ -296,8 +363,8 @@ impl TurnDiffs {
             Some(State::Loading) => View::Loading,
             None => {
                 let mut wanted = self.wanted.borrow_mut();
-                if !wanted.iter().any(|k| k.pair() == (session, from)) {
-                    wanted.push(Key::new(session, from));
+                if !wanted.iter().any(|k| k.triple() == (server.as_str(), session, from)) {
+                    wanted.push(Key::new(server, session, from));
                     if let Some(w) = &self.waker {
                         w();
                     }
@@ -309,22 +376,31 @@ impl TurnDiffs {
 
     /// True when at least one finished turn in `session` has cached `State::Ready` diffs.
     pub fn has_ready_for(&self, session: &str) -> bool {
+        if self.states.is_empty() {
+            return false;
+        }
+        let server = crate::servers::runtime::current();
         self.states
             .iter()
-            .any(|(k, st)| &*k.0 == session && matches!(st, State::Ready { .. }))
+            .any(|(k, st)| k.0 == server && &*k.1 == session && matches!(st, State::Ready { .. }))
     }
 
     /// Order-independent stamp of `State::Ready` turn diffs for `session` (`0` when none),
     /// unaffected by other sessions or no-change polls.
     pub fn ready_stamp(&self, session: &str) -> u64 {
+        if self.states.is_empty() {
+            return 0;
+        }
+        let server = crate::servers::runtime::current();
         let mut sum = 0u64;
         let mut count = 0u64;
         for (k, st) in &self.states {
-            if &*k.0 == session
+            if k.0 == server
+                && &*k.1 == session
                 && let State::Ready { diffs, bytes, .. } = st
             {
                 let mut h = DefaultHasher::new();
-                (&*k.1, diffs.as_ptr().addr(), diffs.len(), *bytes).hash(&mut h);
+                (&*k.2, diffs.as_ptr().addr(), diffs.len(), *bytes).hash(&mut h);
                 sum = sum.wrapping_add(h.finish());
                 count += 1;
             }
@@ -338,17 +414,18 @@ impl TurnDiffs {
         if self.states.is_empty() {
             return 0;
         }
+        let server = crate::servers::runtime::current();
         let mut sum = 0u64;
         let mut count = 0u64;
         for (k, st) in &self.states {
-            if &*k.0 == session {
+            if k.0 == server && &*k.1 == session {
                 let mut h = DefaultHasher::new();
                 match st {
-                    State::Loading => (0u8, &*k.1, 0usize, 0usize, 0usize).hash(&mut h),
+                    State::Loading => (0u8, &*k.2, 0usize, 0usize, 0usize).hash(&mut h),
                     State::Ready { diffs, bytes, .. } => {
-                        (1u8, &*k.1, diffs.as_ptr().addr(), diffs.len(), *bytes).hash(&mut h);
+                        (1u8, &*k.2, diffs.as_ptr().addr(), diffs.len(), *bytes).hash(&mut h);
                     }
-                    State::Failed { .. } => (2u8, &*k.1, 0usize, 0usize, 0usize).hash(&mut h),
+                    State::Failed { .. } => (2u8, &*k.2, 0usize, 0usize, 0usize).hash(&mut h),
                 }
                 sum = sum.wrapping_add(h.finish());
                 count += 1;
@@ -366,7 +443,8 @@ impl TurnDiffs {
         path: &str,
         directory: Option<&str>,
     ) -> Option<&TurnDiffFile> {
-        let lookup: &dyn PromptKey = &KeyRef(session, from);
+        let server = crate::servers::runtime::current();
+        let lookup: &dyn PromptKey = &KeyRef(server.as_str(), session, from);
         let State::Ready { diffs, .. } = self.states.get(lookup)? else {
             return None;
         };
@@ -386,29 +464,32 @@ impl TurnDiffs {
     }
 
     pub fn retry(&mut self, session: &str, from: &str) {
-        let lookup: &dyn PromptKey = &KeyRef(session, from);
-        if let Some(State::Ready { diffs, bytes, .. }) = self.states.remove(lookup) {
+        let server = crate::servers::runtime::current();
+        let lookup: &dyn PromptKey = &KeyRef(server.as_str(), session, from);
+        let mut slot = self.states.remove(lookup);
+        if let Some(StateEffect::Retire { diffs, bytes }) = State::step(&mut slot, StateEvent::Forget) {
             retire_diffs(vec![diffs], bytes);
         }
         maybe_shrink_states(&mut self.states);
     }
 
     pub fn has_any(&self, pred: &dyn Fn(&str) -> bool) -> bool {
-        self.states.keys().any(|k| pred(&k.0))
+        self.states.keys().any(|k| pred(&k.1))
     }
 
     pub fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
         self.states.retain(|k, state| {
-            if keep(&k.0) {
+            if keep(&k.1) {
                 return true;
             }
-            if let State::Ready { diffs, bytes, .. } = state {
-                evicted_bytes = evicted_bytes.saturating_add(*bytes);
-                evicted.push(std::mem::take(diffs));
+            let (stay, effect) = step_occupied(state, StateEvent::Forget);
+            if let Some(StateEffect::Retire { diffs, bytes }) = effect {
+                evicted_bytes = evicted_bytes.saturating_add(bytes);
+                evicted.push(diffs);
             }
-            false
+            stay
         });
         maybe_shrink_states(&mut self.states);
         retire_diffs(evicted, evicted_bytes);
@@ -418,20 +499,76 @@ impl TurnDiffs {
         self.retain(&|s| s != session);
     }
 
+    /// True when any in-flight `State::Loading` fetch belongs to `server` (or an aliased peer).
+    pub(crate) fn has_loading(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.iter().any(|(k, st)| matches!(st, State::Loading) && same(&k.0, server))
+    }
+
+    /// Drops interrupted `State::Loading` entries for `server` via [`State::step`] while keeping
+    /// `Ready` and `Failed` entries intact after `refit` drops the old server's job queue.
+    pub(crate) fn cancel_loading(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.retain(|k, state| {
+            if !matches!(state, State::Loading) || !same(&k.0, server) {
+                return true;
+            }
+            let (stay, _) = step_occupied(state, StateEvent::CancelLoading);
+            stay
+        });
+        maybe_shrink_states(&mut self.states);
+    }
+
+    /// True when any cached diff state or queued fetch belongs to `server` (or an aliased peer).
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.states.keys().any(|k| same(&k.0, server))
+            || self.wanted.borrow().iter().any(|k| same(&k.0, server))
+    }
+
+    /// Drops cached diff states and queued fetches for `server`, retiring evicted slices off the UI
+    /// thread when they reach [`OFF_THREAD_DROP_BYTES`].
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        let wanted = self.wanted.get_mut();
+        wanted.retain(|k| !same(&k.0, server));
+        if wanted.is_empty() && wanted.capacity() > 0 {
+            wanted.shrink_to_fit();
+        }
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
+        self.states.retain(|k, state| {
+            if !same(&k.0, server) {
+                return true;
+            }
+            let (stay, effect) = step_occupied(state, StateEvent::Forget);
+            if let Some(StateEffect::Retire { diffs, bytes }) = effect {
+                evicted_bytes = evicted_bytes.saturating_add(bytes);
+                evicted.push(diffs);
+            }
+            stay
+        });
+        maybe_shrink_states(&mut self.states);
+        retire_diffs(evicted, evicted_bytes);
+    }
+
     /// Fast read-only pre-check for [`Self::trim_cold`] so clean windows never bump `Tracked`.
     pub fn has_trimmable(&self, active_sid: Option<&str>, full_rest: bool) -> bool {
+        if self.states.is_empty() {
+            return false;
+        }
+        let current_srv = crate::servers::runtime::current();
+        let is_active = |k: &Key| k.0 == current_srv && active_sid == Some(&*k.1);
         if full_rest {
             let hot_floor = self.epoch.get().saturating_sub(1);
             return self.states.iter().any(|(k, st)| match st {
-                State::Ready { seen_epoch, .. } => {
-                    active_sid != Some(&*k.0) || seen_epoch.get() < hot_floor
-                }
+                State::Ready { seen_epoch, .. } => !is_active(k) || seen_epoch.get() < hot_floor,
                 _ => false,
             });
         }
         let mut off_tab_bytes = 0usize;
         for (k, st) in &self.states {
-            if active_sid != Some(&*k.0)
+            if !is_active(k)
                 && let State::Ready { bytes, .. } = st
             {
                 off_tab_bytes = off_tab_bytes.saturating_add(*bytes);
@@ -448,13 +585,15 @@ impl TurnDiffs {
     /// `active_sid` is `None`); on `Active` / `Maintenance`, preserves active-tab diffs under
     /// [`READY_MAX_BYTES`] and trims only off-tab entries down to [`COLD_TRIM_BUDGET`] (`1 MiB`).
     pub fn trim_cold(&mut self, active_sid: Option<&str>, full_rest: bool) {
+        let current_srv = crate::servers::runtime::current();
+        let is_active = |k: &Key| k.0 == current_srv && active_sid == Some(&*k.1);
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
         if full_rest {
             let hot_floor = self.epoch.get().saturating_sub(1);
             self.states.retain(|k, st| {
                 if let State::Ready { diffs, bytes, seen_epoch, .. } = st
-                    && (active_sid != Some(&*k.0) || seen_epoch.get() < hot_floor)
+                    && (!is_active(k) || seen_epoch.get() < hot_floor)
                 {
                     evicted_bytes = evicted_bytes.saturating_add(*bytes);
                     evicted.push(std::mem::take(diffs));
@@ -464,7 +603,7 @@ impl TurnDiffs {
             });
         } else {
             let mut off_tab_bytes = self.states.iter().fold(0usize, |acc, (k, st)| match st {
-                State::Ready { bytes, .. } if active_sid != Some(&*k.0) => acc.saturating_add(*bytes),
+                State::Ready { bytes, .. } if !is_active(k) => acc.saturating_add(*bytes),
                 _ => acc,
             });
             while off_tab_bytes > COLD_TRIM_BUDGET {
@@ -472,7 +611,7 @@ impl TurnDiffs {
                     .states
                     .iter()
                     .filter_map(|(k, st)| match st {
-                        State::Ready { seq, .. } if active_sid != Some(&*k.0) => Some((k, seq.get())),
+                        State::Ready { seq, .. } if !is_active(k) => Some((k, seq.get())),
                         _ => None,
                     })
                     .min_by_key(|&(_, seq)| seq)
@@ -550,59 +689,78 @@ fn same_diff_path(a: &str, b: &str, dir: Option<&str>, raw_a: &str, raw_b: &str)
 }
 
 impl App {
-    /// Starts reading the diffs drawing asked for; true when one landed or failed at once.
-    /// Avoids mutating `Tracked<TurnDiffs>` on no-change polls.
-    pub fn poll_turn_diffs(&mut self) -> bool {
+    /// Advances `epoch` via `Cell<u64>` and evicts cold ready entries past the cache budget,
+    /// mutating `Tracked<TurnDiffs>` only after an untracked read confirms at least one entry will
+    /// be removed.
+    fn evict_stale_turn_diffs(&mut self) {
         let should_evict = {
             let td = rune::Tracked::untracked(&self.turn_diffs);
             td.advance_epoch() && td.needs_evict_ready()
         };
-        if should_evict {
-            let mut evicted = Vec::new();
-            let mut evicted_bytes = 0usize;
-            self.turn_diffs.evict_ready(None, &mut evicted, &mut evicted_bytes);
-            if !evicted.is_empty() {
-                maybe_shrink_states(&mut self.turn_diffs.states);
-                retire_diffs(evicted, evicted_bytes);
-            }
+        if !should_evict {
+            return;
         }
-        let wanted = std::mem::take(&mut *rune::Tracked::untracked(&self.turn_diffs).wanted.borrow_mut());
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
+        let td = &mut *self.turn_diffs;
+        td.evict_ready(None, &mut evicted, &mut evicted_bytes);
+        if !evicted.is_empty() {
+            maybe_shrink_states(&mut td.states);
+            retire_diffs(evicted, evicted_bytes);
+        }
+    }
+
+    /// Starts reading the diffs drawing asked for; true when one landed or failed at once.
+    /// Runs `evict_stale_turn_diffs` independently of `wanted` so cached-only views still age out
+    /// cold entries when over budget, while performing zero `Tracked<TurnDiffs>` mutations on idle
+    /// or under-budget polls with an empty `wanted` queue.
+    pub fn poll_turn_diffs(&mut self) -> bool {
+        self.evict_stale_turn_diffs();
+        let wanted = {
+            let td = rune::Tracked::untracked(&self.turn_diffs);
+            if td.wanted.borrow().is_empty() {
+                return false;
+            }
+            std::mem::take(&mut *td.wanted.borrow_mut())
+        };
         let mut changed = false;
         for key in wanted {
             if rune::Tracked::untracked(&self.turn_diffs).states.contains_key(&key) {
                 continue;
             }
-            if !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) {
-                self.turn_diffs.insert_failed(key);
-                changed = true;
-                continue;
-            }
-            let path = format!(
-                "/api/session/{}/diff?from={}&context={}",
-                crate::switcher::encode(&key.0),
-                crate::switcher::encode(&key.1),
-                crate::code_view::data::review::FULL_DIFF_CONTEXT,
-            );
-            self.turn_diffs.states.insert(key.clone(), State::Loading);
-            self.job(move |server| {
-                let loaded = match server.get_within(&path, std::time::Duration::from_secs(30)) {
-                    Ok(mut v) => v
-                        .get_mut("data")
-                        .and_then(Value::as_array_mut)
-                        .map(std::mem::take)
-                        .or_else(|| v.as_array_mut().map(std::mem::take))
-                        .map(|raw| {
-                            let diffs = parse_turn_diffs(raw);
+            let srv = key.0.clone();
+            changed |= crate::servers::runtime::with_server_no_snap(self, &srv, |s| {
+                if !matches!(*rune::Tracked::untracked(&s.source), crate::Source::Live { .. }) {
+                    s.turn_diffs.insert_failed(key);
+                    return true;
+                }
+                let path = format!(
+                    "/api/session/{}/diff?from={}&context={}",
+                    crate::switcher::encode(&key.1),
+                    crate::switcher::encode(&key.2),
+                    crate::code_view::data::review::FULL_DIFF_CONTEXT,
+                );
+                let _ = s.turn_diffs.step_key(key.clone(), StateEvent::Start);
+                s.job_async(move |server| async move {
+                    let loaded = server
+                        .get_json_within_with(&path, std::time::Duration::from_secs(30), |bytes| {
+                            TurnDiffFile::parse_json_bytes(bytes).map(Some)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|diffs| {
                             let bytes = diffs_heap_bytes(&diffs);
                             (diffs, bytes)
-                        }),
-                    Err(_) => None,
-                };
-                Box::new(move |s: &mut App, _| match loaded {
-                    Some((diffs, bytes)) => s.turn_diffs.insert_ready(key, diffs, bytes),
-                    None => s.turn_diffs.insert_failed(key),
-                })
-            });
+                        });
+                    Box::new(move |s: &mut App, _: &mut rune::Tx| match loaded {
+                        Some((diffs, bytes)) => s.turn_diffs.insert_ready(key, diffs, bytes),
+                        None => s.turn_diffs.insert_failed(key),
+                    }) as crate::jobs::Apply
+                });
+                false
+            })
+            .unwrap_or(false);
         }
         changed
     }

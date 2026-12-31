@@ -689,6 +689,44 @@ describe("generate_image", () => {
       expect(yield* Effect.promise(() => Bun.file(photoJpg).exists())).toBe(true)
     }),
   )
+
+  it.live("accepts up to 16 reference images and forwards aspect and resolution", () =>
+    Effect.gen(function* () {
+      yield* imageModel("test", "painter")
+      const { run, notice, directory } = yield* setup()
+      const refs: string[] = []
+      for (let i = 0; i < 16; i++) {
+        const name = `ref-${i}.png`
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, name), Buffer.from(PNG, "base64")))
+        refs.push(name)
+      }
+
+      const started = yield* run({
+        prompt: "Combine all references in native 4K",
+        images: refs,
+        aspect: "16:9",
+        resolution: "4K",
+      })
+      yield* notice(started)
+
+      expect(fixture.requests).toHaveLength(1)
+      expect(fixture.requests[0]!.images).toHaveLength(16)
+      expect(fixture.requests[0]!.aspect).toBe("16:9")
+      expect(fixture.requests[0]!.resolution).toBe("4K")
+    }),
+  )
+
+  it.live("rejects an invalid aspect before starting a background job", () =>
+    Effect.gen(function* () {
+      yield* imageModel("test", "painter")
+      const { run } = yield* setup()
+
+      const result = yield* run({ prompt: "bad aspect", aspect: "wide" })
+      expect(result.status).toBe("error")
+      expect(failure(result)).toContain('Invalid aspect "wide"')
+      expect(fixture.requests).toHaveLength(0)
+    }),
+  )
 })
 
 describe("defaultModel", () => {

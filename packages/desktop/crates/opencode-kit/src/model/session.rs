@@ -2,9 +2,8 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
 
-use super::{InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SharedStr};
+use super::{InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SharedStr, intern_parent_opt};
 
 /// How a session's latest run ended (`outcome`: `"succeeded"`, `"failed"`, `"interrupted"`).
 /// Rare non-standard values spill losslessly to [`SessionRare::custom_outcome`].
@@ -40,28 +39,40 @@ impl SessionOutcome {
     }
 }
 
-/// Staged revert and non-standard outcome strings boxed out of [`SessionCold`] (`8 B` when `None`).
+/// Staged revert, workspace, fork source, and non-standard outcome strings boxed out of [`SessionCold`] (`8 B` when `None`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionRare {
     /// The message a staged revert rewinds to (`revert.messageID`): it and everything after it is hidden.
     pub revert: Option<Box<str>>,
     /// Fallback string when [`SessionInfo::outcome`] is [`SessionOutcome::Custom`].
     pub custom_outcome: Option<Box<str>>,
+    /// Source session ID for a forked root session (`fork.sessionID`), kept distinct from subagent `parent`.
+    pub fork_source: OptParentId,
+    /// Remote placement, even when the server itself runs locally.
+    pub workspace_id: Option<Box<str>>,
+    /// The Code Mode script job that spawned this session via `agent()` / `agent.start()`.
+    pub codemode_run: OptParentId,
 }
 
 impl SessionRare {
     pub const fn is_empty(&self) -> bool {
-        self.revert.is_none() && self.custom_outcome.is_none()
+        self.revert.is_none()
+            && self.custom_outcome.is_none()
+            && self.fork_source.is_none()
+            && self.workspace_id.is_none()
+            && self.codemode_run.is_none()
     }
 
-    pub fn pack(revert: Option<Box<str>>, custom_outcome: Option<Box<str>>) -> Option<Box<Self>> {
-        if revert.is_none() && custom_outcome.is_none() {
+    pub fn pack(
+        revert: Option<Box<str>>,
+        custom_outcome: Option<Box<str>>,
+        fork_source: OptParentId,
+        codemode_run: OptParentId,
+    ) -> Option<Box<Self>> {
+        if revert.is_none() && custom_outcome.is_none() && fork_source.is_none() && codemode_run.is_none() {
             None
         } else {
-            Some(Box::new(Self {
-                revert,
-                custom_outcome,
-            }))
+            Some(Box::new(Self { revert, custom_outcome, fork_source, workspace_id: None, codemode_run }))
         }
     }
 }
@@ -71,7 +82,7 @@ impl SessionRare {
 pub struct SessionCold {
     /// When the session was archived (`time.archived`).
     pub archived: OptTimestamp,
-    /// Staged revert boundary and non-standard outcome fallback (`8 B` when `None`).
+    /// Staged revert boundary, fork source, and non-standard outcome fallback (`8 B` when `None`).
     pub rare: Option<Box<SessionRare>>,
 }
 
@@ -84,8 +95,10 @@ impl SessionCold {
         revert: Option<Box<str>>,
         custom_outcome: Option<Box<str>>,
         archived: OptTimestamp,
+        fork_source: OptParentId,
+        codemode_run: OptParentId,
     ) -> Option<Box<Self>> {
-        let rare = SessionRare::pack(revert, custom_outcome);
+        let rare = SessionRare::pack(revert, custom_outcome, fork_source, codemode_run);
         if archived.is_none() && rare.is_none() {
             None
         } else {
@@ -104,22 +117,19 @@ pub struct SessionInfo {
     pub updated: i64,
     pub model: Option<Arc<ModelRef>>,
     pub cost: f64,
-    /// When the session last went idle and when someone last viewed it (`time.idle`,
-    /// `time.viewed`): unread while it went idle after the last view.
-    pub idle: OptTimestamp,
-    pub viewed: OptTimestamp,
-    /// When its latest run started (`time.busy`).
-    pub busy: OptTimestamp,
-    /// The session's agent, when it was created (`time.created`), and how its last run ended
-    /// (`outcome`: "succeeded", "failed", "interrupted").
+    /// The session's agent and when it was created (`time.created`).
     pub agent: OptInternedStr,
     pub created: i64,
     /// Rarely populated fields (`archived` plus boxed `rare` revert/custom outcome),
     /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
+    /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B = 19 B`): when the session last went
+    /// idle (`time.idle`), when someone last viewed it (`time.viewed`), when its latest run
+    /// started (`time.busy`), and how its last run ended (`outcome`).
+    pub idle: OptTimestamp,
+    pub viewed: OptTimestamp,
+    pub busy: OptTimestamp,
     pub outcome: SessionOutcome,
-    /// Whether a desktop holds the session's browser.
-    pub browser: BrowserGrant,
 }
 
 impl Clone for SessionInfo {
@@ -140,59 +150,40 @@ impl Clone for SessionInfo {
             created: self.created,
             outcome: self.outcome,
             cold: self.cold.clone(),
-            browser: self.browser,
         }
     }
 }
 
+// 64-bit inline layout: 120 B align-8 fields (32 B inline-SSO `id` + 16 B `title` + 9 * 8 B)
+// + 19 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome`) = 139 B -> 144 B inline
+// with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
+// 6 B `OptTimestamp` avoids growing inline size to 152 B).
+// `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, `workspace_id`, `fork_source`, or a Code Mode run
+// (+8 B per forked/script-spawned session via interned `OptParentId`; 0 B on ordinary and archived sessions).
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<SessionRare>() == 32);
+    assert!(size_of::<SessionRare>() == 64);
     assert!(size_of::<SessionCold>() == 16);
-    assert!(size_of::<SessionInfo>() == 136);
+    assert!(size_of::<SessionInfo>() == 144);
 };
 
-/// Whether a desktop holds a session's browser: the server writes a grant into the session's
-/// `permissions` (`browser` `*` `allow`) while a desktop is attached to it and revokes it when
-/// that attachment ends (`packages/plugin-browser/src/connection.ts`; event `session.permissions`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BrowserGrant {
-    /// Details this window has not read from the server (a saved row, a placeholder): they say
-    /// nothing about a grant (`packages/gui-plugins/src/browser/prompt-gate.ts` `unheld`).
-    #[default]
-    Unread,
-    /// A desktop is attached: this window or another.
-    Held,
-    /// No desktop is attached.
-    Free,
-}
-
-impl BrowserGrant {
-    /// What a session's `permissions`, as the server sends them, say: it leaves them out of a
-    /// session that has none.
-    pub fn of(permissions: &Value) -> Self {
-        let grant = |rule: &Value| {
-            rule["action"] == "browser" && rule["resource"] == "*" && rule["effect"] == "allow"
-        };
-        if permissions
-            .as_array()
-            .is_some_and(|rules| rules.iter().any(grant))
-        {
-            Self::Held
-        } else {
-            Self::Free
-        }
-    }
-}
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(size_of::<SessionRare>() == 32);
+    assert!(size_of::<SessionCold>() == 12);
+    assert!(size_of::<SessionInfo>() <= 112);
+};
 
 impl SessionInfo {
-    /// When it was last active: `time.updated`, else `time.created` (`updated ?? created`).
+    /// An optimistic session has only its draft directory until the server confirms the ID.
+    pub fn is_projectless(&self) -> bool {
+        self.project.starts_with("scratch-") || (self.project.is_empty() && crate::path::is_scratch(&self.directory))
+    }
+
+    /// When it was last active: `time.idle`, else `time.created` if it never ran. Recency and
+    /// sidebar activity use this so metadata updates to `time.updated` do not reorder or age rows.
     pub fn active_ms(&self) -> i64 {
-        if self.updated > 0 {
-            self.updated
-        } else {
-            self.created
-        }
+        self.idle.get().unwrap_or(self.created)
     }
 
     pub fn unread(&self) -> bool {
@@ -235,6 +226,11 @@ impl SessionInfo {
     }
 
     #[inline]
+    pub fn fork_source(&self) -> Option<&str> {
+        self.cold.as_deref().and_then(|c| c.rare.as_deref()).and_then(|r| r.fork_source.as_deref())
+    }
+
+    #[inline]
     pub fn outcome_str(&self) -> Option<&str> {
         match self.outcome {
             SessionOutcome::Custom => self
@@ -273,8 +269,38 @@ impl SessionInfo {
         self.update_rare(custom, |r| &mut r.custom_outcome);
     }
 
+    pub fn workspace_id(&self) -> Option<&str> {
+        self.cold()?.rare.as_ref()?.workspace_id.as_deref()
+    }
+
+    pub fn set_workspace_id(&mut self, id: Option<Box<str>>) {
+        self.update_rare(id, |r| &mut r.workspace_id);
+    }
+
     pub fn set_revert(&mut self, value: Option<String>) {
         self.update_rare(value.map(Box::<str>::from), |r| &mut r.revert);
+    }
+
+    pub fn codemode_run(&self) -> Option<&str> {
+        self.cold()?.rare.as_ref()?.codemode_run.as_deref()
+    }
+
+    pub fn set_codemode_run(&mut self, value: Option<&str>) {
+        let run = intern_parent_opt(value);
+        if run.is_some() {
+            let cold = self.cold.get_or_insert_with(Default::default);
+            cold.rare.get_or_insert_with(Default::default).codemode_run = run;
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            if let Some(rare) = cold.rare.as_deref_mut() {
+                rare.codemode_run = OptParentId::NONE;
+                if rare.is_empty() {
+                    cold.rare = None;
+                }
+            }
+            if cold.is_empty() {
+                self.cold = None;
+            }
+        }
     }
 
     pub fn set_archived(&mut self, archived: OptTimestamp) {

@@ -6,16 +6,22 @@
 
 pub mod machine;
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
-use opencode_kit::model::Message;
+use opencode_kit::model::{ColdChunk, Message, Transcript, prompt_extras_generation, user_created_generation};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::{cycle, percent_encode};
 use opencode_ui::dialog as dlg;
+use opencode_ui::popover::ViewportWindow;
+use opencode_ui::scroller::{Bar, scroller};
 use opencode_ui::widgets::{DialogSize, button, dialog_window};
-use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, text};
+use rune::{Cx, El, Key, KeyEvent, LocalTime, TextEdit, Transition, Tx, col, el, text};
 use rune_kit::ButtonVariant;
+use rune_kit::search::Fold;
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::palette::{Pal, kit};
@@ -50,17 +56,19 @@ pub struct HistoryReply {
 /// Open-only dialog context carried inside [`State`] while the Jump to message dialog is open
 /// (`dialog-jump-to-message.tsx`, `jump-to-message.tsx`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct OpenDialog {
-    server: ServerKey,
-    session: String,
-    active: Option<String>,
+pub(crate) struct OpenDialog {
+    pub(crate) server: ServerKey,
+    pub(crate) session: String,
+    pub(crate) active: Option<String>,
     restore_composer: bool,
 }
 
 #[derive(Default)]
 pub struct JumpState {
-    machine: State<OpenDialog>,
+    pub(crate) machine: State<OpenDialog>,
     pub search: TextEdit,
+    /// Memoized filtered rows for the last queried state (interior-mutable so `&self` reads never bump the tracked slot).
+    rows_cache: RefCell<Option<RowCache>>,
 }
 
 impl JumpState {
@@ -93,12 +101,65 @@ impl JumpState {
             d.active = next;
         }
     }
+
+    fn clear_cache(&mut self) {
+        *self.rows_cache.get_mut() = None;
+    }
 }
 
 /// A row: its prompt and the snippet shown (`jump-to-message.tsx` `rows`).
 struct Row {
     prompt: Prompt,
     snippet: String,
+}
+
+const WINDOW_THRESHOLD: usize = 24;
+pub(crate) const COMPACT_STRIDE: f32 = dlg::COMPACT_ROW_H + dlg::COMPACT_ROW_GAP;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TranscriptStamp {
+    rev: u64, len: usize, ptr: usize, cold_len: usize, cold_last: usize,
+    summary_version: u64, user_created_gen: u64, prompt_extras_gen: u64,
+}
+
+pub(crate) fn transcript_stamp(t: &Transcript, summary_version: u64) -> TranscriptStamp {
+    let cold = t.cold_chunks();
+    TranscriptStamp {
+        rev: t.structural_rev(), len: t.messages.len(), ptr: t.messages.as_ptr() as usize,
+        cold_len: cold.len(), cold_last: cold.last().map_or(0, ColdChunk::ptr_id),
+        summary_version, user_created_gen: user_created_generation(), prompt_extras_gen: prompt_extras_generation(),
+    }
+}
+
+pub(crate) fn compact_window(scroll_key: &str, content_key: &str, count: usize, content_h: f32, scroll_h: f32) -> Option<ViewportWindow> {
+    (count > WINDOW_THRESHOLD).then(|| ViewportWindow::read(scroll_key, content_key, scroll_h).clamped(content_h, scroll_h))
+}
+
+pub(crate) fn flush_compact_gap(out: &mut Vec<El>, skipped: &mut Option<(usize, usize)>, prefix: &str) {
+    if let Some((first, n)) = skipped.take() {
+        let h = n as f32 * COMPACT_STRIDE - dlg::COMPACT_ROW_GAP;
+        out.push(el().key(format!("{prefix}-{first}")).w_full().h(h).transition(Transition::none()));
+    }
+}
+
+pub(crate) fn compact_listbox_scroll<H: 'static>(key: &'static str, label: &'static str, p: &Pal, scroll_h: f32, list: El, windowed: bool) -> El {
+    if !windowed { return dlg::compact_listbox_scroll::<H>(key, label, p, scroll_h, list); }
+    // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
+    let viewport = col().role("listbox").label_static(label).w_full().h(scroll_h).on_scroll_offset(|_| {});
+    scroller(key).bar(Bar::MenuScroll).build::<H>(p, viewport, list)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RowCacheKey {
+    has_history: bool, attempt: u32, history_len: usize, history_ptr: usize, shown_len: usize,
+    transcript: Option<TranscriptStamp>, locale_tag: &'static str,
+}
+
+struct RowCache {
+    key: RowCacheKey, server: ServerKey, session: Box<str>, revert: Option<Box<str>>, query: Box<str>,
+    // Machine history is only replaced or moved whole, never mutated in place.
+    history_ends: [Option<(Box<str>, usize, i64)>; 3], shown: Weak<[(String, String)]>,
+    any: bool, rows: Rc<[Row]>,
 }
 
 /// Opens the dialog over the open session (`session.jumpToMessage`, disabled without one).
@@ -117,6 +178,7 @@ pub fn open(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
     let return_focus = tx.focused().map(str::to_owned);
     {
         let j = host.jump_mut();
+        j.clear_cache();
         j.search = TextEdit::new("");
         j.search.focused = true;
     }
@@ -147,6 +209,7 @@ pub fn close(host: &mut dyn MessageNavHost, restore_focus: bool) {
 fn leave(host: &mut dyn MessageNavHost, restore_focus: bool, restore_composer: bool) {
     {
         let j = host.jump_mut();
+        j.clear_cache();
         j.search.focused = false;
         j.search.cancel_composition();
     }
@@ -163,11 +226,13 @@ fn step_jump(host: &mut dyn MessageNavHost, event: Event<OpenDialog>, tx: &mut T
             Effect::HistoryLoad { attempt } => load_history(host, attempt, tx),
             Effect::OpenLoad { .. } => {
                 let sid = host.jump().session().to_owned();
-                host.read_toward_place(&sid, tx);
+                if projection_partial(host, &sid) { tx.wake_after(Duration::ZERO); } else { host.read_toward_place(&sid, tx); }
             }
             Effect::Jump { id, open } => {
-                leave(host, true, open.restore_composer);
-                super::jump_to(host, &open.session, &id, tx);
+                leave(host, false, open.restore_composer);
+                if !(super::jump_to(host, &open.session, &id, tx) && super::focuses_timeline(tx)) {
+                    host.restore_composer_focus(open.restore_composer);
+                }
             }
             Effect::Closed(open) => {
                 leave(host, false, open.restore_composer);
@@ -198,13 +263,13 @@ fn load_history(host: &mut dyn MessageNavHost, attempt: u32, tx: &mut Tx) {
 }
 
 /// Executes [`HistoryRequest`] off the UI thread against the live [`Server`].
-pub fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
+pub async fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
     let attachment = opencode_i18n::t!("common.attachment");
     HistoryReply {
         server: request.server.clone(),
         session: request.session.clone(),
         attempt: request.attempt,
-        result: history(server, &request.session, attachment),
+        result: history(server, &request.session, attachment).await,
     }
 }
 
@@ -230,33 +295,49 @@ pub fn apply_history_reply(host: &mut dyn MessageNavHost, reply: HistoryReply, t
 /// Every prompt the dialog can list: the older history, then the timeline's own, which
 /// win by id; none with no words, none still waiting to send, none past a revert.
 pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
-    let Some(open) = host.jump().machine.open_data() else {
+    let jump = host.jump();
+    let Some(open) = jump.machine.open_data() else {
         return Vec::new();
     };
     let sid = open.session.as_str();
-    let mut all: Vec<Prompt> = host.jump().machine.history().to_vec();
-    let shown = super::prompt_ids(host, sid);
-    if let Some(t) = host.transcript(sid) {
+    let shown = super::prompt_list(host, sid);
+    prompts_from(jump.machine.history(), &shown, host.transcript(sid), host.session_revert(sid))
+}
+
+fn prompts_from(history: &[Prompt], shown: &[(String, String)], transcript: Option<&Transcript>, revert: Option<&str>) -> Vec<Prompt> {
+    let mut all: Vec<Prompt> = history.to_vec();
+    if let Some(t) = transcript
+        && !shown.is_empty()
+    {
+        let shown_ids: HashSet<&str> = shown.iter().map(|(s, _)| s.as_str()).collect();
+        let mut index: HashMap<&str, usize> = HashMap::with_capacity(history.len() + shown_ids.len());
+        for (i, p) in history.iter().enumerate() {
+            // Preserve first-match semantics matching `iter_mut().find`.
+            index.entry(p.id.as_str()).or_insert(i);
+        }
         for m in &t.messages {
             if let Message::User { id, text } = m
-                && shown.contains(id)
+                && shown_ids.contains(id.as_str())
             {
                 let p = Prompt { id: id.clone(), text: text.as_cow().into_owned(), created: created(id) };
-                match all.iter_mut().find(|x| x.id == *id) {
-                    Some(slot) => *slot = p,
-                    None => all.push(p),
+                match index.get(id.as_str()).copied() {
+                    Some(slot) => all[slot] = p,
+                    None => {
+                        index.insert(id.as_str(), all.len());
+                        all.push(p);
+                    }
                 }
             }
         }
     }
-    if let Some(r) = host.session_revert(sid) {
+    if let Some(r) = revert {
         if let Some(pos) = all.iter().position(|p| p.id == r) {
             all.truncate(pos);
-        } else if let Some(t) = host.transcript(sid)
+        } else if let Some(t) = transcript
             && t.contains_id(r)
         {
-            let vis = t.visible_user_message_ids(Some(r));
-            all.retain(|p| vis.contains(&p.id.as_str()) || !t.contains_id(&p.id));
+            let vis: HashSet<&str> = t.visible_user_message_ids(Some(r)).into_iter().collect();
+            all.retain(|p| vis.contains(p.id.as_str()) || !t.contains_id(&p.id));
         } else {
             all.retain(|p| p.id.as_str() < r);
         }
@@ -265,61 +346,81 @@ pub fn prompts(host: &dyn MessageNavHost) -> Vec<Prompt> {
     all
 }
 
+fn history_stamp(machine: &State<OpenDialog>) -> (bool, u32) {
+    match machine {
+        State::Closed { last } | State::Loading { attempt: last, .. } | State::Failed { attempt: last, .. } => (false, *last),
+        State::Ready { attempt, .. } | State::Opening { attempt, .. } => (true, *attempt),
+    }
+}
+
 /// The prompts whose words hold the query, newest first, each as a snippet: 16 before the
 /// match (from a word's start) to 90 on or 16 past it, with `…` where it was cut.
-fn rows(host: &dyn MessageNavHost) -> Vec<Row> {
-    let needle = host.jump().search.text.trim().to_lowercase();
-    let needle_chars = needle.chars().count();
-    let mut list = prompts(host);
+fn cached_rows(host: &dyn MessageNavHost) -> (bool, Rc<[Row]>) {
+    let jump = host.jump();
+    let Some(open) = jump.machine.open_data() else { return (false, Rc::from([])) };
+    let (sid, query, locale_tag) = (open.session.as_str(), jump.search.text.trim(), opencode_i18n::locale().tag());
+    let (shown, transcript, revert) = (super::prompt_list(host, sid), host.transcript(sid), host.session_revert(sid));
+    let history = jump.machine.history();
+    let (has_history, attempt) = history_stamp(&jump.machine);
+    let stamp_opt = match transcript {
+        Some(t) => host.transcript_summary_version(sid).map(|sv| Some(transcript_stamp(t, sv))),
+        None => Some(None),
+    };
+    let h_ends = [history.first(), history.get(history.len() / 2), history.last()]
+        .map(|p| p.map(|p| (p.id.as_str(), p.text.len(), p.created)));
+    let key = stamp_opt.map(|t_stamp| RowCacheKey {
+        has_history, attempt, history_len: history.len(), history_ptr: history.as_ptr() as usize,
+        shown_len: shown.len(), transcript: t_stamp, locale_tag,
+    });
+    if let Some(key) = key
+        && let Ok(guard) = jump.rows_cache.try_borrow()
+        && let Some(c) = guard.as_ref()
+        && c.key == key && c.server == open.server && c.session.as_ref() == sid && c.revert.as_deref() == revert && c.query.as_ref() == query
+        && (shown.is_empty() || (c.shown.strong_count() > 0 && std::ptr::eq(c.shown.as_ptr(), Rc::as_ptr(&shown))))
+        && c.history_ends.iter().zip(&h_ends).all(|(a, b)| a.as_ref().map(|(id, len, at)| (id.as_ref(), *len, *at)) == *b)
+    {
+        return (c.any, Rc::clone(&c.rows));
+    }
+    let fold = Fold::for_language(locale_tag);
+    let mut list = prompts_from(history, &shown, transcript, revert);
+    let any = !list.is_empty();
     list.sort_by_key(|a| std::cmp::Reverse(a.created));
     let mut words_buf = String::new();
-    let mut lower_buf = String::new();
-    list.into_iter()
+    let built: Vec<Row> = list
+        .into_iter()
         .filter_map(|prompt| {
             words_buf.clear();
             for word in prompt.text.split_whitespace() {
-                if !words_buf.is_empty() {
-                    words_buf.push(' ');
-                }
+                if !words_buf.is_empty() { words_buf.push(' '); }
                 words_buf.push_str(word);
             }
-            let (at, words_chars) = if needle.is_empty() {
+            let (at, match_chars, words_chars) = if query.is_empty() {
                 let len = if words_buf.is_ascii() { words_buf.len() } else { words_buf.chars().count() };
-                (0, len)
+                (0, 0, len)
             } else {
-                lower_buf.clear();
-                let mut one_to_one = true;
-                let mut words_chars = 0usize;
-                if words_buf.is_ascii() {
-                    lower_buf.push_str(&words_buf);
-                    lower_buf.make_ascii_lowercase();
-                    words_chars = words_buf.len();
-                } else {
-                    for c in words_buf.chars() {
-                        words_chars += 1;
-                        let mut lc = c.to_lowercase();
-                        if let Some(first) = lc.next() {
-                            lower_buf.push(first);
-                            for extra in lc {
-                                one_to_one = false;
-                                lower_buf.push(extra);
-                            }
-                        }
-                    }
-                }
-                // A letter that lowers to more than one keeps the text's own places only when none do.
-                if !one_to_one {
-                    return None;
-                }
-                let match_byte = lower_buf.find(needle.as_str())?;
-                let at = if words_buf.is_ascii() { match_byte } else { lower_buf[..match_byte].chars().count() };
-                (at, words_chars)
+                let matches = fold.find(&words_buf, query);
+                let m = matches.first()?;
+                let at = words_buf[..m.start].chars().count();
+                let match_chars = words_buf[m.start..m.end].chars().count();
+                (at, match_chars, at + match_chars + words_buf[m.end..].chars().count())
             };
-            let snippet = snippet_window(&words_buf, words_chars, at, needle_chars);
-            Some(Row { prompt, snippet })
+            Some(Row { prompt, snippet: snippet_window(&words_buf, words_chars, at, match_chars) })
         })
-        .collect()
+        .collect();
+    let rows: Rc<[Row]> = Rc::from(built);
+    if let Some(key) = key
+        && let Ok(mut guard) = jump.rows_cache.try_borrow_mut()
+    {
+        *guard = Some(RowCache {
+            key, server: open.server.clone(), session: sid.into(), revert: revert.map(Into::into), query: query.into(),
+            history_ends: h_ends.map(|e| e.map(|(id, len, at)| (id.into(), len, at))),
+            shown: Rc::downgrade(&shown), any, rows: Rc::clone(&rows),
+        });
+    }
+    (any, rows)
 }
+
+fn rows(host: &dyn MessageNavHost) -> Rc<[Row]> { cached_rows(host).1 }
 
 fn snippet_window(words: &str, words_chars: usize, at: usize, needle_chars: usize) -> String {
     let prefix = at.saturating_sub(16);
@@ -363,9 +464,9 @@ fn choose(host: &mut dyn MessageNavHost, id: &str, tx: &mut Tx) {
     }
     tx.instant();
     let sid = host.jump().session().to_owned();
-    let loaded = host
-        .transcript(&sid)
-        .is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id: x, .. } if x == id)));
+    let partial = projection_partial(host, &sid);
+    let loaded = if partial { super::has_prompt(host, &sid, id) } else { host.transcript(&sid).is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id: x, .. } if x == id))) };
+    if partial && !loaded { tx.wake_after(Duration::ZERO); }
     let now = host.clock();
     step_jump(host, Event::Selected { id: id.to_owned(), loaded, now }, tx);
 }
@@ -375,30 +476,33 @@ pub fn key(host: &mut dyn MessageNavHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !host.jump().open() || host.jump().search.is_composing() {
         return false;
     }
-    match ev.key {
-        Key::Escape => {
-            tx.instant();
-            close(host, true);
-            true
+    if ev.key == Key::Escape {
+        tx.instant();
+        close(host, true);
+        return true;
+    }
+    if let Some(step) = opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        if host.jump().machine.opening() {
+            return true;
         }
+        tx.instant();
+        let list = rows(host);
+        if !list.is_empty() {
+            let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
+            let next = cycle(list.len(), cur, step);
+            let id = list[next].prompt.id.clone();
+            if next == 0 {
+                tx.scroll_to_y("jump-scroll", 0.0);
+            } else {
+                tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
+            }
+            host.jump_mut().set_active(Some(id));
+        }
+        return true;
+    }
+    match ev.key {
         // While a prompt opens the list holds still (`disabled={props.opening}`).
         Key::Down | Key::Up | Key::Enter if host.jump().machine.opening() => true,
-        Key::Down | Key::Up if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt => {
-            tx.instant();
-            let list = rows(host);
-            if !list.is_empty() {
-                let cur = host.jump().active().and_then(|id| list.iter().position(|r| r.prompt.id == id));
-                let next = cycle(list.len(), cur, if ev.key == Key::Down { 1 } else { -1 });
-                let id = list[next].prompt.id.clone();
-                if next == 0 {
-                    tx.scroll_to_y("jump-scroll", 0.0);
-                } else {
-                    tx.scroll_into_view_in("jump-scroll", format!("jump-row-{id}"));
-                }
-                host.jump_mut().set_active(Some(id));
-            }
-            true
-        }
         Key::Enter if !ev.mods.shift => {
             let list = rows(host);
             let chosen = host
@@ -429,7 +533,7 @@ fn created(id: &str) -> i64 {
 
 /// Every sent prompt of session `sid`, 200 a page (`loadHistory`): its words, then its files,
 /// agents and skills that aren't mentions in them.
-pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
+pub async fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Prompt>, String> {
     let mut out = Vec::new();
     let mut cursor: Option<String> = None;
     let mut cursor_retried = false;
@@ -439,6 +543,7 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
         // with `experimental-media-uri` so large attachments stay refs).
         let page = match server
             .read_media_refs_within(&format!("/api/session/{sid}/message?type=user&limit=200{after}"), Duration::from_secs(30))
+            .await
         {
             Ok(page) => page,
             Err(e) if cursor.is_some() && !cursor_retried && e.is_invalid_cursor_error() => {
@@ -501,6 +606,7 @@ fn words(m: &Value, attachment: &str) -> String {
     out
 }
 
+fn projection_partial(host: &dyn MessageNavHost, sid: &str) -> bool { host.timeline_rows(sid).is_some_and(|r| r.is_partial()) }
 /// Each frame: a dialog whose session isn't open any more closes, and a prompt being opened
 /// lands once the timeline holds it, or fails when there's nothing older left or its time is up.
 pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
@@ -521,18 +627,16 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         State::Opening { attempt, target, due, .. } => (*attempt, target.clone(), *due),
         _ => return false,
     };
-    let shown = super::prompt_ids(host, &sid).contains(&target);
-    let held = host
-        .transcript(&sid)
-        .is_some_and(|t| t.messages.iter().any(|m| matches!(m, Message::User { id, .. } if *id == target)));
+    let shown = super::has_prompt(host, &sid, &target);
+    let partial = !shown && projection_partial(host, &sid);
+    let held = !shown && !partial && host.transcript(&sid).is_some_and(|t| super::is_hot_user(t, &target));
     let event = if shown {
         Event::Opened { attempt }
-    } else if held || host.clock() >= due || host.all_pages_loaded(&sid) {
+    } else if host.clock() >= due || held || (!partial && host.all_pages_loaded(&sid)) {
         // Loaded but not a prompt the timeline shows (a steer still waiting), or nothing older.
         Event::OpenFailed { attempt }
     } else {
-        host.read_toward_place(&sid, tx);
-        tx.wake_after(Duration::from_millis(100));
+        if partial { tx.wake_after(Duration::ZERO); } else { host.read_toward_place(&sid, tx); tx.wake_after(Duration::from_millis(100)); }
         return false;
     };
     step_jump(host, event, tx);
@@ -563,11 +667,13 @@ fn clear_search(host: &mut dyn MessageNavHost, tx: &mut Tx) {
 }
 
 fn on_row_hover(host: &mut dyn MessageNavHost, id: &str, inside: bool, tx: &mut Tx) {
-    if !host.jump().open() || host.jump().machine.opening() {
+    let next = inside.then_some(id);
+    if !host.jump().open() || host.jump().machine.opening() || host.jump().active() == next {
+        tx.live_only();
         return;
     }
     tx.instant();
-    host.jump_mut().set_active(inside.then(|| id.to_owned()));
+    host.jump_mut().set_active(next.map(str::to_owned));
 }
 
 fn on_retry(host: &mut dyn MessageNavHost, tx: &mut Tx) {
@@ -601,13 +707,21 @@ fn relative_time(now: i64, then: i64) -> String {
     opencode_i18n::date::format(style, session_view::turn_errors::moment(at))
 }
 
-fn row_shell(p: &Pal, r: &Row, query: &str, is_active: bool, now_ms: i64) -> El {
+fn row_shell(p: &Pal, r: &Row, fold: &Fold, query: &str, is_active: bool, now_ms: i64) -> El {
     let at = r.prompt.created;
     let time = (at > 0).then(|| {
         let full = opencode_i18n::date::format(opencode_i18n::date::Style::MonthDayYearTime, session_view::turn_errors::moment(LocalTime::at(at)));
         text(relative_time(now_ms, at)).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted).help(full)
     });
-    let line = dlg::highlight_match(&r.snippet, query, UI, p.text, p.accent).key("text").grow(1.0).shrink().min_w(0.0);
+    let base = text(r.snippet.clone()).font(UI).color(p.text).truncate_fade();
+    let line = match fold.find(&r.snippet, query).first() {
+        Some(m) => base.spans(vec![rune::Span::new(m.start, m.end).color(p.accent)]),
+        None => base,
+    }
+    .key("text")
+    .grow(1.0)
+    .shrink()
+    .min_w(0.0);
     dlg::compact_option_row(p, format!("jump-row-{}", r.prompt.id), r.snippet.clone(), is_active, 12.0).child(line).children(time)
 }
 
@@ -618,16 +732,15 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let win = dialog_window(cx, host.zoom());
     let size = DialogSize::Large;
     let (w, max_h) = (size.width(win[0]), size.height(win[1]));
-    let list_rows = rows(host);
-    let any = !prompts(host).is_empty();
+    let (any, list_rows) = cached_rows(host);
     let opening = host.jump().machine.opening();
     let status = host.jump().machine.status().map(|k| opencode_i18n::I18N.text(k));
-    let active = host.jump().active().filter(|id| list_rows.iter().any(|r| r.prompt.id == *id));
+    let active = host.jump().active();
     let query = host.jump().search.text.trim().to_owned();
     let typed = !host.jump().search.text.is_empty();
     let now_ms = host.now_ms();
 
-    let search_input = dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder"))
+    let search_input = dlg::combobox_field(dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder")), active.map(|id| format!("jump-row-{id}")))
         .label_static(opencode_i18n::t!("dialog.jump.title"))
         .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.jump_mut().search)
@@ -636,22 +749,33 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let clear = (typed && !opening).then(|| dlg::compact_clear_button(p, "jump-clear", &ic::CLOSE).on_press(|s: &mut H, tx: &mut Tx| clear_search(s, tx)));
     let search = dlg::compact_search_row("jump-field", dlg::COMPACT_SEARCH_ROW_WIDE, dlg::compact_search_icon(p), search_input, clear);
 
-    let (list, content_h) = if list_rows.is_empty() {
+    let max_scroll_h = (max_h - dlg::COMPACT_HEAD_H - dlg::COMPACT_SECTION_H).max(0.0);
+    let (list, scroll_h, windowed) = if list_rows.is_empty() {
         let empty = status.unwrap_or(if any { opencode_i18n::t!("dialog.jump.noMatches") } else { opencode_i18n::t!("dialog.jump.empty") });
-        (dlg::compact_empty_results(p, "jump-results", "jump-empty", empty), dlg::COMPACT_EMPTY_H)
+        (dlg::compact_empty_results(p, "jump-results", "jump-empty", empty), dlg::COMPACT_EMPTY_H.min(max_scroll_h), false)
     } else {
-        let mut el = dlg::compact_results_col("jump-results");
-        for r in &list_rows {
+        let content_h = dlg::compact_rows_height(list_rows.len());
+        let scroll_h = content_h.min(max_scroll_h);
+        let window = compact_window("jump-scroll", "jump-results", list_rows.len(), content_h, scroll_h);
+        let fold = Fold::for_language(opencode_i18n::locale().tag());
+        let mut children = Vec::with_capacity(if window.is_some() { 40 } else { list_rows.len() });
+        let mut skipped: Option<(usize, usize)> = None;
+        for (idx, r) in list_rows.iter().enumerate() {
             let is_active = active == Some(r.prompt.id.as_str());
+            if !is_active && !window.is_none_or(|w| w.contains(idx as f32 * COMPACT_STRIDE, dlg::COMPACT_ROW_H)) {
+                match &mut skipped { Some((_, n)) => *n += 1, None => skipped = Some((idx, 1)) }
+                continue;
+            }
+            flush_compact_gap(&mut children, &mut skipped, "jump-gap");
             let (pick, hover_id) = (r.prompt.id.clone(), r.prompt.id.clone());
-            let item = row_shell(p, r, &query, is_active, now_ms)
+            let item = row_shell(p, r, &fold, &query, is_active, now_ms).position_in_set(idx + 1, list_rows.len())
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| choose(s, &pick, tx));
-            el = el.child(item);
+            children.push(item);
         }
-        (el, dlg::compact_rows_height(list_rows.len()))
+        flush_compact_gap(&mut children, &mut skipped, "jump-gap");
+        (dlg::compact_results_col("jump-results").children(children), scroll_h, window.is_some())
     };
-    let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H - dlg::COMPACT_SECTION_H).max(0.0);
 
     // The description, or the machine's note once there are rows to keep it beside; Retry after
     // a history that didn't load.
@@ -665,7 +789,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
             .build(&kit(p))
             .key("jump-retry")
     });
-    let scroll = dlg::compact_listbox_scroll::<H>("jump-scroll", p, scroll_h, list);
+    let scroll = compact_listbox_scroll::<H>("jump-scroll", opencode_i18n::t!("dialog.jump.title"), p, scroll_h, list, windowed);
     let section = dlg::compact_section_bar(p, "jump-desc", note, retry);
     let card = dlg::CompactCard { dialog: "jump-dialog", label: opencode_i18n::t!("dialog.jump.title"), search: "jump-search", divider: "jump-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)

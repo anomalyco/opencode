@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rune::time::Instant;
+use rune::{GesturePhase, MagnifyEvent, Mods, WheelEvent};
 
 use super::SurfaceImeStamp;
 use crate::client::BrowserHost;
@@ -13,10 +14,31 @@ use crate::protocol::HostMsg;
 const IME_CARET_W: f32 = 2.0;
 const IME_CARET_H: f32 = 18.0;
 const MAX_IME_HOSTS: usize = 32;
+/// Window points of pixel-precise `Ctrl/Cmd+wheel` scroll per zoom preset step (matches macOS
+/// `LINE_POINTS` and Rune's `PINCH_WHEEL * (1.2 - 1.0)`).
+const ZOOM_WHEEL_POINTS: f32 = 40.0;
 /// Idle gap after which a partial zoom-wheel gesture accumulator resets.
 const ZOOM_WHEEL_IDLE: Duration = Duration::from_millis(300);
 /// Tolerance below `1.0` notch so `f32` round-trip of `ln(1.2^-1) / ln(1.2)` fires on one notch.
 const ZOOM_STEP_THRESHOLD: f32 = 0.999;
+
+#[derive(Clone, Copy)]
+pub(super) enum WheelZoom {
+    Step(i32),
+    Consumed,
+    Blocked,
+    Scroll,
+}
+
+#[inline]
+fn is_zoom_wheel_mods(mods: Mods) -> bool {
+    !mods.alt
+        && if cfg!(target_os = "macos") {
+            mods.cmd && !mods.ctrl
+        } else {
+            mods.ctrl && !mods.logo
+        }
+}
 
 #[derive(Clone, Copy)]
 struct ZoomWheelAccum {
@@ -156,6 +178,9 @@ impl BrowserHost {
     }
 
     pub(super) fn set_surface_ime_focused(&mut self, key: &str, tab_id: u64, focused: bool) {
+        if !focused {
+            self.clear_suppressed_keys();
+        }
         let host_key = self.ime_host_key();
         let cancel_tab = with_host_ime_mut(host_key, |st| {
             self.prune_stale_ime(st);
@@ -207,6 +232,66 @@ impl BrowserHost {
         })
     }
 
+    pub(super) fn zoom_step_for_wheel(&self, tab_id: u64, w: WheelEvent, z: f32) -> WheelZoom {
+        if self
+            .tab(tab_id)
+            .is_some_and(|t| t.prompts.has_blocking_modal())
+        {
+            self.reset_zoom_wheel(tab_id);
+            return if is_zoom_wheel_mods(w.mods) {
+                WheelZoom::Consumed
+            } else {
+                WheelZoom::Blocked
+            };
+        }
+        if !is_zoom_wheel_mods(w.mods) {
+            self.reset_zoom_wheel(tab_id);
+            return WheelZoom::Scroll;
+        }
+        if w.cancelled || w.phase == GesturePhase::Ended {
+            self.reset_zoom_wheel(tab_id);
+            return WheelZoom::Consumed;
+        }
+        if w.phase == GesturePhase::Began {
+            self.reset_zoom_wheel(tab_id);
+        }
+        if !w.momentum && w.dy.is_finite() && w.dy != 0.0 {
+            let step_units = if w.notch && !w.precise {
+                w.dy.signum()
+            } else if let Some(ticks) = w.ticks.filter(|&t| t != 0.0) {
+                ticks
+            } else {
+                (w.dy * z) / ZOOM_WHEEL_POINTS
+            };
+            return match self.accumulate_zoom_wheel(tab_id, step_units) {
+                Some(dir) => WheelZoom::Step(dir),
+                None => WheelZoom::Consumed,
+            };
+        }
+        WheelZoom::Consumed
+    }
+
+    pub(super) fn zoom_step_for_magnify(&self, tab_id: u64, m: MagnifyEvent) -> Option<i32> {
+        if self
+            .tab(tab_id)
+            .is_some_and(|t| t.prompts.has_blocking_modal())
+            || m.cancelled
+            || m.phase == GesturePhase::Ended
+        {
+            self.reset_zoom_wheel(tab_id);
+            return None;
+        }
+        if m.phase == GesturePhase::Began {
+            self.reset_zoom_wheel(tab_id);
+        }
+        if m.delta.is_finite() && m.delta != 0.0 {
+            let step_units = (1.0 + m.delta).max(0.01).ln() / 1.2_f32.ln();
+            self.accumulate_zoom_wheel(tab_id, step_units)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn accumulate_zoom_wheel(&self, tab_id: u64, step_units: f32) -> Option<i32> {
         if !step_units.is_finite() || step_units == 0.0 {
             return None;
@@ -237,7 +322,8 @@ impl BrowserHost {
         })
     }
 
-    pub(crate) fn reset_zoom_wheel(&self, tab_id: u64) {
+    /// Clears any accumulated partial pinch or zoom-wheel delta for `tab_id`.
+    pub fn reset_zoom_wheel(&self, tab_id: u64) {
         with_host_ime_mut(self.ime_host_key(), |st| {
             if st.zoom_wheel.is_some_and(|z| z.tab_id == tab_id) {
                 st.zoom_wheel = None;

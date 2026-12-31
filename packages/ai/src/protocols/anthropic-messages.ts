@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
-import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Framing } from "../route/framing.js"
@@ -10,7 +9,7 @@ import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
   CacheTTL,
-  type LLMRequest,
+  type TextRequest,
   StreamEvent,
   mergeJsonRecords,
   Usage,
@@ -20,7 +19,9 @@ import {
   type MediaPart,
   type NativeMetadata,
   type NativeOptions,
+  type ToolCallEvent,
   type ToolCallPart,
+  type ToolContent,
   type ToolDefinition,
   type ToolChanges,
   type ToolResultPart,
@@ -30,7 +31,14 @@ import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
 import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates.js"
 import * as Cache from "./utils/cache.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import {
+  claudeVersion,
+  defaultClaudeEffort,
+  supportsThinkingBlockBinding,
+  THINKING_BINDING_BETA,
+  THINKING_TITLES_BETA,
+  THINKING_UPDATES_BETA,
+} from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
 
@@ -39,7 +47,6 @@ export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
 export const DEFAULT_MAX_TOKENS = 32_000
 const MIN_THINKING_BUDGET = 1_024
-const DEFAULT_EFFORT = "high"
 
 const SSE_EVENTS = new Set([
   "message",
@@ -225,7 +232,7 @@ const AnthropicThinkingBlockBinding = Schema.Struct({
 })
 
 const AnthropicThinkingFields = {
-  display: Schema.optional(knownString<"summarized" | "omitted">()),
+  display: Schema.optional(knownString<"summarized" | "omitted" | "titles" | "updates">()),
   block_binding: Schema.optional(AnthropicThinkingBlockBinding),
 }
 const AnthropicThinkingEnabled = Schema.Struct({
@@ -364,7 +371,7 @@ const AnthropicIterationUsage = Schema.StructWithRest(
 const AnthropicUsage = Schema.StructWithRest(
   Schema.Struct({
     ...AnthropicIterationUsage.schema.fields,
-    iterations: Schema.optional(Schema.Array(AnthropicIterationUsage)),
+    iterations: optionalNull(Schema.Array(AnthropicIterationUsage)),
   }),
   [JsonObject],
 )
@@ -419,6 +426,7 @@ const TypedAnthropicEvent = Schema.StructWithRest(
   Schema.Struct({
     type: Schema.String,
     index: Schema.optional(Schema.Number),
+    incomplete: optionalNull(Schema.Boolean),
     message: Schema.optional(
       Schema.StructWithRest(Schema.Struct({ usage: Schema.optional(AnthropicUsage) }), [JsonObject]),
     ),
@@ -442,7 +450,7 @@ const AnthropicEvent = withUntypedFrames(TypedAnthropicEvent)
 type AnthropicEvent = Schema.Schema.Type<typeof AnthropicEvent>
 
 interface ParserState {
-  readonly provider: LLMRequest["model"]["provider"]
+  readonly provider: TextRequest["model"]["provider"]
   readonly compactions: Readonly<Record<number, string | null>>
   readonly metadataKey: string
   readonly tools: ToolStream.State<number>
@@ -450,6 +458,10 @@ interface ParserState {
   readonly reasoningSignatures: Readonly<Record<number, { readonly signature: string; readonly streamed: boolean }>>
   readonly usage?: Usage
   readonly pendingFinish?: FinishDetails & { readonly native?: NativeMetadata }
+  // Hold the last completed tool-call until the next non-fallback block starts
+  // or a safe terminal stop_reason arrives, so refused/truncated replies never
+  // dispatch a cut-off tool call that happened to close as valid JSON.
+  readonly pendingToolCall?: ToolCallEvent
   readonly lifecycle: Lifecycle.State
 }
 
@@ -491,7 +503,7 @@ const lowerTool = (breakpoints: Cache.Breakpoints, tool: ToolDefinition): Anthro
   cache_control: cacheControl(breakpoints, tool.cache),
 })
 
-const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
+const lowerToolChoice = (toolChoice: NonNullable<TextRequest["toolChoice"]>) =>
   ProviderShared.matchToolChoice(toolChoice, {
     auto: () => ({
       type: "auto" as const,
@@ -521,7 +533,7 @@ const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): Anth
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
   cache_control: cacheControl(breakpoints, part.cache),
 })
 
@@ -529,7 +541,7 @@ const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock =>
   type: "server_tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
-  input: part.input,
+  input: part.input === undefined ? {} : part.input,
 })
 
 // Server tool result blocks are typed by name. Anthropic ships three today;
@@ -568,7 +580,11 @@ const decodeMediaOptions = ProviderShared.validateWith(Schema.decodeUnknownEffec
 
 const isHttpUrl = (value: string) => /^https?:\/\//i.test(value.trim())
 
-const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMRequest, breakpoints?: Cache.Breakpoints) {
+const lowerMedia = Effect.fnUntraced(function* (
+  part: MediaPart,
+  request: TextRequest,
+  breakpoints?: Cache.Breakpoints,
+) {
   const mime = part.media.mediaType.toLowerCase()
   const cacheControlValue = breakpoints ? cacheControl(breakpoints, part.cache) : undefined
   if (mime.startsWith("video/")) {
@@ -641,21 +657,21 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native
 // content instead of JSON-stringifying base64 into a prompt string.
-const lowerToolResultContentItem = Effect.fnUntraced(function* (item: Tool.Content, request: LLMRequest) {
+const lowerToolResultContentItem = Effect.fnUntraced(function* (item: ToolContent, request: TextRequest) {
   if (item.type === "text") return { type: "text" as const, text: item.text } satisfies AnthropicTextBlock
   return yield* lowerMedia(ProviderShared.toolFileMedia(item), request)
 })
 
-const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, request: LLMRequest) {
+const lowerToolResultContent = Effect.fnUntraced(function* (part: ToolResultPart, request: TextRequest) {
   // Text / json / error results stay as a string for backward compatibility
   // with existing cassettes and provider expectations.
   if (part.result.type !== "content") return ProviderShared.toolResultText(part)
   // Preserve the narrowed array element type when compiled through a consumer package.
-  const content: ReadonlyArray<Tool.Content> = part.result.value
+  const content: ReadonlyArray<ToolContent> = part.result.value
   return yield* Effect.forEach(content, (item) => lowerToolResultContentItem(item, request))
 })
 
-const requireThinkingSignature = (request: LLMRequest, signature: string | undefined) => {
+const requireThinkingSignature = (request: TextRequest, signature: string | undefined) => {
   if (request.model.compatibility?.requireSignature !== undefined) return request.model.compatibility.requireSignature
   // This route streamed the block with an empty signature, so it takes one back. Anthropic only leaves the
   // signature empty on a block cut off mid-stream, which callers must not replay.
@@ -679,7 +695,7 @@ const requireThinkingSignature = (request: LLMRequest, signature: string | undef
 }
 
 // Opus 4.8 and every Claude 5 model accept mid-conversation system messages; later versions inherit support.
-const supportsNativeSystemUpdates = (request: LLMRequest) => {
+const supportsNativeSystemUpdates = (request: TextRequest) => {
   const override = request.model.capabilities?.systemUpdates
   if (override !== undefined) return override
   const version = claudeVersion(request.model.id)
@@ -692,7 +708,7 @@ const supportsNativeSystemUpdates = (request: LLMRequest) => {
 const acceptsNativeSystemAfter = (message: AnthropicMessage | undefined) =>
   message?.role === "user" || (message?.role === "assistant" && message.content.at(-1)?.type === "server_tool_use")
 
-const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number) => {
+const splitsLocalToolResults = (messages: TextRequest["messages"], index: number) => {
   const pending = new Set<string>()
   for (const message of messages.slice(0, index)) {
     for (const part of message.content) {
@@ -705,7 +721,7 @@ const splitsLocalToolResults = (messages: LLMRequest["messages"], index: number)
 }
 
 const lowerNativeSystemUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   breakpoints: Cache.Breakpoints,
 ) {
   const content = yield* ProviderShared.systemUpdateText("Anthropic Messages", message)
@@ -720,7 +736,7 @@ const lowerNativeSystemUpdate = Effect.fnUntraced(function* (
 })
 
 const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   breakpoints: Cache.Breakpoints,
 ) {
   const part = yield* ProviderShared.wrappedSystemUpdate("Anthropic Messages", message)
@@ -728,7 +744,7 @@ const lowerWrappedSystemUpdate = Effect.fnUntraced(function* (
 })
 
 const lowerToolsUpdate = Effect.fnUntraced(function* (
-  message: LLMRequest["messages"][number],
+  message: TextRequest["messages"][number],
   update: ToolChanges,
   breakpoints: Cache.Breakpoints,
 ) {
@@ -755,13 +771,13 @@ const appendToUserTurn = (messages: AnthropicMessage[], block: AnthropicUserBloc
   else messages.push({ role: "user", content: [block] })
 }
 
-const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoints: Cache.Breakpoints) {
+const lowerMessages = Effect.fnUntraced(function* (request: TextRequest, breakpoints: Cache.Breakpoints) {
   const messages: AnthropicMessage[] = []
   const metadataKey = request.model.api.metadataKey ?? request.model.provider
   // Text updates stay where they are unless a user turn follows them; then they move after the latest
   // user turn, the nearest spot where Anthropic accepts a native system message.
   const holdUpdates = supportsNativeSystemUpdates(request)
-  const held: Array<LLMRequest["messages"][number]> = []
+  const held: Array<TextRequest["messages"][number]> = []
   const releaseHeld = Effect.fnUntraced(function* () {
     const native = acceptsNativeSystemAfter(messages.findLast((message) => message.role !== "system"))
     for (const update of held.splice(0)) {
@@ -782,7 +798,11 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
       const update = effortUpdate(message)
       if (update) {
         // Accepted at any position, so the text-update placement rules do not apply.
-        messages.push({ role: "system", content: [], output_config: { effort: update.effort ?? DEFAULT_EFFORT } })
+        messages.push({
+          role: "system",
+          content: [],
+          output_config: { effort: update.effort ?? defaultClaudeEffort(request.model) },
+        })
         continue
       }
       // Held like text updates, so one between a tool call and its result lands after the result. Planning keeps a
@@ -890,7 +910,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 const isThinkingOff = Schema.is(AnthropicThinkingDisabled)
 
 // Per-turn effort started with Claude Opus 5 and every Claude 5.1 model; later versions of any family inherit it.
-const supportsEffortUpdates = (request: LLMRequest) => {
+const supportsEffortUpdates = (request: TextRequest) => {
   if (isThinkingOff(request.native?.thinking)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
@@ -900,6 +920,24 @@ const supportsEffortUpdates = (request: LLMRequest) => {
   return version.major > 5 || (version.major === 5 && version.minor >= 1)
 }
 
+const emitsMessage = (request: TextRequest, message: TextRequest["messages"][number]) => {
+  if (message.role === "system") return false
+  if (message.role === "user")
+    return message.content.some(
+      (part) => (part.type === "text" && part.text.trim().length > 0) || part.type === "media",
+    )
+  if (message.role === "tool") return message.content.length > 0
+  const metadataKey = request.model.api.metadataKey ?? request.model.provider
+  return message.content.some((part) => {
+    if (part.type === "text") return part.text.trim().length > 0
+    if (part.type !== "reasoning") return true
+    const signature = part.encrypted ?? signatureFromMetadata(part.native, metadataKey)
+    if (signature === undefined && redactedDataFromMetadata(part.native, metadataKey) !== undefined) return true
+    if (signature && signature.trim().length > 0) return true
+    return part.text.trim().length > 0 && !requireThinkingSignature(request, signature)
+  })
+}
+
 // `tool_addition` adds a tool, or redefines one with the same name; `tool_removal` removes one. A held marker is
 // released just before the next assistant message, where Anthropic only accepts a native system message after a
 // user message or tool result; a marker that would land elsewhere folds.
@@ -907,15 +945,17 @@ const toolUpdates = {
   kinds: ["add", "remove", "replace"],
   placeable: (request, index) => {
     if (!supportsNativeSystemUpdates(request)) return false
-    const end = request.messages.findIndex((next, at) => at > index && next.role === "assistant")
+    const end = request.messages.findIndex(
+      (next, at) => at > index && next.role === "assistant" && emitsMessage(request, next),
+    )
     const role = request.messages
       .slice(0, end === -1 ? undefined : end)
-      .findLast((next) => next.role !== "system")?.role
+      .findLast((next) => emitsMessage(request, next))?.role
     return role === "user" || role === "tool"
   },
 } satisfies ToolUpdateEncoding
 
-const applyThinkingBindingDefault = (model: LLMRequest["model"], thinking: AnthropicThinking | undefined) => {
+const applyThinkingBindingDefault = (model: TextRequest["model"], thinking: AnthropicThinking | undefined) => {
   if (isThinkingOff(thinking)) return thinking
   if (!supportsThinkingBlockBinding(model)) return thinking
   return {
@@ -937,17 +977,21 @@ const fitThinking = (thinking: AnthropicThinking | undefined, maxTokens: number)
     : thinking
 
 const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.fn.Return<AnthropicMessagesBody, AIError> {
   const options = yield* decodeOptions(request.native ?? {})
   const management = options.contextManagement
   const outputConfig = options.output_config ?? options.outputConfig
   const format = outputConfig?.format ?? undefined
   const updates = resolveEffortUpdates(request, options.effort ?? outputConfig?.effort ?? undefined)
+  const topLevelCacheControl = options.cache_control ?? options.cacheControl
   // Allocate the 4-breakpoint budget in invalidation order: tools → system →
   // messages. Tools live highest in the cache hierarchy, so when callers
   // over-mark we keep their tool hints and shed the message-tail ones first.
-  const breakpoints = Cache.newBreakpoints(ANTHROPIC_BREAKPOINT_CAP)
+  // Top-level cache_control counts against the same 4-breakpoint limit.
+  const breakpoints = Cache.newBreakpoints(
+    topLevelCacheControl === undefined ? ANTHROPIC_BREAKPOINT_CAP : ANTHROPIC_BREAKPOINT_CAP - 1,
+  )
   const definitions = ProviderShared.flattenTools(updates.request.tools)
   const tools = definitions.length === 0 ? undefined : definitions.map((tool) => lowerTool(breakpoints, tool))
   // Anthropic rejects tool_choice when no tool is declared; "none" is only meaningful with tools present.
@@ -982,7 +1026,7 @@ const fromRequest = Effect.fn("AnthropicMessages.fromRequest")(function* (
     thinking: applyThinkingBindingDefault(request.model, fitThinking(options.thinking, maxTokens)),
     output_config,
     // top-level passthrough per SDK MessageCreateParamsBase:4638,4643,4649,4654,4670
-    cache_control: options.cache_control ?? options.cacheControl,
+    cache_control: topLevelCacheControl,
     container: options.container,
     inference_geo: options.inference_geo ?? options.inferenceGeo ?? undefined,
     metadata: options.metadata,
@@ -1011,8 +1055,12 @@ const mapFinishReason = (reason: string | null | undefined): FinishReason => {
   if (reason === "max_tokens" || reason === "model_context_window_exceeded") return "length"
   if (reason === "tool_use") return "tool-calls"
   if (reason === "refusal") return "content-filter"
+  if (reason === "schema_enforcement_failed") return "error"
   return "unknown"
 }
+
+const allowsAnthropicToolRelease = (finish: FinishDetails) =>
+  ProviderShared.canFinalizeTools(finish.reason) && finish.raw !== "pause_turn"
 
 // Anthropic reports the non-overlapping breakdown natively — its
 // `input_tokens` is the *non-cached* count per the Messages API docs, with
@@ -1049,8 +1097,13 @@ const mapUsage = (
     nonCachedInputTokens: nonCached,
     cacheReadInputTokens: cacheRead,
     cacheWriteInputTokens: cacheWrite,
-    reasoningTokens: ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)),
+    reasoningTokens:
+      ProviderShared.sumTokens(...iterations.map((item) => item.output_tokens_details?.thinking_tokens)) ??
+      usage.output_tokens_details?.thinking_tokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches:
+      ProviderShared.sumTokens(...iterations.map((item) => item.server_tool_use?.web_search_requests)) ??
+      usage.server_tool_use?.web_search_requests,
     ...ProviderShared.reportedBilling(usage, frame),
     native: { [metadataKey]: usage },
   })
@@ -1079,6 +1132,7 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, metadataK
     cacheWriteInputTokens,
     reasoningTokens,
     totalTokens: ProviderShared.totalTokens(inputTokens, outputTokens, undefined),
+    webSearches: right.webSearches ?? left.webSearches,
     cost: right.cost ?? left.cost,
     native: {
       [metadataKey]: mergeJsonRecords(left.native?.[metadataKey], right.native?.[metadataKey]) ?? {},
@@ -1101,17 +1155,17 @@ const isServerToolResultType = (type: string): type is AnthropicServerToolResult
 
 const serverToolResultEvent = (block: AnthropicStreamBlock, metadataKey: string): StreamEvent | undefined => {
   if (!block.type || !isServerToolResultType(block.type)) return undefined
-  const errorPayload =
-    ProviderShared.isRecord(block.content) && "type" in block.content ? String(block.content.type) : ""
+  const content = block.content ?? null
+  const errorPayload = ProviderShared.isRecord(content) && "type" in content ? String(content.type) : ""
   const isError = errorPayload.endsWith("_tool_result_error")
   return StreamEvent.toolResult({
     id: block.tool_use_id ?? "",
     name: SERVER_TOOL_RESULT_NAMES[block.type],
-    result: isError ? { type: "error", value: block.content } : { type: "json", value: block.content },
+    result: isError ? { type: "error", value: content } : { type: "json", value: content },
     providerExecuted: true,
     // The complete payload is irreducible provider replay state: subsequent
     // stateless requests must round-trip the typed result block verbatim.
-    native: nativeMetadata(metadataKey, { blockType: block.type, result: block.content }),
+    native: nativeMetadata(metadataKey, { blockType: block.type, result: content }),
   })
 }
 
@@ -1129,16 +1183,17 @@ const onContentBlockStart = (
   event: AnthropicEvent & { readonly content_block: AnthropicStreamBlock },
 ): StepResult => {
   const block = event.content_block
+  const released = state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
+  const nextState: ParserState = state.pendingToolCall ? { ...state, pendingToolCall: undefined } : state
 
   if (block.type === "tool_use" || block.type === "server_tool_use") {
     if (event.index === undefined || !block.id) return [state, NO_EVENTS]
-    const events: StreamEvent[] = []
-    const lifecycle = Lifecycle.start(state.lifecycle)
+    const lifecycle = Lifecycle.start(nextState.lifecycle)
     return [
       {
-        ...state,
+        ...nextState,
         lifecycle,
-        tools: ToolStream.start(state.tools, event.index, {
+        tools: ToolStream.start(nextState.tools, event.index, {
           id: block.id,
           name: block.name ?? "",
           input:
@@ -1149,7 +1204,7 @@ const onContentBlockStart = (
         }),
       },
       [
-        ...events,
+        ...released,
         StreamEvent.toolInputStart({
           id: block.id,
           name: block.name ?? "",
@@ -1160,31 +1215,31 @@ const onContentBlockStart = (
   }
 
   if (block.type === "text" && block.text !== undefined) {
-    const events: StreamEvent[] = []
+    const events: StreamEvent[] = [...released]
     const id = `text-${event.index ?? 0}`
-    const lifecycle = Lifecycle.textStart(state.lifecycle, events, id)
+    const lifecycle = Lifecycle.textStart(nextState.lifecycle, events, id)
     return [
-      { ...state, lifecycle: block.text ? Lifecycle.textDelta(lifecycle, events, id, block.text) : lifecycle },
+      { ...nextState, lifecycle: block.text ? Lifecycle.textDelta(lifecycle, events, id, block.text) : lifecycle },
       events,
     ]
   }
 
   if (block.type === "thinking" && block.thinking !== undefined) {
-    const events: StreamEvent[] = []
+    const events: StreamEvent[] = [...released]
     const id = `reasoning-${event.index ?? 0}`
     const metadata =
-      block.signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature: block.signature })
-    const lifecycle = Lifecycle.reasoningStart(state.lifecycle, events, id, metadata)
+      block.signature === undefined ? undefined : nativeMetadata(nextState.metadataKey, { signature: block.signature })
+    const lifecycle = Lifecycle.reasoningStart(nextState.lifecycle, events, id, metadata)
     return [
       {
-        ...state,
+        ...nextState,
         lifecycle: block.thinking
           ? Lifecycle.reasoningDelta(lifecycle, events, id, block.thinking, metadata)
           : lifecycle,
         reasoningSignatures:
           event.index === undefined || block.signature === undefined
-            ? state.reasoningSignatures
-            : { ...state.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
+            ? nextState.reasoningSignatures
+            : { ...nextState.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
       },
       events,
     ]
@@ -1194,25 +1249,24 @@ const onContentBlockStart = (
   // payload as `redactedData` metadata (same model as Vercel's
   // @ai-sdk/anthropic). The existing content_block_stop closes the part.
   if (block.type === "redacted_thinking" && block.data !== undefined) {
-    const events: StreamEvent[] = []
+    const events: StreamEvent[] = [...released]
     return [
       {
-        ...state,
+        ...nextState,
         lifecycle: Lifecycle.reasoningStart(
-          state.lifecycle,
+          nextState.lifecycle,
           events,
           `reasoning-${event.index ?? 0}`,
-          nativeMetadata(state.metadataKey, { redactedData: block.data }),
+          nativeMetadata(nextState.metadataKey, { redactedData: block.data }),
         ),
       },
       events,
     ]
   }
 
-  const result = serverToolResultEvent(block, state.metadataKey)
-  if (!result) return [state, NO_EVENTS]
-  const events: StreamEvent[] = []
-  return [{ ...state, lifecycle: Lifecycle.start(state.lifecycle) }, [...events, result]]
+  const result = serverToolResultEvent(block, nextState.metadataKey)
+  if (!result) return [nextState, released]
+  return [{ ...nextState, lifecycle: Lifecycle.start(nextState.lifecycle) }, [...released, result]]
 }
 
 const onContentBlockDelta = Effect.fnUntraced(function* (
@@ -1293,6 +1347,25 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
 
 const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, event: AnthropicEvent) {
   if (event.index === undefined) return [state, NO_EVENTS] satisfies StepResult
+  if (event.incomplete) {
+    if (event.index in state.compactions) {
+      const compactions = { ...state.compactions }
+      delete compactions[event.index]
+      return [{ ...state, compactions }, NO_EVENTS] satisfies StepResult
+    }
+    if (state.tools[event.index] !== undefined) {
+      return [{ ...state, tools: ToolStream.discard(state.tools, event.index) }, NO_EVENTS] satisfies StepResult
+    }
+    const events: StreamEvent[] = []
+    const lifecycle = Lifecycle.reasoningEnd(
+      Lifecycle.textEnd(state.lifecycle, events, `text-${event.index}`),
+      events,
+      `reasoning-${event.index}`,
+    )
+    const reasoningSignatures = { ...state.reasoningSignatures }
+    delete reasoningSignatures[event.index]
+    return [{ ...state, lifecycle, reasoningSignatures }, events] satisfies StepResult
+  }
   if (event.index in state.compactions) {
     const { [event.index]: content, ...compactions } = state.compactions
     const events: StreamEvent[] = []
@@ -1308,6 +1381,10 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const result = yield* ToolStream.finish(ADAPTER, state.tools, event.index)
   const events: StreamEvent[] = []
   const resultEvents = result.events ?? []
+  const heldCall = resultEvents.find((item): item is ToolCallEvent => item.type === "tool-call")
+  const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
+  const releasedPrior = heldCall && state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
+  const pendingToolCall = heldCall ?? state.pendingToolCall
   const signature = state.reasoningSignatures[event.index]?.signature
   const lifecycle = resultEvents.length
     ? Lifecycle.start(state.lifecycle)
@@ -1317,10 +1394,13 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
         `reasoning-${event.index}`,
         signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature }),
       )
-  events.push(...resultEvents)
+  events.push(...releasedPrior, ...emittedToolEvents)
   const reasoningSignatures = { ...state.reasoningSignatures }
   delete reasoningSignatures[event.index]
-  return [{ ...state, lifecycle, tools: result.tools, reasoningSignatures }, events] satisfies StepResult
+  return [
+    { ...state, lifecycle, tools: result.tools, pendingToolCall, reasoningSignatures },
+    events,
+  ] satisfies StepResult
 })
 
 const onMessageDelta = (
@@ -1328,9 +1408,10 @@ const onMessageDelta = (
   event: AnthropicEvent & { readonly delta?: AnthropicStreamDelta },
 ): StepResult => {
   const usage = mergeUsage(state.usage, mapUsage(event.usage, state.metadataKey, event), state.metadataKey)
+  const stopReason = event.delta?.stop_reason
+  const hasStopReason = stopReason !== null && stopReason !== undefined
   const pendingFinish = (() => {
-    const stopReason = event.delta?.stop_reason
-    if (stopReason === null || stopReason === undefined) return state.pendingFinish
+    if (!hasStopReason) return state.pendingFinish
 
     const stopSequence = event.delta?.stop_sequence
     const finishMetadata =
@@ -1347,23 +1428,29 @@ const onMessageDelta = (
       native: finishMetadata,
     }
   })()
+  const released =
+    hasStopReason && pendingFinish && allowsAnthropicToolRelease(pendingFinish) && state.pendingToolCall
+      ? [state.pendingToolCall]
+      : NO_EVENTS
+  const pendingToolCall = hasStopReason ? undefined : state.pendingToolCall
   return [
     {
       ...state,
       usage,
       pendingFinish,
+      pendingToolCall,
     },
-    NO_EVENTS,
+    released,
   ]
 }
 
 const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
   if (Object.keys(state.compactions).length)
     return yield* ProviderShared.eventError(ADAPTER, "Response ended with an incomplete compaction block")
-  const result = yield* ToolStream.finishAll(ADAPTER, state.tools)
-  const events: StreamEvent[] = []
-  const lifecycle = result.events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
-  events.push(...result.events)
+  const finish = state.pendingFinish ?? { reason: "unknown" as const }
+  const events: StreamEvent[] =
+    allowsAnthropicToolRelease(finish) && state.pendingToolCall ? [state.pendingToolCall] : []
+  const lifecycle = events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   const closed = Object.entries(state.reasoningSignatures).reduce(
     (current, [index, reasoning]) =>
       Lifecycle.reasoningEnd(
@@ -1375,10 +1462,13 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     lifecycle,
   )
   const finished = Lifecycle.finish(closed, events, {
-    ...(state.pendingFinish ?? { reason: "unknown" }),
+    ...finish,
     usage: state.usage,
   })
-  return [{ ...state, lifecycle: finished, tools: result.tools }, events] satisfies StepResult
+  return [
+    { ...state, lifecycle: finished, tools: ToolStream.empty<number>(), pendingToolCall: undefined },
+    events,
+  ] satisfies StepResult
 })
 
 // Prefix `error.type` so overloads, rate limits, and quota errors are visible
@@ -1439,16 +1529,31 @@ const step = (state: ParserState, event: AnthropicEvent) => {
   if (event.type === "content_block_start") {
     if (!ProviderShared.isRecord(event.content_block) || typeof event.content_block.type !== "string")
       return invalidStreamEvent(event)
+    if (event.content_block.type === "fallback")
+      return Effect.succeed<StepResult>([
+        state.pendingToolCall ? { ...state, pendingToolCall: undefined } : state,
+        NO_EVENTS,
+      ])
     if (event.content_block.type === "compaction") {
       const decoded = Schema.decodeUnknownOption(AnthropicCompactionBlock)(event.content_block)
       if (event.index === undefined || Option.isNone(decoded)) return invalidStreamEvent(event)
+      const released = state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
       return Effect.succeed<StepResult>([
-        { ...state, compactions: { ...state.compactions, [event.index]: decoded.value.content } },
-        NO_EVENTS,
+        {
+          ...state,
+          pendingToolCall: undefined,
+          compactions: { ...state.compactions, [event.index]: decoded.value.content },
+        },
+        released,
       ])
     }
-    if (!STREAM_BLOCK_TYPES.has(event.content_block.type) && !isServerToolResultType(event.content_block.type))
-      return Effect.succeed<StepResult>([state, NO_EVENTS])
+    if (!STREAM_BLOCK_TYPES.has(event.content_block.type) && !isServerToolResultType(event.content_block.type)) {
+      const released = state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
+      return Effect.succeed<StepResult>([
+        state.pendingToolCall ? { ...state, pendingToolCall: undefined } : state,
+        released,
+      ])
+    }
     const decoded = decodeAnthropicStreamBlock(event.content_block)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
     const block = decoded.value
@@ -1472,6 +1577,18 @@ const step = (state: ParserState, event: AnthropicEvent) => {
   if (event.type === "message_delta") {
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
+    if (decoded.value.stop_reason === "schema_enforcement_failed") {
+      return Effect.fail(
+        new AIError({
+          reason: new AIError.Provider({
+            message: "Anthropic Messages stopped with schema_enforcement_failed",
+            body: ProviderShared.encodeJson(event),
+            code: "schema_enforcement_failed",
+            problem: "incomplete-stream",
+          }),
+        }),
+      )
+    }
     return Effect.succeed(onMessageDelta(state, { ...event, delta: decoded.value }))
   }
   if (event.type === "message_stop") return onMessageStop(state)
@@ -1565,7 +1682,11 @@ function requiredBetaHeaders(
   if (body.speed !== undefined) betas.push("fast-mode-2026-02-01")
 
   const thinking = body.thinking
-  if (thinking && !isThinkingOff(thinking) && thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+  if (thinking && !isThinkingOff(thinking)) {
+    if (thinking.block_binding) betas.push(THINKING_BINDING_BETA)
+    if (thinking.display === "titles") betas.push(THINKING_TITLES_BETA)
+    if (thinking.display === "updates") betas.push(THINKING_UPDATES_BETA)
+  }
   return betas
 }
 

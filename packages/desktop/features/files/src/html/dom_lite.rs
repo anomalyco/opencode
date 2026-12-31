@@ -1,8 +1,11 @@
-//! Bounded, zero-dependency HTML tokenizer and lightweight DOM arena for `wasm32`.
+//! Bounded, zero-dependency HTML tokenizer and lightweight DOM arena.
 //!
-//! Replaces `scraper` (`html5ever` + `selectors` + `cssparser` + `phf`) on `wasm32` for the
-//! inert static HTML preview (`parse.rs`), keeping headings, inline styles, lists, quotes,
-//! code blocks, entities, and tables intact with linear-time parsing and strict node/depth caps.
+//! Replaces `scraper` (`html5ever` + `selectors` + `cssparser` + `phf`) for the inert
+//! static HTML preview (`parse.rs`) across all targets, keeping headings, inline styles,
+//! lists, quotes, code blocks, entities, and tables intact with linear-time parsing and
+//! strict node/depth caps.
+
+use super::entities::decode_entities;
 
 const MAX_NODES: usize = 65_536;
 const MAX_STACK: usize = 128;
@@ -117,7 +120,7 @@ impl Html {
                     .iter()
                     .position(|&b| b == b'<')
                     .map_or(len, |off| i + off);
-                push_text(&mut nodes, &stack, &decode_entities(&source[i..end]));
+                push_text(&mut nodes, &mut stack, &decode_entities(&source[i..end]));
                 i = end;
                 continue;
             }
@@ -146,7 +149,7 @@ impl Html {
                 if let Some(off) = find_bytes(&bytes[content_start..], b"]]>") {
                     push_text(
                         &mut nodes,
-                        &stack,
+                        &mut stack,
                         &source[content_start..content_start + off],
                     );
                     i = content_start + off + 3;
@@ -208,6 +211,16 @@ impl Html {
 
                 implicit_close(&nodes, &mut stack, &tag);
 
+                if tag == "body"
+                    && let Some(body_id) = find_existing_body(&nodes, &stack)
+                {
+                    merge_attrs(&mut nodes[body_id], attrs);
+                    if !stack.contains(&body_id) && stack.len() < MAX_STACK {
+                        stack.push(body_id);
+                    }
+                    continue;
+                }
+
                 if nodes.len() < MAX_NODES {
                     let parent = *stack.last().unwrap_or(&0);
                     let id = nodes.len();
@@ -225,7 +238,7 @@ impl Html {
             }
 
             // Stray `<` in text (e.g. `a < b`).
-            push_text(&mut nodes, &stack, "<");
+            push_text(&mut nodes, &mut stack, "<");
             i += 1;
         }
 
@@ -237,9 +250,65 @@ impl Html {
     }
 }
 
-fn push_text(nodes: &mut Vec<Node>, stack: &[usize], text: &str) {
+fn find_existing_body(nodes: &[Node], stack: &[usize]) -> Option<usize> {
+    if let Some(&id) = stack.iter().rev().find(|&&id| elem_name(nodes, id) == "body") {
+        return Some(id);
+    }
+    nodes[0]
+        .children
+        .iter()
+        .copied()
+        .find(|&id| elem_name(nodes, id) == "body")
+}
+
+fn merge_attrs(node: &mut Node, attrs: Vec<(&'static str, String)>) {
+    let NodeData::Element(el) = &mut node.data else {
+        return;
+    };
+    for (k, v) in attrs {
+        if el.attrs.len() < MAX_ATTRS && !el.attrs.iter().any(|(ek, _)| *ek == k) {
+            el.attrs.push((k, v));
+        }
+    }
+}
+
+fn ensure_body_for_head_text(nodes: &mut Vec<Node>, stack: &mut Vec<usize>) {
+    close_open_in_scope(nodes, stack, &["head"], &["html"]);
+    if let Some(body_id) = find_existing_body(nodes, stack) {
+        if !stack.contains(&body_id) && stack.len() < MAX_STACK {
+            stack.push(body_id);
+        }
+        return;
+    }
+    if nodes.len() >= MAX_NODES {
+        return;
+    }
+    let parent = *stack.last().unwrap_or(&0);
+    let id = nodes.len();
+    nodes.push(Node {
+        data: NodeData::Element(ElementData {
+            name: "body".to_owned(),
+            attrs: Vec::new(),
+        }),
+        children: Vec::new(),
+    });
+    nodes[parent].children.push(id);
+    if stack.len() < MAX_STACK {
+        stack.push(id);
+    }
+}
+
+fn push_text(nodes: &mut Vec<Node>, stack: &mut Vec<usize>, text: &str) {
     if text.is_empty() {
         return;
+    }
+    // HTML5 "in head" insertion mode: non-whitespace text implicitly closes `<head>` and
+    // opens `<body>` (e.g. `<head><title>T</title>Summary`).
+    let parent = *stack.last().unwrap_or(&0);
+    if elem_name(nodes, parent) == "head"
+        && text.bytes().any(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C))
+    {
+        ensure_body_for_head_text(nodes, stack);
     }
     let parent = *stack.last().unwrap_or(&0);
     if let Some(&last_child) = nodes[parent].children.last()
@@ -567,106 +636,4 @@ fn find_raw_text_end(bytes: &[u8], start: usize, tag: &str) -> usize {
         pos = lt + 1;
     }
     bytes.len()
-}
-
-fn decode_entities(raw: &str) -> String {
-    if !raw.contains('&') {
-        return raw.to_owned();
-    }
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let Some(off) = bytes[i..].iter().position(|&b| b == b'&') else {
-            out.push_str(&raw[i..]);
-            break;
-        };
-        let amp = i + off;
-        out.push_str(&raw[i..amp]);
-        let search_end = (amp + 16).min(bytes.len());
-        if let Some(semi_off) = bytes[amp + 1..search_end].iter().position(|&b| b == b';')
-            && let Some(ch) = decode_entity(&raw[amp + 1..amp + 1 + semi_off])
-        {
-            out.push(ch);
-            i = amp + 1 + semi_off + 1;
-            continue;
-        }
-        out.push('&');
-        i = amp + 1;
-    }
-    out
-}
-
-fn decode_entity(entity: &str) -> Option<char> {
-    if let Some(num) = entity.strip_prefix('#') {
-        let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-            u32::from_str_radix(hex, 16).ok()?
-        } else {
-            num.parse::<u32>().ok()?
-        };
-        return match code {
-            0 => Some('\u{FFFD}'),
-            0x80 => Some('\u{20AC}'),
-            0x85 => Some('\u{2026}'),
-            0x91 => Some('\u{2018}'),
-            0x92 => Some('\u{2019}'),
-            0x93 => Some('\u{201C}'),
-            0x94 => Some('\u{201D}'),
-            0x95 => Some('\u{2022}'),
-            0x96 => Some('\u{2013}'),
-            0x97 => Some('\u{2014}'),
-            0x99 => Some('\u{2122}'),
-            _ => char::from_u32(code),
-        };
-    }
-    match entity {
-        "amp" => Some('&'),
-        "lt" => Some('<'),
-        "gt" => Some('>'),
-        "quot" => Some('"'),
-        "apos" => Some('\''),
-        "nbsp" => Some('\u{00A0}'),
-        "ensp" => Some('\u{2002}'),
-        "emsp" => Some('\u{2003}'),
-        "thinsp" => Some('\u{2009}'),
-        "ndash" => Some('\u{2013}'),
-        "mdash" => Some('\u{2014}'),
-        "hellip" => Some('\u{2026}'),
-        "lsquo" => Some('\u{2018}'),
-        "rsquo" => Some('\u{2019}'),
-        "ldquo" => Some('\u{201C}'),
-        "rdquo" => Some('\u{201D}'),
-        "bull" => Some('\u{2022}'),
-        "middot" => Some('\u{00B7}'),
-        "copy" => Some('\u{00A9}'),
-        "reg" => Some('\u{00AE}'),
-        "trade" => Some('\u{2122}'),
-        "times" => Some('\u{00D7}'),
-        "divide" => Some('\u{00F7}'),
-        "plusmn" => Some('\u{00B1}'),
-        "minus" => Some('\u{2212}'),
-        "deg" => Some('\u{00B0}'),
-        "laquo" => Some('\u{00AB}'),
-        "raquo" => Some('\u{00BB}'),
-        "larr" => Some('\u{2190}'),
-        "rarr" => Some('\u{2192}'),
-        "uarr" => Some('\u{2191}'),
-        "darr" => Some('\u{2193}'),
-        "harr" => Some('\u{2194}'),
-        "sect" => Some('\u{00A7}'),
-        "para" => Some('\u{00B6}'),
-        "euro" => Some('\u{20AC}'),
-        "pound" => Some('\u{00A3}'),
-        "yen" => Some('\u{00A5}'),
-        "cent" => Some('\u{00A2}'),
-        "frac12" => Some('\u{00BD}'),
-        "frac14" => Some('\u{00BC}'),
-        "frac34" => Some('\u{00BE}'),
-        "le" => Some('\u{2264}'),
-        "ge" => Some('\u{2265}'),
-        "ne" => Some('\u{2260}'),
-        "asymp" => Some('\u{2248}'),
-        "infin" => Some('\u{221E}'),
-        _ => None,
-    }
 }

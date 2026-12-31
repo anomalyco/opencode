@@ -382,9 +382,14 @@ model.row = function row(state, distro) {
         }
     }
     let runtime = null;
+    let error = null;
     for (const s of state ? state.servers : []) {
         if (s.config.distro === distro) {
             runtime = s.runtime.kind;
+            error =
+                s.runtime.kind === "failed" && typeof s.runtime.message === "string"
+                    ? s.runtime.message.trim() || null
+                    : null;
         }
     }
     const free = job == null || job === "starting";
@@ -394,6 +399,7 @@ model.row = function row(state, distro) {
         retry: job == null && (runtime === "failed" || runtime === "stopped"),
         removable: free,
         runtime,
+        error,
     };
 };
 

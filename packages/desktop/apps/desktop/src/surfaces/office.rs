@@ -106,28 +106,32 @@ pub fn check_if_asked() {
         println!("office: {path} is not a readable .docx, .xlsx or .pptx file");
         std::process::exit(2);
     };
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
     let opening = std::time::Instant::now();
     let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
     let slot = answer.clone();
     let size = bytes.len();
     opencode_feature_office::registry::open(kind, bytes, size, None, move |a| *slot.borrow_mut() = Some(a));
     let answer = loop {
+        let epoch = engine::activity_epoch();
         opencode_feature_office::registry::poll();
         // Standalone binding: the `RefMut` drops before the branch, never held across its body.
         let taken = answer.borrow_mut().take();
         if let Some(answer) = taken {
             break answer;
         }
-        if opening.elapsed() > std::time::Duration::from_secs(120) {
+        let remaining = TIMEOUT.saturating_sub(opening.elapsed());
+        if remaining.is_zero() {
             println!("office: {path} gave no answer in 120 s");
             std::process::exit(1);
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        engine::wait_for_activity(epoch, remaining);
     };
     match (answer.document, answer.error) {
         (Some(document), _) => {
             // If engine was downloading, wait until the document actually finishes opening.
             loop {
+                let epoch = engine::activity_epoch();
                 opencode_feature_office::registry::poll();
                 if let Some(snap) = opencode_feature_office::registry::snapshot(document.id) {
                     if snap.engine_status.is_none() {
@@ -144,11 +148,12 @@ pub fn check_if_asked() {
                         std::process::exit(1);
                     }
                 }
-                if opening.elapsed() > std::time::Duration::from_secs(120) {
+                let remaining = TIMEOUT.saturating_sub(opening.elapsed());
+                if remaining.is_zero() {
                     println!("office: {path} timed out waiting for engine");
                     std::process::exit(1);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                engine::wait_for_activity(epoch, remaining);
             }
         }
         (None, error) => {

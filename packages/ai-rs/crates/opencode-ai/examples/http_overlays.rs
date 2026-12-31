@@ -1,5 +1,5 @@
 use opencode_ai::providers::openai::{self, OpenAiResponsesOptions, ServiceTier, TextVerbosity};
-use opencode_ai::{Client, HttpOptions, Request, Result};
+use opencode_ai::{Client, HttpOptions, Result, TextRequest};
 use serde_json::json;
 
 async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, String)> {
@@ -9,10 +9,8 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Strin
     // Typed provider options cover stable provider knobs; raw unmapped wire fields go through `http.body`.
     let answer = client
         .text(
-            Request::prompt(model.clone(), "Say ok.")
-                .provider_options(
-                    OpenAiResponsesOptions::default().service_tier(ServiceTier::Default),
-                )
+            TextRequest::prompt(model.clone(), "Say ok.")
+                .native(OpenAiResponsesOptions::default().service_tier(ServiceTier::Default))
                 .http(
                     HttpOptions::default().body(json!({ "prompt_cache_retention": "in_memory" })),
                 ),
@@ -23,8 +21,8 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Strin
     // #region http
     let overlaid = client
         .text(
-            Request::prompt(model, "Say ok.")
-                .provider_options(
+            TextRequest::prompt(model, "Say ok.")
+                .native(
                     OpenAiResponsesOptions::default()
                         .service_tier(ServiceTier::Default)
                         .text_verbosity(TextVerbosity::Medium),

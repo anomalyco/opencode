@@ -54,6 +54,7 @@ impl PdfHttpServer {
     /// Approximate heap bytes retained by the loopback PDF preview server when already started,
     /// counting `PdfEntry::bytes` only when exclusively owned here so bytes shared with
     /// `SessionFiles::pdfs` are never double-counted.
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn estimated_bytes_if_started() -> usize {
         let Some(Ok(srv)) = SERVER.get() else {
             return 0;
@@ -102,6 +103,69 @@ impl PdfHttpServer {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(token.clone(), PdfEntry { safe_name, bytes });
         Ok((token, url))
+    }
+
+    /// Returns `true` when `token` is still registered with the same sanitized filename and bytes.
+    /// When the contents match a distinct `Arc<[u8]>` allocation (e.g. an unchanged disk reread),
+    /// swaps the stored handle to share `bytes` so the duplicate allocation drops immediately.
+    pub(super) fn refresh_matching_entry(&self, token: &str, path: &str, bytes: &Arc<[u8]>) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let safe_name = safe_url_filename(path);
+        let old = {
+            let map = self.entries.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = map.get(token) else {
+                return false;
+            };
+            if entry.safe_name != safe_name || entry.bytes.len() != bytes.len() {
+                return false;
+            }
+            if Arc::ptr_eq(&entry.bytes, bytes) {
+                return true;
+            }
+            Arc::clone(&entry.bytes)
+        };
+        let (prev, next): (&[u8], &[u8]) = (&old, bytes);
+        if prev != next {
+            return false;
+        }
+        let mut map = self.entries.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = map.get_mut(token) else {
+            return false;
+        };
+        if entry.safe_name != safe_name || !Arc::ptr_eq(&entry.bytes, &old) {
+            return false;
+        }
+        entry.bytes = Arc::clone(bytes);
+        true
+    }
+
+    /// Returns `true` when `url` targets this server's exact `http://127.0.0.1:<port>` origin.
+    pub(super) fn is_own_url(&self, url: &str) -> bool {
+        const PREFIX: &[u8] = b"http://127.0.0.1:";
+        let bytes = url.trim().as_bytes();
+        let Some(head) = bytes.get(..PREFIX.len()) else {
+            return false;
+        };
+        if !head.eq_ignore_ascii_case(PREFIX) {
+            return false;
+        }
+        let rest = &bytes[PREFIX.len()..];
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || rest[0] == b'0' {
+            return false;
+        }
+        let Ok(port_str) = std::str::from_utf8(&rest[..digits]) else {
+            return false;
+        };
+        port_str.parse::<u16>() == Ok(self.port)
+            && matches!(rest.get(digits), None | Some(b'/' | b'?' | b'#'))
+    }
+
+    /// Returns `true` when the loopback PDF server is running and `url` targets its origin.
+    pub(super) fn is_own_url_if_started(url: &str) -> bool {
+        SERVER.get().is_some_and(|r| r.as_ref().is_ok_and(|s| s.is_own_url(url)))
     }
 
     /// Immediately revokes `token`, dropping its `Arc<[u8]>` reference.
@@ -419,4 +483,162 @@ fn safe_url_filename(path: &str) -> String {
         clean.push_str(".pdf");
     }
     clean
+}
+
+/// Tracks an in-flight async navigation away from a prior URL so `poll` waits for commit instead
+/// of re-navigating or routing the stale URL externally, plus a single retry if the engine drops
+/// the navigation without reporting `load_error` (e.g. `ERR_ABORTED`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in super::super) enum PendingNav {
+    #[default]
+    Idle,
+    Awaiting { from: String, retries: u8 },
+}
+
+impl PendingNav {
+    #[cfg(feature = "perf-monitor")]
+    pub(super) fn capacity(&self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::Awaiting { from, .. } => from.capacity(),
+        }
+    }
+
+    pub(super) fn note_retry(&mut self) {
+        if let Self::Awaiting { retries, .. } = self {
+            *retries = retries.saturating_add(1);
+        }
+    }
+
+    pub(super) fn reset_retries(&mut self) {
+        if let Self::Awaiting { retries, .. } = self {
+            *retries = 0;
+        }
+    }
+
+    /// Resolves the prior URL to track after `sync_preview` rotates the preview URL and navigates
+    /// an existing tab: preserves an existing `from` that still matches `nav_from` (including an
+    /// in-flight external-link snap-back so it is not routed twice), and otherwise tracks
+    /// `nav_from` when recovering from a load error or when it belongs to `srv`'s own origin so a
+    /// newly clicked external link is still routed once.
+    pub(super) fn resolve_reload_from(
+        &self,
+        nav_from: Option<String>,
+        srv: &PdfHttpServer,
+        recovering: bool,
+    ) -> Option<String> {
+        let from = nav_from?;
+        if let Self::Awaiting { from: prev, .. } = self
+            && !is_drifted_url(&from, prev)
+        {
+            return Some(prev.clone());
+        }
+        (recovering || srv.is_own_url(&from)).then_some(from)
+    }
+
+    pub(super) fn classify(&self, current: &str, own_url: &str, loading: bool, has_load_error: bool) -> UrlDrift {
+        let (from, retries) = match self {
+            Self::Idle => (None, 0),
+            Self::Awaiting { from, retries } => (Some(from.as_str()), *retries),
+        };
+        classify_url(current, own_url, from, retries, loading, has_load_error)
+    }
+
+    pub(super) fn is_stalled(&self, current: &str, own_url: &str, loading: bool) -> bool {
+        let Self::Awaiting { from, .. } = self else { return false };
+        classify_url(current, own_url, Some(from.as_str()), 0, loading, false) == UrlDrift::RetryPending
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PdfPollStamp {
+    pub(super) rev: u64,
+    pub(super) status_seq: u64,
+    pub(super) tabs_seq: u64,
+    pub(super) mock: bool,
+    pub(super) can_open: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum UrlDrift {
+    Settled,
+    Awaiting,
+    ClearPending,
+    RetryPending,
+    Drifted,
+}
+
+impl UrlDrift {
+    pub(super) fn needs_poll(self) -> bool {
+        matches!(self, Self::ClearPending | Self::RetryPending | Self::Drifted)
+    }
+
+    pub(super) fn nav_action(self, current: &str) -> Option<Option<String>> {
+        match self {
+            Self::Drifted => Some(Some(current.to_owned())),
+            Self::RetryPending => Some(None),
+            Self::Settled | Self::Awaiting | Self::ClearPending => None,
+        }
+    }
+}
+
+pub(super) fn surface_key(sid: &str, path: &str) -> String {
+    ["files-pdf-", sid, "-", path].concat()
+}
+
+fn strip_fragment(url: &str) -> &str {
+    let trimmed = url.trim();
+    trimmed.split_once('#').map_or(trimmed, |(base, _)| base)
+}
+
+pub(super) fn is_drifted_url(current: &str, own_url: &str) -> bool {
+    let t = current.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("about:blank") || strip_fragment(t) == strip_fragment(own_url) {
+        return false;
+    }
+    if t.len() >= 51
+        && t.as_bytes()[..51].eq_ignore_ascii_case(b"chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai")
+    {
+        return false;
+    }
+    true
+}
+
+fn classify_url(
+    current: &str,
+    own_url: &str,
+    pending_from: Option<&str>,
+    pending_retries: u8,
+    loading: bool,
+    has_load_error: bool,
+) -> UrlDrift {
+    if !is_drifted_url(current, own_url) {
+        return if pending_from.is_some() { UrlDrift::ClearPending } else { UrlDrift::Settled };
+    }
+    if has_load_error {
+        return match (loading, pending_from.is_some()) {
+            (false, true) => UrlDrift::ClearPending,
+            (true, true) => UrlDrift::Awaiting,
+            (_, false) => UrlDrift::Settled,
+        };
+    }
+    if pending_from.is_some_and(|prev| !is_drifted_url(current, prev)) {
+        if !loading && pending_retries < 1 {
+            UrlDrift::RetryPending
+        } else {
+            UrlDrift::Awaiting
+        }
+    } else {
+        UrlDrift::Drifted
+    }
+}
+
+/// Returns `current` without its `#fragment` when an async navigation to `target` has not yet
+/// updated the tab's reported URL, so `poll` waits for commit instead of routing the stale URL.
+pub(super) fn pending_from_url(current: &str, target: &str) -> Option<String> {
+    if !is_drifted_url(current, target) {
+        return None;
+    }
+    let base = strip_fragment(current);
+    (!base.is_empty()).then(|| base.to_owned())
 }

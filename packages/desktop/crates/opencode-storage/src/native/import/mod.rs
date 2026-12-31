@@ -9,6 +9,7 @@ mod outbox;
 mod retire;
 pub mod shapes;
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -272,7 +273,7 @@ fn drive(state: &mut ImportState, effects: Effects<ImportEffect>, d: &mut Driver
             ImportEffect::MarkSeedSettled => mark(d, FLAG_SEED_SETTLED),
             ImportEffect::FallBackToMemory => None,
             ImportEffect::Report(msg) => {
-                eprintln!("opencode-storage: {msg}");
+                writeln!(std::io::stderr(), "opencode-storage: {msg}").ok();
                 d.summary.reports.push(msg);
                 None
             }
@@ -382,7 +383,6 @@ fn insert(conn: &Connection, row: &Row, now: i64) -> rusqlite::Result<bool> {
             1
         }
         Row::Plugin { id, enabled } => conn.prepare_cached("INSERT INTO plugin (id, enabled) VALUES (?1, ?2) ON CONFLICT DO NOTHING")?.execute((id, enabled))?,
-        Row::Trust { id, sha256 } => conn.prepare_cached("INSERT INTO plugin_trust (id, sha256, trusted_at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING")?.execute((id, sha256, now))?,
         Row::Outbox(row) => usize::from(sql::put_outbox(conn, row, now, false)?),
     };
     Ok(n > 0)
@@ -446,7 +446,6 @@ fn check(ro: &Connection, row: &Row, fresh: bool) -> rusqlite::Result<bool> {
             found.is_some_and(|f| !fresh || f == (frame.x, frame.y, frame.width, frame.height))
         }
         Row::Plugin { id, enabled } => ro.query_row("SELECT enabled FROM plugin WHERE id = ?1", [id], |r| r.get::<_, bool>(0)).optional()?.is_some_and(|e| !fresh || e == *enabled),
-        Row::Trust { id, sha256 } => same(ro.query_row("SELECT sha256 FROM plugin_trust WHERE id = ?1", [id], |r| r.get(0)).optional()?, sha256),
         Row::Outbox(row) => {
             let found = sql::read_outbox_row(ro, &row.server, &row.id)?;
             found.is_some_and(|f| !fresh || f == **row)
@@ -472,9 +471,6 @@ pub(crate) fn hydrate_memory(cache: &mut crate::cache::Cache, cfg: &ImportConfig
             }
             Row::Plugin { id, enabled } => {
                 cache.plugins.insert(id, enabled);
-            }
-            Row::Trust { id, sha256 } => {
-                cache.trust.insert(id, sha256);
             }
             Row::Outbox(row) => {
                 if let crate::cache::OutboxCache::Loaded(all) = &mut cache.outbox {

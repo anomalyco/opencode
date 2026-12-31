@@ -71,12 +71,15 @@ export const Plugin = {
               "Source and destination must be on different machines (or one on this server); use the shell tool to copy or move files within one machine.",
           })
         yield* access.authorizeExternal([source, target], context)
-        yield* permission.assert({
-          action: "read",
-          resources: [source.resource],
-          save: [FileAccess.always(source)],
-          ...Permission.invocation(context),
-        })
+        yield* permission.assert(
+          {
+            action: "read",
+            resources: [source.resource],
+            save: [FileAccess.always(source)],
+            ...Permission.invocation(context),
+          },
+          { aliases: FileAccess.aliases([source]) },
+        )
         yield* fileWrite.authorize(target, context)
         if (move) yield* fileWrite.authorize(source, context)
         const result = {

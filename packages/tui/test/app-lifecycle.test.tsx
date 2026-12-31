@@ -4,7 +4,7 @@ import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
 import * as Open from "@opencode/util/open"
-import { waitForGoUpsellConnect } from "../src/component/dialog-go-upsell"
+import { GO_UPSELL_URL, waitForGoUpsellConnect } from "../src/component/dialog-go-upsell"
 import { GoUpsellArtRenderable } from "../src/component/go-upsell-art"
 import { SimulationRenderer } from "@opencode/simulation/frontend/renderer"
 import path from "node:path"
@@ -754,6 +754,52 @@ test("a finished compaction summary shows a last line that streaming would hold 
   })
   await setup.waitForFrame((frame) => frame.includes("SUMMARY_START"))
   await setup.waitForFrame((frame) => frame.includes("SUMMARY | END"))
+})
+
+test("a streamed reply shows a last line that streaming would hold back while its step is open", async () => {
+  await using state = await tmpdir()
+  const session = {
+    id: "ses_streamed",
+    title: "Streamed fixture",
+    projectID: "project",
+    location: { directory },
+    agent: "build",
+    model: { providerID: "fixture", id: "model" },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 2 },
+  }
+  await using setup = await createAppFixture({
+    state: state.path,
+    config: { animations: false, tabs: { mode: "off" }, session: { sidebar: "hide" } },
+    args: { sessionID: session.id },
+    fetch: (url) => {
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`)
+        return json({
+          data: [
+            {
+              id: "msg_streamed",
+              type: "assistant",
+              agent: session.agent,
+              model: session.model,
+              // The provider response ended, but the step stays open while a tool runs.
+              time: { created: 2, streamed: 3 },
+              // A streaming document holds a line starting with `[` that may still become a link reference definition.
+              content: [{ type: "text", text: "[Release](https://example.com) merged. STREAMED_END" }],
+            },
+          ],
+          cursor: {},
+        })
+      if (
+        url.pathname === `/api/session/${session.id}/inbox` ||
+        url.pathname === `/api/session/${session.id}/permission`
+      )
+        return json({ data: [] })
+      return undefined
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes("STREAMED_END"))
 })
 
 // Thinking "show" draws the thought as its own part; "hide" draws it in a thought group, opened with a click.
@@ -1865,7 +1911,8 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
     type: "provider.free-limit",
     message: "Free usage limit reached.",
     status: 429,
-    retryAfterMs: 3_600_000,
+    // Console jitters a free-tier retry-after (3600-4500 s), so it is no reset time.
+    retryAfterMs: 3_700_000,
   }
   let authorized = false
   let releaseOAuth!: () => void
@@ -2017,9 +2064,12 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   expect(upsell).toContain("OpenCode Go gives you reliable access")
   expect(upsell).toContain("▀▀▀▀ ▀▀▀▀")
   expect(upsell).toContain("opencode.ai/go")
+  expect(upsell).not.toContain("utm_source")
   expect(upsell).toContain("don't show again")
   expect(upsell).toContain("dismiss")
   expect(upsell).toContain("subscribe")
+  expect(upsell).toContain("You've used today's free messages.")
+  expect(upsell).not.toContain("Resets at")
   expect(upsell).not.toContain("Connect OpenCode Go")
   expect(upsell).not.toContain("Session failed")
   // Dismiss closes the modal, leaves the muted notice, and restores focus to the composer.
@@ -2027,32 +2077,20 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => !frame.includes("Free limit reached"))
   const frame = setup.captureCharFrame()
-  expect(frame).toContain("You've used today's free messages. They reset at")
-  expect(frame).toContain("Upgrade to OpenCode Go → /connect · Switch model → /models")
+  expect(frame).toContain("You've used today's free messages.")
+  expect(frame).not.toContain("reset at")
+  expect(frame).toContain("Upgrade to OpenCode Go → opencode.ai/go")
+  expect(frame).toContain("Sign in → /connect → OpenCode · Switch model → /models")
   expect(frame).not.toContain("Error:")
   expect(frame).not.toContain("Session failed")
   // The delivered prompt (not the queued one) shows once in the transcript and once more back in the composer.
   await setup.waitForFrame((frame) => frame.split("Refactor the parser").length === 3)
   expect(setup.captureCharFrame().split("Queued follow-up").length).toBe(2)
 
-  // Clear the composer (which also verifies composer focus was restored after Dismiss): a duplicate event does not re-restore.
+  // Clear the composer, which also verifies composer focus was restored after Dismiss.
   await Bun.sleep(10)
   setup.mockInput.pressKey("c", { ctrl: true })
   await setup.waitForFrame((frame) => frame.split("Refactor the parser").length === 2)
-  setup.events.emit({
-    id: "evt_free_limit_dup",
-    created: baseNow,
-    type: "session.step.failed",
-    durable: { aggregateID: session.id, seq: 3, version: 1 },
-    data: {
-      sessionID: session.id,
-      assistantMessageID: "msg_free_assistant",
-      error: { ...error, retryAfterMs: undefined },
-    },
-  })
-  await setup.waitForFrame((frame) => !frame.includes("They reset at"))
-  expect(setup.captureCharFrame().split("Refactor the parser").length).toBe(2)
-
   // Just before 24h (86_400_000 - 1 ms) with an empty composer: recalls the next turn's prompt without reopening Free limit reached.
   currentNow = baseNow + 86_400_000 - 1
   setup.events.emit({
@@ -2104,7 +2142,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   await setup.waitForFrame((frame) => frame.includes("Free limit reached"))
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("GOGO-1234"))
-  expect(openSpy).toHaveBeenCalledWith("https://opencode.ai/go")
+  expect(openSpy).toHaveBeenCalledWith(GO_UPSELL_URL)
   expect(oauthRequests).toEqual([
     { methodID: "device", answer: { server: "https://opencode.ai/console" } },
   ])
@@ -2301,7 +2339,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   })
   await setup.waitForFrame((frame) => frame.includes("Free limit reached"))
   setup.mockInput.pressEnter()
-  expect(openSpy).toHaveBeenCalledWith("https://opencode.ai/go")
+  expect(openSpy).toHaveBeenCalledWith(GO_UPSELL_URL)
   await setup.waitForFrame((frame) => frame.includes("Connect an integration"))
   releaseCatalog()
   await setup.waitForFrame((frame) => frame.includes("Waiting for authorization…"))
@@ -2419,7 +2457,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   releaseNeedsAuthOAuth()
   await waitForGoUpsellConnect()
 
-  // 3b. Cached active credential with needs_auth (and status-free inactive backup): goes straight to device sign-in, then once re-authenticated without Go lands on /models.
+  // 3b. Cached active credential with needs_auth (and status-free inactive backup): goes straight to device sign-in, then once re-authenticated without Go waits for checkout and lets the user check again or close.
   oauthGate = Promise.resolve()
   goEntitled = false
   currentNow = baseNow + 4 * 86_400_000
@@ -2443,10 +2481,14 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
   needsAuth = false
   const oauthCallsBeforeCachedExpired = oauthConnectCalls
   setup.mockInput.pressEnter()
-  await setup.waitForFrame((frame) => frame.includes("Select model") && frame.includes("Big Pickle"))
+  await setup.waitForFrame(
+    (frame) => frame.includes("Waiting for OpenCode Go") && frame.includes("Finish subscribing to OpenCode Go"),
+  )
   expect(oauthConnectCalls).toBe(oauthCallsBeforeCachedExpired + 1)
+  setup.mockInput.pressKey("r")
+  await setup.waitForFrame((frame) => frame.includes("No active Go subscription found yet"))
   setup.mockInput.pressEscape()
-  await setup.waitForFrame((frame) => !frame.includes("Select model"))
+  await setup.waitForFrame((frame) => !frame.includes("Waiting for OpenCode Go"))
 
   // 3c. Already-connected valid account with Go entitlement: skips device OAuth, refreshes catalog, selects Go, and resends the prompt.
   const oauthCallsBeforeAlreadyConnected = oauthConnectCalls
@@ -2543,7 +2585,7 @@ test("free usage limit Subscribe handles mid-auth/mid-sync Escape, sync failure,
     durable: { aggregateID: session.id, seq: 1, version: 1 },
     data: { sessionID: session.id, assistantMessageID: "msg_free_assistant_3", error },
   })
-  await restarted.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at"))
+  await restarted.waitForFrame((frame) => frame.includes("You've used today's free messages."))
   await Bun.sleep(30)
   await restarted.renderOnce()
   expect(restarted.captureCharFrame()).not.toContain("Free limit reached")
@@ -2631,8 +2673,8 @@ test("free usage limit claims suppression atomically across two TUI instances an
   first.events.emit(event)
   second.events.emit(event)
   await Promise.all([
-    first.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at")),
-    second.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at")),
+    first.waitForFrame((frame) => frame.includes("You've used today's free messages.")),
+    second.waitForFrame((frame) => frame.includes("You've used today's free messages.")),
   ])
   await first.waitForFrame(
     () =>
@@ -2660,7 +2702,7 @@ test("free usage limit claims suppression atomically across two TUI instances an
   await typing.mockInput.typeText("Draft in progress")
   await typing.waitForFrame((frame) => frame.includes("Draft in progress"))
   typing.events.emit(event)
-  await typing.waitForFrame((frame) => frame.includes("You've used today's free messages. They reset at"))
+  await typing.waitForFrame((frame) => frame.includes("You've used today's free messages."))
   const frame = typing.captureCharFrame()
   expect(frame).toContain("Draft in progress")
   expect(frame.split("Refactor the parser").length).toBe(2)

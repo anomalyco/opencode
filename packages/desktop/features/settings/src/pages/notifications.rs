@@ -43,18 +43,33 @@ fn set_sound(s: &mut dyn SettingsHost, which: fn(&mut prefs::Sounds) -> &mut Opt
     }
 }
 
+fn set_notify(s: &mut dyn SettingsHost, kind: NotifyKind, on: bool) {
+    let enabling = on && !s.settings().notify.get(kind);
+    change_settings(s, |x| x.notify.set(kind, on));
+    if enabling {
+        s.request_notification_permission();
+    }
+}
+
 const fn notify_row(
     target: &'static str,
     control: &'static str,
     title: opencode_i18n::Key,
     description: opencode_i18n::Key,
     get: fn(&crate::Settings) -> bool,
-    write: fn(&mut crate::Settings, bool),
+    write: fn(&mut dyn SettingsHost, bool),
     keywords: &'static str,
 ) -> PreferenceRow {
-    PreferenceRow::switch(PreferencePage::Notifications, PreferenceKey::new(target, control), title, description, get, write)
-        .section(NOTIFICATIONS)
-        .keywords(keywords)
+    PreferenceRow::switch_host(
+        PreferencePage::Notifications,
+        PreferenceKey::new(target, control),
+        title,
+        description,
+        get,
+        write,
+    )
+    .section(NOTIFICATIONS)
+    .keywords(keywords)
 }
 
 const fn sound_row(
@@ -81,10 +96,52 @@ const fn sound_row(
 }
 
 pub(crate) const NOTIFY_PREFERENCES: &[PreferenceRow] = &[
-    notify_row("settings-notifications-agent", "notify-agent", key!("settings.general.notifications.agent.title"), key!("settings.general.notifications.agent.description"), |s| s.notify.get(NotifyKind::Agent), |x, on| x.notify.set(NotifyKind::Agent, on), "desktop notifications agent"),
-    notify_row("settings-notifications-permissions", "notify-permissions", key!("settings.general.notifications.permissions.title"), key!("settings.general.notifications.permissions.description"), |s| s.notify.get(NotifyKind::Permission), |x, on| x.notify.set(NotifyKind::Permission, on), "desktop notifications permissions"),
-    notify_row("settings-notifications-questions", "notify-questions", key!("settings.general.notifications.questions.title"), key!("settings.general.notifications.questions.description"), |s| s.notify.get(NotifyKind::Question), |x, on| x.notify.set(NotifyKind::Question, on), "desktop notifications questions mcp elicitation input"),
-    notify_row("settings-notifications-errors", "notify-errors", key!("settings.general.notifications.errors.title"), key!("settings.general.notifications.errors.description"), |s| s.notify.get(NotifyKind::Error), |x, on| x.notify.set(NotifyKind::Error, on), "desktop notifications errors"),
+    notify_row(
+        "settings-notifications-agent",
+        "notify-agent",
+        key!("settings.general.notifications.agent.title"),
+        key!("settings.general.notifications.agent.description"),
+        |s| s.notify.get(NotifyKind::Agent),
+        |s, on| set_notify(s, NotifyKind::Agent, on),
+        "desktop notifications agent",
+    ),
+    notify_row(
+        "settings-notifications-permissions",
+        "notify-permissions",
+        key!("settings.general.notifications.permissions.title"),
+        key!("settings.general.notifications.permissions.description"),
+        |s| s.notify.get(NotifyKind::Permission),
+        |s, on| set_notify(s, NotifyKind::Permission, on),
+        "desktop notifications permissions",
+    ),
+    notify_row(
+        "settings-notifications-questions",
+        "notify-questions",
+        key!("settings.general.notifications.questions.title"),
+        key!("settings.general.notifications.questions.description"),
+        |s| s.notify.get(NotifyKind::Question),
+        |s, on| set_notify(s, NotifyKind::Question, on),
+        "desktop notifications questions mcp elicitation input",
+    ),
+    notify_row(
+        "settings-notifications-errors",
+        "notify-errors",
+        key!("settings.general.notifications.errors.title"),
+        key!("settings.general.notifications.errors.description"),
+        |s| s.notify.get(NotifyKind::Error),
+        |s, on| set_notify(s, NotifyKind::Error, on),
+        "desktop notifications errors",
+    ),
+    PreferenceRow::switch(
+        PreferencePage::Notifications,
+        PreferenceKey::new("settings-notifications-previews", "notify-previews"),
+        key!("rune.settings.notifications.previews.title"),
+        key!("rune.settings.notifications.previews.description"),
+        |s| s.notify.previews,
+        |x, on| x.notify.previews = on,
+    )
+    .section(NOTIFICATIONS)
+    .keywords("desktop notifications message previews reply error privacy screen share"),
 ];
 
 pub(crate) const SOUND_PREFERENCES: &[PreferenceRow] = &[

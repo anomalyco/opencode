@@ -2,6 +2,8 @@
 //! project's avatar and name as a button that opens the location card: the project (back to it
 //! on Home), its workspace, the branch, the folder, and Edit project.
 
+use std::borrow::Cow;
+
 use crate::popup::MenuButton as _;
 use opencode_ui::focus::FocusExt;
 use rune::{El, TextStyle, Tx, row, text};
@@ -23,17 +25,23 @@ pub use super::location_card::Location;
 /// The trigger: the 16 pt project avatar, the project's name, and for a session in one of the
 /// project's worktrees a slash, the worktree glyph and its name, muted until hovered or open.
 /// `collapse` is the header's fit: 1 hides the worktree's name, 2 the project's too.
-pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>, name: &str, worktree: Option<&str>, collapse: u8, launch: bool) -> El {
+pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>, name: Option<&str>, worktree: Option<&str>, collapse: u8, launch: bool) -> El {
     let open = s.popup.open_at(TRIGGER);
     let ink = if open { p.text } else { p.muted };
+    let projectless = name.is_none();
+    let name = name.unwrap_or_else(|| opencode_i18n::t!("navigation.section.noProject"));
     let label = match worktree {
-        Some(w) => [name, " / ", w].concat(),
-        None => name.to_owned(),
+        Some(w) => Cow::Owned([name, " / ", w].concat()),
+        None => Cow::Borrowed(name),
+    };
+    let badge = if projectless {
+        rune::icon(&ic::FOLDER, 16.0).color(ink).group_color(p.text)
+    } else {
+        crate::icons::badge(s, p, project, name)
     };
     let mut t = row()
         .key(TRIGGER)
         .role("button")
-        .label(label.clone())
         .expanded(open)
         .h(28.0)
         .px(6.0)
@@ -44,11 +52,10 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
         .shrink()
         .min_w(0.0)
         .hover_group()
-        .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
         .menu_button(TRIGGER, |s: &mut App, tx: &mut Tx| super::location_card::open_card(s, tx))
-        .child(crumb(crate::icons::badge(s, p, project, name).key("location-icon"), launch, 0));
-    if collapse < 2 {
-        t = t.child(crumb(text(name.to_owned()).key("location-project").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto), launch, 1));
+        .child(crumb(badge.key("location-icon"), launch, 0));
+    if !projectless && collapse < 2 {
+        t = t.child(crumb(text(name).key("location-project").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto), launch, 1));
     }
     if let Some(w) = worktree {
         // `SessionHeaderSeparator gap 0`: the trigger's own gap each side, less the glyph's bearing.
@@ -56,16 +63,18 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
             .child(crumb(text("/").key("location-worktree-slash").font(TextStyle::new(13.0, 440.0).lh(16.0)).color(p.icon_faint).mx(-0.5), launch, 2))
             .child(crumb(rune::icon(&ic::OUTLINE_WORKTREE, 16.0).key("location-worktree-icon").color(p.icon_muted), launch, 2));
         if collapse < 1 {
-            t = t.child(crumb(text(w.to_owned()).key("location-worktree").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto), launch, 2));
+            t = t.child(crumb(text(w).key("location-worktree").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto), launch, 2));
         }
     }
     // `session-identity-header.tsx:229,234`: `data-[expanded]:bg-v2-overlay-simple-overlay-hover`,
     // and the location tooltip opens only when the trigger is collapsed (`collapse() > 0`).
     if open {
-        t.fill(p.hover)
+        t.label(label.into_owned()).fill(p.hover)
+    } else if projectless || collapse > 0 {
+        let t = t.label(&*label);
+        t.help(label.into_owned()).hover(p.hover).press(p.pressed)
     } else {
-        let t = if collapse > 0 { t.help(label) } else { t };
-        t.hover(p.hover).press(p.pressed)
+        t.label(label.into_owned()).hover(p.hover).press(p.pressed)
     }
 }
 

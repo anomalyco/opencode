@@ -5,8 +5,8 @@ use rune::time::Instant;
 use crate::extensions::PopupState;
 use crate::installer::EngineStatus;
 use crate::prompts::{PermissionScope, SiteSetting};
-use crate::protocol::{ContextKind, HostMsg, PermissionKind};
-use crate::residency::{ExtensionWakeRequest, ResidencyEvent, step};
+use crate::protocol::{ContextKind, HostMsg, PermissionKind, PreviewSpec};
+use crate::residency::{ExtensionWakeRequest, HiddenSnapshot, ResidencyEvent, TabResidency, step};
 
 use super::BrowserHost;
 use super::navigation::ReadyTabOpen;
@@ -105,6 +105,7 @@ impl BrowserHost {
 
     /// Synchronizes every tab's `TabResidency` against `visible_tabs` and `unthrottled_tabs`.
     pub(crate) fn sync_all_residency(&mut self, now: Instant) {
+        let mut changed = false;
         let visible = &self.visible_tabs;
         let unthrottled = &self.unthrottled_tabs;
         for t in &mut self.tabs {
@@ -114,7 +115,12 @@ impl BrowserHost {
             } else {
                 ResidencyEvent::BecameHidden { now, retain_snapshot: self.retained_hidden.contains(&t.id) }
             };
+            let prev = t.residency;
             step(&mut t.residency, ev);
+            changed |= t.residency != prev;
+        }
+        if changed {
+            self.bump_tabs_seq();
         }
     }
 
@@ -122,13 +128,19 @@ impl BrowserHost {
     pub(crate) fn sync_tab_residency(&mut self, tab_id: u64, now: Instant) {
         let awake = self.visible_tabs.contains(&tab_id) || self.unthrottled_tabs.contains(&tab_id);
         let retain_snapshot = self.retained_hidden.contains(&tab_id);
+        let mut changed = false;
         if let Some(t) = self.tab_mut(tab_id) {
             let ev = if awake {
                 ResidencyEvent::BecameAwake
             } else {
                 ResidencyEvent::BecameHidden { now, retain_snapshot }
             };
+            let prev = t.residency;
             step(&mut t.residency, ev);
+            changed = t.residency != prev;
+        }
+        if changed {
+            self.bump_tabs_seq();
         }
     }
 
@@ -156,6 +168,7 @@ impl BrowserHost {
                 self.forget_dmabuf_pool(tab_id);
             }
             self.send(HostMsg::FreezeTab { tab_id, frozen: f });
+            self.bump_tabs_seq();
             true
         } else {
             false
@@ -202,7 +215,137 @@ impl BrowserHost {
         self.cancel_download_save_requests(tab_id);
         self.send(HostMsg::HibernateTab { tab_id });
         self.sync_has_tabs();
+        self.bump_tabs_seq();
         true
+    }
+
+    /// Releases retained CPU frame buffers (`ByteFrame` or `Pixels`) and residual
+    /// `SharedCpuSlots` on tabs that are already inactive without a Frame-0 snapshot
+    /// (`Hidden { snapshot: Dropped }`, `Frozen`, or `Hibernated`), reclaiming late in-flight
+    /// `CpuFrame`s and SHM allocations that raced a surface clear, then trims idle `BgraPool`
+    /// and delta-history buffers only for remaining eligible inactive tabs (and `fallback_pool`
+    /// only when no tab is active or waking).
+    ///
+    /// Leaves GPU-backed shared textures, visible/unthrottled tabs, and `HiddenSnapshot::Retained`
+    /// Frame-0 snapshots untouched. Takes `&self` so callers never dirty `Tracked` wrappers.
+    pub fn release_inactive_cpu_frames(&self) -> usize {
+        let can_wake_hidden = !self.is_connected() || self.caps.tab_lifecycle();
+        #[cfg(feature = "engine")]
+        let shared_cpu_slots = self
+            .cpu_slots
+            .try_lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        #[cfg(feature = "engine")]
+        let mut inactive_ids = Vec::new();
+        #[cfg(feature = "engine")]
+        let mut any_active_tab = false;
+        let mut released = 0usize;
+        for t in &self.tabs {
+            let is_awake =
+                self.visible_tabs.contains(&t.id) || self.unthrottled_tabs.contains(&t.id);
+            if is_awake || self.retained_hidden.contains(&t.id) {
+                #[cfg(feature = "engine")]
+                {
+                    any_active_tab |= is_awake;
+                }
+                continue;
+            }
+            let eligible = match t.residency {
+                TabResidency::Hibernated { .. } => true,
+                TabResidency::Hidden {
+                    snapshot: HiddenSnapshot::Dropped,
+                    ..
+                }
+                | TabResidency::Frozen { .. } => can_wake_hidden,
+                TabResidency::Active
+                | TabResidency::Hidden {
+                    snapshot: HiddenSnapshot::Retained,
+                    ..
+                }
+                | TabResidency::Waking => false,
+            };
+            if !eligible {
+                #[cfg(feature = "engine")]
+                {
+                    any_active_tab |=
+                        matches!(t.residency, TabResidency::Active | TabResidency::Waking);
+                }
+                continue;
+            }
+            let frame_released = t.surface.release_cpu_frame();
+            if frame_released {
+                // Forget only the Linux dmabuf pool here; `forget_dmabuf_pool` calls blocking
+                // `release_tab`, which clears `fallback_pool` even while active tabs paint.
+                #[cfg(all(feature = "engine", target_os = "linux"))]
+                if let Some(pools) = self
+                    .dmabuf_pools
+                    .try_lock()
+                    .ok()
+                    .and_then(|guard| guard.clone())
+                {
+                    pools.request(t.id, crate::dmabuf::PoolOp::Forget);
+                }
+                released += 1;
+            }
+            #[cfg(feature = "engine")]
+            if let Some(shared) = shared_cpu_slots.as_ref() {
+                if shared.try_release_tab(t.id) {
+                    if !frame_released {
+                        released += 1;
+                    }
+                } else {
+                    inactive_ids.push(t.id);
+                }
+            }
+        }
+        #[cfg(feature = "engine")]
+        if let Some(shared) = shared_cpu_slots
+            && (!inactive_ids.is_empty() || !any_active_tab)
+        {
+            shared.trim_idle_pools(&inactive_ids, !any_active_tab);
+        }
+        released
+    }
+
+    /// Trims idle recycled `BgraPool` buffers and retained `DoubleBgra::history` rings across
+    /// every non-unthrottled, non-waking tab owned by this host (including visible static tabs and
+    /// `HiddenSnapshot::Retained` tabs), leaving `DoubleBgra::baseline` and displayed
+    /// `NativeSurface` frames intact.
+    ///
+    /// Drains the shared base64 `fallback_pool` only when no tab on this host is active or waking
+    /// (`visible_tabs`, `unthrottled_tabs`, `TabResidency::Active`, or `TabResidency::Waking`).
+    /// Intended for `FullRest` sweeps after [`Self::release_inactive_cpu_frames`]. Strictly
+    /// non-blocking (`try_lock`) with off-lock drops; takes `&self` so callers never dirty
+    /// `Tracked` wrappers.
+    pub fn trim_idle_cpu_pools(&self) {
+        #[cfg(feature = "engine")]
+        {
+            let Some(shared) = self
+                .cpu_slots
+                .try_lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+            else {
+                return;
+            };
+            let mut tab_ids = Vec::new();
+            let mut any_active_tab = false;
+            for t in &self.tabs {
+                let is_unthrottled = self.unthrottled_tabs.contains(&t.id);
+                let is_waking = t.residency.is_waking();
+                if is_unthrottled || is_waking {
+                    any_active_tab = true;
+                    continue;
+                }
+                any_active_tab |=
+                    self.visible_tabs.contains(&t.id) || t.residency == TabResidency::Active;
+                tab_ids.push(t.id);
+            }
+            if !tab_ids.is_empty() || !any_active_tab {
+                shared.trim_idle_pools(&tab_ids, !any_active_tab);
+            }
+        }
     }
 
     /// Tries to claim `preferred_id` process-wide for a restoring tab (Pass 1 of two-pass restore).
@@ -244,6 +387,7 @@ impl BrowserHost {
         tab.residency = crate::residency::TabResidency::Hibernated { since: Instant::now() };
         tab.compact_hibernated();
         self.tabs.push(tab);
+        self.bump_tabs_seq();
     }
 
     /// Restores a single persisted web tab directly into `TabResidency::Hibernated`, claiming
@@ -269,6 +413,7 @@ impl BrowserHost {
         if t.residency.is_hibernated() {
             t.compact_hibernated();
         }
+        self.bump_tabs_seq();
         true
     }
 
@@ -279,7 +424,27 @@ impl BrowserHost {
         }) else {
             return false;
         };
-        self.wake_tab_inner(tab_id, url, context, focused, false)
+        self.wake_tab_inner(tab_id, url, context, focused, false, None)
+    }
+
+    /// Wakes a hibernated preview `tab_id` at `display_url` and `spec`, preserving preview kind
+    /// and rejecting non-hibernated or live-engine tabs so no duplicate engine tab is opened.
+    pub fn wake_tab_to_preview(
+        &mut self,
+        tab_id: u64,
+        display_url: &str,
+        spec: PreviewSpec,
+        focused: bool,
+    ) -> bool {
+        if !self.tab(tab_id).is_some_and(|t| {
+            t.residency.is_hibernated()
+                && !t.has_engine_tab
+                && t.preview_spec.as_ref().is_some_and(|cur| cur.tag() == spec.tag())
+        }) {
+            return false;
+        }
+        let context = spec.context_kind(tab_id);
+        self.wake_tab_inner(tab_id, display_url.to_owned(), context, focused, true, Some(spec))
     }
 
     /// Wakes a hibernated `tab_id` directly to `raw_url` in `context`.
@@ -300,9 +465,10 @@ impl BrowserHost {
             && let Some(why) = crate::policy::refusal(&url, &[])
         {
             t.fail_refusal(why.code());
+            self.bump_tabs_seq();
             return false;
         }
-        self.wake_tab_inner(tab_id, url, context, focused, true)
+        self.wake_tab_inner(tab_id, url, context, focused, true, None)
     }
 
     fn wake_tab_inner(
@@ -312,25 +478,29 @@ impl BrowserHost {
         mut context: ContextKind,
         focused: bool,
         update_url: bool,
+        preview_spec: Option<PreviewSpec>,
     ) -> bool {
         // Refresh `RemoteServer` loopback proxy from live `remote_proxies` and fail closed if absent.
         if !context.resolve_cached_proxy(&self.remote_proxies, true, true) {
             if let Some(t) = self.tab_mut(tab_id) {
                 t.fail_refusal("browser.proxy.required");
+                self.bump_tabs_seq();
             }
             return false;
         }
         let ready = self.status() == EngineStatus::Ready;
-        let has_preview = self.tab(tab_id).is_some_and(|t| t.preview_spec.is_some());
+        let has_preview = preview_spec.is_some() || self.tab(tab_id).is_some_and(|t| t.preview_spec.is_some());
         if ready && !context.is_supported(self.engine_partitions(), self.engine_remote_proxy()) {
             if let Some(t) = self.tab_mut(tab_id) {
                 t.fail_refusal("browser.partitions.unsupported");
+                self.bump_tabs_seq();
             }
             return false;
         }
         if has_preview && ready && !self.engine_preview() {
             if let Some(t) = self.tab_mut(tab_id) {
                 t.fail_refusal("browser.preview.unsupported");
+                self.bump_tabs_seq();
             }
             return false;
         }
@@ -355,6 +525,10 @@ impl BrowserHost {
                 if t.url.capacity() > 4096 && t.url.len() < 512 {
                     t.url.shrink_to(512);
                 }
+            }
+            if let Some(spec) = preview_spec {
+                t.preview = Some(spec.tag());
+                t.preview_spec = Some(spec);
             }
             t.context.clone_from(&context);
             t.refusal = None;
@@ -383,6 +557,7 @@ impl BrowserHost {
         }) else {
             return false;
         };
+        self.bump_tabs_seq();
 
         if focused {
             self.focused_tab = Some(tab_id);

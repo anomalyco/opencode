@@ -672,6 +672,98 @@
         "summary": "Read plugin GUI manifest"
       }
     },
+    "/api/experimental/plugin/{pluginID}/gui/bundle": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.plugin.gui.bundle",
+        "parameters": [
+          {
+            "name": "pluginID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Plugin.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PluginNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PluginNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Download the kept GUI files of an active plugin's Psychoscript `./gui-experimental` folder as a POSIX ustar tar archive (`application/x-tar`) when `remote_gui_plugins` is enabled, skipping non-GUI files, dotfiles, `node_modules`, `target`, and escaping symlinks. Supports `ETag` and `If-None-Match` (`304 Not Modified`). Experimental: may change without compatibility guarantees.",
+        "summary": "Download plugin GUI bundle"
+      }
+    },
     "/api/plugin/check": {
       "post": {
         "tags": ["plugin"],
@@ -1856,6 +1948,270 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/experimental/session/{sessionID}/side": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.side.create",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "description": "Fork the session's current context into a /btw side thread, titled and prompted with the question. The thread blocks edit tools (shell follows the session's rules), can hand work to the session, and is listed only with its session's side threads. Returns once the question is queued. Experimental: may change without compatibility guarantees.",
+        "summary": "Ask a side question",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "question": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["question"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.side.list",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Session.Info"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List the session's /btw side threads, newest first. Experimental: may change without compatibility guarantees.",
+        "summary": "List side threads"
+      }
+    },
+    "/api/experimental/session/{sessionID}/side/metadata": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.side.metadata",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mainSessionID": {
+                              "$ref": "#/components/schemas/Session.ID"
+                            },
+                            "agent": {
+                              "anyOf": [
+                                {
+                                  "$ref": "#/components/schemas/Agent.ID"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "model": {
+                              "anyOf": [
+                                {
+                                  "$ref": "#/components/schemas/Model.Ref"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": ["mainSessionID"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Return the main session and current selection of a /btw thread, or null for an ordinary session or fork. Experimental: may change without compatibility guarantees.",
+        "summary": "Get side thread metadata"
       }
     },
     "/api/session/{sessionID}/agent": {
@@ -3359,6 +3715,170 @@
         "summary": "Get ordered raw session context index"
       }
     },
+    "/api/experimental/session/{sessionID}/asset": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.asset",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SessionAsset.Type"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionAsset.Type"
+                  }
+                }
+              ]
+            },
+            "required": false,
+            "description": "Only these types. Repeat it for several, as in type=image&type=video."
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.Order"
+            },
+            "required": false,
+            "description": "asc, oldest first (the default), or desc, newest first."
+          },
+          {
+            "name": "counts",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges."
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.Source"
+            },
+            "required": false
+          },
+          {
+            "name": "messageID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": false,
+            "description": "Only the assets this message shows."
+          },
+          {
+            "name": "distinct",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "Only the first appearance of each file, by key, whatever the order. Defaults to false."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Maximum number of assets to return. Defaults to 100."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SessionAsset.ListCursor"
+            },
+            "required": false,
+            "description": "Opaque cursor from a previous page's cursor.next, with the same filters."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "SessionAsset.ListResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionAsset.ListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+        "summary": "List session assets"
+      }
+    },
     "/api/session/{sessionID}/context": {
       "get": {
         "tags": ["session"],
@@ -4071,6 +4591,16 @@
               }
             }
           },
+          "502": {
+            "description": "SkillLoadError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillLoadErrorEncoded"
+                }
+              }
+            }
+          },
           "503": {
             "description": "ServiceUnavailableError",
             "content": {
@@ -4092,6 +4622,18 @@
                 "properties": {
                   "prompt": {
                     "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.FileAttachment"
+                    }
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.SkillAttachment"
+                    }
                   }
                 },
                 "required": ["prompt"],
@@ -5959,7 +6501,7 @@
             }
           }
         },
-        "description": "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model using the server's base configuration and return the text. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
+        "description": "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model or an audio-capable chat model using the server's base configuration and return the text. Dedicated transcription models also accept timestamps; chat-based models do not. Optional images are accepted by audio-capable chat models that also support image input. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
         "summary": "Transcribe audio",
         "requestBody": {
           "content": {
@@ -11372,7 +11914,9 @@
                     "websearch.updated",
                     "experimental.push.updated",
                     "artifact.updated",
-                    "env_secret.updated",
+                    "session.asset.added",
+                    "session.asset.updated",
+                    "session.asset.removed",
                     "session.status",
                     "session.idle",
                     "tui.prompt.append",
@@ -11487,7 +12031,9 @@
                           "websearch.updated",
                           "experimental.push.updated",
                           "artifact.updated",
-                          "env_secret.updated",
+                          "session.asset.added",
+                          "session.asset.updated",
+                          "session.asset.removed",
                           "session.status",
                           "session.idle",
                           "tui.prompt.append",
@@ -13802,6 +14348,210 @@
         "summary": "Read blob content"
       }
     },
+    "/api/experimental/browser/tunnel/token": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.browser.tunnel.token",
+        "parameters": [
+          {
+            "name": "x-opencode-ticket",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Must be 1; requests without it are refused."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "BrowserTunnel.Token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTunnel.Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Create a short-lived, single-use, connection-bound ticket for opening a remote desktop browser binary stream tunnel WebSocket. Requires the x-opencode-ticket header. Experimental: may change without compatibility guarantees.",
+        "summary": "Create browser tunnel WebSocket token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connectionID": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "allOf": [
+                      {
+                        "description": "Client-chosen identifier for one desktop browser tunnel connection on this server."
+                      }
+                    ]
+                  },
+                  "protocol": {
+                    "type": "number",
+                    "enum": [1],
+                    "allOf": [
+                      {
+                        "description": "Binary stream tunnel protocol version."
+                      }
+                    ]
+                  }
+                },
+                "required": ["connectionID", "protocol"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/browser/tunnel/grant": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.browser.tunnel.grant",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Authorize an explicit private or custom-loopback preview host and port (plus optional extra ports) on one active or pending browser tunnel connection. Metadata hosts, reserved addresses, management ports, and the server's own port remain refused. Experimental: may change without compatibility guarantees.",
+        "summary": "Grant browser tunnel egress target",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "connectionID": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "allOf": [
+                      {
+                        "description": "Active or pending browser tunnel connection to grant the target to."
+                      }
+                    ]
+                  },
+                  "target": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/BrowserTunnel.Target"
+                      },
+                      {
+                        "description": "Private or custom-loopback preview host and port to authorize for this connection."
+                      }
+                    ]
+                  },
+                  "ports": {
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 65535
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "Optional additional ports on the same host (for example HMR)."
+                      }
+                    ]
+                  }
+                },
+                "required": ["connectionID", "target"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/browser/tunnel": {
       "get": {
         "tags": ["experimental"],
@@ -13850,8 +14600,8 @@
             }
           }
         },
-        "description": "Upgrade to a binary WebSocket carrying multiplexed TCP streams for one live desktop browser attachment. Requires a short-lived, single-use attachment-bound ticket in the x-opencode-browser-ticket header minted through authenticated browser RPC. Never accepts a session ID or browser cookie alone. Experimental: may change without compatibility guarantees.",
-        "summary": "Open a browser attachment binary stream tunnel",
+        "description": "Upgrade to a binary WebSocket carrying multiplexed TCP streams for one desktop browser tunnel connection. Requires a short-lived, single-use connection-bound ticket in the x-opencode-browser-ticket header minted via experimental.browser.tunnel.token, plus matching x-opencode-browser-connection and x-opencode-browser-protocol headers. Experimental: may change without compatibility guarantees.",
+        "summary": "Open a browser binary stream tunnel",
         "x-websocket": true
       }
     },
@@ -15342,230 +16092,6 @@
         "summary": "View local artifact"
       }
     },
-    "/api/experimental/secret": {
-      "get": {
-        "tags": ["experimental"],
-        "operationId": "experimental.secret.list",
-        "parameters": [
-          {
-            "name": "projectID",
-            "in": "query",
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/Project.ID"
-                }
-              ]
-            },
-            "required": false,
-            "description": "Optional project ID to include project-scoped secrets alongside global secrets."
-          },
-          {
-            "name": "scope",
-            "in": "query",
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/EnvSecret.Scope"
-                }
-              ]
-            },
-            "required": false,
-            "description": "Optional scope filter: global or project."
-          }
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/EnvSecret.Summary"
-                      }
-                    }
-                  },
-                  "required": ["data"],
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "List stored environment secret metadata (names, scopes, timestamps). Secret values are never returned. Experimental: may change without compatibility guarantees.",
-        "summary": "List environment secrets"
-      },
-      "put": {
-        "tags": ["experimental"],
-        "operationId": "experimental.secret.set",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/EnvSecret.Summary"
-                    }
-                  },
-                  "required": ["data"],
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Create or rotate a write-only environment secret in global or project scope. Experimental: may change without compatibility guarantees.",
-        "summary": "Set environment secret",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/EnvSecret.SetInput"
-              }
-            }
-          },
-          "required": true
-        }
-      },
-      "delete": {
-        "tags": ["experimental"],
-        "operationId": "experimental.secret.remove",
-        "parameters": [
-          {
-            "name": "name",
-            "in": "query",
-            "schema": {
-              "$ref": "#/components/schemas/EnvSecret.Name"
-            },
-            "required": true
-          },
-          {
-            "name": "scope",
-            "in": "query",
-            "schema": {
-              "$ref": "#/components/schemas/EnvSecret.Scope"
-            },
-            "required": true
-          },
-          {
-            "name": "projectID",
-            "in": "query",
-            "schema": {
-              "$ref": "#/components/schemas/Project.ID"
-            },
-            "required": false
-          }
-        ],
-        "security": [],
-        "responses": {
-          "204": {
-            "description": "<No Content>"
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Delete a stored environment secret by name and scope. Experimental: may change without compatibility guarantees.",
-        "summary": "Remove environment secret"
-      }
-    },
     "/api/experimental/job": {
       "get": {
         "tags": ["experimental"],
@@ -15694,6 +16220,20 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "name": "quiet",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": ["true", "false"]
+                }
+              ]
+            },
+            "required": false,
+            "description": "When true, cancel without queuing a cancellation notice because the caller reports it itself."
           }
         ],
         "security": [],
@@ -15722,7 +16262,7 @@
             }
           }
         },
-        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. Experimental: may change without compatibility guarantees.",
+        "description": "Cancel a running background job, interrupting the work it started. Cancelling a job that already finished does nothing. With quiet=true, no cancellation notice is queued because the caller reports it itself. Experimental: may change without compatibility guarantees.",
         "summary": "Cancel background job"
       }
     },
@@ -20335,7 +20875,7 @@
             "$ref": "#/components/schemas/Automation.Trigger.Event"
           }
         ],
-        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for a connected MCP server advertising push delivery."
+        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for an event from a connected MCP server."
       },
       "Automation.Trigger.At": {
         "type": "object",
@@ -20912,6 +21452,47 @@
           }
         },
         "required": ["_tag", "blobID", "message"],
+        "additionalProperties": false
+      },
+      "BrowserTunnel.Target": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "pattern": "^[a-zA-Z0-9._:%-]+$"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "required": ["host", "port"],
+        "additionalProperties": false
+      },
+      "BrowserTunnel.Token": {
+        "type": "object",
+        "properties": {
+          "ticket": {
+            "type": "string"
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "protocol": {
+            "type": "number",
+            "enum": [1]
+          },
+          "path": {
+            "type": "string",
+            "enum": ["/api/experimental/browser/tunnel"]
+          }
+        },
+        "required": ["ticket", "expiresIn", "protocol", "path"],
         "additionalProperties": false
       },
       "Command.Info": {
@@ -21606,6 +22187,9 @@
               "codemode_vm": {
                 "type": "boolean"
               },
+              "session_tools": {
+                "type": "boolean"
+              },
               "all_flags": {
                 "type": "boolean"
               },
@@ -21613,6 +22197,9 @@
                 "type": "boolean"
               },
               "media_blob": {
+                "type": "boolean"
+              },
+              "session_asset": {
                 "type": "boolean"
               },
               "artifacts": {
@@ -21627,16 +22214,7 @@
               "model_speeds": {
                 "type": "boolean"
               },
-              "full_codemode": {
-                "type": "boolean"
-              },
-              "codemode_wait": {
-                "type": "boolean"
-              },
               "codemode_repl": {
-                "type": "boolean"
-              },
-              "codemode_shell_timeout": {
                 "type": "boolean"
               },
               "codemode_agents": {
@@ -21651,22 +22229,13 @@
               "project_overlay": {
                 "type": "boolean"
               },
-              "opencode_api": {
-                "type": "boolean"
-              },
-              "compaction_jobs": {
-                "type": "boolean"
-              },
-              "session_tools": {
-                "type": "boolean"
-              },
               "sqlite_fts": {
                 "type": "boolean"
               },
               "portkey": {
                 "type": "boolean"
               },
-              "browser_stream_tunnel": {
+              "bifrost": {
                 "type": "boolean"
               },
               "rich_media": {
@@ -21678,8 +22247,24 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
-              "env_secrets": {
+              "side_threads": {
                 "type": "boolean"
+              },
+              "remote_gui_plugins": {
+                "type": "boolean"
+              },
+              "full_codemode": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "boolean"
+                    }
+                  }
+                ]
               },
               "video_generate": {
                 "anyOf": [
@@ -22205,7 +22790,7 @@
                   }
                 ]
               },
-              "env_secrets": {
+              "remote_gui_plugins": {
                 "anyOf": [
                   {
                     "type": "boolean"
@@ -22233,6 +22818,11 @@
         },
         "required": ["package"],
         "additionalProperties": false
+      },
+      "Config.Provider.DiscoveryFormat": {
+        "type": "string",
+        "enum": ["openai", "openrouter", "litellm"],
+        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`."
       },
       "Config.Provider.Settings": {
         "type": "object",
@@ -22335,6 +22925,21 @@
           },
           "identity": {
             "type": "string"
+          },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "$ref": "#/components/schemas/Config.Provider.DiscoveryFormat"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/(?![/\\\\])[^\\\\\\s]*$",
+                "description": "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`."
+              }
+            },
+            "required": ["format"],
+            "additionalProperties": false
           },
           "models": {
             "type": "object",
@@ -22674,70 +23279,6 @@
             "$ref": "#/components/schemas/Credential.External"
           }
         ]
-      },
-      "EnvSecret.ID": {
-        "type": "string",
-        "pattern": "^sec_"
-      },
-      "EnvSecret.Name": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 128,
-        "description": "POSIX-style uppercase environment variable name (e.g. ELEVENLABS_API_KEY)."
-      },
-      "EnvSecret.Scope": {
-        "type": "string",
-        "enum": ["global", "project"]
-      },
-      "EnvSecret.SetInput": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "$ref": "#/components/schemas/EnvSecret.Name"
-          },
-          "value": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 65536
-          },
-          "scope": {
-            "$ref": "#/components/schemas/EnvSecret.Scope"
-          },
-          "projectID": {
-            "$ref": "#/components/schemas/Project.ID"
-          }
-        },
-        "required": ["name", "value", "scope"],
-        "additionalProperties": false
-      },
-      "EnvSecret.Summary": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/EnvSecret.ID"
-          },
-          "name": {
-            "$ref": "#/components/schemas/EnvSecret.Name"
-          },
-          "scope": {
-            "$ref": "#/components/schemas/EnvSecret.Scope"
-          },
-          "projectID": {
-            "$ref": "#/components/schemas/Project.ID"
-          },
-          "timeCreated": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "timeUpdated": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": ["id", "name", "scope", "timeCreated", "timeUpdated"],
-        "additionalProperties": false
       },
       "Event.ID": {
         "type": "string",
@@ -24413,11 +24954,21 @@
           "audio": {
             "$ref": "#/components/schemas/Generate.File"
           },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.ImageFile"
+            }
+          },
           "language": {
             "type": "string"
           },
           "prompt": {
             "type": "string"
+          },
+          "timestamps": {
+            "type": "string",
+            "enum": ["segment", "word"]
           }
         },
         "required": ["model", "audio"],
@@ -24435,6 +24986,18 @@
           "duration": {
             "type": "number"
           },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.TranscriptionTiming"
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.TranscriptionTiming"
+            }
+          },
           "cost": {
             "$ref": "#/components/schemas/Money.USD"
           },
@@ -24446,6 +25009,22 @@
           }
         },
         "required": ["text"],
+        "additionalProperties": false
+      },
+      "Generate.TranscriptionTiming": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "startSeconds": {
+            "type": "number"
+          },
+          "endSeconds": {
+            "type": "number"
+          }
+        },
+        "required": ["text", "startSeconds", "endSeconds"],
         "additionalProperties": false
       },
       "Generate.Usage": {
@@ -25257,6 +25836,15 @@
             "items": {
               "$ref": "#/components/schemas/Connection.Info"
             }
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/Connection.Status"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "name", "methods", "connections"],
@@ -25576,6 +26164,9 @@
           },
           "command": {
             "type": "string"
+          },
+          "persistent": {
+            "type": "boolean"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "shellID", "command"],
@@ -26605,6 +27196,12 @@
           "supportsSystemUpdates": {
             "type": "boolean"
           },
+          "supportsToolUpdates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Model.ToolUpdate"
+            }
+          },
           "mediaInput": {
             "$ref": "#/components/schemas/Model.MediaInput"
           }
@@ -26715,6 +27312,9 @@
               },
               "promotion": {
                 "$ref": "#/components/schemas/Model.Promotion"
+              },
+              "defaultVariant": {
+                "type": "string"
               }
             },
             "additionalProperties": false
@@ -26887,6 +27487,10 @@
         },
         "required": ["base", "id", "faster"],
         "additionalProperties": false
+      },
+      "Model.ToolUpdate": {
+        "type": "string",
+        "enum": ["add", "remove", "replace"]
       },
       "Model.Type": {
         "anyOf": [
@@ -30281,6 +30885,168 @@
         "required": ["type"],
         "additionalProperties": false
       },
+      "SessionAsset.Counts": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "number"
+          },
+          "video": {
+            "type": "number"
+          },
+          "audio": {
+            "type": "number"
+          },
+          "document": {
+            "type": "number"
+          }
+        },
+        "required": ["image", "video", "audio", "document"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Info": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stable for the same message and slot: <messageID>:file:<index>, <messageID>:attachment:<index>, <messageID>:tool:<callID>:<index>, <messageID>:read:<callID>, <messageID>:generated:<index>, <messageID>:text:<part>:<index> (counted from 0 among the reply's text parts and the files each names) or <messageID>:written:<callID>. Nested read and written slots append :<index> for the call within execute."
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "callID": {
+            "type": "string",
+            "description": "The tool call that produced it."
+          },
+          "source": {
+            "$ref": "#/components/schemas/SessionAsset.Source"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SessionAsset.Type"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string",
+            "description": "The same for every appearance of one file: file:<environmentID>:<path> for a file on disk, sha256:<hex> for bytes with no file behind them."
+          },
+          "blobID": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Blob.ID"
+              },
+              {
+                "description": "The blob holding its bytes; read them from /api/experimental/blob/:blobID/content."
+              }
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "The file's absolute path in its environment. When both are set, the file is current and blobID holds the bytes as they were shown."
+          },
+          "environmentID": {
+            "type": "string",
+            "description": "Where path is: local for the server's own disk, or a workspace or paired machine ID."
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "size": {
+            "$ref": "#/components/schemas/Blob.Size"
+          },
+          "durationMs": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string",
+            "description": "How a reply named the file, as written, so a client can place it under the text that names it."
+          },
+          "time": {
+            "$ref": "#/components/schemas/SessionAsset.Time"
+          }
+        },
+        "required": ["id", "sessionID", "messageID", "source", "type", "mime", "key", "time"],
+        "additionalProperties": false
+      },
+      "SessionAsset.ListCursor": {
+        "type": "string",
+        "description": "Opaque pagination cursor returned as cursor.next in the previous response."
+      },
+      "SessionAsset.ListResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionAsset.Info"
+            }
+          },
+          "cursor": {
+            "type": "object",
+            "properties": {
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SessionAsset.ListCursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionAsset.Counts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["data", "cursor"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Order": {
+        "type": "string",
+        "enum": ["asc", "desc"]
+      },
+      "SessionAsset.Source": {
+        "type": "string",
+        "enum": ["user", "tool", "generated", "reply", "written"],
+        "description": "Where it came from: a user attachment (inline, or sent as a path), a tool's output (a file it returned, or a document the read tool read), an image or video generation, a file a finished reply names, or a file the write tool wrote."
+      },
+      "SessionAsset.Time": {
+        "type": "object",
+        "properties": {
+          "created": {
+            "type": "number",
+            "description": "When the message that shows it was created."
+          },
+          "updated": {
+            "type": "number",
+            "description": "When the index last changed this row."
+          }
+        },
+        "required": ["created", "updated"],
+        "additionalProperties": false
+      },
+      "SessionAsset.Type": {
+        "type": "string",
+        "enum": ["image", "video", "audio", "document"],
+        "description": "document is a PDF, office, iWork, OpenDocument, EPUB, RTF or ZIP file. Text files, as Markdown, plain text and code, are not assets."
+      },
       "SessionBusyErrorEncoded": {
         "type": "object",
         "properties": {
@@ -32185,7 +32951,13 @@
             "$ref": "#/components/schemas/artifact.updated"
           },
           {
-            "$ref": "#/components/schemas/env_secret.updated"
+            "$ref": "#/components/schemas/session.asset.added"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.updated"
+          },
+          {
+            "$ref": "#/components/schemas/session.asset.removed"
           },
           {
             "$ref": "#/components/schemas/SessionStatusUpdated"
@@ -32600,15 +33372,8 @@
             "type": "string"
           },
           "expiresAt": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
-              }
-            ]
+            "type": "number",
+            "description": "When the token expires, in Unix seconds."
           }
         },
         "required": ["type", "url", "token", "expiresAt"],
@@ -32973,45 +33738,6 @@
               }
             },
             "required": ["integrationID", "credentialID"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "created", "type", "data"],
-        "additionalProperties": false
-      },
-      "env_secret.updated": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Event.ID"
-          },
-          "created": {
-            "type": "number"
-          },
-          "metadata": {
-            "type": "object"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["env_secret.updated"]
-          },
-          "location": {
-            "$ref": "#/components/schemas/Location.Ref"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "$ref": "#/components/schemas/EnvSecret.Name"
-              },
-              "scope": {
-                "$ref": "#/components/schemas/EnvSecret.Scope"
-              },
-              "projectID": {
-                "$ref": "#/components/schemas/Project.ID"
-              }
-            },
-            "required": ["name", "scope"],
             "additionalProperties": false
           }
         },
@@ -34235,6 +34961,114 @@
           }
         },
         "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.added": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.added"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "asset": {
+                "$ref": "#/components/schemas/SessionAsset.Info"
+              }
+            },
+            "required": ["sessionID", "asset"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.removed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.removed"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "assetID": {
+                "type": "string"
+              }
+            },
+            "required": ["sessionID", "assetID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
+      "session.asset.updated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.asset.updated"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "asset": {
+                "$ref": "#/components/schemas/SessionAsset.Info"
+              }
+            },
+            "required": ["sessionID", "asset"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
       "session.compaction.delta": {

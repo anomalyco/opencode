@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use opencode_ai::schema::events::{FinishEvent, TextDeltaEvent};
+use opencode_ai::transport::HttpRequest;
 use opencode_ai::{
-    AiError, Api, AuthSource, Client, EventStream, FinishDetails, FinishReason, HttpRequest,
-    Provider, Request, Result, StreamEvent, Transport,
+    AiError, Api, AuthSource, Client, EventStream, FinishDetails, FinishReason, Provider, Result,
+    StreamEvent, TextRequest, Transport,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +17,7 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
     let key_owned = api_key.map(str::to_owned);
     // #region custom-api
     // A custom language API for a host or protocol the SDK does not speak natively.
-    let completions = Api::custom_language("plain-completions", move |request: Request| {
+    let completions = Api::custom_language("plain-completions", move |request: TextRequest| {
         let transport = transport.clone();
         let stream = futures_util::stream::once(async move {
             let auth = request
@@ -94,7 +95,7 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
     }
 
     let answer = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             custom.try_model("gpt-4.1-mini")?,
             "Reply with the single word: custom.",
         ))

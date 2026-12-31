@@ -7,8 +7,10 @@ import {
   ZenmuxPlugin,
 } from "./provider/attribution.js"
 import { AzurePlugin } from "./provider/azure.js"
+import { BifrostPlugin } from "./provider/bifrost.js"
 import { ChatGPTPlugin } from "./provider/chatgpt.js"
 import { ClaudeAgentPlugin } from "./provider/claude-agent/index.js"
+import { ClaudeContextCapsPlugin } from "./provider/claude-context-caps.js"
 import { CloudflareAIGatewayPlugin } from "./provider/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAIPlugin } from "./provider/cloudflare-workers-ai.js"
 import { DatabricksPlugin } from "./provider/databricks.js"
@@ -23,6 +25,7 @@ import { LMStudioPlugin } from "./provider/lmstudio.js"
 import { ModalPlugin } from "./provider/modal.js"
 import { NeonPlugin } from "./provider/neon.js"
 import { OllamaPlugin } from "./provider/ollama.js"
+import { PersistentPlugin } from "./persistent.js"
 import { OpenAIPlugin } from "./provider/openai.js"
 import { OpenAIContextCapsPlugin } from "./provider/openai-context-caps.js"
 import { OpenRouterPlugin } from "./provider/openrouter.js"
@@ -39,8 +42,8 @@ import type { PluginInternal } from "./internal.js"
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   AmazonBedrockPlugin,
   AzurePlugin,
+  BifrostPlugin,
   CerebrasPlugin,
-  ChatGPTPlugin,
   CloudflareAIGatewayPlugin,
   CloudflareWorkersAIPlugin,
   DatabricksPlugin,
@@ -61,6 +64,9 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   OpencodePlugin,
   SnowflakeCortexPlugin,
   OpenAIPlugin,
+  // After OpenAIPlugin, so Sign in with ChatGPT is listed below the Codex sign-ins.
+  ChatGPTPlugin,
+  PersistentPlugin,
   OpenAIContextCapsPlugin,
   OpenRouterPlugin,
   PoePlugin,
@@ -70,5 +76,6 @@ export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   VLLMPlugin,
   XAIPlugin,
   ZenmuxPlugin,
+  ClaudeContextCapsPlugin,
   ClaudeAgentPlugin,
 ]

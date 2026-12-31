@@ -395,10 +395,64 @@ pub fn ranges(hunks: &[Hunk]) -> String {
         .join(" ")
 }
 
-/// The hunk ranges `structuredPatch(old, new)` reports, with its default four lines of context.
-pub fn structured_ranges(old: &str, new: &str) -> String {
+/// The edits `search` may try, as in `@opencode/util/line-diff`: its cost is quadratic in this.
+const BUDGET: isize = 4000;
+
+/// Whether `recorded` describes the change from `old` to `new`: its ranges are those `structured_ranges` finds.
+/// Past `BUDGET` edits, where core may have fallen back to another alignment, it is enough that the hunks fit.
+pub fn matches(recorded: &[Hunk], old: &str, new: &str) -> bool {
+    matches_within(recorded, old, new, BUDGET)
+}
+
+fn matches_within(recorded: &[Hunk], old: &str, new: &str, budget: isize) -> bool {
+    match structured_ranges(old, new, budget) {
+        Some(found) => found == ranges(recorded),
+        None => fits(recorded, old, new),
+    }
+}
+
+/// Whether the hunks turn `old` into `new` where they say, ignoring the indentation core trims.
+fn fits(hunks: &[Hunk], old: &str, new: &str) -> bool {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let (mut old_at, mut new_at) = (0, 0);
+    for hunk in hunks {
+        let (Ok(old_start), Ok(new_start)) = (usize::try_from(hunk.old_start - 1), usize::try_from(hunk.new_start - 1))
+        else {
+            return false;
+        };
+        match (old.get(old_at..old_start), new.get(new_at..new_start)) {
+            (Some(before), Some(after)) if before == after => {}
+            _ => return false,
+        }
+        (old_at, new_at) = (old_start, new_start);
+        for line in &hunk.lines {
+            let (mark, text) = line.split_at_checked(1).unwrap_or((" ", ""));
+            let same = |source: Option<&&str>| source.is_some_and(|source| source.trim() == text.trim());
+            if mark == "\\" {
+                continue;
+            }
+            if mark != "+" {
+                if !same(old.get(old_at)) {
+                    return false;
+                }
+                old_at += 1;
+            }
+            if mark != "-" {
+                if !same(new.get(new_at)) {
+                    return false;
+                }
+                new_at += 1;
+            }
+        }
+    }
+    old[old_at..] == new[new_at..]
+}
+
+/// The hunk ranges `structuredPatch(old, new)` reports, with its default four lines of context, or `None` past
+/// `budget` edits.
+fn structured_ranges(old: &str, new: &str, budget: isize) -> Option<String> {
     const CONTEXT: usize = 4;
-    let changes = diff_lines(old, new);
+    let changes = search(old, new, budget)?.0;
     let mut hunks = Vec::new();
     let (mut old_line, mut new_line) = (1, 1);
     // Where the open hunk starts, its leading context included.
@@ -435,7 +489,7 @@ pub fn structured_ranges(old: &str, new: &str) -> String {
     if let Some(open) = start {
         close(open, old_line, new_line, 0);
     }
-    hunks.join(" ")
+    Some(hunks.join(" "))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -446,13 +500,9 @@ enum Change {
 }
 
 /// `diffLines`: runs of `(change, lines)`, by jsdiff's own Myers search, whose tie-breaking (prefer the path that
-/// is further along the old text, and on a tie an insertion) decides where equal-cost changes land.
-fn diff_lines(old: &str, new: &str) -> Vec<(Change, usize)> {
-    search(old, new).0
-}
-
-/// The runs, and the most components alive at once.
-fn search(old: &str, new: &str) -> (Vec<(Change, usize)>, usize) {
+/// is further along the old text, and on a tie an insertion) decides where equal-cost changes land. Also the most
+/// components alive at once; `None` past `budget` edits.
+fn search(old: &str, new: &str, budget: isize) -> Option<(Vec<(Change, usize)>, usize)> {
     // `tokenize`: lines with their `\n` or `\r\n`; an empty text has none.
     let (old, new): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
     let (old_len, new_len) = (old.len() as isize, new.len() as isize);
@@ -481,11 +531,11 @@ fn search(old: &str, new: &str) -> (Vec<(Change, usize)>, usize) {
     let mut first = Path { old_pos: -1, last: None };
     let new_pos = common(&mut arena, &mut first, 0);
     if first.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
-        return (arena.build(first.last), arena.peak);
+        return Some((arena.build(first.last), arena.peak));
     }
     best[slot(0)] = Some(first);
     let (mut min_diagonal, mut max_diagonal) = (isize::MIN, isize::MAX);
-    for edit_length in 1..=old_len + new_len {
+    for edit_length in 1..=budget.min(old_len + new_len) {
         let mut diagonal = min_diagonal.max(-edit_length);
         while diagonal <= max_diagonal.min(edit_length) {
             let remove_path = best[slot(diagonal - 1)].take();
@@ -503,7 +553,7 @@ fn search(old: &str, new: &str) -> (Vec<(Change, usize)>, usize) {
                 };
                 let new_pos = common(&mut arena, &mut path, diagonal);
                 if path.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
-                    return (arena.build(path.last), arena.peak);
+                    return Some((arena.build(path.last), arena.peak));
                 }
                 if path.old_pos + 1 >= old_len {
                     max_diagonal = max_diagonal.min(diagonal - 1);
@@ -520,7 +570,7 @@ fn search(old: &str, new: &str) -> (Vec<(Change, usize)>, usize) {
             diagonal += 2;
         }
     }
-    unreachable!("an edit script is at most as long as both texts")
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -630,7 +680,7 @@ mod tests {
     fn structured_ranges_match_jsdiff() {
         let cases: Vec<[String; 3]> = serde_json::from_str(include_str!("structured_patch.json")).unwrap();
         for [old, new, ranges] in cases {
-            assert_eq!(structured_ranges(&old, &new), ranges, "{old:?} -> {new:?}");
+            assert_eq!(structured_ranges(&old, &new, BUDGET), Some(ranges), "{old:?} -> {new:?}");
         }
     }
 
@@ -641,8 +691,21 @@ mod tests {
         let lines = 1024;
         let old: String = (0..lines).map(|i| format!("    old {i}\n")).collect();
         let new: String = (0..lines).map(|i| format!("    new {i}\n")).collect();
-        let (changes, peak) = search(&old, &new);
+        let (changes, peak) = search(&old, &new, BUDGET).unwrap();
         assert_eq!(changes, [(Change::Removed, lines), (Change::Added, lines)]);
         assert!(peak <= 4 * lines, "{peak} components alive at once");
+    }
+
+    #[test]
+    fn past_the_budget_hunks_that_fit_match() {
+        let (old, new) = ("  head\n  a\n  b\n  c\n  tail\n", "  head\n  c\n  b\n  a\n  tail\n");
+        // An alignment other than the shortest, trimmed of its indentation.
+        let hunks = parse_first("@@ -2,3 +2,3 @@\n-a\n-b\n-c\n+c\n+b\n+a\n").unwrap();
+        assert!(!matches(&hunks, old, new));
+        assert!(matches_within(&hunks, old, new, 2));
+        assert!(!matches_within(&hunks, old, &format!("{new}  more\n"), 2));
+        assert!(!matches_within(&hunks, old, &new.replace("b\n", "x\n"), 2));
+        let shifted = parse_first("@@ -3,3 +3,3 @@\n-a\n-b\n-c\n+c\n+b\n+a\n").unwrap();
+        assert!(!matches_within(&shifted, old, new, 2));
     }
 }

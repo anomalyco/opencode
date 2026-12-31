@@ -12,17 +12,17 @@ import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js
 const layer = (handler: Parameters<typeof dynamicResponse>[0]) =>
   AI.layer.pipe(Layer.provideMerge(dynamicResponse(handler)))
 
-const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).image("paper-volcano-eap", {
+const model = Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).image("gemini-nano-banana-3", {
   api: "interactions-images",
 })
 const id = "v1_img_1"
-const started = { id, status: "in_progress", object: "interaction", model: "paper-volcano-eap" }
+const started = { id, status: "in_progress", object: "interaction", model: "gemini-nano-banana-3" }
 // Minimal valid 1x1 PNG bytes in base64.
 const PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 const completed = {
   id,
   status: "completed",
-  model: "paper-volcano-eap",
+  model: "gemini-nano-banana-3",
   usage: {
     total_input_tokens: 14,
     total_cached_tokens: 2,
@@ -98,7 +98,7 @@ describe("ai.image.start / Google Interactions Images", () => {
       ])
       const body = JSON.parse(calls[0].body)
       expect(body).toEqual({
-        model: "paper-volcano-eap",
+        model: "gemini-nano-banana-3",
         input: [{ type: "text", text: "A transparent studio sticker of a red panda" }],
         background: true,
         store: true,
@@ -124,7 +124,7 @@ describe("ai.image.start / Google Interactions Images", () => {
     Effect.gen(function* () {
       const minimal = yield* sent({ model, prompt: "A dot" })
       expect(minimal.body).toEqual({
-        model: "paper-volcano-eap",
+        model: "gemini-nano-banana-3",
         input: [{ type: "text", text: "A dot" }],
         background: true,
         store: true,
@@ -317,7 +317,7 @@ describe("ai.image.status / result / cancel / generate / stream / Google Interac
       expect(response.native).toEqual({
         google: {
           interactionId: id,
-          model: "paper-volcano-eap",
+          model: "gemini-nano-banana-3",
           status: "completed",
           text: "Here are the two layers.",
         },
@@ -338,7 +338,7 @@ describe("ai.image.status / result / cancel / generate / stream / Google Interac
         id: "gs://bucket/layer1.png",
         mediaType: "image/png",
       })
-      expect([...(yield* ai.bytes(response.images[0]))]).toEqual([1, 2, 3])
+      expect([...(yield* ai.media.bytes(response.images[0]))]).toEqual([1, 2, 3])
       expect(calls[1].headers.get("x-goog-api-key")).toBe("test")
     }).pipe(
       Effect.provide(
@@ -514,7 +514,7 @@ describe("Google Vertex Interactions Images & catalog selection", () => {
       expect(result.native).toEqual({
         vertex: {
           interactionId: id,
-          model: "paper-volcano-eap",
+          model: "gemini-nano-banana-3",
           status: "completed",
           text: "Here are the two layers.",
         },
@@ -543,13 +543,13 @@ describe("Google Vertex Interactions Images & catalog selection", () => {
       apis: { image: [GoogleImages.api, GoogleInteractionsImages.api] },
       catalog: {
         "interactions-images": {
-          "paper-volcano-eap": {},
+          "custom-image-model": {},
         },
       },
     })()
-    expect(provider.image("paper-volcano-eap").api.name).toBe("interactions-images")
+    expect(provider.image("custom-image-model").api.name).toBe("interactions-images")
     expect(provider.image("gemini-3.1-flash-image").api.name).toBe("google-images")
-    expect(provider.image("paper-volcano-eap", { api: "google-images" }).api.name).toBe("google-images")
+    expect(provider.image("custom-image-model", { api: "google-images" }).api.name).toBe("google-images")
     expect(provider.image("gemini-nano-banana-3", { api: "interactions-images" }).api.name).toBe("interactions-images")
   })
 })

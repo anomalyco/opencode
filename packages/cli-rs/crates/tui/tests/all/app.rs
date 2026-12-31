@@ -75,7 +75,14 @@ fn run(recording: &Recording) -> (bool, String) {
     // An npm scenario is skipped before it runs in such a build.
     #[cfg(not(feature = "ts"))]
     let config_text = recording.config.to_string();
-    let config = cli_config::decode_text(&config_text).unwrap_or_default();
+    let mut config = cli_config::decode_text(&config_text).unwrap_or_default();
+    // P-APP fixtures were recorded on TypeScript before Quiet shifted verbosity one step (X06-quiet-transcript):
+    // map TS Low (default) -> Rust Medium and TS Medium -> Rust High so transcript checkpoints stay compared.
+    let session_cfg = config.session.get_or_insert_with(cli_config::Session::default);
+    session_cfg.verbosity = Some(match session_cfg.verbosity.unwrap_or(cli_config::Verbosity::Low) {
+        cli_config::Verbosity::Low => cli_config::Verbosity::Medium,
+        cli_config::Verbosity::Medium | cli_config::Verbosity::High => cli_config::Verbosity::High,
+    });
     let args = &recording.args;
     let session = args.session_id.clone().map(SessionID);
     let tui = opencode_tui::mount_with(
@@ -325,6 +332,8 @@ fn run(recording: &Recording) -> (bool, String) {
 /// (Q01-quiet-chrome), for the screens that row does not fit.
 fn fit(scenario: &str) -> (bool, usize) {
     match scenario {
+        // Below 44 columns TypeScript hides the home footer and its blank row too (home/footer.tsx).
+        "E.1/home-narrow" => (false, 0),
         // The terminal's PTY gets the whole height; the session's prompt sits a row lower (`footer_masked`).
         "E.13a/terminal" => (false, 0),
         // A plugin's line under the home footer keeps its place, and the footer's row sits a row lower.

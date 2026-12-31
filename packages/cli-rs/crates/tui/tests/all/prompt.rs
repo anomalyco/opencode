@@ -446,6 +446,10 @@ fn shell_mode_runs_the_command_and_its_keys_leave_it() {
     setup.wait_for("Build");
     setup.app.type_text("a!");
     assert_eq!(setup.textarea().text(), "a!");
+    // A `!` at the start of a prompt with text stays in it (#71150).
+    setup.app.press("ctrl+a");
+    setup.app.type_text("!");
+    assert_eq!(setup.textarea().text(), "!a!");
     setup.app.press("ctrl+c");
     assert_eq!(setup.textarea().text(), "");
 
@@ -599,6 +603,61 @@ fn home_prompt_shows_a_placeholder_example_and_a_shell_one_in_shell_mode() {
     let setup = Setup::new(session_route());
     setup.ready();
     assert!(!setup.app.text().contains("Ask anything"), "{}", setup.app.text());
+}
+
+#[test]
+fn signed_out_home_shows_free_cues_and_usage_opens_connect() {
+    let cost = json!({ "cost": [{ "input": 0.0, "output": 0.0, "cache": { "read": 0.0, "write": 0.0 } }] });
+    let free = |id, name| support::merge(support::model("opencode", id, name), cost.clone());
+    let setup = Setup::serving(
+        Route::Home,
+        vec![
+            (
+                "/api/provider",
+                list(
+                    "/project",
+                    json!([{ "id": "opencode", "name": "OpenCode", "activation": "auto", "package": "opencode" }]),
+                ),
+            ),
+            (
+                "/api/model",
+                list("/project", json!([free("big-pickle", "Big Pickle"), free("iceman-free", "Iceman Free")])),
+            ),
+            (
+                "/api/integration",
+                list(
+                    "/project",
+                    json!([{ "id": "opencode", "name": "OpenCode", "methods": [{ "type": "oauth", "id": "device", "label": "Sign in" }], "connections": [] }]),
+                ),
+            ),
+            ("/api/experimental/usage/limits", list("/project", Value::Null)),
+        ],
+        100,
+    );
+    setup.wait_for_all(&["Big Pickle OpenCode · Free", "● Run /connect to add a provider and start coding"]);
+
+    let (x, y) = setup.find("Big Pickle");
+    setup.app.click(x, y);
+    setup.wait_for("Free models");
+    setup.app.press("escape");
+    setup.wait_gone("Free models");
+
+    let (x, y) = setup.find("Run /connect");
+    setup.app.click(x, y);
+    setup.wait_for("Connect an integration");
+    setup.app.press("escape");
+    setup.wait_gone("Connect an integration");
+
+    setup.app.type_text("/usage");
+    setup.app.press("return");
+    setup.wait_for_all(&["Sign in to OpenCode Console", "sign in enter"]);
+    setup.app.press("return");
+    setup.wait_for("Connect an integration");
+    setup.app.press("escape");
+    setup.wait_gone("Connect an integration");
+
+    setup.app.resize(100, 17);
+    setup.wait_gone("Run /connect to add a provider");
 }
 
 #[test]

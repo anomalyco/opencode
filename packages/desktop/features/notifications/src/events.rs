@@ -2,10 +2,33 @@
 
 use serde_json::Value;
 
-use crate::{COORDINATOR, Kind, Note, NotificationsHost, actions};
+use crate::{Ask, COORDINATOR, Kind, Note, NotificationsHost, actions, preview};
+
+struct Decided {
+    kind: Kind,
+    title: &'static str,
+    session: String,
+    route_session: Option<String>,
+    body: String,
+}
+
+fn apply_request_privacy(session_body: String, ask: Ask, previews: bool) -> (String, Ask) {
+    if previews {
+        let body = actions::body(&session_body, &ask);
+        return (body, ask);
+    }
+    // Without previews, hide request details and downgrade both permissions and questions to
+    // click-to-open banners so OS toasts never offer blind approval or leak choice labels.
+    let ask = match ask {
+        Ask::Permission { request, .. } | Ask::Question { request, .. } | Ask::Form { request } => {
+            Ask::Form { request }
+        }
+    };
+    (session_body, ask)
+}
 
 /// What `ty` posts, if anything: the kind, its title, the session a click opens and the body.
-fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool) -> Option<(Kind, &'static str, String, String)> {
+fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, running_child: bool) -> Option<Decided> {
     // A muted session, or one under a muted root, posts nothing (`notification.tsx`'s `muted`).
     if host.is_session_silenced(sid) {
         return None;
@@ -17,19 +40,36 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
                 return None;
             }
             let title = host.tab_title(sid)?;
-            Some((Kind::Agent, Kind::Agent.title(), sid.to_owned(), if title.is_empty() { sid.to_owned() } else { title }))
+            let detail = prefs
+                .previews
+                .then(|| host.session_reply_text(sid))
+                .flatten()
+                .and_then(|raw| preview::summarize_markdown(&raw));
+            let body = preview::join_title_detail(&title, detail.as_deref(), || sid.to_owned());
+            Some(Decided { kind: Kind::Agent, title: Kind::Agent.title(), session: sid.to_owned(), route_session: None, body })
         }
         "session.execution.failed" if prefs.errors => {
             if !host.is_root_session(sid) {
                 return None;
             }
             let title = host.tab_title(sid)?;
-            let body = if title.is_empty() {
-                opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
+            let detail = if prefs.previews {
+                data["error"]["message"]
+                    .as_str()
+                    .or_else(|| data["error"].as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(preview::summarize_plain)
+                    .or_else(|| {
+                        host.session_error_text(sid)
+                            .and_then(|raw| preview::summarize_plain(&raw))
+                    })
             } else {
-                title
+                None
             };
-            Some((Kind::Error, Kind::Error.title(), sid.to_owned(), body))
+            let body = preview::join_title_detail(&title, detail.as_deref(), || {
+                opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
+            });
+            Some(Decided { kind: Kind::Error, title: Kind::Error.title(), session: sid.to_owned(), route_session: None, body })
         }
         "permission.asked" | "form.created" => {
             let req_id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
@@ -50,8 +90,9 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
                 host.root_session_id(&asker).to_owned()
             };
             host.tab_title(&target)?;
-            let body = host.session_title(&asker).filter(|t| !t.is_empty()).unwrap_or(asker);
-            Some((kind, title, target, body))
+            let body = host.session_title(&asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.clone());
+            let route_session = (asker != target).then_some(asker);
+            Some(Decided { kind, title, session: target, route_session, body })
         }
         _ => None,
     }
@@ -92,27 +133,31 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     if !claim(decided.is_some()) {
         return false;
     }
-    let Some((kind, title, session, body)) = decided else {
+    let Some(Decided { kind, title, session, route_session, body }) = decided else {
         return false;
     };
+    // The click opens the session on its own server (`openNotificationSession`).
+    let server = host.active_server_key().as_str().to_owned();
     if matches!(ty, "permission.asked" | "form.created") {
         let id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
         let id = id.as_str().unwrap_or("");
-        let server = host.active_server_key().as_str().to_owned();
         if id.is_empty() || !COORDINATOR.with_borrow_mut(|c| c.claim(&server, id)) {
             return false;
         }
     }
     // A request's toast says what it asks and carries its answers; a run's is per session.
+    let previews = host.notification_prefs().previews;
     let (id, body, ask) = match actions::ask(ty, data) {
-        Some(ask) => (format!("req-{}", ask.request()), actions::body(&body, &ask), Some(ask)),
-        None => (format!("run-{session}"), body, None),
+        Some(ask) => {
+            let id = crate::note_os_id("req", &server, ask.request());
+            let (body, ask) = apply_request_privacy(body, ask, previews);
+            (id, body, Some(ask))
+        }
+        None => (crate::note_os_id("run", &server, &session), body, None),
     };
-    // The click opens the session on its own server (`openNotificationSession`).
-    let server = host.active_server_key().as_str().to_owned();
     let window = host.window_id().to_owned();
     let focused = host.is_window_focused();
-    let note = Note { id, kind, title, body, session, ask, window };
+    let note = Note { id, kind, title, body, session, route_session, ask, window };
     host.notifier_mut().post(note, &server, focused);
     true
 }
@@ -128,6 +173,8 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
         return false;
     }
     let prefs = host.notification_prefs();
+    // Gap resync runs before background transcript reload lands, so stay title-only to avoid
+    // surfacing a stale pre-gap or prior-turn reply/error from the cached transcript.
     let (kind, title, body) = if failed {
         if !prefs.errors {
             return false;
@@ -150,11 +197,12 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
     let server = host.active_server_key().as_str().to_owned();
     let window = host.window_id().to_owned();
     let note = Note {
-        id: format!("run-{sid}"),
+        id: crate::note_os_id("run", &server, sid),
         kind,
         title,
         body,
         session: sid.to_owned(),
+        route_session: None,
         ask: None,
         window,
     };
@@ -207,15 +255,16 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
         return false;
     }
     let session_body = host.session_title(asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.to_owned());
-    let ask = actions::ask_from_pending(pending);
-    let body = actions::body(&session_body, &ask);
+    let (body, ask) = apply_request_privacy(session_body, actions::ask_from_pending(pending), prefs.previews);
+    let route_session = (asker != target.as_str()).then(|| asker.to_owned());
     let window = host.window_id().to_owned();
     let note = Note {
-        id: format!("req-{req_id}"),
+        id: crate::note_os_id("req", &server, req_id),
         kind,
         title,
         body,
         session: target,
+        route_session,
         ask: Some(ask),
         window,
     };

@@ -31,6 +31,12 @@ pub const EXPERIMENTS: &[Experiment] = &[
         flag: None,
     },
     Experiment {
+        id: "terminal-results",
+        title: "Terminal result badges",
+        description: "Report unread completions and errors to terminals that support OSC 7501",
+        flag: None,
+    },
+    Experiment {
         id: "rich_media",
         title: "Rich media",
         description: "Inline video, a fullscreen media viewer and picture-in-picture",

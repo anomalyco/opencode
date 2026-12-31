@@ -67,8 +67,9 @@ impl Early {
         std::thread::Builder::new()
             .name("opencode-first-page".into())
             .spawn(move || {
+                procwatch::alloc::tag_thread("desktop.pages");
                 let _worker_guard = EarlyWorkerGuard(worker_ref);
-                let answer = server.read_early_message_page(&asked_path).ok();
+                let answer = opencode_kit::async_task::block_on_fast(server.read_early_message_page(&asked_path)).ok();
                 let ended = Instant::now();
                 let deliver = {
                     let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
@@ -129,9 +130,12 @@ impl Early {
 /// The live reader's direct HTTP reads of `server`.
 pub(super) fn fetch(server: Server) -> Fetch {
     Arc::new(move |path, opts: FetchOpts| {
-        server.read_message_page(path, opts.explicit_open, opts.single_message).map(|(page, t)| {
-            crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
-            page
+        let (server, path) = (server.clone(), path.to_owned());
+        Box::pin(async move {
+            server.read_message_page(&path, opts.explicit_open, opts.single_message).await.map(|(page, t)| {
+                crate::telemetry::note_read(t.first_byte, t.bytes, t.parsing);
+                page
+            })
         })
     })
 }

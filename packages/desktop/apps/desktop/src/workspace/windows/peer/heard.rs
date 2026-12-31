@@ -42,23 +42,22 @@ pub fn heard(
     let max_react = max_react.max(1);
     let max_apply_cap = max_react.clamp(64, 256);
     let max_raw_drain = max_apply_cap.saturating_mul(8);
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    let (already_queued, keep_meta, keep_tool_data) = {
-        let mut members = peer.members.borrow_mut();
-        let mut queued = 0usize;
-        let mut any_meta = wants_meta;
-        let mut any_tool_data = wants_tool_data;
-        for m in members.iter_mut() {
-            if m.token == token {
-                m.wants_tool_progress_meta = wants_meta;
-                m.wants_tool_event_data = wants_tool_data;
-                queued = m.heard.len();
-            } else {
-                any_meta |= m.wants_tool_progress_meta;
-                any_tool_data |= m.wants_tool_event_data;
-            }
-        }
-        (queued, any_meta, any_tool_data)
+    // Retain deferred zero-DOM payloads conservatively whenever any sibling window (active or
+    // parked) shares this peer so a plugin enabled on a parked sibling never misses events; each
+    // window still materializes JSON lazily only if its own `wants_*` check passes. Single-window
+    // peers use this window's O(1) cached `EventDataWants` directly.
+    let (already_queued, has_sibling) = {
+        let members = peer.members.borrow();
+        let queued = members
+            .iter()
+            .find(|m| m.token == token)
+            .map_or(0, |m| m.heard.len());
+        (queued, members.len() > 1)
+    };
+    let keep = if has_sibling {
+        crate::events::EventDataWants::ALL
+    } else {
+        s.event_data_wants_cached()
     };
     let mut more = false;
 
@@ -99,7 +98,8 @@ pub fn heard(
         }
     }
     if dropped.iter().any(|m| {
-        matches!(m, Incoming::ToolProgress { raw_metadata, .. } if raw_metadata.len() >= LARGE_DROP_BYTES)
+        matches!(m, Incoming::ToolProgress { raw_metadata, prepared, .. } if raw_metadata.as_ref().is_some_and(|r| r.len() >= LARGE_DROP_BYTES) || prepared.as_ref().is_some_and(|p| p.heap_bytes() >= LARGE_DROP_BYTES))
+            || matches!(m, Incoming::Delta(d) if d.delta.len() >= LARGE_DROP_BYTES)
             || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
     }) {
         opencode_ui::drop_off_ui(dropped);
@@ -135,23 +135,14 @@ pub fn heard(
                 item
             };
             let Some(m) = next else { break };
-            applied.push(Rc::new(s.apply_shared_for_peer(m, keep_meta, keep_tool_data)));
+            applied.push(Rc::new(s.apply_shared_for_peer(m, keep)));
         }
     } else if !peer.stream.pending.borrow().is_empty() {
         more = true;
     }
 
     if !applied.is_empty() {
-        let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter_map(|m| {
-            m.heard.extend(applied.iter().cloned());
-            if m.token != token {
-                m.unpolled_batches = m.unpolled_batches.saturating_add(1);
-                m.wake.clone()
-            } else {
-                None
-            }
-        }).collect();
-        wake.iter().for_each(|w| w());
+        super::wake::fan_out_heard(&peer, token, &applied);
     }
     let out = if bounded
         && items_applied >= 1
@@ -254,8 +245,8 @@ pub fn discard_server_backlog(s: &App) -> bool {
             } else {
                 m.view = super::View::Stale;
                 m.resync_owed = true;
-                if let Some(w) = &m.wake {
-                    wakes.push(w.clone());
+                if let Some(w) = super::wake::take_resync_wake(m) {
+                    wakes.push(w);
                 }
             }
         }

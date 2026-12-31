@@ -370,6 +370,6 @@ json.dump(
         "reply": reply,
     },
     __import__("sys").stdout,
-    indent=1,
+    separators=(",", ":"),
 )
 print()

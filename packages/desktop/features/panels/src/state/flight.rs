@@ -64,6 +64,9 @@ pub(super) fn step(host: &dyn PanelsHost, event: PaneFlightEvent) -> Option<Pane
 
 /// Records that a pane opened or closed so same-frame poll passes keep the commit animated.
 pub fn note_moved(host: &dyn PanelsHost) {
+    if host.reduced_motion() || opencode_ui::style::settled_software() {
+        return;
+    }
     step(host, PaneFlightEvent::Moved);
 }
 
@@ -81,9 +84,11 @@ pub fn note_committed(host: &dyn PanelsHost) -> PaneFlight {
     flight
 }
 
-/// Call after each poll pass runs its systems: a pane opened or closed in this frame flies.
+/// Call after each poll pass runs its systems: a pane opened or closed in this frame flies,
+/// and any armed width or height slot whose seeding frame has latched launches.
 pub fn end_poll(host: &dyn PanelsHost, tx: &mut Tx) {
     if step(host, PaneFlightEvent::PollEnded) == Some(PaneFlightEffect::Animate) {
         tx.animated();
     }
+    crate::view::arm_pending_slots(host, tx);
 }

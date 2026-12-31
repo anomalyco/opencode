@@ -1,8 +1,8 @@
-//! Pure restoration state, route/tab/notice DTOs, inbox disclosures, and organized-sidebar
+//! Pure restoration state, route/tab/notice DTOs, Home's automation fold, and organized-sidebar
 //! serialization for `opencode-feature-restore`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -24,7 +24,7 @@ pub(crate) use debounce::{
 };
 pub use draft_text::DraftText;
 pub(crate) use draft_text::{
-    fnv1a64, map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x,
+    map_has_slack, set_has_slack, shrink_map_2x, shrink_set_2x, shrink_vec_2x,
     vec_has_slack,
 };
 
@@ -145,103 +145,20 @@ pub enum StorageNotice {
     SeedFailed { why: String, settled: bool },
 }
 
-/// Where the inbox lists its working sessions (`sidebar.inbox`'s `workingPlacement`).
+/// Home's automation fold, kept in Desktop's `sidebar.inbox` row (`homeAutomationsExpanded`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum WorkingPlacement {
-    /// A shelf pinned below the scrolling list.
-    #[default]
-    Shelf,
-    /// A group in the list, between the active and the archived sessions.
-    Inline,
-}
-
-impl WorkingPlacement {
-    pub fn name(self) -> &'static str {
-        match self {
-            WorkingPlacement::Shelf => "shelf",
-            WorkingPlacement::Inline => "inline",
-        }
-    }
-}
-
-/// The inbox's disclosures, as Desktop's `sidebar.inbox` (`inbox.tsx`): Working open, Recent
-/// showing its first ten, Archived shut, Working on its shelf; and Home's automation folds, shut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InboxUi {
-    pub working_expanded: bool,
-    pub recent_expanded: bool,
-    pub archived_expanded: bool,
-    pub working_placement: WorkingPlacement,
     pub home_automations: bool,
-}
-
-impl Default for InboxUi {
-    fn default() -> Self {
-        InboxUi {
-            working_expanded: true,
-            recent_expanded: false,
-            archived_expanded: false,
-            working_placement: WorkingPlacement::Shelf,
-            home_automations: false,
-        }
-    }
 }
 
 impl InboxUi {
     pub fn to_json(self) -> Value {
-        self.to_json_with_cutoffs(None)
-    }
-
-    pub fn to_json_with_cutoffs(self, cutoffs: Option<&BTreeMap<String, i64>>) -> Value {
-        let mut out = json!({
-            "workingExpanded": self.working_expanded,
-            "recentExpanded": self.recent_expanded,
-            "archivedExpanded": self.archived_expanded,
-            "workingPlacement": self.working_placement.name(),
-            "homeAutomationsExpanded": self.home_automations,
-        });
-        if let (Some(map), Some(obj)) = (cutoffs, out.as_object_mut()) {
-            let entries: serde_json::Map<String, Value> =
-                map.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            obj.insert("serverCutoffs".into(), Value::Object(entries));
-        }
-        out
+        json!({ "homeAutomationsExpanded": self.home_automations })
     }
 
     pub fn from_json(v: &Value) -> InboxUi {
-        let d = InboxUi::default();
-        InboxUi {
-            working_expanded: v["workingExpanded"].as_bool().unwrap_or(d.working_expanded),
-            recent_expanded: v["recentExpanded"].as_bool().unwrap_or(d.recent_expanded),
-            archived_expanded: v["archivedExpanded"]
-                .as_bool()
-                .unwrap_or(d.archived_expanded),
-            working_placement: if v["workingPlacement"].as_str() == Some("inline") {
-                WorkingPlacement::Inline
-            } else {
-                WorkingPlacement::Shelf
-            },
-            home_automations: v["homeAutomationsExpanded"]
-                .as_bool()
-                .unwrap_or(d.home_automations),
-        }
+        InboxUi { home_automations: v["homeAutomationsExpanded"].as_bool().unwrap_or(false) }
     }
-}
-
-/// Parses `sidebar.inbox`'s persisted `serverCutoffs` map (`opencode#67442`), dropping non-finite
-/// or non-numeric entries while preserving the rest. Returns `None` when the key is absent.
-pub fn parse_inbox_server_cutoffs(v: &Value) -> Option<BTreeMap<String, i64>> {
-    let obj = v.get("serverCutoffs")?.as_object()?;
-    let mut map = BTreeMap::new();
-    for (k, val) in obj {
-        if let Some(ms) = val
-            .as_i64()
-            .or_else(|| val.as_f64().filter(|n| n.is_finite()).map(|n| n as i64))
-        {
-            map.insert(k.clone(), ms);
-        }
-    }
-    Some(map)
 }
 
 /// Cheap monotonic version tuple read per poll so [`crate::poll_restore`] skips hashing and
@@ -316,10 +233,14 @@ pub struct Restore {
     pub parked: HashMap<String, Parked>,
     /// Which draft the host's composer holds.
     pub shown: Option<String>,
+    /// Display-only owning server for [`Self::shown`] when on a session route.
+    pub(crate) shown_server: Option<ServerKey>,
+    /// Draft key shown empty before [`Self::hydration`] finished, eligible to populate once its
+    /// persisted document arrives if the composer remains untouched and empty.
+    pub(crate) shown_unhydrated: Option<String>,
+    /// Display-only owning server captured for parked session drafts (sidebar indicator).
+    pub(crate) draft_owners: HashMap<String, ServerKey>,
     pub inbox: InboxUi,
-    /// Per-server inbox cutoff timestamps in epoch ms (`sidebar.inbox.serverCutoffs`, `opencode#67442`).
-    /// `None` until first initialized; `0` means no cutoff (already-connected server).
-    pub inbox_server_cutoffs: Option<BTreeMap<String, i64>>,
     /// The saved tabs and closed tabs this build can't read, written back after its own
     /// (`WindowDoc::unread_tabs`), so a launch never loses a tab it doesn't show.
     pub unread_tabs: Vec<Value>,
@@ -338,6 +259,8 @@ pub struct Restore {
     pub(crate) debounce: Cell<PersistDebounce>,
     /// Debounce phase coalescing active-composer draft journaling (`Cell`: zero slot bumps).
     pub(crate) draft_debounce: Cell<DraftPersistDebounce>,
+    /// Server owning the pending debounced active draft so cross-server flushes never miskey it.
+    pub(crate) pending_draft_server: RefCell<Option<ServerKey>>,
     /// Debounce phase coalescing route-driven draft stamps during rapid tab switching (`Cell`).
     pub(crate) route_draft_debounce: Cell<RouteDraftDebounce>,
     /// Last observed `route` version in `flush_drafts_immediate` (`Cell`), independent of
@@ -385,6 +308,9 @@ pub struct Restore {
     pub(crate) copies: copies::Copies,
     /// Which blob holds each draft file's bytes (`draft_doc`).
     pub(crate) blobs: draft_doc::Blobs,
+    /// Bounded FIFO redirect map `(server, draft_from, session_to)` so late uploads and async
+    /// inline file reads started on a promoted draft land on its session instead of being dropped.
+    pub(crate) promoted_drafts: VecDeque<(ServerKey, String, String)>,
     /// Each draft's own editor while another shows: its undo history comes back with it.
     pub(crate) edits: HashMap<String, rune::TextEdit>,
     /// What each draft's stored undo history was last written as (`undo`).
@@ -438,13 +364,27 @@ impl Restore {
         self.draft_debounce.get().is_pending()
     }
 
+    /// Whether route-switch-driven draft reconciliation is waiting on its trailing debounce deadline.
+    #[inline]
+    pub fn has_pending_route_draft_debounce(&self) -> bool {
+        self.route_draft_debounce.get().is_pending()
+    }
+
+    /// Whether a pending debounced draft belongs to a different server than `server`.
+    #[inline]
+    pub fn pending_draft_server_differs(&self, server: &ServerKey) -> bool {
+        self.pending_draft_server.borrow().as_ref().is_some_and(|s| s != server)
+    }
+
     /// Clears any pending active-composer draft debounce (used when discarding the shown draft).
     #[inline]
     pub fn reset_draft_debounce(&self) {
         DraftPersistDebounce::reset(&self.draft_debounce);
+        *self.pending_draft_server.borrow_mut() = None;
     }
 
-    /// Replaces parked draft text for `key` (removing blank entries).
+    /// Replaces parked draft text for `key` (removing blank entries), keeping `draft_owners` intact
+    /// because shell-mode and staged-attachment drafts live outside `Restore`.
     pub fn set_draft_text(&mut self, key: String, text: String) {
         if text.trim().is_empty() {
             self.drafts.remove(&key);
@@ -460,8 +400,44 @@ impl Restore {
         self.drafts.remove(key);
         self.parked.remove(key);
         self.edits.remove(key);
+        self.draft_owners.remove(key);
         self.blobs.clear_draft(key);
+        self.promoted_drafts.retain(|(_, from, to)| from != key && to != key);
+        if self.shown_unhydrated.as_deref() == Some(key) {
+            self.shown_unhydrated = None;
+        }
         self.note_parked_drafts_changed();
+    }
+
+    /// Records `from -> to` on `server` (collapsing chains, capped at 32) for late attachment routing.
+    pub(crate) fn record_promoted_draft(&mut self, server: &ServerKey, from: &str, to: &str) {
+        if from == to {
+            return;
+        }
+        for (srv, _, dst) in &mut self.promoted_drafts {
+            if srv == server && dst == from {
+                to.clone_into(dst);
+            }
+        }
+        self.promoted_drafts.retain(|(srv, src, _)| !(srv == server && (src == from || src == to)));
+        while self.promoted_drafts.len() >= 32 {
+            self.promoted_drafts.pop_front();
+        }
+        self.promoted_drafts
+            .push_back((server.clone(), from.to_owned(), to.to_owned()));
+    }
+
+    #[inline]
+    pub fn shown_server(&self) -> Option<&ServerKey> { self.shown_server.as_ref() }
+
+    #[inline]
+    pub fn draft_owner(&self, key: &str) -> Option<&ServerKey> { self.draft_owners.get(key) }
+
+    /// Records the owning server for an existing-session draft (including pre-insert callers).
+    pub fn set_draft_owner(&mut self, key: String, server: ServerKey) {
+        if !key.starts_with("draft_") {
+            self.draft_owners.insert(key, server);
+        }
     }
 
     /// Whether draft `key` has in-flight SQLite attachment blob reads (guards Send/Queue/Steer).
@@ -502,13 +478,10 @@ impl Restore {
         changed
     }
 
-    /// Cancels in-flight reads on `from` and transfers any retained `unhydrated` stubs to `to`
-    /// when a draft tab promotes into a new session.
+    /// Transfers pending and unhydrated stubs from `from` to `to` and forwards in-flight blob
+    /// arrivals when a draft tab promotes into a session.
     pub fn promote_draft_blobs(&mut self, from: &str, to: &str) {
-        self.blobs.clear_pending(from);
-        if from != to {
-            self.blobs.move_unhydrated(from, to);
-        }
+        self.blobs.promote_draft(from, to);
         self.note_parked_drafts_changed();
     }
 
@@ -516,6 +489,7 @@ impl Restore {
         map_has_slack(&self.drafts)
             || map_has_slack(&self.parked)
             || map_has_slack(&self.edits)
+            || map_has_slack(&self.draft_owners)
             || self
                 .written
                 .try_borrow()
@@ -548,6 +522,7 @@ impl Restore {
         self.versions.set(None);
         self.debounce.set(PersistDebounce::Clean);
         self.draft_debounce.set(DraftPersistDebounce::Clean);
+        *self.pending_draft_server.borrow_mut() = None;
         self.route_draft_debounce.set(RouteDraftDebounce::Clean);
         self.last_seen_route.set(None);
         self.preview_debounce.set(PreviewRouteDebounce::Unseen);
@@ -586,6 +561,7 @@ impl Restore {
         clock: f64,
         force_deferred: bool,
         can_drop_boot_preview: Option<&dyn Fn(&ServerKey) -> bool>,
+        same_server: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) -> bool {
         let maintenance = can_drop_boot_preview.is_some() || force_deferred;
         let stale_boot = can_drop_boot_preview.is_some_and(|can_drop| {
@@ -598,7 +574,7 @@ impl Restore {
         stale_boot
             || self
                 .copies
-                .has_trimmable_deferred(current_route, clock, force_deferred)
+                .has_trimmable_deferred(current_route, clock, force_deferred, same_server)
             || (maintenance && self.has_trimmable_drafts())
     }
 
@@ -606,8 +582,7 @@ impl Restore {
     /// `boot_previews`, `written`, `previews`, `drafts`, `parked`, `edits`, `undo`, and
     /// `blobs`.
     ///
-    /// Intentionally excludes tiny static metadata (`unread_tabs`, `unread_closed`,
-    /// `inbox_server_cutoffs`, `shown`, shared `ServerKey` `Arc<str>` payloads, and
+    /// Intentionally excludes tiny static metadata (`unread_tabs`, `unread_closed`, `shown`, shared `ServerKey` `Arc<str>` payloads, and
     /// `Quote::source` JSON values) and approximates private `rune::TextEdit` undo/redo step
     /// payloads at 64 B per step.
     pub fn estimated_bytes(&self) -> usize {
@@ -631,9 +606,12 @@ impl Restore {
                     .map(|e| e.shown.capacity().saturating_add(e.encoded.capacity()))
             })
             .unwrap_or(0);
-        let mut total = self
-            .copies
-            .estimated_bytes()
+        #[cfg(target_arch = "wasm32")]
+        let bridge_bytes = crate::copies_bridge::estimated_bytes();
+        #[cfg(not(target_arch = "wasm32"))]
+        let bridge_bytes = 0usize;
+        let mut total = bridge_bytes
+            .saturating_add(self.copies.estimated_bytes())
             .saturating_add(self.undo.estimated_bytes())
             .saturating_add(self.blobs.estimated_bytes())
             .saturating_add(written_bytes)
@@ -658,7 +636,13 @@ impl Restore {
                 self.edits
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<rune::TextEdit>() + 1),
+            )
+            .saturating_add(
+                self.draft_owners
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<ServerKey>() + 1),
             );
+        for k in self.draft_owners.keys() { total = total.saturating_add(k.capacity()); }
         for ((_, id), bytes) in &self.boot_previews {
             total = total
                 .saturating_add(id.capacity())

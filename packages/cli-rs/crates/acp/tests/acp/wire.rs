@@ -301,6 +301,8 @@ pub enum Reply {
     Error(String),
     /// Held until the agent sends `$/cancel_request` for it, then answered with the value.
     UntilCancelled(Value),
+    /// Held unanswered until the test writes its JSON-RPC response directly.
+    Pending,
 }
 
 /// Answers a `session/request_permission` or `elicitation/create`.
@@ -344,6 +346,7 @@ pub struct State {
     pub cancelled_forms: Vec<Value>,
     pub replied_forms: Vec<Value>,
     pub mcp: Vec<Value>,
+    pub mcp_removed: Vec<Value>,
     /// Method and path of every request.
     pub requests: Vec<(String, String)>,
     /// Every request as `{ method, path, query, body }`.
@@ -676,6 +679,13 @@ impl Server {
                 }));
                 no_content()
             }
+            ("DELETE", ["api", "experimental", "mcp", name]) => {
+                self.state().mcp_removed.push(json!({
+                    "name": name,
+                    "directory": query.get("location[directory]"),
+                }));
+                no_content()
+            }
             _ => Response { status: 404, headers: Vec::new(), body: Box::pin(futures_util::stream::empty()) },
         };
         self.changed();
@@ -884,6 +894,7 @@ impl Reader {
                 lock(&self.held).push((id.clone(), result));
                 return;
             }
+            Reply::Pending => return,
         };
         let _ = answers.send(message);
     }

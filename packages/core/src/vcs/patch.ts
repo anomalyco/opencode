@@ -1,9 +1,11 @@
 export * as VcsPatch from "./patch.js"
 
-import { formatPatch, structuredPatch } from "diff"
+import { formatPatch, OMIT_HEADERS, structuredPatch } from "diff"
 
-// Effectively "full file" context; adapters use it when no context is requested.
-export const PATCH_CONTEXT_LINES = 2_147_483_647
+// Effectively "full file" context; adapters use it when no context is requested. Git doubles this
+// value when merging nearby hunks, in a C `long` that is 32-bit on Windows: from 2^30 up it
+// overflows and git emits the whole file once per change, so stay well below that.
+export const PATCH_CONTEXT_LINES = 1_000_000
 export const MAX_PATCH_BYTES = 10_000_000
 export const MAX_TOTAL_PATCH_BYTES = 10_000_000
 
@@ -12,13 +14,19 @@ export interface Patch {
   readonly truncated: boolean
 }
 
-export const emptyPatch = (file: string) => formatPatch(structuredPatch(file, file, "", "", "", "", { context: 0 }))
+// The header is written here rather than by `formatPatch`, which quotes and escapes paths with backslashes or
+// non-ASCII characters and drops the trailing tabs.
+const wholePatch = (file: string, before: string, after: string) => {
+  const header = `Index: ${file}\n${"=".repeat(67)}\n--- ${file}\t\n+++ ${file}\t\n`
+  if (before === after) return header
+  return header + formatPatch(structuredPatch(file, file, before, after, "", "", { context: 0 }), OMIT_HEADERS)
+}
 
-export const addPatch = (file: string, content: string) =>
-  formatPatch(structuredPatch(file, file, "", content, "", "", { context: 0 }))
+export const emptyPatch = (file: string) => wholePatch(file, "", "")
 
-export const deletePatch = (file: string, content: string) =>
-  formatPatch(structuredPatch(file, file, content, "", "", "", { context: 0 }))
+export const addPatch = (file: string, content: string) => wholePatch(file, "", content)
+
+export const deletePatch = (file: string, content: string) => wholePatch(file, content, "")
 
 /** Count changed lines in a unified diff, ignoring `+++`/`---` file headers. */
 export const countPatch = (patch: string) => {

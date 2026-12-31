@@ -5,6 +5,7 @@ import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, S
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
+import { Permission } from "../permission.js"
 import { CodeModeAgents } from "./agents.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { CodeModeRepl } from "./repl.js"
@@ -35,36 +36,18 @@ export const backgrounded = (id: string) => `Script ${id} is still running; its 
  */
 export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
-const BLOCK_TIMEOUT = "2 minutes"
-
-// How long a call waited before its script moved to the background, as its receipt says it.
-const waited = (timeout: number | undefined) =>
-  timeout === undefined
-    ? BLOCK_TIMEOUT
-    : timeout % 60_000 === 0
-      ? `${timeout / 60_000} minute${timeout === 60_000 ? "" : "s"}`
-      : `${timeout / 1000} seconds`
-
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
-/** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
+/** The execute call's own `timeout` and `background` inputs. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
 type Run = (context: Tool.Context, execute: Execute, options?: Options) => ReturnType<Execute>
 
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
-export const RunID = CodeModeJobRun.RunID
+const RunID = CodeModeJobRun.RunID
 
-const textOf = (content: ReadonlyArray<Tool.Content>) =>
-  content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-
-const truncate = Effect.fnUntraced(function* (output: ToolOutput.Interface, text: string) {
-  const bounded = yield* output.truncate({ content: [{ type: "text", text }] })
-  return textOf(bounded.content)
-})
-
-// A result's files cannot reach the model as text, so each is saved and named in the output, where every later
-// reader of it (a notice, or `wait` returning the result inline) passes the paths on.
+// A result's files cannot reach the model as text, so each is saved and named in the output, where its notice
+// passes the paths on.
 const saveFiles = (output: ToolOutput.Interface, content: ReadonlyArray<Tool.Content>) =>
   Effect.forEach(
     content.filter((part) => part.type === "file"),
@@ -111,8 +94,8 @@ const finish = (
         yield* restore(CodeModeTool.parkSaved(id))
         return yield* Effect.fail(new Error("Interrupted by server restart."))
       }
-      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : textOf(bounded.value.content)
-      const body = single ? text : yield* truncate(output, text)
+      const text = Exit.isFailure(bounded) ? Cause.pretty(bounded.cause) : ToolOutput.textOf(bounded.value.content)
+      const body = single ? text : yield* ToolOutput.truncateText(output, text)
       const paths = Exit.isSuccess(bounded) ? yield* saveFiles(output, bounded.value.content) : []
       const reported = paths.length === 0 ? body : `${body}\n${paths.join("\n")}`
       if (Exit.isFailure(exit) || exit.value.metadata?.error === true) return yield* Effect.fail(new Error(reported))
@@ -167,8 +150,7 @@ const deliver = (input: {
     // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
     // not wake the session it interrupted.
     if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
-    // Teardown or `wait` already returning this result inline skips the notice.
-    if (CodeModeAgents.isStopping(input.sessionID) || (yield* input.closed) || !(yield* input.jobs.deliver(input.id))) {
+    if (CodeModeAgents.isStopping(input.sessionID) || (yield* input.closed)) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }
@@ -255,9 +237,9 @@ export const make = Effect.fnUntraced(function* (
   if (Option.isNone(services)) return
   const { flags, output } = services.value
   const repl = Option.getOrUndefined(yield* Effect.serviceOption(CodeModeRepl.Service))
+  const permission = Option.getOrUndefined(yield* Effect.serviceOption(Permission.Service))
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
-    if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
     const worker = CodeModeAgents.isOpenWorker(sessionID)
@@ -276,6 +258,14 @@ export const make = Effect.fnUntraced(function* (
             id,
             execute({
               ...context,
+              // A stop belongs to the step that made the call, so it no longer reaches a script in the background.
+              cancel: context.cancel
+                ? Effect.raceFirst(
+                    // First, so it also wins when the script starts listening only after the stop.
+                    Deferred.await(detached).pipe(Effect.as(false)),
+                    Effect.as(context.cancel, true),
+                  ).pipe(Effect.flatMap((stopped) => (stopped ? Effect.void : Effect.never)))
+                : undefined,
               progress: (update) =>
                 progress.withPermit(
                   Deferred.isDone(detached).pipe(
@@ -288,16 +278,25 @@ export const make = Effect.fnUntraced(function* (
             result,
           ),
         })
+        const timeoutMs = Math.min(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS, CodeModeTool.MAX_TIMEOUT_MS)
+        const timeout = Duration.millis(timeoutMs)
+        const hasPending = () =>
+          permission === undefined
+            ? Effect.succeed(false)
+            : permission
+                .forSession(sessionID)
+                .pipe(Effect.map((requests) => requests.some((request) => request.source?.id === context.id)))
+        // Don't auto-background while this script is waiting on a user permission prompt; check again next window.
+        const waitForTimeout = Effect.gen(function* () {
+          do {
+            yield* Effect.sleep(timeout)
+          } while (yield* hasPending())
+          return Option.none()
+        })
         const blocked = options?.background
           ? Option.none()
           : yield* restore(
-              jobs
-                .block({ id, sessionID })
-                .pipe(
-                  Effect.timeoutOption(
-                    options?.timeout === undefined ? BLOCK_TIMEOUT : Duration.millis(options.timeout),
-                  ),
-                ),
+              Effect.raceFirst(jobs.block({ id, sessionID }).pipe(Effect.map(Option.some)), waitForTimeout),
             ).pipe(
               // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
               Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
@@ -325,10 +324,13 @@ export const make = Effect.fnUntraced(function* (
         })
         const status = options?.background
           ? `Script ${id} started in the background.`
-          : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
-        const text = (yield* flags.enabled("codemode_wait"))
-          ? `${status} Do other work meanwhile, or call \`wait\` when you have nothing else to do; don't poll, sleep, or run it again.`
-          : `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
+          : Option.isSome(blocked)
+            ? `Script ${id} was moved to the background.`
+            : `Script ${id} is still running after ${CodeModeTool.formatTimeout(timeoutMs)} and moved to the background.`
+        const waiting = (yield* hasPending())
+          ? " It is waiting for user approval on a pending permission prompt; don't cancel it or work around it."
+          : ""
+        const text = `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.${waiting}`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

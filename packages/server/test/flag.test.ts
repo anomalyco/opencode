@@ -39,40 +39,44 @@ it.live("reports full_codemode on by default in dev builds", () =>
       data: {
         full_codemode: true,
         mcp_apps: true,
-        env_secrets: false,
         sidebar_multi_select: true,
+        side_threads: true,
+        remote_gui_plugins: false,
       },
     })
   }),
 )
 
-it.live("reports full_codemode off by default in releases", () =>
+it.live("reports full_codemode on by default in releases", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "latest" })
     expect(result.body.data).toEqual({
-      full_codemode: false,
+      full_codemode: true,
       mcp_apps: false,
-      env_secrets: false,
       sidebar_multi_select: false,
+      side_threads: false,
+      remote_gui_plugins: false,
     })
   }),
 )
 
 it.live("follows the project's opencode.json", () =>
   Effect.gen(function* () {
-    const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: true } } })
+    const on = yield* request({ channel: "latest", project: { experimental: { full_codemode: { "grok-*": true } } } })
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
-      env_secrets: false,
       sidebar_multi_select: false,
+      side_threads: false,
+      remote_gui_plugins: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
       mcp_apps: true,
-      env_secrets: false,
       sidebar_multi_select: true,
+      side_threads: true,
+      remote_gui_plugins: false,
     })
   }),
 )
@@ -88,14 +92,16 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     expect(on.body.data).toEqual({
       full_codemode: true,
       mcp_apps: false,
-      env_secrets: false,
       sidebar_multi_select: false,
+      side_threads: false,
+      remote_gui_plugins: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
       mcp_apps: true,
-      env_secrets: false,
       sidebar_multi_select: true,
+      side_threads: true,
+      remote_gui_plugins: false,
     })
   }),
 )
@@ -103,6 +109,12 @@ it.live("lets OPENCODE_FLAGS override config", () =>
 it.live("only reports allowlisted flags", () =>
   Effect.gen(function* () {
     const result = yield* request({ channel: "dev", overrides: "all" })
-    expect(Object.keys(result.body.data)).toEqual(["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select"])
+    expect(Object.keys(result.body.data)).toEqual([
+      "full_codemode",
+      "mcp_apps",
+      "sidebar_multi_select",
+      "side_threads",
+      "remote_gui_plugins",
+    ])
   }),
 )

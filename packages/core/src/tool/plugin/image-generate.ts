@@ -4,28 +4,27 @@ import path from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
+import { ImageAspect } from "@opencode/schema/generate"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
-import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Result, Schema, Scope } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
 import { Mime } from "../../mime.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
-import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
-import { startedHint, waitOffered } from "../wait-guidance.js"
+import { MediaModel } from "./media-model.js"
 
 export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
@@ -34,7 +33,7 @@ const GENERATE_TIMEOUT = Duration.minutes(30)
 
 /** The completion notice for a background image job, tagged with its job ID like `<background-result kind="shell" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
-  return BackgroundResult.render(`kind="image" id="${input.id}" state="${input.state}"`, input.body)
+  return MediaModel.notice("image", input)
 }
 const INPUT_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 const EXTENSIONS: Record<string, string> = {
@@ -70,10 +69,16 @@ export const Input = Schema.Struct({
       "What to create, or for edits, what to change. Be specific about subject, style, composition and any text that should appear in the image.",
   }),
   images: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
   ).annotate({
     description:
-      "Images to edit, or to use as references for style and subject when creating a new image, in order. Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+      "Images to edit, or to use as references for style and subject when creating a new image, in order (up to 16). Local file paths (relative to the session directory or absolute) or http(s) URLs.",
+  }),
+  aspect: Schema.optionalKey(Schema.String).annotate({
+    description: 'Aspect ratio as "width:height", such as "16:9" or "1:1".',
+  }),
+  resolution: Schema.optionalKey(Schema.String).annotate({
+    description: 'Output size tier, such as "1K", "2K", or "4K".',
   }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
@@ -97,7 +102,6 @@ export const Plugin = {
     const http = yield* HttpClient.HttpClient
     const config = yield* Config.Service
     const jobs = yield* Job.Service
-    const flags = yield* Flag.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
@@ -109,64 +113,16 @@ export const Plugin = {
       images: boolean,
     ) {
       const available = yield* models.available(["image"])
-      if (!input) {
+      return yield* MediaModel.resolveModel(input, available, {
+        kind: "image",
+        images,
         // A configured default is a preference: when it can't serve this call, pick automatically and say so.
-        const configured = configuredModel(yield* config.entries())
-        const preferred = configured
-          ? available.find((model) => model.providerID === configured.providerID && model.id === configured.model)
-          : undefined
-        const variantMissing =
-          configured?.variant !== undefined &&
-          preferred !== undefined &&
-          !preferred.variants.some((variant) => variant.id === configured.variant)
-        if (preferred && !variantMissing && (!images || acceptsImages(preferred)))
-          return { model: preferred, variant: configured?.variant }
-        const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
-        const model = defaultModel(available, { providerID, images })
-        if (!model)
-          return yield* new ToolFailure({
-            message: images
-              ? "None of the available image models accept input images."
-              : "No image model is available.",
-          })
-        if (!configured) return { model }
-        const ref = `${configured.providerID}/${configured.model}${configured.variant ? `#${configured.variant}` : ""}`
-        const reason = !preferred
-          ? "isn't available"
-          : variantMissing
-            ? `has no variant "${configured.variant}"`
-            : "doesn't accept input images"
-        return { model, note: ` ${ref} ${reason}; used ${model.providerID}/${model.id}.` }
-      }
-      const ref = yield* Effect.try({
-        try: () => Model.Ref.parse(input),
-        catch: () =>
-          new ToolFailure({
-            message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-          }),
+        fallbackNote: true,
+        configured: config
+          .entries()
+          .pipe(Effect.map((entries) => MediaModel.configuredModel(imageGenerate(entries)))),
+        providerID: ctx.session.get({ sessionID }).pipe(Effect.map((session) => session.model?.providerID)),
       })
-      const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
-        return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available image model. Use the models tool with type: "image" to see what is available.`,
-        })
-      if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
-        return yield* new ToolFailure({
-          message:
-            model.variants.length === 0
-              ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
-              : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
-        })
-      if (images && !acceptsImages(model)) {
-        const capable = available.filter(acceptsImages).slice(0, 3)
-        return yield* new ToolFailure({
-          message:
-            capable.length === 0
-              ? `Model "${ref.providerID}/${ref.id}" does not accept input images, and no available image model does.`
-              : `Model "${ref.providerID}/${ref.id}" does not accept input images. Image models that do: ${capable.map((model) => `${model.providerID}/${model.id}`).join(", ")}.`,
-        })
-      }
-      return { model, variant: ref.variant }
     })
 
     const readImage = Effect.fn("ImageGenerateTool.readImage")(function* (
@@ -175,7 +131,7 @@ export const Plugin = {
     ) {
       const loaded = /^https?:\/\//i.test(source)
         ? yield* Effect.gen(function* () {
-            // Downloads follow the same rule as the webfetch tool, so denying web access also covers image URLs.
+            // Downloads follow the webfetch permission rule, so denying web access also covers image URLs.
             yield* permission.assert({
               action: "webfetch",
               resources: [source],
@@ -228,11 +184,6 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
-        // `wait` already returned this result inline, so its notice is skipped rather than sent again.
-        if (!(yield* jobs.deliver(input.id))) {
-          yield* jobs.completeBackground(input.notificationID)
-          return
-        }
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,
@@ -262,23 +213,11 @@ export const Plugin = {
     // Registered only while an image model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.
     const wanted = models.available(["image"]).pipe(Effect.map((available) => available.length > 0))
-    let enabled = false
-    const refresh = wanted.pipe(
-      Effect.flatMap((next) => {
-        if (next === enabled) return Effect.void
-        enabled = next
-        return ctx.tool.reload()
-      }),
-    )
-    yield* ctx.event.subscribe({ types: ["model.updated"] }).pipe(
-      Stream.runForEach(() => refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    enabled = yield* wanted
+    const enabled = yield* MediaModel.observeAvailability(ctx, wanted)
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled || imageGenerate(loaded.entries) === false) return
+        if (!enabled() || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
           options: { codemode: { pinned: true } },
@@ -289,6 +228,12 @@ export const Plugin = {
             Effect.gen(function* () {
               const resolved = yield* resolveModel(input.model, context.sessionID, input.images !== undefined)
               const model = resolved.model
+              if (input.aspect !== undefined && !Schema.is(ImageAspect)(input.aspect))
+                return yield* new ToolFailure({
+                  message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9" or "1:1".`,
+                })
+              const aspect = input.aspect
+              const resolution = input.resolution
               const variant = resolved.variant
               const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
@@ -313,12 +258,15 @@ export const Plugin = {
               })
               if (target && stemProbe) {
                 yield* access.authorizeExternal([target, stemProbe], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               }
               const images = input.images
                 ? yield* Effect.forEach(input.images, (image) => readImage(image, context))
@@ -336,6 +284,8 @@ export const Plugin = {
                     prompt: input.prompt,
                     n: 1,
                     ...(images ? { images } : {}),
+                    ...(aspect ? { aspect } : {}),
+                    ...(resolution ? { resolution } : {}),
                   })
                   .pipe(
                     Effect.timeoutOrElse({
@@ -383,9 +333,10 @@ export const Plugin = {
                           resources: [actual.resource],
                           ...Permission.invocation(context),
                         }
+                        const aliasOptions = { aliases: FileAccess.aliases([actual]) }
                         yield* replaces
-                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                          : permission.assertNotDenied(request)
+                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
+                          : permission.assertNotDenied(request, aliasOptions)
                         return actual.absolute
                       })
                     : file
@@ -441,7 +392,7 @@ export const Plugin = {
                   `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-                  startedHint(waitOffered(flags)),
+                  "Work on other tasks, or briefly tell the user what you started and end your response.",
                 ].join("\n"),
                 metadata: { path: stem, model: ref, jobID: id },
               }
@@ -452,27 +403,11 @@ export const Plugin = {
   }),
 }
 
-/** The newest image model from the session's provider, otherwise the newest available one. */
-export function defaultModel(
-  available: readonly Model.Info[],
-  input: { readonly providerID?: string; readonly images: boolean },
-) {
-  const candidates = input.images ? available.filter(acceptsImages) : available
-  return candidates.find((model) => model.providerID === input.providerID) ?? candidates[0]
-}
+export const defaultModel = MediaModel.defaultModel
 
 // Read per field so a later config that sets other experimental options doesn't hide this one.
 function imageGenerate(entries: readonly Entry[]) {
   return entries.findLast(
     (entry): entry is Document => entry.type === "document" && entry.info.experimental?.image_generate !== undefined,
   )?.info.experimental?.image_generate
-}
-
-function configuredModel(entries: readonly Entry[]) {
-  const value = imageGenerate(entries)
-  return typeof value === "object" ? value.model : undefined
-}
-
-function acceptsImages(model: Model.Info) {
-  return model.capabilities.input.some((item) => item.startsWith("image"))
 }

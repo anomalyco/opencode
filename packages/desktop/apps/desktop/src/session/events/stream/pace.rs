@@ -4,10 +4,10 @@
 //! and no `**`, `` ` `` or half-written link should show while it does.
 
 /// Words a second a steady reply streams.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub const SPEED: f64 = 3.3;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod native {
     use rune::Play;
     use serde_json::{Value, json};
@@ -108,5 +108,5 @@ mod native {
     rune_register::register!(crate::stories::STORY_LIST: Story = [Story::session("Stream/Text speed", KEYS).variants(VARIANTS)]);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub use native::{Pace, queue};

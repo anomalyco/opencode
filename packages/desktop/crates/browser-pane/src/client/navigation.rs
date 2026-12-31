@@ -37,7 +37,9 @@ impl BrowserHost {
         from_address: bool,
         agent_driven: bool,
     ) -> u64 {
-        self.open_tab_full(raw_url, file_roots, context, from_address, agent_driven, false, None)
+        let id = self.open_tab_full(raw_url, file_roots, context, from_address, agent_driven, false, None);
+        self.bump_tabs_seq();
+        id
     }
 
     pub fn focus_tab(&mut self, id: u64) -> bool {
@@ -49,6 +51,7 @@ impl BrowserHost {
             if let Some(prev) = self.focused_tab {
                 self.reset_zoom_wheel(prev);
             }
+            self.clear_suppressed_keys();
             self.close_extension_popup_inner(true, false);
             self.rearm_tab_prompts(id);
             self.focused_tab = Some(id);
@@ -71,6 +74,7 @@ impl BrowserHost {
         self.close_dmabuf_pool(id);
         if let Some(pos) = self.tabs.iter().position(|t| t.id == id) {
             let removed = self.tabs.remove(pos);
+            self.bump_tabs_seq();
             super::release_claimed_tab_id(id);
             removed.surface.clear();
             self.surfaces.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
@@ -79,6 +83,7 @@ impl BrowserHost {
             self.cancel_download_save_requests(id);
             self.send(HostMsg::CloseTab { tab_id: id });
             if self.focused_tab == Some(id) {
+                self.clear_suppressed_keys();
                 self.focused_tab = if self.tabs.is_empty() {
                     None
                 } else {
@@ -115,17 +120,23 @@ impl BrowserHost {
 
     pub(crate) fn clear_stale_fault(&self) {
         #[cfg(feature = "engine")]
-        if let EngineEffect::EndHung { kill_sidecar, sock, outbox } =
-            self.lock_shared().step(EngineEvent::ClearStaleFault)
         {
-            if let Some(sidecar) = kill_sidecar {
-                crate::transport::kill_sidecar(sidecar);
-            }
-            if let Some(tx) = outbox {
-                tx.send(HostMsg::Shutdown).ok();
-            }
-            if let Some(sock) = sock.or_else(|| self.engine_socket().ok()) {
-                std::fs::remove_file(sock).ok();
+            let (old_gen, effect) = {
+                let mut s = self.lock_shared();
+                let old_gen = s.generation;
+                (old_gen, s.step(EngineEvent::ClearStaleFault))
+            };
+            if let EngineEffect::EndHung { kill_sidecar, sock, outbox } = effect {
+                self.preview_chunk_budget.reset_generation(old_gen);
+                if let Some(sidecar) = kill_sidecar {
+                    crate::transport::kill_sidecar(sidecar);
+                }
+                if let Some(tx) = outbox {
+                    tx.send(HostMsg::Shutdown).ok();
+                }
+                if let Some(sock) = sock.or_else(|| self.engine_socket().ok()) {
+                    std::fs::remove_file(sock).ok();
+                }
             }
         }
     }
@@ -166,6 +177,7 @@ impl BrowserHost {
             && let Some(why) = crate::policy::refusal(&url, &[])
         {
             t.fail_refusal(why.code());
+            self.bump_tabs_seq();
             return;
         }
         // If this tab never opened in the engine (e.g. `RemoteServer` opened before proxy was live),
@@ -175,10 +187,12 @@ impl BrowserHost {
         if !t.has_engine_tab {
             if !t.context.resolve_cached_proxy(remote_proxies, false, false) {
                 t.fail_refusal("browser.proxy.required");
+                self.bump_tabs_seq();
                 return;
             }
             if ready && !t.context.is_supported(engine_partitions, engine_remote_proxy) {
                 t.fail_refusal("browser.partitions.unsupported");
+                self.bump_tabs_seq();
                 return;
             }
             t.has_engine_tab = true;
@@ -195,6 +209,7 @@ impl BrowserHost {
             ));
         } else if matches!(t.context, ContextKind::RemoteServer { proxy: None, .. }) {
             t.fail_refusal("browser.proxy.required");
+            self.bump_tabs_seq();
             return;
         }
         let tab_isolated = t.context.is_isolated() || t.preview.is_some();
@@ -212,6 +227,7 @@ impl BrowserHost {
             }
         }
         t.loading = true;
+        self.bump_tabs_seq();
         if let Some(((width_pt, height_pt), scale, context, agent_driven, allow_ext_pages)) = promote_open {
             if !had_engine_tabs {
                 self.clear_stale_fault();
@@ -279,6 +295,7 @@ impl BrowserHost {
     fn send_user_nav(&mut self, tab_id: u64, msg: HostMsg) {
         if let Some(t) = self.tab_mut(tab_id) {
             t.prompts.on_user_nav();
+            self.bump_tabs_seq();
         }
         self.send(msg);
     }
@@ -300,6 +317,7 @@ impl BrowserHost {
             self.extensions.filter_gate.cancel_tab(tab_id);
             if let Some(t) = self.tab_mut(tab_id) {
                 t.loading = false;
+                self.bump_tabs_seq();
             }
         }
         self.send(HostMsg::Stop { tab_id });
@@ -310,10 +328,9 @@ impl BrowserHost {
         const STEPS: [f64; 17] = [
             0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0,
         ];
-        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+        let Some(cur) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.zoom) else {
             return;
         };
-        let cur = t.zoom;
         let z = if dir == 0 {
             1.0
         } else if dir > 0 {
@@ -321,10 +338,27 @@ impl BrowserHost {
         } else {
             STEPS.into_iter().rev().find(|&s| s < cur - 0.001).unwrap_or(cur)
         };
-        if dir != 0 && (z - cur).abs() < 0.0005 {
+        self.apply_zoom(tab_id, z, dir == 0);
+    }
+
+    /// Sets an exact page zoom factor (`0.25..=5.0`) on `tab_id`. Isolated tabs
+    /// (`ContextKind::Private`) never write to or sync through remembered `site_zoom`.
+    pub fn set_zoom(&mut self, tab_id: u64, factor: f64) {
+        if !factor.is_finite() {
+            return;
+        }
+        self.apply_zoom(tab_id, factor.clamp(0.25, 5.0), false);
+    }
+
+    fn apply_zoom(&mut self, tab_id: u64, z: f64, force: bool) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return;
+        };
+        if !force && (z - t.zoom).abs() < 0.0005 {
             return;
         }
         t.zoom = z;
+        let has_engine = t.has_engine_tab;
         let sync_site = if !t.context.is_isolated() {
             self.site_zoom.set(&t.url, t.zoom);
             crate::site_zoom::site_of(&t.url)
@@ -345,7 +379,10 @@ impl BrowserHost {
                 }
             }
         }
-        self.send(HostMsg::SetZoom { tab_id, factor: z });
+        self.bump_tabs_seq();
+        if has_engine && !self.pending_opens.iter().any(|(id, _)| *id == tab_id) {
+            self.send(HostMsg::SetZoom { tab_id, factor: z });
+        }
         for other_id in synced_tabs {
             self.send(HostMsg::SetZoom { tab_id: other_id, factor: z });
         }
@@ -360,6 +397,7 @@ impl BrowserHost {
         };
         t.inspecting = !t.inspecting;
         let enabled = t.inspecting;
+        self.bump_tabs_seq();
         self.send(HostMsg::SetInspect { tab_id, enabled });
     }
 
@@ -410,15 +448,20 @@ impl BrowserHost {
     /// The engine went away with pages open: they open again in the next one, where they were.
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) fn requeue_tabs(&mut self) {
+        let mut any = false;
         for t in &mut self.tabs {
             if t.has_engine_tab {
                 t.refusal = None;
                 t.engine_confirmed = false;
                 t.loading = true;
+                any = true;
                 if !self.pending_opens.iter().any(|(id, _)| *id == t.id) {
                     self.pending_opens.push((t.id, t.url.clone()));
                 }
             }
+        }
+        if any {
+            self.bump_tabs_seq();
         }
     }
 
@@ -471,6 +514,7 @@ impl BrowserHost {
         };
         // Those the connect sent already (`transport::Link::opens`): one closed meanwhile closes;
         // one given another address or laid out at another size meanwhile gets them.
+        let mut tabs_changed = false;
         for (&tab_id, (sent_url, sent_size)) in &early {
             let pending_url = self.pending_opens.iter().find(|(id, _)| *id == tab_id).map(|(_, u)| u.clone());
             let (size, zoom, nav_url, agent_driven, isolated) = {
@@ -478,6 +522,7 @@ impl BrowserHost {
                     self.send(HostMsg::CloseTab { tab_id });
                     continue;
                 };
+                tabs_changed = true;
                 let size = (t.viewport_pt.0, t.viewport_pt.1, t.scale);
                 t.sent_resize = Some(size);
                 let held_same = self.extensions.filter_gate.held_url(tab_id) == pending_url.as_deref();
@@ -533,6 +578,7 @@ impl BrowserHost {
                 // Tab was closed before flush: never synthesize a `ContextKind::Default` open!
                 continue;
             };
+            tabs_changed = true;
             t.sent_resize = Some((t.viewport_pt.0, t.viewport_pt.1, t.scale));
             let mut skip_open = false;
             let (open_url, preview) = if let Some(spec) = t.preview_spec.clone() {
@@ -596,6 +642,9 @@ impl BrowserHost {
                 emulate: t.device_emulation(),
             };
             self.dispatch_ready_tab_open(open);
+        }
+        if tabs_changed {
+            self.bump_tabs_seq();
         }
         self.pending_opens = deferred;
         self.sync_has_tabs();

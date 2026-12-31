@@ -5,33 +5,62 @@
 use opencode_kit::servers::ServerKey;
 
 impl crate::App {
-    /// Desktop's `shell/project-navigation.ts` (#64727): Customize's side tabs, with retired
-    /// Projects gone and Consolidated keeping Home. All navigation entry points use the same
-    /// predicate, including when the vertical sidebar is collapsed.
-    pub(crate) fn project_navigation(&self) -> bool {
-        let width = self.layout.narrow.width();
-        !cfg!(target_arch = "wasm32")
-            && !self.narrow()
-            && (width == 0.0 || width >= 768.0)
-            && self.tab_layout() == crate::layout_state::TabLayout::Vertical
-            && self.settings.sidebar_organize.effective() == crate::settings::Organize::Customize
+    /// Keeps Home open when a returning window explicitly saved an empty tab list (`tabs: []`),
+    /// distinguishing it from a brand-new window (`tabs` absent) or an explicit `--directory`.
+    pub(crate) fn keep_restored_empty_home(&mut self) {
+        if *self.route == Route::Home
+            && !self.window.fresh
+            && crate::arg("--directory").is_none()
+            && !crate::storage::seed_deferred()
+            && !(crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
+        {
+            *self.gestures.home_open = true;
+        }
     }
 
-    pub(crate) fn restore_project_tab(&self) -> Option<&crate::tabs::Tab> {
-        if *self.route == Route::Home
-            && !self.settings_open()
-            && self.kernel.slots.get(&crate::connect::CONNECT).take_skip_home_restore()
-        {
-            return None;
+    /// Home is still the persisted fallback for an empty window. Resolve it after
+    /// restore and first-launch onboarding have had a chance to choose a tab.
+    pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
+        if crate::start_location::poll_pending_new_session(self, tx) {
+            return true;
         }
-        self.current_tab().and_then(|id| self.tab(&id))
-            .or_else(|| self.gestures.home_return_tab.as_ref().and_then(|id| self.tab(id)))
-            .or_else(|| self.tabs.last())
+        if *self.route != Route::Home {
+            if *self.gestures.home_open {
+                *self.gestures.home_open = false;
+            }
+            return false;
+        }
+        if *self.gestures.home_open {
+            return false;
+        }
+        if self.settings_open() || self.window.is_settings()
+            || self.opening.is_some() || crate::launch::waiting(self)
+            || crate::storage::seed_deferred() || !crate::storage::is_ready()
+            || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
+        {
+            return false;
+        }
+        if let Some(tab) = self.tabs.iter().rev().find(|t| self.tab_visible(t)) {
+            self.select_tab(&tab.uid(), tx);
+            return true;
+        }
+        if crate::view::home::connection_required(self) {
+            return false;
+        }
+        if let Some(dir) = crate::start_location::resolve_landing(self) {
+            *self.default_dir = dir;
+        }
+        self.new_draft_tab(tx);
+        if crate::auto_focus_composer(tx) {
+            self.composer.focused = true;
+        }
+        true
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Route {
+    /// Empty window, including restored legacy Home routes and server setup.
     #[default]
     Home,
     /// Automations screen (`/automations`, opencode#66393).

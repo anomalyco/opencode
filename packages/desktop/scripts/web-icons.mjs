@@ -199,6 +199,12 @@ function parseCatalogDefs(src, label) {
     const { value } = readRustString(src, m.index + m[0].length);
     consts.set(name, value);
   }
+  // `static_body!(NAME, br"...")` declares the same kind of body const from a byte string literal.
+  const staticBodyRe = /\bstatic_body!\s*\(\s*([A-Z0-9_]+)\s*,\s*b/g;
+  for (const m of src.matchAll(staticBodyRe)) {
+    const { value } = readRustString(src, m.index + m[0].length);
+    consts.set(m[1], value);
+  }
 
   const icons = new Map();
   const staticRe = /\bstatic\s+([A-Z0-9_]+)\s*:\s*Icon\s*=\s*Icon\s*\{/g;
@@ -274,11 +280,52 @@ function isNameByte(code) {
   return isAsciiAlpha(code) || (code >= 48 && code <= 57) || code === 58 || code === 95 || code === 45;
 }
 
-function validateSvgPath(d) {
+const F32_MAX = 3.4028235e38;
+const PATH_CMD_ARGS = {
+  M: 2,
+  L: 2,
+  T: 2,
+  H: 1,
+  V: 1,
+  C: 6,
+  S: 4,
+  Q: 4,
+};
+const SVG_NUM_TOKEN_RE = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/g;
+const SVG_SINGLE_NUM_RE = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(%|[a-zA-Z]*)\s*$/;
+const SVG_TRANSFORM_FN_RE = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+const GEOM_ATTRS = new Set([
+  "x",
+  "y",
+  "x1",
+  "y1",
+  "x2",
+  "y2",
+  "cx",
+  "cy",
+  "r",
+  "rx",
+  "ry",
+  "width",
+  "height",
+  "dx",
+  "dy",
+  "fx",
+  "fy",
+  "stroke-width",
+  "stroke-miterlimit",
+]);
+const OPACITY_ATTRS = new Set(["opacity", "fill-opacity", "stroke-opacity", "stop-opacity", "offset"]);
+const TRANSFORM_ATTRS = new Set(["transform", "gradientTransform"]);
+const HIGH_PREC_TRANSFORMS = new Set(["matrix", "rotate", "scale", "skewX", "skewY"]);
+
+function isAsciiDigit(code) {
+  return code >= 48 && code <= 57;
+}
+
+function createPathLexer(d) {
   const n = d.length;
   let i = 0;
-  let cmd = "";
-  let count = 0;
 
   const skipWs = () => {
     while (i < n) {
@@ -297,18 +344,14 @@ function validateSvgPath(d) {
   const atNumber = () => {
     if (i >= n) return false;
     const c = d.charCodeAt(i);
-    return (c >= 48 && c <= 57) || c === 46 || c === 45 || c === 43;
+    return isAsciiDigit(c) || c === 46 || c === 45 || c === 43;
   };
   const digits = () => {
     const start = i;
-    while (i < n) {
-      const c = d.charCodeAt(i);
-      if (c >= 48 && c <= 57) i++;
-      else break;
-    }
+    while (i < n && isAsciiDigit(d.charCodeAt(i))) i++;
     return i - start;
   };
-  const number = () => {
+  const readNumber = () => {
     const start = i;
     if (i < n && (d[i] === "-" || d[i] === "+")) i++;
     let mantissa = digits();
@@ -318,7 +361,7 @@ function validateSvgPath(d) {
     }
     if (mantissa === 0) {
       i = start;
-      return false;
+      return null;
     }
     if (i < n && (d[i] === "e" || d[i] === "E")) {
       const mark = i;
@@ -326,53 +369,306 @@ function validateSvgPath(d) {
       if (i < n && (d[i] === "-" || d[i] === "+")) i++;
       if (digits() === 0) i = mark;
     }
-    const val = Number(d.slice(start, i));
-    const ok = Number.isFinite(val) && Math.abs(val) <= 3.4028235e38;
+    const raw = d.slice(start, i);
+    const val = Number(raw);
+    if (!Number.isFinite(val) || Math.abs(val) > F32_MAX) return null;
     skipCommaWs();
-    return ok;
+    return { raw, val };
   };
-  const flag = () => {
-    if (i >= n || (d[i] !== "0" && d[i] !== "1")) return false;
-    i++;
+  const readFlag = () => {
+    if (i >= n || (d[i] !== "0" && d[i] !== "1")) return null;
+    const ch = d[i++];
     skipCommaWs();
-    return true;
+    return ch;
   };
-  const pair = () => number() && number();
 
-  skipWs();
-  while (i < n) {
-    const c = d.charCodeAt(i);
-    if (isAsciiAlpha(c)) {
-      if (count === 0 && d[i] !== "M" && d[i] !== "m") return false;
-      cmd = d[i];
-      i++;
-      skipWs();
-    } else if (!atNumber() || cmd === "" || cmd === "Z" || cmd === "z") {
+  return {
+    done: () => i >= n,
+    peekCode: () => d.charCodeAt(i),
+    takeChar: () => d[i++],
+    skipWs,
+    skipCommaWs,
+    atNumber,
+    readNumber,
+    readFlag,
+  };
+}
+
+function validateSvgPath(d) {
+  const lex = createPathLexer(d);
+  let cmd = "";
+  let count = 0;
+
+  lex.skipWs();
+  while (!lex.done()) {
+    if (isAsciiAlpha(lex.peekCode())) {
+      cmd = lex.takeChar();
+      if (count === 0 && cmd !== "M" && cmd !== "m") return false;
+      lex.skipWs();
+    } else if (!lex.atNumber() || cmd === "" || cmd === "Z" || cmd === "z") {
       return false;
     }
     const upper = cmd.toUpperCase();
-    if (upper === "M") {
-      if (!pair()) return false;
-      cmd = cmd === "m" ? "l" : "L";
-    } else if (upper === "Z") {
+    if (upper === "Z") {
       // no args
-    } else if (upper === "L" || upper === "T") {
-      if (!pair()) return false;
-    } else if (upper === "H" || upper === "V") {
-      if (!number()) return false;
-    } else if (upper === "C") {
-      if (!(pair() && pair() && pair())) return false;
-    } else if (upper === "S" || upper === "Q") {
-      if (!(pair() && pair())) return false;
     } else if (upper === "A") {
-      if (!(number() && number() && number() && flag() && flag() && pair())) return false;
+      if (
+        !lex.readNumber() ||
+        !lex.readNumber() ||
+        !lex.readNumber() ||
+        lex.readFlag() === null ||
+        lex.readFlag() === null ||
+        !lex.readNumber() ||
+        !lex.readNumber()
+      ) {
+        return false;
+      }
     } else {
-      return false;
+      const arity = PATH_CMD_ARGS[upper];
+      if (!arity) return false;
+      for (let k = 0; k < arity; k++) {
+        if (!lex.readNumber()) return false;
+      }
+      if (upper === "M") cmd = cmd === "m" ? "l" : "L";
     }
     count++;
-    skipCommaWs();
+    lex.skipCommaWs();
   }
   return count > 0;
+}
+
+function formatSvgNumber(val, decimals, raw) {
+  // Keep huge magnitudes as-is so `toFixed` never emits scientific notation or rounds integer bits.
+  if (!Number.isFinite(val) || Math.abs(val) >= 1e15) return raw;
+  let s = val.toFixed(decimals);
+  if (s.includes("e") || s.includes("E")) return raw;
+  if (decimals > 0) {
+    s = s.replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+  }
+  return s === "-0" ? "0" : s;
+}
+
+function compactSvgPath(d, decimals) {
+  const lex = createPathLexer(d);
+  let cmd = "";
+  let count = 0;
+  let out = "";
+  let prev = "";
+
+  const emitNum = (tok) => {
+    const s = formatSvgNumber(tok.val, decimals, tok.raw);
+    // Omit separators after a command letter, before `-`, and after single-digit arc flags
+    // (accepted by `pack.rs::PathLexer`, `rune-svg::NumCursor`, and `rune-shape::Lexer`).
+    if (prev === "num" && s[0] !== "-") out += " ";
+    out += s;
+    prev = "num";
+  };
+  const emitFlag = (ch) => {
+    if (prev === "num") out += " ";
+    out += ch;
+    prev = "flag";
+  };
+
+  lex.skipWs();
+  while (!lex.done()) {
+    if (isAsciiAlpha(lex.peekCode())) {
+      cmd = lex.takeChar();
+      if (count === 0 && cmd !== "M" && cmd !== "m") return d;
+      lex.skipWs();
+      out += cmd;
+      prev = "cmd";
+    } else if (!lex.atNumber() || cmd === "" || cmd === "Z" || cmd === "z") {
+      return d;
+    }
+    const upper = cmd.toUpperCase();
+    if (upper === "Z") {
+      // no args
+    } else if (upper === "A") {
+      const rx = lex.readNumber();
+      const ry = lex.readNumber();
+      const rot = lex.readNumber();
+      const large = lex.readFlag();
+      const sweep = lex.readFlag();
+      const x = lex.readNumber();
+      const y = lex.readNumber();
+      if (!rx || !ry || !rot || large === null || sweep === null || !x || !y) return d;
+      emitNum(rx);
+      emitNum(ry);
+      emitNum(rot);
+      emitFlag(large);
+      emitFlag(sweep);
+      emitNum(x);
+      emitNum(y);
+    } else {
+      const arity = PATH_CMD_ARGS[upper];
+      if (!arity) return d;
+      for (let k = 0; k < arity; k++) {
+        const tok = lex.readNumber();
+        if (!tok) return d;
+        emitNum(tok);
+      }
+      if (upper === "M") cmd = cmd === "m" ? "l" : "L";
+    }
+    count++;
+    lex.skipCommaWs();
+  }
+  return count > 0 ? out : d;
+}
+
+function compactNumberList(raw, decimals, spaceBeforeNeg) {
+  let out = "";
+  let idx = 0;
+  let lastEnd = 0;
+  SVG_NUM_TOKEN_RE.lastIndex = 0;
+  for (;;) {
+    const m = SVG_NUM_TOKEN_RE.exec(raw);
+    if (!m) break;
+    if (!/^[\s,]*$/.test(raw.slice(lastEnd, m.index))) return raw;
+    const tok = m[0];
+    const val = Number(tok);
+    if (!Number.isFinite(val)) return raw;
+    const s = formatSvgNumber(val, decimals, tok);
+    if (idx > 0 && (spaceBeforeNeg || s[0] !== "-")) out += " ";
+    out += s;
+    lastEnd = m.index + tok.length;
+    idx++;
+  }
+  if (idx === 0 || !/^[\s,]*$/.test(raw.slice(lastEnd))) return raw;
+  return out;
+}
+
+function compactSingleNumber(raw, decimals, preservePositive) {
+  const m = SVG_SINGLE_NUM_RE.exec(raw);
+  if (!m) return raw;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val)) return raw;
+  const s = formatSvgNumber(val, decimals, m[1]);
+  if (preservePositive && val > 0 && Number(s) <= 0) return raw;
+  return s + m[2];
+}
+
+function compactViewBox(raw, decimals) {
+  const parts = raw.trim().split(/[\s,]+/).filter(Boolean);
+  if (parts.length !== 4) return raw;
+  const nums = parts.map((tok) => ({ tok, val: Number(tok) }));
+  if (nums.some((entry) => !Number.isFinite(entry.val))) return raw;
+  const formatted = nums.map((entry) => formatSvgNumber(entry.val, decimals, entry.tok));
+  if ((nums[2].val > 0 && Number(formatted[2]) <= 0) || (nums[3].val > 0 && Number(formatted[3]) <= 0)) {
+    return raw;
+  }
+  // `rune-svg::xml::parse_view_box` splits only on whitespace/commas, never on `-`.
+  return formatted.join(" ");
+}
+
+function compactTransform(raw, decimals) {
+  let out = "";
+  let lastEnd = 0;
+  SVG_TRANSFORM_FN_RE.lastIndex = 0;
+  for (;;) {
+    const m = SVG_TRANSFORM_FN_RE.exec(raw);
+    if (!m) break;
+    if (!/^[\s,]*$/.test(raw.slice(lastEnd, m.index))) return raw;
+    const fn = m[1];
+    if (fn !== "translate" && !HIGH_PREC_TRANSFORMS.has(fn)) return raw;
+    // Keep 4 decimals on linear/angle transforms so cos/sin/scale factors in `[-1, 1]` stay accurate.
+    const fnDecimals = HIGH_PREC_TRANSFORMS.has(fn) ? Math.max(decimals, 4) : decimals;
+    const args = compactNumberList(m[2], fnDecimals, false);
+    out += `${fn}(${args})`;
+    lastEnd = m.index + m[0].length;
+  }
+  if (lastEnd === 0 || !/^[\s,]*$/.test(raw.slice(lastEnd))) return raw;
+  return out;
+}
+
+function compactSvgBody(body, view) {
+  // Never strip inter-tag whitespace if `<text` appears (also forbidden by `ALLOWED_TAGS`).
+  if (body.includes("<text")) return body;
+  const decimals = view <= 64 ? 2 : view <= 512 ? 1 : 0;
+  const n = body.length;
+  let i = 0;
+  let out = "";
+
+  while (i < n) {
+    while (i < n && isXmlWs(body.charCodeAt(i))) i++;
+    if (i >= n) break;
+    if (body[i] !== "<") return body;
+    i++;
+    if (i >= n || body[i] === "!" || body[i] === "?") return body;
+
+    const isClose = body[i] === "/";
+    if (isClose) i++;
+    const nameStart = i;
+    if (i >= n || !isAsciiAlpha(body.charCodeAt(i))) return body;
+    while (i < n && isNameByte(body.charCodeAt(i))) i++;
+    const tag = body.slice(nameStart, i);
+
+    if (isClose) {
+      while (i < n && isXmlWs(body.charCodeAt(i))) i++;
+      if (i >= n || body[i] !== ">") return body;
+      i++;
+      out += `</${tag}>`;
+      continue;
+    }
+
+    const attrs = [];
+    let selfClose = false;
+    for (;;) {
+      while (i < n && isXmlWs(body.charCodeAt(i))) i++;
+      if (i >= n) return body;
+      if (body[i] === ">") {
+        i++;
+        break;
+      }
+      if (body[i] === "/" && body[i + 1] === ">") {
+        selfClose = true;
+        i += 2;
+        break;
+      }
+      const attrStart = i;
+      if (!isAsciiAlpha(body.charCodeAt(i))) return body;
+      while (i < n && isNameByte(body.charCodeAt(i))) i++;
+      const name = body.slice(attrStart, i);
+      while (i < n && isXmlWs(body.charCodeAt(i))) i++;
+      if (i >= n || body[i] !== "=") return body;
+      i++;
+      while (i < n && isXmlWs(body.charCodeAt(i))) i++;
+      if (i >= n || (body[i] !== '"' && body[i] !== "'")) return body;
+      const quote = body[i++];
+      const valStart = i;
+      while (i < n && body[i] !== quote) i++;
+      if (i >= n) return body;
+      attrs.push({ name, quote, val: body.slice(valStart, i) });
+      i++;
+    }
+
+    // Gradients default to `objectBoundingBox` where unitless coordinates live in `[0, 1]`.
+    const isObbGrad =
+      (tag === "linearGradient" || tag === "radialGradient") &&
+      !attrs.some((a) => a.name === "gradientUnits" && a.val.trim() === "userSpaceOnUse");
+    const geomDecimals = isObbGrad ? Math.max(decimals, 3) : decimals;
+
+    out += `<${tag}`;
+    for (const a of attrs) {
+      let val = a.val;
+      if (tag === "path" && a.name === "d") {
+        val = compactSvgPath(val, decimals);
+      } else if (TRANSFORM_ATTRS.has(a.name)) {
+        val = compactTransform(val, geomDecimals);
+      } else if (OPACITY_ATTRS.has(a.name)) {
+        val = compactSingleNumber(val, 3, false);
+      } else if (a.name === "viewBox") {
+        val = compactViewBox(val, decimals);
+      } else if (a.name === "points") {
+        val = compactNumberList(val, decimals, false);
+      } else if (GEOM_ATTRS.has(a.name)) {
+        val = compactSingleNumber(val, geomDecimals, a.name === "stroke-width");
+      }
+      out += ` ${a.name}=${a.quote}${val}${a.quote}`;
+    }
+    out += selfClose ? "/>" : ">";
+  }
+
+  return utf8Len(out) < utf8Len(body) ? out : body;
 }
 
 function validateSvgBody(label, body) {
@@ -584,11 +880,12 @@ function buildProviderPack(catalogSrc) {
       leakedBytes += utf8Len(icon.name) + ICON_STRUCT_BYTES;
     } else {
       validateView(icon.name, icon.view);
-      validateSvgBody(icon.name, icon.body);
-      pack[icon.name] = { view: icon.view, body: icon.body };
+      const body = compactSvgBody(icon.body, icon.view);
+      validateSvgBody(icon.name, body);
+      pack[icon.name] = { view: icon.view, body };
       defIds.add(icon.name);
       defCount++;
-      leakedBytes += utf8Len(icon.name) + utf8Len(icon.body) + ICON_STRUCT_BYTES;
+      leakedBytes += utf8Len(icon.name) + utf8Len(body) + ICON_STRUCT_BYTES;
     }
   }
 
@@ -668,13 +965,14 @@ function buildFilePack(catalogSrc) {
     if (CORE_FILE_ICONS.has(icon.name)) continue;
     validateName("file icon name", icon.name);
     validateView(icon.name, icon.view);
-    validateSvgBody(icon.name, icon.body);
+    const body = compactSvgBody(icon.body, icon.view);
+    validateSvgBody(icon.name, body);
     if (Object.hasOwn(packIcons, icon.name)) {
       throw new Error(`file_icons ALL: duplicate icon name ${icon.name}`);
     }
-    packIcons[icon.name] = { view: icon.view, body: icon.body };
+    packIcons[icon.name] = { view: icon.view, body };
     iconCount++;
-    leakedBytes += utf8Len(icon.name) + utf8Len(icon.body) + ICON_STRUCT_BYTES;
+    leakedBytes += utf8Len(icon.name) + utf8Len(body) + ICON_STRUCT_BYTES;
   }
 
   const isKnownIcon = (name) => Object.hasOwn(packIcons, name) || CORE_FILE_ICONS.has(name);

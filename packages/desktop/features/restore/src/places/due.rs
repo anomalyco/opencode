@@ -6,29 +6,52 @@ use rune::Tx;
 use super::land_place;
 use super::value::arm_wake;
 use crate::RestoreHost;
+use crate::host::{PLACE_WAIT_WAKE_KEY, cancel_place_wait_wake};
 
-pub(super) fn poll_due(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) -> bool {
+pub fn poll_due(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) -> bool {
     let Some(id) = host
         .active_session_id()
         .filter(|id| host.place_due(id))
         .map(str::to_owned)
     else {
+        cancel_place_wait_wake(host, tx);
         return false;
     };
     // The place lands in the first commit whose transcript has its row; until then the
     // timeline holds its loading look and older pages are read on up to it, and a row
     // that never comes is given up (`session_view::returning`).
     if land_place(host, &id, tx) {
+        cancel_place_wait_wake(host, tx);
         return true;
     }
-    if host.wait_place(&id, now) {
-        let changed = host.read_toward_place(&id, tx);
-        if host.place_due(&id) {
-            tx.wake_at(now + 0.05);
-        }
-        return changed;
+    let Some(deadline) = host.wait_place(&id, now) else {
+        cancel_place_wait_wake(host, tx);
+        return true;
+    };
+    let changed = host.read_toward_place(&id, tx);
+    let next = match (host.place_due(&id), changed) {
+        (true, true) => host.wait_place(&id, now),
+        (true, false) => Some(deadline),
+        (false, _) => None,
+    };
+    sync_wait_wake(host, next, now, tx);
+    changed
+}
+
+fn sync_wait_wake(host: &dyn RestoreHost, deadline: Option<f64>, now: f64, tx: &mut Tx) {
+    let Some(at) = deadline.filter(|&at| at.is_finite() && now.is_finite() && at > now) else {
+        cancel_place_wait_wake(host, tx);
+        return;
+    };
+    let Some(slot) = host.place_wait_wake() else {
+        tx.wake_at_key(PLACE_WAIT_WAKE_KEY, at);
+        return;
+    };
+    if slot.get().is_some_and(|prev| prev.to_bits() == at.to_bits() && prev > now) {
+        return;
     }
-    true
+    slot.set(Some(at));
+    tx.wake_at_key(PLACE_WAIT_WAKE_KEY, at);
 }
 
 pub(super) fn poll_preview_due(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {

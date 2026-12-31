@@ -101,18 +101,56 @@ pub fn here() -> error::Result<LocationQueryInput> {
     Ok(LocationQueryInput { directory: Some(std::env::current_dir()?.to_string_lossy().into_owned()) })
 }
 
+/// `PluginsNotLoadedError`: `wait_for_plugins` ran out of time while the location still listed no plugins.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PluginsNotLoaded {
+    pub directory: String,
+    pub timeout: std::time::Duration,
+}
+
+impl std::fmt::Display for PluginsNotLoaded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let timeout = if self.timeout.subsec_millis() == 0 && !self.timeout.is_zero() {
+            format!("{}s", self.timeout.as_secs())
+        } else {
+            format!("{}ms", self.timeout.as_millis())
+        };
+        write!(f, "No plugins were active in {} after {timeout}, so the result would be incomplete", self.directory)
+    }
+}
+
+/// `reportPluginsNotLoaded`: writes the timeout to stderr and exits 1 instead of printing a partial catalog.
+pub fn report_plugins_not_loaded(error: &PluginsNotLoaded) -> error::Error {
+    eprintln!("{error}");
+    crate::output::Exit(1).into()
+}
+
 /// `waitForPlugins`: catalog reads return whatever is loaded, and a cold location lists no plugins until its first
-/// activation, so one-shot commands poll the plugin list every 25 ms, for up to 5 s, until it has one. A failed
-/// read stops the wait.
-pub async fn wait_for_plugins(client: &Client, location: Option<LocationQueryInput>) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+/// activation, so one-shot commands poll the plugin list every 25 ms, for up to 5 s, until it has one. Returns
+/// `Err(PluginsNotLoaded)` when the list is still empty at the deadline; a failed read stops the wait and returns
+/// `Ok(())` so the read that follows reports it.
+pub async fn wait_for_plugins(client: &Client, location: Option<LocationQueryInput>) -> Result<(), PluginsNotLoaded> {
+    wait_for_plugins_for(client, location, std::time::Duration::from_secs(5)).await
+}
+
+async fn wait_for_plugins_for(
+    client: &Client,
+    location: Option<LocationQueryInput>,
+    timeout: std::time::Duration,
+) -> Result<(), PluginsNotLoaded> {
+    let directory = location.as_ref().and_then(|item| item.directory.clone()).unwrap_or_default();
+    let deadline = tokio::time::Instant::now() + timeout;
     let input = opencode_api::generated::types::PluginListInput { location };
     while let Ok(plugins) = client.plugin_list(&input).await {
-        if !plugins.data.is_empty() || std::time::Instant::now() >= deadline {
-            return;
+        if !plugins.data.is_empty() {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(PluginsNotLoaded { directory, timeout });
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    Ok(())
 }
 
 /// `JSON.stringify(value, null, 2)` plus a newline.
@@ -224,8 +262,57 @@ process.exit(0)
         let transport = Arc::new(Cold::default());
         let client = Client::with_transport("http://127.0.0.1:4096", transport.clone()).unwrap();
         let location = LocationQueryInput { directory: Some("/w".to_owned()) };
-        wait_for_plugins(&client, Some(location)).await;
+        assert_eq!(wait_for_plugins(&client, Some(location)).await, Ok(()));
         assert_eq!(transport.0.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    struct Empty;
+
+    impl Transport for Empty {
+        fn send(
+            &self,
+            _request: opencode_api::transport::Request,
+        ) -> opencode_api::transport::BoxFuture<'_, Result<opencode_api::transport::Response, String>> {
+            let body = r#"{"location":{"directory":"/w"},"data":[]}"#;
+            Box::pin(async move {
+                Ok(opencode_api::transport::Response {
+                    status: 200,
+                    headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                    body: Box::pin(futures_util::stream::iter([Ok(body.as_bytes().into())])),
+                })
+            })
+        }
+    }
+
+    struct Offline;
+
+    impl Transport for Offline {
+        fn send(
+            &self,
+            _request: opencode_api::transport::Request,
+        ) -> opencode_api::transport::BoxFuture<'_, Result<opencode_api::transport::Response, String>> {
+            Box::pin(async { Err("offline".to_owned()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_for_plugins_fails_when_the_location_stays_empty() {
+        let client = Client::with_transport("http://127.0.0.1:4096", Arc::new(Empty)).unwrap();
+        let location = LocationQueryInput { directory: Some("/w".to_owned()) };
+        let error =
+            wait_for_plugins_for(&client, Some(location), std::time::Duration::from_millis(100)).await.unwrap_err();
+        assert_eq!(error.to_string(), "No plugins were active in /w after 100ms, so the result would be incomplete");
+        assert_eq!(
+            PluginsNotLoaded { directory: "/w".to_owned(), timeout: std::time::Duration::from_secs(5) }.to_string(),
+            "No plugins were active in /w after 5s, so the result would be incomplete"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_plugins_leaves_a_failed_request_to_the_next_read() {
+        let client = Client::with_transport("http://127.0.0.1:4096", Arc::new(Offline)).unwrap();
+        let location = LocationQueryInput { directory: Some("/w".to_owned()) };
+        assert_eq!(wait_for_plugins(&client, Some(location)).await, Ok(()));
     }
 
     #[cfg(unix)]

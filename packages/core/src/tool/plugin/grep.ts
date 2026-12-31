@@ -29,7 +29,8 @@ export const Input = Schema.Struct({
     description: 'Glob pattern to filter files (for example, "*.js" or "*.{ts,tsx}")',
   }),
   literal: FileSystem.GrepInput.fields.literal.annotate({
-    description: "Treat `pattern` as exact text instead of a regular expression (default: false).",
+    description:
+      "Treat `pattern` as exact text instead of a regular expression (default: false). When true, alternation (`|`) and other regex operators are matched literally; omit `literal` for regex searches.",
   }),
   caseSensitive: FileSystem.GrepInput.fields.caseSensitive.annotate({
     description: "Use case-sensitive matching (default: true).",
@@ -165,6 +166,8 @@ export const Plugin = {
                   return new ToolFailure({ message: `Invalid glob in include ${error.message}` })
                 if (error instanceof Ripgrep.InvalidPatternError)
                   return new ToolFailure({ message: `Invalid regex pattern: ${error.message}` })
+                if (error instanceof Ripgrep.UnreadableError)
+                  return new ToolFailure({ message: `Unable to search ${input.path ?? "."}: ${error.message}` })
                 return new ToolFailure({ message: `Unable to grep for ${input.pattern}`, error })
               }),
             ),

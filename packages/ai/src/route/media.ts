@@ -181,6 +181,7 @@ export const queued = <Request extends MediaRequest, Response, Token>(
           if (headers === undefined) return {}
           return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
         }),
+      url: transport.url,
     }
     // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `Provider` failure too, and
     // re-reading it would spin until the caller's deadline.
@@ -396,6 +397,7 @@ const makeTransport = <Request extends MediaRequest>(
       )
       return { response: sent.response, context: { request: resolved, body }, exchange }
     }),
+    url: (path: string) => baseURL(path).pipe(Effect.map((url) => url.toString())),
     /**
      * The headers a follow-up GET of `url` sends, for result URLs that only download with the same credentials. A URL
      * on another origin than the route's base URL gets undefined, so credentials never leave the provider's host.
@@ -446,7 +448,7 @@ const encode = (body: MediaProtocol.Body | undefined, headers: Headers.Headers) 
   if (body === undefined) return { text: "", headers, apply: (request: HttpClientRequest.HttpClientRequest) => request }
   if (body.type === "json") {
     const text = encodeJson(body.value)
-    return { text, headers, apply: HttpClientRequest.bodyText(text, "application/json") }
+    return { text, headers, apply: HttpClientRequest.bodyText(text, headers["content-type"] ?? "application/json") }
   }
   if (body.type === "binary")
     return {

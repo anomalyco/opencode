@@ -9,6 +9,8 @@ import { useTuiApp, useTuiPaths } from "./runtime"
 
 type Options<Value extends object> = {
   readonly initial: Value
+  /** Store server-owned IDs separately for each explicit endpoint. */
+  readonly perServer?: boolean
   /** Reconcile key for arrays inside the stored value, preserving item identity across updates. Defaults to "id". */
   readonly key?: string
 }
@@ -45,17 +47,18 @@ function segment(value: string) {
   return value
 }
 
-export function createStorage(root: string, channel: string) {
+export function createStorage(root: string, channel: string, serverKey?: string) {
   const entries = new Map<string, { readonly value: Entry<object>; readonly reload: () => void }>()
   const memories = new Map<string, MemoryEntry<object>>()
   const pending = new Set<Promise<void>>()
   const directory = path.join(root, segment(channel), "tui")
   const locks = path.join(root, segment(channel), "locks")
-  mkdirSync(directory, { recursive: true })
+  const persistent = createDirectory(directory)
 
   const storage: Storage = {
     store<Value extends object>(key: string, options: Options<Value>) {
-      const file = path.join(directory, segment(key) + ".json")
+      const suffix = options.perServer && serverKey ? "-" + segment(serverKey) : ""
+      const file = path.join(directory, segment(key) + suffix + ".json")
       const existing = entries.get(file)
       if (existing) return existing.value as Entry<Value>
 
@@ -69,18 +72,25 @@ export function createStorage(root: string, channel: string) {
       const [store, setStore] = createStore(load())
       const merge = (next: Value) => reconcile(next, { key: options.key })
       const reload = () => batch(() => setStore(merge(load())))
+      const updateMemory = async (mutation: (draft: Value) => void) => {
+        const draft = clone<Value>(store)
+        mutation(draft)
+        batch(() => setStore(merge(clone(draft))))
+      }
       const update = (mutation: (draft: Value) => void) => {
-        const operation = Flock.withLock(
-          file,
-          async () => {
-            const draft = load()
-            mutation(draft)
-            const next = clone(draft)
-            await writeJsonAtomic(file, next)
-            batch(() => setStore(merge(next)))
-          },
-          { dir: locks },
-        )
+        const operation = persistent
+          ? Flock.withLock(
+              file,
+              async () => {
+                const draft = load()
+                mutation(draft)
+                const next = clone(draft)
+                await writeJsonAtomic(file, next)
+                batch(() => setStore(merge(next)))
+              },
+              { dir: locks },
+            )
+          : updateMemory(mutation)
         pending.add(operation)
         operation.then(
           () => pending.delete(operation),
@@ -112,12 +122,15 @@ export function createStorage(root: string, channel: string) {
   }
 
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
-  let watcher = safeWatch(directory, () => {
-    clearTimeout(reloadTimer)
-    // Atomic writes notify for the temporary file before its final rename, and some
-    // platforms coalesce the rename event. Reload after the event burst has settled.
-    reloadTimer = setTimeout(() => entries.forEach((entry) => entry.reload()), 50)
-  })
+  // A reload would replace in-memory state with the initial values.
+  let watcher = persistent
+    ? safeWatch(directory, () => {
+        clearTimeout(reloadTimer)
+        // Atomic writes notify for the temporary file before its final rename, and some
+        // platforms coalesce the rename event. Reload after the event burst has settled.
+        reloadTimer = setTimeout(() => entries.forEach((entry) => entry.reload()), 50)
+      })
+    : undefined
   watcher?.on("error", () => {
     clearTimeout(reloadTimer)
     watcher = undefined
@@ -131,10 +144,22 @@ export function createStorage(root: string, channel: string) {
   }
 }
 
+// Losing saved UI state is recoverable, so an unusable directory (e.g. a damaged or read-only
+// filesystem) must not stop the TUI from starting.
+function createDirectory(directory: string) {
+  try {
+    mkdirSync(directory, { recursive: true })
+    return true
+  } catch (error) {
+    console.error("Failed to create storage directory, UI state will not be saved", { directory, error })
+    return false
+  }
+}
+
 const Context = createContext<Storage>()
 
-export function StorageProvider(props: ParentProps) {
-  const result = createStorage(useTuiPaths().state, useTuiApp().channel)
+export function StorageProvider(props: ParentProps<{ serverKey?: string }>) {
+  const result = createStorage(useTuiPaths().state, useTuiApp().channel, props.serverKey)
   onCleanup(result.close)
   return <Context.Provider value={result.storage}>{props.children}</Context.Provider>
 }
