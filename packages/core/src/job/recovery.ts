@@ -6,6 +6,7 @@ import { Schema } from "effect"
 import { Environment } from "../environment/index.js"
 import { SessionMessage } from "../session/message.js"
 import { SessionSchema } from "../session/schema.js"
+import { JobOwner } from "./owner.js"
 
 const Shell = Schema.Struct({
   kind: Schema.Literal("shell"),
@@ -43,7 +44,7 @@ export const OutstandingItem = Schema.Union([
 export type OutstandingItem = typeof OutstandingItem.Type
 
 export const RecoverySchema = Schema.Union([
-  CodeMode,
+  Schema.Struct({ ...CodeMode.fields, owner: Schema.optional(JobOwner.Info) }),
   Shell,
   Image,
   Schema.Struct({

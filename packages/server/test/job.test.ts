@@ -2,13 +2,19 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode } from "@opencode/client"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { Database } from "@opencode/core/database/database"
 import { Job } from "@opencode/core/job"
+import { JobOwner } from "@opencode/core/job/owner"
+import { SessionInboxTable } from "@opencode/core/session/sql"
 import { Session } from "@opencode/core/session"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Deferred, Effect, Layer } from "effect"
+import { Context, Deferred, Effect, Layer } from "effect"
+import { HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
+import { eventually } from "../../core/test/lib/eventually"
+import { ServerProcess } from "../src/process"
 import { ServerFetch } from "../src/fetch"
 
 const client = (handler: (request: Request) => Promise<Response>) =>
@@ -253,5 +259,78 @@ it.live("cancels background jobs quietly when asked, and emits a cancelled notic
     expect(yield* jobs.get("sh_quiet")).toBeUndefined()
     expect(yield* jobs.get("sh_default")).toMatchObject({ status: "cancelled" })
     expect(yield* jobs.get("sh_false")).toMatchObject({ status: "cancelled" })
+  }),
+)
+
+it.live("plain serve only settles Code Mode jobs whose owning process exited", () =>
+  Effect.gen(function* () {
+    const directory = (yield* tmpdirScoped()).path
+    const options = {
+      database: { path: path.join(directory, "opencode.db") },
+      models: { fetch: false },
+      config: { directory, project: false, claude: false },
+      fs: { filewatcher: false },
+    }
+    const { handler, context } = yield* ServerFetch.makeWithContext(options)
+    const session = yield* Effect.promise(() => client(handler).session.create({ location: { directory } }))
+    const sessionID = Session.ID.make(session.id)
+    const db = Context.get(context, Database.Service).db
+    const owner = JobOwner.current()!
+    const child = Bun.spawn([process.execPath, "-e", ""])
+    yield* Effect.promise(() => child.exited)
+    const dead = { ...owner, pid: child.pid }
+    const seed = (id: string, processOwner?: JobOwner.Info) =>
+      Effect.gen(function* () {
+        const jobs = yield* Job.makeWithOwner(processOwner).pipe(Effect.provide(context))
+        yield* jobs.start({
+          id,
+          type: "codemode",
+          recovery: { kind: "codemode", jobID: id, sessionID },
+          run: Effect.never,
+        })
+        yield* jobs.background(id)
+      })
+    yield* Effect.scoped(seed("cm_dead", dead))
+    yield* seed("cm_live", owner)
+    yield* seed("cm_legacy")
+    yield* seed("cm_foreign", { ...dead, host: "other" })
+    const snapshots = Context.get(context, CodeModeSnapshots.Service)
+    yield* snapshots.write(
+      "cm_saved",
+      { runID: "cm_saved", sessionID, fingerprint: "test", state: {} },
+      new Uint8Array(),
+    )
+    yield* Effect.addFinalizer(() => snapshots.remove("cm_saved"))
+    yield* Effect.scoped(seed("cm_saved", dead))
+
+    const server = yield* ServerProcess.start<never, never>({ ...options, port: 0, password: "secret" })
+    const api = OpenCode.make({
+      baseUrl: HttpServer.formatAddress(server.address),
+      headers: { authorization: `Basic ${btoa("opencode:secret")}` },
+    })
+    const running = Effect.promise(async () =>
+      (await api.experimental.job.list({ sessionID, status: "running" })).map((job) => job.id).sort(),
+    )
+    const kept = ["cm_foreign", "cm_legacy", "cm_live", "cm_saved"]
+    expect(yield* eventually(running, (ids) => !ids.includes("cm_dead"))).toEqual(kept)
+
+    yield* Effect.scoped(seed("cm_cancel", dead))
+    yield* Effect.scoped(seed("cm_quiet", dead))
+    for (const id of [...kept, "cm_cancel", "cm_cancel", "cm_quiet"]) {
+      yield* Effect.promise(() => api.experimental.job.cancel({ id, quiet: id === "cm_quiet" }))
+    }
+    expect(yield* running).toEqual(kept)
+    const inbox = yield* eventually(
+      db.select().from(SessionInboxTable).all().pipe(Effect.orDie),
+      (rows) => rows.length >= 2,
+    )
+    expect(inbox).toHaveLength(2)
+    expect(inbox.map((item) => item.payload)).toEqual(
+      expect.arrayContaining(
+        ["cm_dead", "cm_cancel"].map((jobID) =>
+          expect.objectContaining({ metadata: expect.objectContaining({ jobID, state: "cancelled" }) }),
+        ),
+      ),
+    )
   }),
 )

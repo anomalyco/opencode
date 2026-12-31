@@ -4,6 +4,7 @@ import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Event } from "@opencode/schema/job"
 import { ID } from "@opencode/schema/shell"
 import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { Agent } from "../../agent.js"
@@ -15,6 +16,9 @@ import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Instance } from "../../instance/service.js"
 import { Job } from "../../job.js"
+import { JobOwner } from "../../job/owner.js"
+import { RecoverySchema } from "../../job/recovery.js"
+import { JobTable } from "../../job/sql.js"
 import { Permission } from "../../permission.js"
 import { Plugin } from "../../plugin.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -104,6 +108,7 @@ export interface Interface {
    * the resume path leaves the same orphaned claim for the next boot.
    */
   readonly resumeSuspendedSessions: Effect.Effect<void>
+  readonly recoverOrphanedScripts: (cancel?: { id: string; quiet?: boolean }) => Effect.Effect<void>
 }
 
 /**
@@ -119,9 +124,8 @@ export interface Interface {
  * protocol guarantees this: a successor is only spawned after the previous
  * process is confirmed dead (client service `kill`/`evict` poll the PID), the
  * registration lock admits one managed server at a time, and unregistered
- * servers sharing the database never sweep. The service is inert until called
- * — the managed server invokes it at boot; embedders may call it from their
- * own start-up.
+ * servers sharing the database never sweep session claims. They only check
+ * Code Mode jobs with an explicit process owner.
  */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRestart") {}
 
@@ -1032,6 +1036,51 @@ export const layer = (options?: Options) =>
       }
 
       return Service.of({
+        recoverOrphanedScripts: Effect.fn("SessionRestart.recoverOrphanedScripts")(function* (cancel) {
+          const rows = yield* db
+            .select()
+            .from(JobTable)
+            .where(
+              and(eq(JobTable.kind, "codemode"), eq(JobTable.status, "running"), cancel && eq(JobTable.id, cancel.id)),
+            )
+            .all()
+            .pipe(Effect.orDie)
+          const decode = Schema.decodeUnknownOption(RecoverySchema)
+          for (const row of rows) {
+            const recovery = Option.getOrUndefined(decode(row.recovery))
+            if (recovery?.kind !== "codemode" || !recovery.owner || !JobOwner.exited(recovery.owner)) continue
+            if (recovery.jobID !== row.id || recovery.sessionID !== row.session_id) continue
+            // Saved scripts belong to the managed handoff, even after the old process exits.
+            if (Option.isSome(yield* snapshots.read(row.id))) continue
+            // A concurrent recovery can replace the owner under the same notification ID.
+            const same = and(
+              eq(JobTable.notification_id, row.notification_id),
+              eq(JobTable.status, "running"),
+              eq(JobTable.recovery, row.recovery),
+            )
+            const change = cancel?.quiet
+              ? db.delete(JobTable)
+              : db.update(JobTable).set({ status: "cancelled", error: "Interrupted by server restart." })
+            const claimed = yield* change.where(same).returning().get().pipe(Effect.orDie)
+            if (!claimed) continue
+            yield* bus.publish(Event.Updated, {
+              info: {
+                kind: "codemode",
+                id: row.id,
+                sessionID: recovery.sessionID,
+                status: "cancelled",
+                time: { started: row.time_created, completed: Date.now() },
+              },
+            })
+            if (cancel?.quiet) continue
+            // Admit the notice without starting a second execution in a shared session.
+            yield* recoverToolJob(
+              { id: row.id, notificationID: row.notification_id, recovery, status: "running" },
+              recovery,
+              sessions,
+            )
+          }
+        }),
         resumeSuspendedSessions: Effect.gen(function* () {
           yield* transferWakeOnRestart()
           const active = yield* execution.active
@@ -1156,6 +1205,14 @@ export const layer = (options?: Options) =>
           const quiet: Notices = { synthetic: (input) => notices.synthetic({ ...input, resume: false }) }
           yield* Effect.gen(function* () {
             const recoverable = Effect.fnUntraced(function* (background: Job.Background) {
+              const recovery = background.recovery
+              if (
+                background.status === "running" &&
+                recovery.kind === "codemode" &&
+                recovery.owner &&
+                !JobOwner.exited(recovery.owner)
+              )
+                return false
               return (yield* jobs.get(background.id))?.status !== "running"
             })
             // Shell and tool outcomes first, then calls a killed server left unsettled, and only then recovered children,

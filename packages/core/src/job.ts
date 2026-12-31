@@ -22,6 +22,7 @@ import type { Info as JobInfo, Progress } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
+import type { JobOwner } from "./job/owner.js"
 import { type Recovery, RecoverySchema } from "./job/recovery.js"
 import { JobTable } from "./job/sql.js"
 import { SessionMessage } from "./session/message.js"
@@ -316,7 +317,7 @@ function decrementSession(input: Map<SessionSchema.ID, number>, sessionID: Sessi
  * Makes one scoped, process-local registry backed by the durable SQLite `job` table for
  * backgrounded work until its completion notification is admitted.
  */
-export const make = Effect.gen(function* () {
+export const makeWithOwner = Effect.fnUntraced(function* (owner?: JobOwner.Info) {
   const db = (yield* Database.Service).db
   const state: State = {
     jobs: yield* SynchronizedRef.make(new Map()),
@@ -376,7 +377,8 @@ export const make = Effect.gen(function* () {
       status: job.info.status,
       output: job.info.output ?? null,
       error: job.info.error ?? null,
-      recovery: job.recovery,
+      // A managed server resuming a saved script must not inherit its previous process owner.
+      recovery: job.recovery.kind === "codemode" ? { ...job.recovery, owner } : job.recovery,
       time_created: job.info.started_at,
       time_updated: now,
     })
@@ -1014,6 +1016,13 @@ export const make = Effect.gen(function* () {
   })
 })
 
-const layer = Layer.effect(Service, make)
+export const make = makeWithOwner()
 
-export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node] })
+export const configured = (owner?: JobOwner.Info) =>
+  makeGlobalNode({
+    service: Service,
+    layer: Layer.effect(Service, makeWithOwner(owner)),
+    deps: [Database.node, Bus.node],
+  })
+
+export const node = configured()
