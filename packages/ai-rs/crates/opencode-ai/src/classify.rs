@@ -142,6 +142,11 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = Lazy
         .collect()
 });
 
+// Some servers report their cap on image tokens per request as HTTP 500, e.g. "Too many vision
+// [IMG] tokens (>8192)". The wording is specific enough to trust with a 5xx status.
+static VISION_TOKEN_LIMIT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)\btoo many vision (?:\[img\] )?tokens\b"));
+
 static MEDIA_NON_COUNT_FOLLOW: LazyLock<Option<Regex>> =
     LazyLock::new(|| compile_regex(r"(?i)^\s*(?:pages?|tokens?|pixels?|px|bytes?)\b"));
 
@@ -755,9 +760,13 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
         .map(std::time::Duration::from_millis);
 
     let media_status = matches!(input.status, None | Some(400) | Some(413) | Some(422));
-    let reason = if media_status
-        && !has_code("throttlingexception")
-        && (any_in(MEDIA_LIMIT_CODES) || is_media_limit(&text))
+    let server_status = input.status.is_some_and(|s| s >= 500);
+    let reason = if !has_code("throttlingexception")
+        && ((media_status && (any_in(MEDIA_LIMIT_CODES) || is_media_limit(&text)))
+            || ((media_status || server_status)
+                && VISION_TOKEN_LIMIT
+                    .as_ref()
+                    .is_some_and(|re| re.is_match(&text))))
     {
         AiErrorReason::MediaLimit
     } else if input.status != Some(429)
@@ -983,6 +992,7 @@ mod tests {
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
         assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert!(VISION_TOKEN_LIMIT.is_some());
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
@@ -1048,6 +1058,31 @@ mod tests {
         assert!(matches!(
             size_err.reason(),
             AiErrorReason::InvalidRequest { .. }
+        ));
+    }
+
+    #[test]
+    fn classifies_vision_token_limits_reported_as_server_errors() {
+        let body = r#"{"error":{"message":"Too many vision [IMG] tokens (>8192)","type":"server_error","code":"internal_error"}}"#;
+        for status in [None, Some(400), Some(500)] {
+            let err = classify(status, body, BTreeMap::new());
+            assert!(matches!(err.reason(), AiErrorReason::MediaLimit));
+        }
+
+        let throttled = classify(Some(429), body, BTreeMap::new());
+        assert!(matches!(
+            throttled.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+
+        let server_err = classify(
+            Some(500),
+            r#"{"error":{"message":"Too many images in request: 35 > 30","type":"server_error"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(
+            server_err.reason(),
+            AiErrorReason::Provider { .. }
         ));
     }
 

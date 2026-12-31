@@ -81,6 +81,10 @@ const mediaLimitPatterns = [
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
 ]
 
+// Some servers report their cap on image tokens per request as HTTP 500, e.g. "Too many vision [IMG] tokens (>8192)".
+// The wording is specific enough to trust with a 5xx status.
+const VISION_TOKEN_LIMIT = /\btoo many vision (?:\[img\] )?tokens\b/i
+
 const exclusions = [
   /^(throttling error|service unavailable):/i,
   /rate limit/i,
@@ -318,10 +322,11 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   const clientScoped = input.status === undefined || (input.status >= 400 && input.status < 500)
 
   const mediaStatus = input.status === undefined || input.status === 400 || input.status === 413 || input.status === 422
+  const serverStatus = input.status !== undefined && input.status >= 500
   if (
-    mediaStatus &&
     !codes.includes("throttlingexception") &&
-    (codes.some((code) => MEDIA_LIMIT_CODES.has(code)) || isMediaLimit(text))
+    ((mediaStatus && (codes.some((code) => MEDIA_LIMIT_CODES.has(code)) || isMediaLimit(text))) ||
+      ((mediaStatus || serverStatus) && VISION_TOKEN_LIMIT.test(text)))
   )
     return new AIError.MediaLimit(details)
   // Check explicit byte-size failures before context-overflow so gateways that wrap a body cap in

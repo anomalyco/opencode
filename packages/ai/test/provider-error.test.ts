@@ -178,6 +178,19 @@ describe("provider error classification", () => {
     }
   })
 
+  test("classifies vision token limits reported as server errors", () => {
+    const rawBody = JSON.stringify({
+      error: { message: "Too many vision [IMG] tokens (>8192)", type: "server_error", code: "internal_error" },
+    })
+    for (const status of [undefined, 400, 500]) {
+      expect(classifyProviderFailure({ message: "Provider request failed", rawBody, status })._tag).toBe("MediaLimit")
+    }
+    expect(classifyProviderFailure({ message: "Provider request failed", rawBody, status: 429 })._tag).toBe("RateLimit")
+    expect(classifyProviderFailure({ message: "Too many images in request: 35 > 30", status: 500 })._tag).toBe(
+      "Provider",
+    )
+  })
+
   test("does not classify rate limits as context overflow", () => {
     const messages = [
       "Throttling error: Too many tokens, please wait before trying again.",

@@ -444,7 +444,9 @@ const layer = Layer.effect(
                   const detail = [failure.message, failure.reason.body]
                     .filter((v): v is string => Boolean(v))
                     .join("\n")
-                  return mediaLimits.recordCountFailure(sessionID, loaded.model, detail, media.counts)
+                  if (mediaLimits.recordCountFailure(sessionID, loaded.model, detail, media.counts)) return true
+                  // One image can exceed a token cap by itself, so drop it by size once the count can't shrink.
+                  if (!MediaLimit.isVisionTokenLimit(detail)) return false
                 }
                 return mediaLimits.recordPayloadFailure(sessionID, loaded.model, media.bytes)
               }),

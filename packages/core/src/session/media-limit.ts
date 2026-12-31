@@ -58,6 +58,11 @@ const MAX_COUNT_PATTERNS: ReadonlyArray<RegExp> = [
 
 const SCOPED_CAP_PATTERN = /\bper (?:turn|message)\b/i
 
+const VISION_TOKEN_PATTERN = /\btoo many vision (?:\[img\] )?tokens\b/i
+
+/** Whether a media-limit error caps image tokens rather than the number of items, so a single image can exceed it. */
+export const isVisionTokenLimit = (message: string) => VISION_TOKEN_PATTERN.test(message)
+
 /** Extracts which media kind(s) and optional numeric cap a provider media-limit error reported. */
 export const parseMediaCountLimit = (
   message: string,

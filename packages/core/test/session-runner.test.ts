@@ -4569,6 +4569,42 @@ describe("SessionRunnerLLM", () => {
     expect(storedFiles).toBe(6)
   })
 
+  // A token cap can reject a single image, which is then dropped by size.
+  for (const [sent, kept] of [
+    [4, 2],
+    [1, 0],
+  ] as const)
+    scenario(`retries ${sent} image(s) with ${kept} after a vision token limit reported as HTTP 500`, function* (s) {
+      const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+      const countImages = (request: TextRequest) =>
+        request.messages.reduce(
+          (sum, message) => sum + message.content.filter((part) => part.type === "media").length,
+          0,
+        )
+      s.currentModel = testModel("vision-token-limit", { context: 200_000, output: 8_000 })
+      const failure = yield* httpFailure({
+        baseURL: "https://vision.test/v1",
+        status: 500,
+        body: JSON.stringify({
+          error: { message: "Too many vision [IMG] tokens (>8192)", type: "server_error", code: "internal_error" },
+        }),
+      })
+      yield* s.llm.push(Stream.fail(failure), TestLLM.text("Recovered", "a1"))
+      yield* s.session.prompt({
+        sessionID,
+        text: "Look at these",
+        files: Array.from({ length: sent }, () => ({ uri: `data:image/png;base64,${image}` })),
+        resume: false,
+      })
+      yield* s.resume
+
+      expect(s.requests.map(countImages)).toEqual([sent, kept])
+      const storedFiles = (yield* s.messages)
+        .filter((message) => message.type === "user")
+        .reduce((sum, message) => sum + (message.files?.length ?? 0), 0)
+      expect(storedFiles).toBe(sent)
+    })
+
   scenario("does not retry media-limit when the request contains no matching media", function* (s) {
     s.currentModel = testModel("cf-text-only", { context: 200_000, output: 8_000 })
     yield* s.llm.push(
