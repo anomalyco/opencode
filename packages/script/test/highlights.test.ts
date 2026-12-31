@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import path from "path"
-import { parse } from "../src/highlights"
+import { embed, parse } from "../src/highlights"
 
 describe("highlights", () => {
   test("parses the v2.0.27 release notes", async () => {
@@ -25,6 +25,71 @@ describe("highlights", () => {
         "authenticating proxy.",
     )
     expect(result.items.some((item) => item.body.includes("github.com") || item.body.includes("(["))).toBe(false)
+  })
+
+  test("omits desktop shortcuts and quotes from the v2.2.5 TUI build", async () => {
+    const changelog = await Bun.file(path.resolve(import.meta.dir, "../../../CHANGELOG.md")).text()
+    const notes = changelog.split(/^## v2\.2\.5 .*$/m)[1].split(/^## /m)[0]
+    const all = parse(notes).items
+
+    expect(all.map((item) => item.title)).toEqual([
+      "Worktree and Shell Mode Shortcuts",
+      "Send Quotes From the Comment Popup",
+      "Percentage Compaction Buffer",
+    ])
+    expect(embed(notes)).toBe(JSON.stringify([all[2]]))
+  })
+
+  const link = (id: number) => `[#${id}](https://github.com/anomalyco/opencode/pull/${id})`
+  const tabs = (sources: string, extra = "") =>
+    `### Highlights\n- **Tabs**: Restore tabs. (${sources})${extra}\n### Desktop\n- Tabs. (${sources})`
+
+  test("keeps shared, mixed and unknown sources before limiting TUI highlights", () => {
+    const notes = [
+      "### Highlights",
+      `- **Desktop**: Popup. (${link(1)})`,
+      `- **Terminal**: Prompt. (${link(2)})`,
+      `- **Shared**: Both clients. (${link(3)})`,
+      `- **Mixed**: Two changes. (${link(1)}, ${link(2)})`,
+      `- **Unknown**: Missing details. (${link(1)}, ${link(4)})`,
+      "- **Unlinked**: No sources.",
+      "- **Extra**: Beyond the limit.",
+      "### TUI",
+      `- Prompt. (${link(2)})`,
+      "- Both clients. ([#3](https://github.com/anomalyco/opencode/issues/3))",
+      "### Desktop",
+      "#### Improvements",
+      `- See ${link(4)} for context. (${link(1)}, ${link(3)})`,
+      "```md",
+      "### Core",
+      `- Example only. (${link(1)})`,
+      "```",
+      "## Previous release",
+      "### TUI",
+      `- Older change. (${link(1)})`,
+    ].join("\r\n")
+
+    const result = parse(notes, "tui")
+    expect(result.items.map((item) => item.title)).toEqual(["Terminal", "Shared", "Mixed", "Unknown", "Unlinked"])
+    expect(result.problems).toEqual(["Kept the first 5 of 6 highlights"])
+  })
+
+  test.each(["Core", "TUI"])("keeps a shared source wrapped in %s", (section) => {
+    const notes = `${tabs(link(1))}\n### ${section}\n* Wrapped sources. (${link(2)},\n  ${link(1)})`
+    expect(parse(notes, "tui")).toEqual({ items: [{ title: "Tabs", body: "Restore tabs." }], problems: [] })
+  })
+
+  test("warns only about the malformed bullet when valid highlights are desktop-only", () => {
+    expect(parse(tabs(link(1), "\n- Invalid."), "tui")).toEqual({
+      items: [],
+      problems: ["Skipped a highlight without a bold title and description: Invalid."],
+    })
+  })
+
+  test("a desktop-only release needs neither a TUI dialog nor a format warning", () => {
+    const notes = tabs(`${link(1)}, ${link(2)}`)
+    expect(parse(notes, "tui")).toEqual({ items: [], problems: [] })
+    expect(embed(notes)).toBeUndefined()
   })
 
   test("joins wrapped lines and drops multiple trailing links", () => {
