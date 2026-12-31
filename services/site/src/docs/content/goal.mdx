@@ -1,0 +1,25 @@
+---
+title: "Goal"
+description: "Keep OpenCode working on one objective until a reviewer decides it is done."
+---
+
+`/goal` keeps the session working on one objective. After each round, a reviewer decides whether the goal is done, should continue, or should wait for a running shell.
+
+Set a goal from the TUI.
+
+```bash
+/goal Add rate limiting to the public API and update its tests
+```
+
+Control the goal in the current session.
+
+```bash
+/goal pause    # stop working on it
+/goal resume   # continue a paused goal
+/goal clear    # remove it
+```
+
+- The objective is limited to 4,000 characters.
+- The goal completes when the reviewer decides the objective is met.
+- It pauses on its own after 50 rounds, after 3 rounds without progress, when nothing runs for 30 minutes while it waits on background work, when the server restarts, or when the reviewer's request is too large for the model.
+- A goal belongs to one session. Child sessions and forks start without one.
