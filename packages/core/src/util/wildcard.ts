@@ -3,7 +3,8 @@ export * as Wildcard from "./wildcard.js"
 // Bounds the memory compiled patterns retain. Weight is the pattern length plus 64 per compiled segment.
 const CACHE_BUDGET = 500_000
 const CACHE_MAX_WEIGHT = 4096
-const MEMO_MAX_LENGTH = 16_384
+// Commands run to tens of kilobytes; refolding one per rule costs more than the old RegExp.
+const MEMO_MAX_LENGTH = 1_000_000
 // Longest needle handed to `indexOf`, which can be quadratic on crafted input.
 const PROBE_LENGTH = 48
 const NON_ASCII = /[^\x00-\x7f]/
