@@ -174,6 +174,10 @@ impl App {
         if gone.is_empty() {
             return false;
         }
+        // A session removed for good takes the plugin streams opened for it: their tabs and
+        // workers go with the registry entries, the way a half's teardown reaps them.
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::plugin_host::native::terminal_streams::reap_for_sessions(self, gone);
         let gone_lookup = StrLookup::new(gone);
         let is_gone = |id: &str| gone_lookup.contains(id);
         let mut pending_changed = false;
