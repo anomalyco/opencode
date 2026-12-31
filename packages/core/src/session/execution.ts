@@ -66,7 +66,10 @@ export interface Interface {
   readonly silenceIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /** Rechecks every held subagent report after blocking inbox work is cancelled. */
   readonly recheckSubagentReports?: () => Effect.Effect<void>
-  /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
+  /**
+   * Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart.
+   * Global rechecks skip the entry until `recheckSubagent(sessionID, { restart: true })` runs.
+   */
   readonly restoreHeldSubagent?: (sessionID: SessionSchema.ID, afterSeq?: number) => Effect.Effect<void>
   /** Stops a cancelled idle held subagent's tree and optionally delivers its cancelled report. */
   readonly cancelIdleSubagent?: (

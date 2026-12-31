@@ -69,6 +69,8 @@ type Held = {
   readonly startedSeq: number | undefined
   readonly boundGeneration: number | undefined
   readonly outcome: SettleOutcome
+  /** True for a record restored on restart until the explicit `{ restart: true }` recheck unlocks it. */
+  readonly restoring?: boolean
 }
 
 type PostCommit =
@@ -309,6 +311,12 @@ export const make = (deps: Deps) => {
   ) {
     const record = held.get(sessionID)
     if (!record || CodeModeAgents.isStopping(sessionID)) return
+    if (record.restoring) {
+      // Keep restored entries cancellable during recovery, but skip global rechecks until restart
+      // has rehydrated every descendant job and resumed Code Mode scripts.
+      if (options?.restart !== true) return
+      held.set(sessionID, { ...record, restoring: false })
+    }
     if (yield* deps.isActive(sessionID)) {
       if (!deps.awaitIdle || pendingRechecks.has(sessionID)) return
       pendingRechecks.add(sessionID)
@@ -379,7 +387,12 @@ export const make = (deps: Deps) => {
 
   const restoreHeld = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, afterSeq?: number) {
     if (held.has(sessionID)) return
-    held.set(sessionID, { startedSeq: afterSeq, boundGeneration: undefined, outcome: { type: "succeeded" } })
+    held.set(sessionID, {
+      startedSeq: afterSeq,
+      boundGeneration: undefined,
+      outcome: { type: "succeeded" },
+      restoring: true,
+    })
   })
 
   const cancelIdle = Effect.fnUntraced(function* (
