@@ -124,6 +124,32 @@ const NON_OPENCODE_REJECT_ATTEMPTS: u32 = 3;
 /// failing incumbent that recovers without rewriting `service.json` is still adopted without
 /// hammering loopback while a contender boots.
 const REJECTED_REPROBE_INTERVAL: Duration = Duration::from_secs(1);
+/// How long a registered service may keep timing out `/api/info` probes while its process is
+/// still alive before `ensure` replaces it. A blocked JS main thread leaves the process healthy
+/// but unresponsive for a minute or more (40-85 s stalls observed in #76138); replacing it
+/// discards PTY handoff and cancels in-flight tool calls, and under many sessions the restart
+/// stampede pushes the replacement into the same stall. Kept below `DEFAULT_TIMING.promise_timeout`
+/// (120 s) so a ride-out still completes inside one `ensure` call. A dead process is replaced at once.
+const UNRESPONSIVE_REPLACE_AFTER: Duration = Duration::from_secs(90);
+/// Minimum spacing between `/api/info` probes while riding out an alive-but-unresponsive
+/// service, so the stall is not probed every loop tick.
+const UNRESPONSIVE_PROBE_SPACING: Duration = Duration::from_secs(5);
+
+/// `eprintln!` is invisible in packaged GUI builds (post-boot stderr reaches no file), so every
+/// sidecar lifecycle decision is also appended to `sidecar.log` next to `service.json` (#76138).
+fn sidecar_log(file: &Path, message: &str) {
+    eprintln!("opencode-rune: {message}");
+    let log = file.with_file_name("sidecar.log");
+    let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(log) else {
+        return;
+    };
+    use std::io::Write as _;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let _ = writeln!(out, "[{secs}] {message}");
+}
 
 /// Service.discover() (packages/client/src/promise/service.ts:16-22).
 pub(super) fn discover(file: &Path, required_version: Option<&str>) -> Option<Discovered> {
@@ -505,7 +531,7 @@ enum RetryReport {
 /// Consecutive abnormal probe responses observed for the same `service.json` registration.
 enum ProbeStreak {
     None,
-    TimedOut { info: Box<Info>, count: u32 },
+    TimedOut { info: Box<Info>, count: u32, since: Instant },
     NonOpenCode { info: Box<Info>, count: u32 },
     Rejected { info: Box<Info>, last_probe: Instant },
 }
@@ -576,14 +602,33 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
         };
 
         let mut dangling = false;
+        let mut stalled_live = false;
         match (&outcome, &info) {
             (ProbeOutcome::TimedOut, Some(current)) => {
-                let count = match &streak {
-                    ProbeStreak::TimedOut { info: prev, count } if same_info(prev, current) => count + 1,
-                    _ => 1,
+                let (count, since) = match &streak {
+                    ProbeStreak::TimedOut { info: prev, count, since } if same_info(prev, current) => (count + 1, *since),
+                    _ => (1, Instant::now()),
                 };
-                if count >= 3 {
-                    eprintln!("opencode-rune: background service (pid {}) is unresponsive; replacing it", current.pid);
+                // A probe timeout means the endpoint stopped answering inside the request
+                // budget, not that the process died: a dead one refuses connections and lands
+                // in `ProbeOutcome::Unavailable`. Replacing a live service discards PTY
+                // handoff and cancels in-flight tool calls, so a blocked JS main thread gets a
+                // grace window before replacement; only a gone process or a stall that outlasts
+                // the window is replaced (#76138).
+                let alive = process::is_alive(current.pid);
+                if count >= 3 && (!alive || since.elapsed() >= UNRESPONSIVE_REPLACE_AFTER) {
+                    sidecar_log(
+                        opts.file,
+                        &format!(
+                            "background service (pid {}) is {}; replacing it",
+                            current.pid,
+                            if alive {
+                                format!("unresponsive for {}s", since.elapsed().as_secs())
+                            } else {
+                                "not running anymore".to_owned()
+                            }
+                        ),
+                    );
                     pty_handoff::clear(opts.file);
                     // Evict first so if `current.pid` is a contender of ours, its reaper reaps it immediately
                     // on exit instead of `wait_until_stopped` stalling on a Unix zombie.
@@ -593,7 +638,10 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     backoff.reset();
                     streak = ProbeStreak::None;
                 } else {
-                    streak = ProbeStreak::TimedOut { info: Box::new(current.clone()), count };
+                    streak = ProbeStreak::TimedOut { info: Box::new(current.clone()), count, since };
+                    if count >= 3 && alive {
+                        stalled_live = true;
+                    }
                 }
             }
             (ProbeOutcome::AuthRejected, Some(current)) => {
@@ -605,9 +653,9 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                         *last_probe = Instant::now();
                     }
                 } else {
-                    eprintln!(
-                        "opencode-rune: registered background service (pid {}) rejected credentials; starting a fresh service",
-                        current.pid
+                    sidecar_log(
+                        opts.file,
+                        &format!("registered background service (pid {current_pid}) rejected credentials; starting a fresh service", current_pid = current.pid),
                     );
                     streak = ProbeStreak::Rejected { info: Box::new(current.clone()), last_probe: Instant::now() };
                     if !pool.has_contenders()
@@ -631,9 +679,12 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     };
                     if count >= NON_OPENCODE_REJECT_ATTEMPTS {
                         dangling = true;
-                        eprintln!(
-                            "opencode-rune: registered background service (pid {}) returned non-OpenCode errors; starting a fresh service",
-                            current.pid
+                        sidecar_log(
+                            opts.file,
+                            &format!(
+                                "registered background service (pid {}) returned non-OpenCode errors; starting a fresh service",
+                                current.pid
+                            ),
                         );
                         streak = ProbeStreak::Rejected { info: Box::new(current.clone()), last_probe: Instant::now() };
                         if !pool.has_contenders()
@@ -668,9 +719,12 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 }
                 Decision::Replace { pty } => {
                     replaces = replaces.saturating_add(1);
-                    eprintln!(
-                        "opencode-rune: replacing background service (pid {}, version {:?} -> {:?}, attempt #{replaces})",
-                        svc.info.pid, svc.version, opts.version
+                    sidecar_log(
+                        opts.file,
+                        &format!(
+                            "replacing background service (pid {}, version {:?} -> {:?}, attempt #{replaces})",
+                            svc.info.pid, svc.version, opts.version
+                        ),
                     );
                     if replaces >= 2 && reported == RetryReport::Quiet {
                         reported = RetryReport::Reported;
@@ -703,9 +757,12 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                 let child_env = pty_handoff::environment(opts.file, opts.env);
                 let contender = Contender::spawn(opts.command, &child_env)?;
                 if spawns == 1 {
-                    eprintln!("opencode-rune: starting local OpenCode background service (pid {})", contender.pid);
+                    sidecar_log(opts.file, &format!("starting local OpenCode background service (pid {})", contender.pid));
                 } else {
-                    eprintln!("opencode-rune: retrying local OpenCode background service start (attempt #{spawns}, pid {})", contender.pid);
+                    sidecar_log(
+                        opts.file,
+                        &format!("retrying local OpenCode background service start (attempt #{spawns}, pid {})", contender.pid),
+                    );
                     if reported == RetryReport::Quiet {
                         reported = RetryReport::Reported;
                         (opts.on_retry)(RetryNotice::Startup { attempt: spawns });
@@ -716,7 +773,10 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             }
         }
 
+        // While riding out an alive-but-unresponsive service, space the probes out instead of
+        // hammering a blocked main thread every poll tick.
         let wait = backoff.next_sleep(pool.in_cooldown(), deadline.saturating_duration_since(Instant::now()));
+        let wait = if stalled_live { wait.max(UNRESPONSIVE_PROBE_SPACING) } else { wait };
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
