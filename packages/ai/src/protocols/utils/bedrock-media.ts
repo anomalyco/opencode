@@ -97,14 +97,6 @@ const VIDEO_FORMATS = new Map<string, VideoFormat>([
   ["video/3gpp", "three_gp"],
 ])
 
-/** Media input support derived directly from Bedrock Converse's format tables. */
-export const support: Media.Support = {
-  image: [...IMAGE_FORMATS.keys()],
-  pdf: true,
-  audio: [...AUDIO_FORMATS.keys()],
-  video: [...VIDEO_FORMATS.keys()],
-}
-
 const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
   ["application/pdf", "pdf"],
   ["text/csv", "csv"],
@@ -116,6 +108,14 @@ const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
   ["text/plain", "txt"],
   ["text/markdown", "md"],
 ])
+
+/** Media input support derived directly from Bedrock Converse's format tables. */
+export const support: Media.Support = {
+  image: [...IMAGE_FORMATS.keys()],
+  document: [...DOCUMENT_FORMATS.keys()],
+  audio: [...AUDIO_FORMATS.keys()],
+  video: [...VIDEO_FORMATS.keys()],
+}
 
 const documentBlock = (name: string, format: DocumentFormat, bytes: string): DocumentBlock => ({
   document: {

@@ -63,7 +63,7 @@ impl LanguageProtocol for OpenRouterChatProtocol {
     }
 
     fn media_support(&self) -> Option<crate::MediaSupport> {
-        Some(crate::MediaSupport::ALL)
+        Some(crate::MediaSupport::CHAT)
     }
 
     fn path(&self) -> &'static str {
@@ -162,7 +162,7 @@ impl LanguageProtocol for OpenRouterResponsesProtocol {
     }
 
     fn media_support(&self) -> Option<crate::MediaSupport> {
-        Some(crate::MediaSupport::IMAGE_PDF_VIDEO)
+        Some(crate::MediaSupport::IMAGE_DOC_VIDEO)
     }
 
     fn path(&self) -> &'static str {

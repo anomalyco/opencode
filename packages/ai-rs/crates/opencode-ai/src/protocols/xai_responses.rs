@@ -126,7 +126,7 @@ impl LanguageProtocol for XaiResponsesProtocol {
     }
 
     fn media_support(&self) -> Option<crate::MediaSupport> {
-        Some(crate::MediaSupport::IMAGE_PDF_VIDEO)
+        Some(crate::MediaSupport::IMAGE_DOC_VIDEO)
     }
 
     fn path(&self) -> &'static str {

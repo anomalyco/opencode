@@ -1705,7 +1705,7 @@ export const initial = (request: TextRequest, adapter: ProviderAdapter = BASE_AD
 export const protocol = Protocol.make({
   id: ADAPTER,
   // Generic Open Responses has no `input_audio` encoding; adapters that add it override `media`.
-  media: { image: true, pdf: true, video: true },
+  media: { image: true, document: true, video: true },
   body: {
     from: fromRequest,
   },

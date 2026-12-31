@@ -74,7 +74,7 @@ export const kindOf = (mediaType: string): Kind => {
 }
 
 /** Media input kinds a language API can declare in `Support`. */
-export type SupportKind = Extract<Kind, "image" | "audio" | "video"> | "pdf"
+export type SupportKind = Exclude<Kind, "other">
 
 /**
  * Per-kind media input support on a language API: `true` for any subtype, or an exact lowercase MIME allowlist.
@@ -88,12 +88,31 @@ export interface UnsupportedMedia {
   readonly filename?: string
 }
 
-const mimeEssence = (value: string) => value.split(";", 1)[0].trim().toLowerCase()
+const MIME_ALIASES = new Map<string, string>([
+  ["image/jpg", "image/jpeg"],
+  ["audio/x-wav", "audio/wav"],
+  ["audio/wave", "audio/wav"],
+  ["audio/vnd.wave", "audio/wav"],
+  ["audio/mp3", "audio/mpeg"],
+  ["audio/mpga", "audio/mpeg"],
+  ["audio/x-aac", "audio/aac"],
+  ["audio/x-flac", "audio/flac"],
+  ["audio/m4a", "audio/mp4"],
+  ["audio/x-m4a", "audio/mp4"],
+  ["audio/x-aiff", "audio/aiff"],
+  ["video/mov", "video/quicktime"],
+  ["video/avi", "video/x-msvideo"],
+  ["video/wmv", "video/x-ms-wmv"],
+  ["video/mpg", "video/mpeg"],
+  ["video/mpegs", "video/mpeg"],
+])
 
-const supportKind = (essence: string): SupportKind | undefined => {
-  if (essence === "application/pdf") return "pdf"
+const mimeEssence = (value: string) => value.split(";", 1)[0].trim().toLowerCase()
+const canonicalMime = (essence: string) => MIME_ALIASES.get(essence) ?? essence
+
+const supportKind = (essence: string): SupportKind => {
   const kind = kindOf(essence)
-  return kind === "image" || kind === "audio" || kind === "video" ? kind : undefined
+  return kind === "other" ? "document" : kind
 }
 
 /**
@@ -103,19 +122,37 @@ const supportKind = (essence: string): SupportKind | undefined => {
  */
 export const supports = (model: Pick<Model, "api" | "modalities">, mediaType: string): boolean => {
   const essence = mimeEssence(mediaType)
+  if (!essence.includes("/")) return false
   const kind = supportKind(essence)
-  if (kind === undefined) return false
   const declared = model.api.media
   if (declared !== undefined) {
     const rule = declared[kind]
     if (rule === undefined) return false
+    // Protocol allowlists match exact MIME keys as each encoder looks them up (e.g. Bedrock rejects `video/mov`).
     if (rule !== true && !rule.includes(essence)) return false
   }
   const input = model.modalities?.input
   if (input === undefined) return true
+  if (input.length === 0) return false
+  if (kind === "document") {
+    if (essence === "application/pdf")
+      return input.some((entry) => {
+        const normalized = mimeEssence(entry)
+        return normalized === "application/pdf" || normalized === "pdf" || normalized === "document"
+      })
+    if (essence.startsWith("text/"))
+      return input.some((entry) => {
+        const normalized = mimeEssence(entry)
+        return normalized === essence || normalized === "text" || normalized === "document"
+      })
+    // Catalogs only enumerate text, PDF, and image/audio/video modalities; other documents (e.g. Office files) are
+    // governed by `api.media.document`.
+    return true
+  }
+  const canonical = canonicalMime(essence)
   return input.some((entry) => {
-    const normalized = mimeEssence(entry)
-    return normalized === kind || normalized === essence
+    const normalized = canonicalMime(mimeEssence(entry))
+    return normalized === kind || normalized === canonical
   })
 }
 

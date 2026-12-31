@@ -599,9 +599,29 @@ const IMAGE_MIMES: [&str; IMAGE_FORMATS.len()] = format_mimes(&IMAGE_FORMATS);
 const AUDIO_MIMES: [&str; AUDIO_FORMATS.len()] = format_mimes(&AUDIO_FORMATS);
 const VIDEO_MIMES: [&str; VIDEO_FORMATS.len()] = format_mimes(&VIDEO_FORMATS);
 
+const DOCUMENT_FORMATS: [(&str, &str); 9] = [
+    ("application/pdf", "pdf"),
+    ("text/csv", "csv"),
+    ("application/msword", "doc"),
+    (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "docx",
+    ),
+    ("application/vnd.ms-excel", "xls"),
+    (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xlsx",
+    ),
+    ("text/html", "html"),
+    ("text/plain", "txt"),
+    ("text/markdown", "md"),
+];
+
+const DOCUMENT_MIMES: [&str; DOCUMENT_FORMATS.len()] = format_mimes(&DOCUMENT_FORMATS);
+
 const MEDIA_SUPPORT: crate::MediaSupport = crate::MediaSupport {
     image: crate::MediaSupportRule::Types(&IMAGE_MIMES),
-    pdf: crate::MediaSupportRule::Any,
+    document: crate::MediaSupportRule::Types(&DOCUMENT_MIMES),
     audio: crate::MediaSupportRule::Types(&AUDIO_MIMES),
     video: crate::MediaSupportRule::Types(&VIDEO_MIMES),
 };
@@ -623,18 +643,7 @@ fn video_format(mime: &str) -> Option<&'static str> {
 }
 
 fn document_format(mime: &str) -> Option<&'static str> {
-    match mime {
-        "application/pdf" => Some("pdf"),
-        "text/csv" => Some("csv"),
-        "application/msword" => Some("doc"),
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
-        "application/vnd.ms-excel" => Some("xls"),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
-        "text/html" => Some("html"),
-        "text/plain" => Some("txt"),
-        "text/markdown" => Some("md"),
-        _ => None,
-    }
+    lookup_format(&DOCUMENT_FORMATS, mime)
 }
 
 fn sanitize_document_name(filename: Option<&str>, used_names: &mut HashSet<String>) -> String {

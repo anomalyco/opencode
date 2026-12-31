@@ -119,7 +119,7 @@ impl LanguageProtocol for GroqChatProtocol {
     }
 
     fn media_support(&self) -> Option<crate::MediaSupport> {
-        Some(crate::MediaSupport::ALL)
+        Some(crate::MediaSupport::CHAT)
     }
 
     fn path(&self) -> &'static str {

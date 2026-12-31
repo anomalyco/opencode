@@ -20,27 +20,31 @@ import { vercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
 import { languageModel } from "./lib/model.js"
 
 const customApi = Api.make({ name: "custom", kind: "language", stream: () => Stream.empty })
-const all = { image: true, pdf: true, audio: true, video: true } as const
-const noAudio = { image: true, pdf: true, video: true } as const
+const all = { image: true, document: true, audio: true, video: true } as const
+const chat = { image: true, document: ["application/pdf"], audio: true, video: true } as const
+const noAudio = { image: true, document: true, video: true } as const
+const messages = { image: true, document: ["application/pdf", "text/plain"], video: true } as const
 
 describe("api.media", () => {
   test("declares protocol media support accurately and forwards it through wrappers and model views", () => {
-    expect(OpenAIChat.api.media).toEqual(all)
-    expect(VeniceChat.api.media).toEqual(all)
+    expect(OpenAIChat.api.media).toEqual(chat)
+    expect(VeniceChat.api.media).toEqual(chat)
     expect(OpenAIResponses.api.media).toEqual(all)
     expect(MetaResponses.api.media).toEqual(all)
     expect(Gemini.api.media).toEqual(all)
-    expect(GoogleInteractions.api.media).toEqual(all)
+    expect(GoogleInteractions.api.media?.document).toContain("text/csv")
+    expect(GoogleInteractions.api.media?.document).not.toContain("text/plain")
 
     expect(OpenResponses.api.media).toEqual(noAudio)
     expect(AlibabaResponses.api.media).toEqual(noAudio)
     expect(XAIResponses.api.media).toEqual(noAudio)
-    expect(AnthropicMessages.api.media).toEqual(noAudio)
-    expect(AnthropicMessages.compatibleApi().media).toEqual(noAudio)
+    expect(AnthropicMessages.api.media).toEqual(messages)
+    expect(AnthropicMessages.compatibleApi().media).toEqual(messages)
 
-    expect(MistralChat.api.media).toEqual({ image: true, pdf: true, audio: true })
+    expect(MistralChat.api.media).toEqual({ image: true, document: ["application/pdf"], audio: true })
     expect(CohereChat.api.media).toEqual({ image: true })
-    expect(BedrockConverse.api.media?.pdf).toBe(true)
+    expect(BedrockConverse.api.media?.document).toContain("application/pdf")
+    expect(BedrockConverse.api.media?.document).toContain("text/csv")
     expect(BedrockConverse.api.media?.image).toContain("image/png")
     expect(BedrockConverse.api.media?.image).not.toContain("image/svg+xml")
     expect(BedrockConverse.api.media?.audio).toContain("audio/mpeg")
@@ -52,7 +56,7 @@ describe("api.media", () => {
 
     expect(azure({ resourceName: "demo", apiKey: "k" }).model("gpt-5", { api: "responses" }).api.media).toEqual(all)
     expect(openrouter({ apiKey: "k" }).model("x/y", { api: "responses" }).api.media).toEqual(noAudio)
-    expect(vercelAIGateway({ apiKey: "k" }).model("x/y", { api: "messages" }).api.media).toEqual(noAudio)
+    expect(vercelAIGateway({ apiKey: "k" }).model("x/y", { api: "messages" }).api.media).toEqual(messages)
   })
 })
 
@@ -69,7 +73,7 @@ describe("Media.supports", () => {
     expect(Media.supports(xai, "image/gif")).toBe(false)
     expect(Media.supports(xai, "application/pdf")).toBe(true)
     expect(Media.supports(xai, "video/mp4")).toBe(false)
-    expect(Media.supports(xai, "application/octet-stream")).toBe(false)
+    expect(Media.supports(xai, "not-a-mime")).toBe(false)
     const promiseEntry = await import("../src/index.js")
     expect(promiseEntry.Media.supports(xai, "image/png")).toBe(true)
   })
@@ -100,11 +104,104 @@ describe("Media.supports", () => {
     expect(Media.supports(custom, "audio/wav")).toBe(true)
     expect(Media.supports(custom, "application/pdf")).toBe(true)
     expect(Media.supports(custom, "video/mp4")).toBe(true)
-    expect(Media.supports(custom, "text/plain")).toBe(false)
+    expect(Media.supports(custom, "text/plain")).toBe(true)
 
     const unknownOnCohere = languageModel({ id: "c", provider: "cohere", api: CohereChat.api })
     expect(Media.supports(unknownOnCohere, "image/png")).toBe(true)
     expect(Media.supports(unknownOnCohere, "application/pdf")).toBe(false)
+  })
+  test("preserves non-PDF documents supported by protocols and stays permissive on custom APIs", () => {
+    const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    const bedrock = languageModel({
+      id: "amazon.nova-lite-v1:0",
+      provider: "amazon-bedrock",
+      api: BedrockConverse.api,
+      modalities: {
+        input: ["text", "image/jpeg", "application/pdf", "text/csv", "text/plain", "text/html", "text/markdown"],
+        output: ["text"],
+      },
+    })
+    expect(Media.supports(bedrock, "text/plain")).toBe(true)
+    expect(Media.supports(bedrock, "text/csv")).toBe(true)
+    expect(Media.supports(bedrock, docx)).toBe(true)
+    expect(Media.supports(bedrock, "application/octet-stream")).toBe(false)
+
+    const anthropic = languageModel({
+      id: "claude",
+      provider: "anthropic",
+      api: AnthropicMessages.api,
+      modalities: { input: ["text", "image/png", "application/pdf"], output: ["text"] },
+    })
+    expect(Media.supports(anthropic, "text/plain")).toBe(true)
+    expect(Media.supports(anthropic, "text/csv")).toBe(false)
+    expect(Media.supports(anthropic, docx)).toBe(false)
+
+    const interactions = languageModel({
+      id: "gemini-2.5-pro",
+      provider: "google",
+      api: GoogleInteractions.api,
+      modalities: { input: ["text", "image/png", "application/pdf"], output: ["text"] },
+    })
+    expect(Media.supports(interactions, "text/csv")).toBe(true)
+    expect(Media.supports(interactions, docx)).toBe(true)
+    expect(Media.supports(interactions, "text/plain")).toBe(false)
+    expect(Media.supports(interactions, "application/octet-stream")).toBe(false)
+
+    const responses = languageModel({
+      id: "gpt",
+      provider: "openai",
+      api: OpenAIResponses.api,
+      modalities: { input: ["text", "application/pdf"], output: ["text"] },
+    })
+    expect(Media.supports(responses, "text/plain")).toBe(true)
+    expect(Media.supports(responses, "text/csv")).toBe(true)
+    expect(Media.supports(responses, docx)).toBe(true)
+
+    const chat = languageModel({
+      id: "gpt",
+      provider: "openai",
+      api: OpenAIChat.api,
+      modalities: { input: ["text", "application/pdf"], output: ["text"] },
+    })
+    expect(Media.supports(chat, "application/pdf")).toBe(true)
+    expect(Media.supports(chat, "text/plain")).toBe(false)
+    expect(Media.supports(chat, "application/octet-stream")).toBe(false)
+
+    const custom = languageModel({ id: "c", provider: "p", api: customApi })
+    expect(Media.supports(custom, "text/plain")).toBe(true)
+    expect(Media.supports(custom, docx)).toBe(true)
+    expect(Media.supports(custom, "application/octet-stream")).toBe(true)
+  })
+
+  test("normalizes MIME aliases on both sides of modalities.input while keeping protocol allowlists exact", () => {
+    const gemini = languageModel({
+      id: "gemini-2.5-pro",
+      provider: "google",
+      api: Gemini.api,
+      modalities: {
+        input: ["text", "image/jpeg", "audio/wav", "audio/mp3", "audio/m4a", "video/mov", "video/avi", "video/wmv"],
+        output: ["text"],
+      },
+    })
+    expect(Media.supports(gemini, "video/quicktime")).toBe(true)
+    expect(Media.supports(gemini, "video/x-msvideo")).toBe(true)
+    expect(Media.supports(gemini, "video/x-ms-wmv")).toBe(true)
+    expect(Media.supports(gemini, "audio/x-wav")).toBe(true)
+    expect(Media.supports(gemini, "audio/mpeg")).toBe(true)
+    expect(Media.supports(gemini, "audio/mp4")).toBe(true)
+    expect(Media.supports(gemini, "image/jpg")).toBe(true)
+    expect(Media.supports(gemini, "image/gif")).toBe(false)
+
+    // Bedrock's encoder checks exact MIME keys: it accepts image/jpg and audio/x-wav, but rejects video/mov.
+    const bedrock = languageModel({
+      id: "nova",
+      provider: "amazon-bedrock",
+      api: BedrockConverse.api,
+      modalities: { input: ["text", "image/jpeg", "audio/wav", "video/quicktime"], output: ["text"] },
+    })
+    expect(Media.supports(bedrock, "image/jpg")).toBe(true)
+    expect(Media.supports(bedrock, "audio/x-wav")).toBe(true)
+    expect(Media.supports(bedrock, "video/mov")).toBe(false)
   })
 })
 

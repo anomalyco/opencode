@@ -929,7 +929,7 @@ impl LanguageProtocol for VertexInteractionsProtocol {
     }
 
     fn media_support(&self) -> Option<crate::MediaSupport> {
-        Some(crate::MediaSupport::ALL)
+        google_interactions::GoogleInteractionsProtocol.media_support()
     }
 
     fn path(&self) -> &'static str {

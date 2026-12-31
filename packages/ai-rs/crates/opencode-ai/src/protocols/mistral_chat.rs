@@ -50,7 +50,7 @@ impl LanguageProtocol for MistralChatProtocol {
     fn media_support(&self) -> Option<crate::MediaSupport> {
         Some(crate::MediaSupport {
             image: crate::MediaSupportRule::Any,
-            pdf: crate::MediaSupportRule::Any,
+            document: crate::MediaSupportRule::Types(&["application/pdf"]),
             audio: crate::MediaSupportRule::Any,
             video: crate::MediaSupportRule::None,
         })

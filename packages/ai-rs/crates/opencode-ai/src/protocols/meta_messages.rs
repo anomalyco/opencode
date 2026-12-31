@@ -35,7 +35,7 @@ impl LanguageProtocol for MetaMessagesProtocol {
     }
 
     fn media_support(&self) -> Option<crate::MediaSupport> {
-        Some(crate::MediaSupport::IMAGE_PDF_VIDEO)
+        Some(crate::MediaSupport::MESSAGES)
     }
 
     fn path(&self) -> &'static str {

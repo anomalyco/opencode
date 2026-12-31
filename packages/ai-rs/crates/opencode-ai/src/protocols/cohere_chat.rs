@@ -107,7 +107,7 @@ impl LanguageProtocol for CohereChatProtocol {
     fn media_support(&self) -> Option<crate::MediaSupport> {
         Some(crate::MediaSupport {
             image: crate::MediaSupportRule::Any,
-            pdf: crate::MediaSupportRule::None,
+            document: crate::MediaSupportRule::None,
             audio: crate::MediaSupportRule::None,
             video: crate::MediaSupportRule::None,
         })

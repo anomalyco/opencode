@@ -964,7 +964,12 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
 // =============================================================================
 export const protocol = Protocol.make({
   id: ADAPTER,
-  media: { image: true, pdf: true, audio: true, video: true },
+  media: {
+    image: true,
+    document: ["application/pdf", "text/csv", ...OFFICE_DOCUMENT_MIME_TYPES],
+    audio: true,
+    video: true,
+  },
   sanitizer: "gemini",
   body: { from: fromRequest },
   nativeKeys: Object.keys(Options.fields),
