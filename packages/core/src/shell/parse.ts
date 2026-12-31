@@ -698,7 +698,7 @@ function literal(resource: string, save: string, copied = save.slice(0, -1)) {
 
 /**
  * How many leading words name what a command does: `timeout 5 git status`, `git -C repo status`. Undefined when that
- * can't be found before `limit`, where a redirect interrupts the words, and null when a wrapper sets variables.
+ * can't be found before `limit`, where a redirect interrupts the words, and null when a wrapper sets variables or git sets config.
  */
 function prefix(tokens: readonly string[], limit: number, powershell: boolean) {
   let start = 0
@@ -712,20 +712,26 @@ function prefix(tokens: readonly string[], limit: number, powershell: boolean) {
       : path.posix.basename(head)
     const valued = WRAPPERS.get(name)
     // `command -v git` only looks git up.
-    if (name === "command" && /^-p*[vV]/.test(tokens[start + 1] ?? "")) return Math.min(start + 2, limit)
+    if (name === "command" && /^-p*[vV]/.test(tokens[start + 1] ?? ""))
+      return start >= limit ? undefined : Math.min(start + 2, limit)
     if (valued !== undefined) {
       const next = skipOptions(tokens, start + 1, valued)
       if (tokens[next]?.includes("=")) return null
+      // `env -S 'A=1 cmd'` carries assignments inside an option.
+      if (name === "env" && tokens.slice(start + 1, next).some((token) => token.includes("="))) return null
       start = next + (name === "timeout" || name === "gtimeout" ? 1 : 0)
-      if (start >= limit) return undefined
+      if (start >= tokens.length) return undefined
       continue
     }
     const subcommand = head === "git" ? skipOptions(tokens, start + 1, GIT_VALUED) : start + 1
+    // `git -c http.extraHeader=…` can carry a token.
+    if (tokens.slice(start + 1, subcommand).includes("-c")) return null
     // Without a subcommand, `git -C *` would approve every subcommand.
     if (subcommand > start + 1) {
       const length = subcommand + arity(head, tokens[subcommand]) - 1
       return length > limit ? undefined : length
     }
+    if (start >= limit) return undefined
     return Math.min(start + arity(head, tokens[start + 1]), limit)
   }
 }

@@ -303,6 +303,7 @@ A shell prefix includes the command run by a wrapper such as `sudo`, `env`, or
 - the prefix would contain `*` or `?`, which rules read as wildcards
 - an assignment or redirect comes before the command, as in `CI=1 npm test` or
   `env CI=1 npm test`
+- git sets config with `-c`, as in `git -c color.ui=false log`
 - the command after a wrapper or git options is a variable, as in `nice $cmd`
 
 Clients may attach feedback when rejecting. Non-interactive clients must decide
