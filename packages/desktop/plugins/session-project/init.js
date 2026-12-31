@@ -25,6 +25,24 @@ module.exports = plugin.defineWindow((ctx) => {
   const Servers = ctx.GetService("Servers")
   const Workspace = ctx.GetService("Workspace")
 
+  const currentServer = () => {
+    const key = Servers.Current()
+    if (!key) return undefined
+    return key === "sidecar" ? "local" : key
+  }
+
+  const findSession = (sessionId) => {
+    const own = Sessions.Get(sessionId)
+    if (own) return own
+    for (const session of Sessions.List({ server: "*" })) {
+      if (session && session.id === sessionId) return session
+    }
+    for (const session of Sessions.Open()) {
+      if (session && session.id === sessionId) return session
+    }
+    return null
+  }
+
   const canPickDirectory = (session) => {
     if (!session?.serverId || session.serverId === "local" || session.serverId === "sidecar") return true
     const endpoint = Servers.Endpoint(session.serverId)
@@ -46,9 +64,10 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   }
 
-  const changeProject = async (sessionId) => {
-    const session = Sessions.Get(sessionId)
-    const options = session?.serverId ? { server: session.serverId } : undefined
+  const changeProject = async (sessionId, known, server) => {
+    const session = known || (server ? Sessions.Get(sessionId, server) : Sessions.Get(sessionId)) || findSession(sessionId)
+    const resolvedServer = server || session?.serverId || currentServer()
+    const options = resolvedServer ? { server: resolvedServer } : undefined
 
     const projectsRes = await Server.RequestAsync("GET", "/api/project", undefined, options)
     if (!projectsRes.ok) {
@@ -129,7 +148,9 @@ module.exports = plugin.defineWindow((ctx) => {
     order: -80,
     run: (sessionId) => {
       if (!sessionId) return
-      task.spawn(() => changeProject(sessionId))
+      const session = findSession(sessionId)
+      const server = session?.serverId || currentServer()
+      task.spawn(() => changeProject(sessionId, session, server))
     },
   })
 })

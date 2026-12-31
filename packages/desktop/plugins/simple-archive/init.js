@@ -23,6 +23,7 @@ function eventSessionId(event) {
 module.exports = plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Sessions = ctx.GetService("Sessions")
+  const Servers = ctx.GetService("Servers")
   const Store = ctx.GetService("Store")
   const System = ctx.GetService("System")
   const Toast = ctx.GetService("Toast")
@@ -30,6 +31,53 @@ module.exports = plugin.defineWindow((ctx) => {
   const hidden = Store.Value("hidden", {})
   const owned = new Set()
   const archivedOwned = new Set()
+  const archivedByServer = new Map()
+
+  const currentServer = () => normalizeServer(Servers.Current() || "local")
+
+  const resolveSession = (sessionId) => {
+    const own = Sessions.Get(sessionId)
+    if (own) return own
+    for (const session of Sessions.List({ server: "*" })) {
+      if (session && session.id === sessionId) return session
+    }
+    for (const session of Sessions.Open()) {
+      if (session && session.id === sessionId) return session
+    }
+    return null
+  }
+
+  const readyServers = () => {
+    const keys = []
+    const seen = new Set()
+    const add = (raw) => {
+      const key = normalizeServer(raw)
+      if (!key || seen.has(key)) return
+      seen.add(key)
+      keys.push(key)
+    }
+    for (const server of Servers.List() || []) {
+      if (server && (server.state === "ready" || server.current)) add(server.key)
+    }
+    add(Servers.Current() || undefined)
+    return keys
+  }
+
+  const recomputeArchivedOwned = () => {
+    archivedOwned.clear()
+    for (const ids of archivedByServer.values()) {
+      for (const id of ids) archivedOwned.add(id)
+    }
+  }
+
+  const setArchivedInBucket = (server, id, archived) => {
+    const key = normalizeServer(server)
+    const bucket = archivedByServer.get(key) || new Set()
+    if (archived) bucket.add(id)
+    else bucket.delete(id)
+    archivedByServer.set(key, bucket)
+    recomputeArchivedOwned()
+  }
 
   const readRecords = () => hidden.Get() || {}
 
@@ -57,20 +105,35 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   const loadArchivedOwners = async () => {
-    try {
-      const res = await Server.RequestAsync("GET", ARCHIVE_PATH)
-      if (!res.ok) return
-      const next = new Set()
-      for (const session of res.json?.data || []) {
-        if (session?.parentID == null && session?.id) next.add(session.id)
-      }
-      archivedOwned.clear()
-      for (const id of next) archivedOwned.add(id)
-      syncOwners()
-      changed.Fire()
-    } catch {
-      // The server is offline; Server.Connected or the next archive event retries.
+    const keys = readyServers()
+    if (keys.length === 0) return
+    const results = await Promise.all(
+      keys.map(async (server) => {
+        try {
+          const res = await Server.RequestAsync("GET", ARCHIVE_PATH, undefined, { server })
+          if (!res.ok) return null
+          const ids = (res.json?.data || [])
+            .filter((session) => session && session.parentID == null && session.id)
+            .map((session) => session.id)
+          return { server, ids }
+        } catch {
+          return null
+        }
+      }),
+    )
+    let any = false
+    for (const result of results) {
+      if (!result) continue
+      any = true
+      archivedByServer.set(result.server, new Set(result.ids))
     }
+    if (!any && archivedByServer.size === 0) return
+    for (const key of Array.from(archivedByServer.keys())) {
+      if (!keys.includes(key)) archivedByServer.delete(key)
+    }
+    recomputeArchivedOwned()
+    syncOwners()
+    changed.Fire()
   }
 
   const pruneExpired = (now) => {
@@ -98,15 +161,17 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
-  const setArchived = async (sessionId, archived) => {
-    const res = await Server.RequestAsync("PATCH", "/api/session/" + Server.EncodeUri(sessionId), { archived })
+  const setArchived = async (sessionId, archived, server) => {
+    const targetServer = normalizeServer(server || currentServer())
+    const res = await Server.RequestAsync(
+      "PATCH",
+      "/api/session/" + Server.EncodeUri(sessionId),
+      { archived },
+      { server: targetServer },
+    )
     if (res.ok || res.status === 204) {
-      if (archived) {
-        archivedOwned.add(sessionId)
-        unhide(sessionId)
-      } else {
-        archivedOwned.delete(sessionId)
-      }
+      setArchivedInBucket(targetServer, sessionId, archived)
+      if (archived) unhide(sessionId)
       syncOwners()
       refresh()
     } else {
@@ -119,6 +184,9 @@ module.exports = plugin.defineWindow((ctx) => {
   task.spawn(() => loadArchivedOwners())
   Server.Connected.Connect((connected) => {
     if (connected) task.spawn(() => loadArchivedOwners())
+  })
+  Servers.Changed.Connect(() => {
+    task.spawn(() => loadArchivedOwners())
   })
 
   hidden.Changed.Connect(() => {
@@ -149,28 +217,32 @@ module.exports = plugin.defineWindow((ctx) => {
     }
   })
 
-  Server.OnEvent("session.archived").Connect((event) => {
+  const eventServer = (event) => normalizeServer(event?.serverId || event?.server || currentServer())
+
+  Server.OnEvent("session.archived", { allServers: true }).Connect((event) => {
     const id = eventSessionId(event)
     if (id) {
-      archivedOwned.add(id)
+      setArchivedInBucket(eventServer(event), id, true)
       unhide(id)
       syncOwners()
     }
     refresh()
   })
-  Server.OnEvent("session.unarchived").Connect((event) => {
+  Server.OnEvent("session.unarchived", { allServers: true }).Connect((event) => {
     const id = eventSessionId(event)
     if (id) {
-      archivedOwned.delete(id)
+      setArchivedInBucket(eventServer(event), id, false)
       syncOwners()
     }
     refresh()
   })
-  Server.OnEvent("session.deleted").Connect((event) => {
+  Server.OnEvent("session.deleted", { allServers: true }).Connect((event) => {
     const id = eventSessionId(event)
     if (id) {
-      archivedOwned.delete(id)
+      for (const bucket of archivedByServer.values()) bucket.delete(id)
+      recomputeArchivedOwned()
       unhide(id)
+      syncOwners()
     }
     refresh()
   })
@@ -191,7 +263,8 @@ module.exports = plugin.defineWindow((ctx) => {
     run: () => {
       const session = Sessions.Routed()
       if (!session) return
-      task.spawn(() => setArchived(session.id, true))
+      const server = normalizeServer(session.serverId || currentServer())
+      task.spawn(() => setArchived(session.id, true, server))
     },
   })
 

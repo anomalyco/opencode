@@ -63,7 +63,7 @@ impl App {
             }
         }
         let sent = crate::servers::runtime::with_server(self, &here, |s| {
-            let sent = s.write(opencode_kit::client::Write::Archive(id.to_owned()));
+            let sent = send_archive_write(s, &here, id, true);
             s.archive_move_sent(id, super::moves::Was::Listed { tab: was }, sent, tx);
             sent
         })
@@ -142,8 +142,9 @@ impl App {
     /// [`Self::unarchive_session`]; whether its write went.
     pub(crate) fn unarchive_session_sent(&mut self, id: &str) -> bool {
         let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived().get());
+        let server = crate::servers::runtime::active(self).clone();
         self.unarchive_session_locally(id);
-        let sent = self.write(opencode_kit::client::Write::Unarchive(id.to_owned()));
+        let sent = send_archive_write(self, &server, id, false);
         if let Some(at) = was {
             // Putting an archived session back opens no tab: nothing here acts on the window.
             self.archive_move_sent(id, super::moves::Was::Archived(at), sent, &mut Tx::default());
@@ -167,4 +168,44 @@ impl App {
         crate::restore::copies::meta::set_archived_if_cached(self, &here, id, false);
         self.invalidate_home_project_sessions(&here);
     }
+}
+
+/// Sends an archive (`archive == true`) or unarchive request for `session` to `server`, which
+/// the window is checked out on (`with_server`). Uses the window's serial write lane when it is
+/// attached; a parked server the window never connected to has no writer, so the request goes
+/// straight to its server handle instead of failing with "disconnected".
+fn send_archive_write(s: &mut App, server: &ServerKey, session: &str, archive: bool) -> bool {
+    if s.fixture_run.stage.is_some() {
+        return true;
+    }
+    if !matches!(&*s.source, crate::Source::Live { writes: None, .. }) {
+        let write = if archive {
+            opencode_kit::client::Write::Archive(session.to_owned())
+        } else {
+            opencode_kit::client::Write::Unarchive(session.to_owned())
+        };
+        return s.write(write);
+    }
+    let server_key = server.clone();
+    let session_id = session.to_owned();
+    s.job_async(move |srv| async move {
+        let result = if archive {
+            srv.archive(&session_id).await
+        } else {
+            srv.unarchive(&session_id).await
+        };
+        Box::new(move |s: &mut App, tx: &mut Tx| {
+            let ok = result.is_ok();
+            if let Err(ref error) = result {
+                crate::status_toast::failed_wire_on(
+                    s,
+                    &server_key,
+                    opencode_i18n::t!("common.requestFailed"),
+                    error,
+                );
+            }
+            s.archive_move_replied_on(&server_key, &session_id, archive, ok, tx);
+        }) as crate::jobs::Apply
+    });
+    true
 }

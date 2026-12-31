@@ -380,8 +380,19 @@ pub fn tip(s: &mut App, tip: crate::tips::queue::Tip) -> u64 {
 /// A call titled `what` failed with `wire`: why and what next, the server's words quoted where
 /// it gave them, built from the typed error (`crate::errors`).
 pub fn failed_wire(s: &mut App, what: &str, wire: &opencode_kit::wire_error::WireError) {
-    let server = crate::servers::runtime::label(crate::servers::runtime::active(s));
-    error(s, &crate::errors::UserError::from_wire(what, &server, wire));
+    let server = crate::servers::runtime::active(s).clone();
+    failed_wire_on(s, &server, what, wire);
+}
+
+/// [`failed_wire`] for a request sent to `server` while another server may be checked out.
+pub fn failed_wire_on(
+    s: &mut App,
+    server: &opencode_kit::servers::ServerKey,
+    what: &str,
+    wire: &opencode_kit::wire_error::WireError,
+) {
+    let label = crate::servers::runtime::label(server);
+    error(s, &crate::errors::UserError::from_wire(what, &label, wire));
 }
 
 /// A read or write that failed (`Incoming::Failed`): a write shows Desktop's toast for it, said
