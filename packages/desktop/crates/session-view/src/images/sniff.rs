@@ -36,3 +36,34 @@ fn avif_ext(bytes: &[u8]) -> Option<&'static str> {
     (bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"avif" | b"avis"))
         .then_some("avif")
 }
+
+/// Whether `bytes` begins with an ISO-BMFF `ftyp` box declaring the animated AVIF (`avis`) brand
+/// as its major brand or among its first 32 compatible brands (matching Rune's BMFF sniffer).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn is_avif_sequence(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return false;
+    }
+    let size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    let (hdr, raw_end) = match size {
+        0 => (8usize, bytes.len()),
+        1 => {
+            let Some(wide) = bytes.get(8..16).and_then(|s| <[u8; 8]>::try_from(s).ok()) else {
+                return false;
+            };
+            let Ok(end) = usize::try_from(u64::from_be_bytes(wide)) else {
+                return false;
+            };
+            (16, end)
+        }
+        s if s < 8 => return false,
+        s => (8, s as usize),
+    };
+    let Some(body) = bytes.get(hdr..raw_end.min(bytes.len())) else {
+        return false;
+    };
+    let (Some(major), Some(compat)) = (body.get(..4), body.get(8..)) else {
+        return false;
+    };
+    major == b"avis" || compat.chunks_exact(4).take(32).any(|b| b == b"avis")
+}

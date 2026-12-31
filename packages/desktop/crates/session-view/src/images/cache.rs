@@ -99,6 +99,18 @@ pub(crate) const ANIM_STREAM_LIMITS: ImageLimits = ImageLimits::new()
     .with_max_alloc(WASM_ANIM_FRAME_MAX_BYTES)
     .with_stream_animations_over(WASM_ANIM_MAX_BYTES);
 
+/// Maximum output side (px at `scale = 1.0`) for native lightbox raster loads; never upscales.
+#[cfg(not(target_arch = "wasm32"))]
+const FULL_MAX_SIDE: u32 = 8192;
+
+/// Static raster limits: native allows row-streamed downsampling up to 32,768 px/side and 200 MP
+/// while inheriting Rune's 256 MiB `max_source_alloc` cap; `wasm32` keeps default limits.
+#[cfg(not(target_arch = "wasm32"))]
+const LARGE_STILL_LIMITS: ImageLimits =
+    ImageLimits::new().with_max_source_side(32_768).with_max_source_pixels(200_000_000);
+#[cfg(target_arch = "wasm32")]
+const LARGE_STILL_LIMITS: ImageLimits = ImageLimits::new();
+
 /// Maximum pixel count (width × height) for inline timeline animations kept animated via
 /// `load_scaled_with_limits`. Above this (e.g. a 4K animated WebP), thumbnails decode frame 0
 /// still via `load_scaled` and full animation plays on demand in the lightbox viewer.
@@ -524,25 +536,29 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
         };
         (image, Retention::Fixed, retained)
     } else if display == Retention::Gpu {
-        let (image, retained) = limited(ImageLimits::new().with_gpu_only(true));
+        let (image, retained) = limited(LARGE_STILL_LIMITS.with_gpu_only(true));
         (image, display, retained)
     } else {
-        (cache.load_scaled(bytes.clone(), max_pt, scale), display, false)
+        (cache.load_scaled_with_limits(bytes.clone(), max_pt, scale, LARGE_STILL_LIMITS), display, false)
     };
     let target = Decode { max_px, estimate: scaled_weight(size, max_px), retention, retained_by_rune };
     (image, Thumb { target, resize: Resize::Direct })
 }
 
-/// Decodes an image at full source resolution for the lightbox viewer. Animated GIF/WebP/APNG
-/// payloads use `load_with_limits` with `ANIM_STREAM_LIMITS` (streaming over 4 MiB on native;
-/// capped at 8 MiB eager decode on `wasm32`); SVGs use plain `load`; static rasters release
-/// decoded CPU mips after GPU upload (`with_gpu_only(true)`) on hardware GPU windows.
+/// Decodes an image for the lightbox viewer. Animated GIF/WebP/APNG payloads use
+/// `ANIM_STREAM_LIMITS`; SVGs use plain `load`; native static rasters over 8192 px/side stream-
+/// downsample while preserving intrinsic source dimensions; other stills (and `wasm32`) stay on
+/// `load` / `load_with_limits`, releasing decoded CPU mips on hardware GPU windows.
 pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention) -> Image {
-    if is_svg_bytes(&bytes) {
-        return cache.load(bytes);
-    }
-    if is_animated_bytes(&bytes, "") {
-        return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS);
+    if is_svg_bytes(&bytes) { return cache.load(bytes); }
+    if is_animated_bytes(&bytes, "") { return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if dimensions(&bytes).is_some_and(|[w, h]| w > FULL_MAX_SIDE || h > FULL_MAX_SIDE)
+        && !super::sniff::is_avif_sequence(&bytes)
+    {
+        let side = FULL_MAX_SIDE as f32;
+        let limits = if display == Retention::Gpu { LARGE_STILL_LIMITS.with_gpu_only(true) } else { LARGE_STILL_LIMITS };
+        return cache.load_resized_with_limits(bytes, [side, side], 1.0, rune::SurfaceFit::Fit, limits);
     }
     if display == Retention::Gpu {
         return cache.load_with_limits(bytes, ImageLimits::new().with_gpu_only(true));

@@ -149,7 +149,7 @@ impl Body {
             FilePayload::Binary(size) => Body::Binary(size),
             FilePayload::Image(bytes) => {
                 let len = bytes.len();
-                let image = image_cache.map(|c| c.load(bytes));
+                let image = image_cache.map(|c| super::image::load_raster(&c, bytes));
                 Body::Image { len, image }
             }
             FilePayload::Pdf(bytes) => {

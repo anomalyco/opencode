@@ -428,7 +428,12 @@ fn natural_of(v: &Viewing) -> Option<[u32; 2]> {
         Resolution::Fetching { fallback } | Resolution::Decoding { fallback, .. } => {
             v.natural.or_else(|| fallback.size())
         }
-        Resolution::Ready(img) => img.size().or(v.natural),
+        Resolution::Ready(img) => {
+            let dec = img.size();
+            let src = img.intrinsic_size().map(|[w, h]| [w.round() as u32, h.round() as u32]);
+            let larger = |s: &[u32; 2]| dec.is_some_and(|d| s[0] >= d[0] && s[1] >= d[1] && *s != d);
+            src.filter(larger).or_else(|| v.natural.filter(larger)).or(dec).or(v.natural)
+        }
     }
 }
 

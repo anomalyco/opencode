@@ -4,6 +4,8 @@
 //! and switches to its source, as Markdown does.
 
 use rune::{El, Image, ImageCache, SurfaceFit, el};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::ImageLimits;
 use rune_kit::{Stage, StageZoom};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
@@ -14,6 +16,42 @@ use crate::{FilesHost, FilesPane, SessionFiles};
 /// session while the side panel is open. Small assets (icons/badges/thumbnails) switch back
 /// instantly; multi-MiB 1080p/4K screenshots evict immediately when hidden and reload on reopen.
 pub(crate) const BG_IMAGE_PIXEL_BUDGET: usize = 4 * 1024 * 1024;
+
+/// Maximum output side (in pixels at `scale = 1.0`) for raster previews in the Files panel,
+/// matching Rune's 8192 px global output cap without upscaling smaller images.
+#[cfg(not(target_arch = "wasm32"))]
+const FULL_MAX_SIDE_PT: f32 = 8192.0;
+
+/// Native raster decode limits for the Files panel: allows row-streamed downsampling of large
+/// sources (up to 32,768 px/side and 200 MP) while leaving `max_source_alloc` at Rune's default
+/// 256 MiB cap so non-streaming formats (such as interlaced PNG) stay bounded. Streaming
+/// animations over 4 MiB keeps animated GIF/WebP/APNG/AVIF files animating under
+/// `load_resized_with_limits` (which otherwise decodes frame 0 only).
+#[cfg(not(target_arch = "wasm32"))]
+const FILE_IMAGE_LIMITS: ImageLimits = ImageLimits::new()
+    .with_max_source_side(32_768)
+    .with_max_source_pixels(200_000_000)
+    .with_stream_animations_over(4 << 20);
+
+/// Queues a raster image decode, streaming-downsampling oversized native sources to fit within
+/// Rune's 8192 px output cap while preserving oriented source dimensions on
+/// [`Image::intrinsic_size`]. `wasm32` keeps Rune's default `ImageLimits` to protect tab memory.
+pub(crate) fn load_raster(cache: &ImageCache, bytes: Vec<u8>) -> Image {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cache.load_resized_with_limits(
+            bytes,
+            [FULL_MAX_SIDE_PT, FULL_MAX_SIDE_PT],
+            1.0,
+            SurfaceFit::Fit,
+            FILE_IMAGE_LIMITS,
+        )
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        cache.load(bytes)
+    }
+}
 
 /// Decode lifecycle of a picture file: while `next` decodes on a reload, `previous` stays visible
 /// so replacing a picture never flashes blank; once landed, only the decoded image remains.
@@ -185,7 +223,8 @@ fn extension(path: &str) -> Option<String> {
 impl FileImage {
     pub fn new(cache: &ImageCache, bytes: Vec<u8>, svg: bool) -> FileImage {
         let len = bytes.len() as u64;
-        Self::from_handle(cache.load(bytes), len, svg, 0)
+        let image = if svg { cache.load(bytes) } else { load_raster(cache, bytes) };
+        Self::from_handle(image, len, svg, 0)
     }
 
     pub(crate) fn from_handle(image: Image, bytes: u64, svg: bool, last_used: u64) -> FileImage {
@@ -237,7 +276,7 @@ impl FileImage {
     /// Releases the decoded `rune::Image` handle(s) on the background drop worker while retaining
     /// zero-pixel metadata and zoom state so returning to the tab reloads cleanly.
     pub(crate) fn into_evicted(self) -> EvictedImage {
-        let natural = self.natural();
+        let natural = self.source_size();
         let evicted = EvictedImage { zoom: self.zoom, natural, bytes: self.bytes, svg: self.svg };
         opencode_code_view::drop_off_ui(self.decode.into_images());
         evicted
@@ -258,16 +297,22 @@ impl FileImage {
         (img.is_ready() && img.error().is_none()).then_some(img)
     }
 
-    /// Its own size in points: an SVG rasterizes at twice its own.
+    /// Decoded preview size in points for `Stage` zoom math: an SVG rasterizes at twice its own.
     fn natural(&self) -> Option<[f32; 2]> {
         let [w, h] = self.shown().size()?;
         Some(if self.svg { [w as f32 / 2.0, h as f32 / 2.0] } else { [w as f32, h as f32] })
     }
 
+    /// True oriented source dimensions for toolbar metadata (preserved when oversized rasters
+    /// downsample into the 8192 px preview cap).
+    fn source_size(&self) -> Option<[f32; 2]> {
+        if self.svg { self.natural() } else { self.shown().intrinsic_size() }
+    }
+
     /// What the toolbar says of it (`artifact-view.tsx` `meta`): its dimensions once decoded and
     /// its size, `1200 x 520 · 23 kB`.
     pub fn meta(&self) -> Vec<String> {
-        format_meta(self.natural(), self.bytes)
+        format_meta(self.source_size(), self.bytes)
     }
 
     /// Whether `landed` would report the picture decoded: polls write the files only then.
