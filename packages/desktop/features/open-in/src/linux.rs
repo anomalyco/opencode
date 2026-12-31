@@ -26,6 +26,7 @@ const TERMINALS: &[&str] = &[
     "xfce4-terminal",
     "foot",
     "tilix",
+    "witty",
     "x-terminal-emulator",
 ];
 
@@ -171,7 +172,7 @@ fn launch_terminal(exe: &Path, dir: &Path) -> Result<(), String> {
     let mut cmd = Command::new(exe);
     cmd.current_dir(dir);
     match name {
-        "ghostty" | "com.mitchellh.ghostty" => {
+        "ghostty" | "com.mitchellh.ghostty" | "witty" => {
             let mut arg = OsString::from("--working-directory=");
             arg.push(dir.as_os_str());
             cmd.arg(arg);
