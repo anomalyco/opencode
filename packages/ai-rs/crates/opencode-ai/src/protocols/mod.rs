@@ -8,6 +8,8 @@ pub mod alibaba_images;
 pub mod alibaba_messages;
 #[cfg(feature = "alibaba")]
 pub mod alibaba_responses;
+#[cfg(feature = "video")]
+pub mod alibaba_video;
 #[cfg(proto_anthropic_messages)]
 pub mod anthropic_messages;
 #[cfg(proto_anthropic_messages)]
