@@ -1463,7 +1463,9 @@ declare module "opencode:plugin" {
         catalog?: number
         execution?: number
       }
-      servers?: Record<string, McpLocalConfigEncoded | McpRemoteConfigEncoded>
+      servers?: Record<string, McpLocalConfigEncoded | McpRemoteConfigEncoded | {
+        disabled: true
+      }>
     }
     compaction?: {
       auto?: boolean

@@ -22197,6 +22197,17 @@
                     },
                     {
                       "$ref": "#/components/schemas/Mcp.RemoteConfigEncoded"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "disabled": {
+                          "type": "boolean",
+                          "enum": [true]
+                        }
+                      },
+                      "required": ["disabled"],
+                      "additionalProperties": false
                     }
                   ]
                 }

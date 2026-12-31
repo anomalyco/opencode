@@ -3083,6 +3083,7 @@ export type ConfigEntry =
                   protocol?: McpProtocol
                   pool?: boolean
                 }
+              | { disabled: true }
           }
         }
         compaction?: {

@@ -180,7 +180,8 @@ describe("Config.Entry", () => {
     expect(encoded.info.agents?.reviewer).not.toHaveProperty("description")
     expect(encoded.info.mcp).not.toHaveProperty("timeout")
     const docs = encoded.info.mcp?.servers?.docs
-    if (docs?.type !== "remote" || docs.oauth === false) throw new Error("Expected a remote MCP server")
+    if (!docs || !("type" in docs) || docs.type !== "remote" || docs.oauth === false)
+      throw new Error("Expected a remote MCP server")
     expect(docs).not.toHaveProperty("headers")
     expect(docs.oauth).not.toHaveProperty("client_id")
     expect(encoded.info.providers?.custom).not.toHaveProperty("headers")
