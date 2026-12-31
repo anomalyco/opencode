@@ -53,7 +53,7 @@ class Fixture {
   ]
 }
 
-const it = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, undefined)))
+const it = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, "-full_codemode")))
 const codeModeIt = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, "full_codemode")))
 const setup = Effect.gen(function* () {
   const fixture = new Fixture()

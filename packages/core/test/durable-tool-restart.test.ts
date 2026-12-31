@@ -104,7 +104,7 @@ const makeWorld = (fullCodemode = true) =>
       flagOn = fullCodemode,
       snapshot?: Layer.Layer<Snapshot.Service>,
       version?: string,
-      flags = flagOn ? "full_codemode" : undefined,
+      flags = flagOn ? "full_codemode" : "-full_codemode",
     ) =>
       Layer.buildWithScope(
         // The fake tool is a durable tool that does not survive a restart, as on a flag-off server.
