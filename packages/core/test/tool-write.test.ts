@@ -114,7 +114,7 @@ const call = (input: typeof WriteTool.Input.Type, id = "call-write") => ({
   call: { type: "tool-call" as const, id, name: "write", input },
 })
 
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 
 describe("WriteTool", () => {
   it.live("registers and creates a relative file through FileMutation once", () =>
@@ -122,7 +122,7 @@ describe("WriteTool", () => {
       const fixture = makeWriteFixture()
       return withTool(tmp.path, fixture, (registry) =>
         Effect.gen(function* () {
-          expect(yield* toolDefinitions(registry)).toMatchObject([
+          expect(yield* toolDefinitions(registry, undefined, { tools: { direct: new Set(["write"]) } })).toMatchObject([
             { name: "write", outputSchema: { type: "string" } },
             { name: "execute" },
           ])

@@ -149,8 +149,42 @@ fn browser_focus(s: &mut App) {
     crate::shell::focus_mode::enter_for_scene(s, phase, cue);
 }
 
+/// `--scene browser-pairing`: Browse pairing banner shown FIRST (alone), suppressing cookie-import
+/// even though `welcomed` is still `false`.
+fn browser_pairing(s: &mut App) {
+    scene(s);
+    super::browse::pairing::set_gate_for_scene(s, super::browse::BannerGate::Browse);
+    let detected = super::browse::pairing::detect_default_browser();
+    let browser_name = detected
+        .name
+        .filter(|_| detected.family != super::browse::pairing::DefaultBrowser::Safari)
+        .or(Some("Helium"));
+    s.kernel.slots.get_mut(&super::prompts::BROWSER_PROMPTS).pairing.state =
+        super::browse::PairingState::Offer {
+            firefox: detected.family == super::browse::pairing::DefaultBrowser::Firefox,
+            browser_name,
+        };
+}
+
+/// `--scene browser-pairing-dismissed`: right after dismissing the Browse pairing banner, neither
+/// banner shows on existing tabs (`BannerGate::WaitNextTab`, no instant swap).
+fn browser_pairing_dismissed(s: &mut App) {
+    browser_pairing(s);
+    super::browse::pairing::dismiss_pairing(s);
+}
+
+/// `--scene browser-pairing-next-tab`: after dismissing Browse pairing and opening the next NEW
+/// browser tab, the gate advances to `CookieImport` and the cookie-import banner shows alone.
+fn browser_pairing_next_tab(s: &mut App) {
+    browser_pairing_dismissed(s);
+    s.open_new_browser_tab("https://opencode.ai/");
+}
+
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("browser", scene),
     ("browser-note-cards", browser_note_cards),
     ("browser-focus", browser_focus),
+    ("browser-pairing", browser_pairing),
+    ("browser-pairing-dismissed", browser_pairing_dismissed),
+    ("browser-pairing-next-tab", browser_pairing_next_tab),
 ]);

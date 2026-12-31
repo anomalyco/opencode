@@ -9,7 +9,7 @@ mod wire;
 use std::collections::{HashSet, hash_map::Entry};
 use std::hash::Hasher;
 
-use opencode_kit::model::{BrowserGrant, Project, ProjectIcon, SessionInfo};
+use opencode_kit::model::{Project, ProjectIcon, SessionInfo};
 use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::{Map, Value, json};
 
@@ -58,15 +58,13 @@ pub fn decode(raw: &str, server_id: &str) -> Option<(Vec<DecodedProject>, Vec<Se
     let saved = wire::parse_saved_list(raw)
         .filter(|p| p.v == Some(VERSION) && p.server.as_deref() == Some(server_id))?;
     let sessions_raw = saved.sessions?;
-    let mut sessions = SessionInfo::parse_sessions_bytes(sessions_raw.get().as_bytes()).ok()?;
+    let sessions = SessionInfo::parse_sessions_bytes(sessions_raw.get().as_bytes()).ok()?;
     if sessions.is_empty() {
         return None;
     }
     let projects = saved
         .projects
         .map_or_else(Vec::new, |raw_projects| wire::parse_projects_stream(raw_projects.get()));
-    // A saved row says nothing about who holds the session's browser now.
-    sessions.iter_mut().for_each(|x| x.browser = BrowserGrant::Unread);
     Some((projects, sessions))
 }
 

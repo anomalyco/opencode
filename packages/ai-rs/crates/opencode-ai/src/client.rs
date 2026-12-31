@@ -1332,13 +1332,20 @@ fn prepare_request(request: &TextRequest, protocol: Option<&dyn LanguageProtocol
     }
     let mut effective_native = request.model.native_defaults().clone();
     if let (Some(reasoning), Some(protocol)) = (&request.reasoning, protocol)
-        && let Some(lowered) = crate::reasoning::lower_reasoning(
+        && let Some(mut lowered) = crate::reasoning::lower_reasoning(
             reasoning,
             request.model.capabilities().reasoning.as_ref(),
             protocol.id(),
             request.model.id(),
         )
     {
+        if let (Some(serde_json::Value::Array(base)), Some(serde_json::Value::Array(extra))) =
+            (effective_native.get("include"), lowered.get_mut("include"))
+        {
+            let mut merged = base.clone();
+            merged.extend(extra.drain(..).filter(|item| !base.contains(item)));
+            *extra = merged;
+        }
         deep_merge_json(&mut effective_native, lowered);
     }
     if let Some(opts) = &request.native {

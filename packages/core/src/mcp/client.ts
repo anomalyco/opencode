@@ -474,7 +474,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       Schedule.max([Schedule.exponential("250 millis", 4), Schedule.recurs(2)]).pipe(
         Schedule.setInputType<E>(),
         Schedule.while(({ input, now, duration }) =>
-          !isTransient(input) || now + Duration.toMillis(duration) >= deadline
+          !isTransient(negotiated(input)) || now + Duration.toMillis(duration) >= deadline
             ? Effect.succeed(false)
             : Effect.logWarning(`retrying ${what}`, { server, error: describe(input) }).pipe(Effect.as(true)),
         ),
@@ -509,10 +509,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             }
           : {}),
       },
-      versionNegotiation: negotiation(
-        protocol,
-        Math.min(yield* ProbeTimeout, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
-      ),
+      versionNegotiation: negotiation(protocol, Math.min(yield* ProbeTimeout, Math.max(1, Math.floor(startup / 2)))),
       listChanged: {
         tools: listChanged("tools"),
         prompts: listChanged("prompts"),
@@ -695,7 +692,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             protocol === "auto" &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.RequestTimeout ||
-              (error instanceof SdkHttpError && error.code === SdkErrorCode.EraNegotiationFailed)),
+              (error instanceof SdkHttpError &&
+                error.code === SdkErrorCode.EraNegotiationFailed &&
+                error.status >= 500)),
           (error) =>
             Clock.currentTimeMillis.pipe(
               Effect.flatMap((now) => (now < deadline ? open(url, "legacy", deadline - now) : Effect.fail(error))),

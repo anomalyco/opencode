@@ -192,7 +192,7 @@ export const layer = Layer.effect(
     const maintenance = yield* Effect.cached(McpResilience.prune(database))
     const slots = new Map<string, Slot>()
     const endpointLoads = KeyedMutex.makeUnsafe<string>()
-    // Keys whose server refused the pooled handshake or negotiated legacy. Kept for the life of the process.
+    // Keys whose server refused the pooled handshake or negotiated legacy. Kept until an explicit reconnect.
     // Legacy ones' private connections skip the 2026-07-28 probe; a refusal proves nothing about the
     // protocol, so those keep the configured one.
     const unpoolable = new Map<string, "refused" | "legacy">()
@@ -445,6 +445,7 @@ export const layer = Layer.effect(
             )
           }
           const selected = yield* input.select
+          if (refresh) unpoolable.delete(selected.key)
           if (!unpoolable.has(selected.key) && (yield* join(selected, refresh))) return
           const target =
             unpoolable.get(selected.key) === "legacy"

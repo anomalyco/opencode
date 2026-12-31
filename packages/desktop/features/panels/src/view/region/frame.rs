@@ -520,6 +520,7 @@ pub(super) fn finish_side_region(
     // if a commit starts a layout spring on either (such as the clip's trailing inset changing at
     // slide start), every later live width step would retarget that spring and leave the trailing
     // edge lagging behind the slot, showing a gap that closes only after the slide settles.
+    let reduced = host.reduced_motion() || opencode_ui::style::settled_software();
     let col_area = el()
         .key("side-column-area")
         .w_full()
@@ -537,13 +538,14 @@ pub(super) fn finish_side_region(
             prep.col_open,
             prep.sliding,
             eff.expanded,
+            reduced,
         ));
     // Fade the whole column area, not the card alone: the trailing toggle scrim is a sibling of
     // the card and would otherwise stay at its fixed `bg_base` colour while the card fades in.
-    let col_area = if shown {
+    let col_area = if shown && !reduced {
         col_area.opacity(1.0)
     } else {
-        col_area.opacity(0.0).opacity_motion(opencode_ui::style::INSTANT)
+        col_area.opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(opencode_ui::style::INSTANT)
     };
     let mut bottom_spacer =
         el().key("side-bottom-spacer")

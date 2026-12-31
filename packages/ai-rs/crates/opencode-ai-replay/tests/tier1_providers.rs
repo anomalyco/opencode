@@ -1356,7 +1356,15 @@ async fn replays_vercel_native_all_cassettes() {
         let model = gw
             .model_with(model_id, ModelDefinition::api(api_name))
             .unwrap();
-        let req = golden_weather_req(model, 2048, None).reasoning(effort);
+        let req = golden_weather_req(model, 2048, None);
+        let req = if api_name == "responses" {
+            req.native(
+                opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(effort),
+            )
+        } else {
+            req.reasoning(effort)
+        };
         let (_, _, events1, events2) = run_weather_tool_loop(&client, req).await;
 
         let all_events: Vec<&StreamEvent> = events1.iter().chain(events2.iter()).collect();

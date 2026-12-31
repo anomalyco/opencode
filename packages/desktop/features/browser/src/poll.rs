@@ -8,7 +8,7 @@ use rune::Tx;
 use rune::time::Instant;
 
 use super::PLUGIN;
-use super::host::{BrowserPaneTarget, BrowserRpcHost, BrowserSurfaceHost, browser_panel_key, split_panel_key};
+use super::host::{BrowserPaneTarget, BrowserSurfaceHost, browser_panel_key, split_panel_key};
 
 /// Grace window covering `features/panels/src/view/mod.rs::SIDE_SPRING` settle (600 ms) so closing
 /// the side or bottom pane keeps its retained frame visible while sliding out instead of
@@ -571,7 +571,7 @@ fn sync_visible_browser_tabs_at(app: &mut dyn BrowserSurfaceHost, now: Instant, 
     vis.cache.set_vis_stamp(can_stamp.then(|| super::poll_fast::vis_stamp(app)), sibling_guards);
 }
 
-pub fn browser_visibility_wake_at(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> Option<Instant> {
+pub fn browser_visibility_wake_at(app: &dyn BrowserSurfaceHost, now: Instant, connected: bool) -> Option<Instant> {
     let b = app.browser_untracked();
     [b.visibility.slide.wake_at(), super::residency::browser_residency_wake_at(app, now, connected), b.host.drawn_viewport_wake_at()]
         .into_iter()
@@ -601,7 +601,7 @@ pub fn set_browser_window_minimized(app: &mut dyn BrowserSurfaceHost, minimized:
 
 /// The engine's messages and the page the engine paints: the
 /// routed session's selected one. True when what the pane shows changed.
-pub fn poll_browser(app: &mut dyn BrowserRpcHost) -> bool {
+pub fn poll_browser(app: &mut dyn BrowserSurfaceHost) -> bool {
     let changed = poll_browser_inner(app, Instant::now(), None).0;
     if app.has_pending_cursor_update() {
         app.wake_untracked();
@@ -612,11 +612,11 @@ pub fn poll_browser(app: &mut dyn BrowserRpcHost) -> bool {
 /// Single-clock, single-lock poll returning `(changed, engine_connected, engine_ready)`.
 /// Shares one `BrowserHost` message slice budget across same-frame re-polls keyed by
 /// `now_clock.to_bits()`.
-pub fn poll_browser_at(app: &mut dyn BrowserRpcHost, now: Instant, now_clock: f64) -> (bool, bool, bool) {
+pub fn poll_browser_at(app: &mut dyn BrowserSurfaceHost, now: Instant, now_clock: f64) -> (bool, bool, bool) {
     poll_browser_inner(app, now, Some(now_clock.to_bits()))
 }
 
-fn poll_browser_inner(app: &mut dyn BrowserRpcHost, now: Instant, frame_clock_bits: Option<u64>) -> (bool, bool, bool) {
+fn poll_browser_inner(app: &mut dyn BrowserSurfaceHost, now: Instant, frame_clock_bits: Option<u64>) -> (bool, bool, bool) {
     super::poll_fast::reconcile_drawn_viewports(app, now);
     super::audio::sync_browser_audio_prefs(app);
     // Every poll comes here: the pane is written only when the engine has something.
@@ -684,7 +684,7 @@ fn poll_browser_inner(app: &mut dyn BrowserRpcHost, now: Instant, frame_clock_bi
                 changed = true;
             }
             if fatal_close {
-                super::rpc::diag_log::log_page_event(
+                super::diag_log::log_page_event(
                     app.persists(), "error", "browser tab closed by fatal proxy failure",
                     Some(closed_id), serde_json::json!({ "fatalClose": true }),
                 );

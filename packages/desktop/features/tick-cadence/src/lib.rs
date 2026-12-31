@@ -12,7 +12,7 @@
 //!   `ensure_wrapped_inbox_wake`, `run_preamble`, and `CadenceCertState` clean-frame certification.
 //! - [`inputs`]: `QuietStamp`, `SlashPollStamp`, and `str_hash`.
 //! - `perf` (`perf-monitor` feature): `PerfPollClock` 4 Hz cadence and trailing-wake state machine.
-//! - [`rpc`]: `is_browser_rpc_quiet_settled`, `hash_pair`, `LineRevealStamp`, and
+//! - [`rpc`]: `hash_pair`, `LineRevealStamp`, and
 //!   `LineRevealQuiet`.
 //! - [`second_clock`]: demand-driven 1 Hz `SecondClock` and `SecondClockUpdate`.
 //! - [`skip_flags`]: `SKIP_*` deferral bitmasks, `QUIET_DYNAMIC_CLEAR_MASK`, `system_skip_flags`,

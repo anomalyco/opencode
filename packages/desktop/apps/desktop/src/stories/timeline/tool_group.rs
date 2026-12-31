@@ -88,8 +88,6 @@ fn tall_tool_part(k: usize) -> Part {
 fn add_tall_group(s: &mut App, session: &str) {
     // Keep one row per execute: flattening changes the trigger to the first nested call.
     s.settings.new_code_mode_timeline = Some(false);
-    let dir = s.session(session).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     let Some(t) = s.transcripts.get_mut(session) else { return };
     for n in 0..8 {
         t.messages.push(Message::User { id: format!("msg_zztallu{n}"), text: format!("Keep going through the reconnect work, pass {n}.").into() });
@@ -248,8 +246,6 @@ fn open_rows(s: &mut App, tx: &mut Play<App>) {
     // call intact so the real Output disclosure is mounted on every replay.
     s.settings.new_code_mode_timeline = Some(false);
     tour(s, Some("c-call_shell_tour"), &[]);
-    let dir = s.session(crate::stories::fixture_ids::TOUR).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     crate::disclosure::set_open(s, &session_view::tools::sub_key(EXECUTE, "output"), false);
     crate::disclosure::set_open(s, &session_view::tools::key(SHELL), false);
     tx.after(0.6, |s, tx| press(s, tx, SHELL));
@@ -341,14 +337,12 @@ fn shell_link(s: &mut App) {
     s.timeline_fx.expanded.extend(["c-call_link_shell".to_owned(), "tool:call_link_shell".to_owned()]);
 }
 
-/// Headless verification scene for `full_codemode` (`opencode#66509`): an `execute` call with
-/// nested calls (one failed), a script file diff in `metadata.files`, and multi-line output.
-fn codemode_scene(s: &mut App, full_codemode: bool, separate: bool) {
+/// Headless verification scene for the flat Code Mode layout (`opencode#66509`): an `execute` call
+/// with nested calls (one failed), a script file diff in `metadata.files`, and multi-line output.
+fn codemode_scene(s: &mut App, separate: bool) {
     crate::stories::scenes::open_scene(s);
     s.finish_stream();
     let session = crate::stories::sid(s);
-    let dir = s.session(&session).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", full_codemode);
     s.settings.new_code_mode_timeline = Some(false);
     if separate {
         s.settings.timeline_detail = session_view::detail::PRESETS[0].2;
@@ -390,14 +384,12 @@ fn codemode_scene(s: &mut App, full_codemode: bool, separate: bool) {
     }
 }
 
-/// Headless verification scene for `opencode#66650`: a `full_codemode` script with `Bun.file`,
+/// Headless verification scene for `opencode#66650`: a Code Mode script with `Bun.file`,
 /// `grep`, and an ignored `Bun.sleep` step renders its group header as "Explored 1 file, 1 search".
 fn codemode_bun_scene(s: &mut App) {
     crate::stories::scenes::open_scene(s);
     s.finish_stream();
     let session = crate::stories::sid(s);
-    let dir = s.session(&session).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     let call = Part::tool(
         "call_exec_bun",
         "execute",
@@ -496,9 +488,8 @@ rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::sce
         long_command(s);
     }),
     ("tools-error", |s| tour(s, Some("c-call_shellerr_tour"), &["tool:call_shellerr_tour"])),
-    ("tools-execute-codemode-off", |s| codemode_scene(s, false, false)),
-    ("tools-execute-codemode-on", |s| codemode_scene(s, true, false)),
-    ("tools-execute-codemode-standalone", |s| codemode_scene(s, true, true)),
+    ("tools-execute-codemode-on", |s| codemode_scene(s, false)),
+    ("tools-execute-codemode-standalone", |s| codemode_scene(s, true)),
     ("tools-execute-codemode-bun", |s| codemode_bun_scene(s)),
     ("tools-running", tour_running),
     ("tools-shell-link", shell_link),
@@ -583,8 +574,6 @@ fn codemode_script_cards_scene(s: &mut App) {
     use serde_json::json;
     let sid = crate::stories::fixture_ids::TOUR;
     tour(s, None, &[]);
-    let dir = s.session(sid).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     s.settings.new_code_mode_timeline = Some(false);
     let Some(t) = s.transcripts.get_mut(sid) else { return };
     let patch_a = "--- a/src/config.ts\n+++ b/src/config.ts\n@@ -1,2 +1,3 @@\n export const timeout = 5000;\n+export const retries = 3;\n export const host = \"api\";\n";
@@ -677,7 +666,7 @@ fn codemode_waiting_shell_scene(s: &mut App) {
     s.timeline_fx.expanded.insert("c-call_cm_wait_shell:call:0".into());
 }
 
-/// Headless verification scene for `opencode#67515`: `full_codemode = true` + Experimental
+/// Headless verification scene for `opencode#67515`: Experimental
 /// `New Code Mode timeline` enabled, flattening an `execute` script into native rows (`Read`,
 /// `Grep`, MCP `Called`, deduplicated `edit` -> separate file diff card) with hover `</>`
 /// `ExecuteDetails` action buttons and 12 pt group spacing.
@@ -686,8 +675,6 @@ fn codemode_flattened_experiment_scene(s: &mut App) {
     use serde_json::json;
     let sid = crate::stories::fixture_ids::TOUR;
     tour(s, None, &[]);
-    let dir = s.session(sid).map(|i| i.directory.clone());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
     s.settings.new_code_mode_timeline = Some(true);
     let Some(t) = s.transcripts.get_mut(sid) else { return };
     let exec = Part::tool(

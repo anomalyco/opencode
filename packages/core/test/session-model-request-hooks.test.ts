@@ -625,6 +625,37 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
     ),
   )
 
+  it.effect("keeps the original line for models outside the release allowlist", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const base = SessionSystemPrompt.BASE_PROMPT
+      const grok = SessionRunnerModel.resolved(
+        languageModel({
+          id: "grok-4.7",
+          provider: "test",
+          api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
+        }),
+        {
+          capabilities: { tools: true, input: ["text"], output: ["text"] },
+          cost: [],
+          limit: { context: 200_000, output: 32_000 },
+        },
+      )
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: grok,
+        system: [SystemPart.make(base)],
+        messages: [],
+        tools: makeTools(["execute", "subagent"]),
+      })
+      expect(prepared.request.system[0]?.text).toBe(base)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { app: { channel: "latest" } })),
+    ),
+  )
+
   it.effect("keeps the original line when execute is not offered or removed by a hook", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service

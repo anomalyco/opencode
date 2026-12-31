@@ -405,8 +405,7 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
-            // Flag off sees exactly the daemon ticket, as on dev.
-            handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
+            handoffPrepared: () => pty.handoffPrepared() || handoff.active(),
             sessionID,
             assistantMessageID,
             agent: loaded.agent.id,

@@ -196,8 +196,10 @@ fn minimax_keeps_thinking_controls_native_to_selected_api() {
 
     let responses = client
         .compile_request(
-            &TextRequest::prompt(provider.responses("MiniMax-M3"), "Hello")
-                .reasoning(opencode_ai::ReasoningEffort::Minimal),
+            &TextRequest::prompt(provider.responses("MiniMax-M3"), "Hello").native(
+                opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Minimal),
+            ),
         )
         .unwrap();
     assert_eq!(responses.body["reasoning"], json!({ "effort": "minimal" }));

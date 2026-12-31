@@ -1,6 +1,6 @@
 export * as ConfigExperimental from "./experimental.js"
 
-import { Record, Schema } from "effect"
+import { Record, Schema, Struct } from "effect"
 import { Machine } from "../machine.js"
 import { NonNegativeInt, optional } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
@@ -21,7 +21,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     description:
       "Enable all flags except opt-in-only flags on any build channel, like OPENCODE_FLAGS=all. Per-flag config settings take precedence over all_flags; false leaves the build defaults in effect.",
   }),
-  ...Record.map(ConfigFlag.registry, (description, key) =>
+  ...Record.map(Struct.omit(ConfigFlag.registry, ["full_codemode"]), (description, key) =>
     Schema.Boolean.pipe(optional).annotate({
       description:
         ConfigFlag.optInOnly.has(key) || ConfigFlag.localOnly.has(key)
@@ -29,6 +29,9 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
           : `${description} Defaults to on in local and dev builds and off in releases.`,
     }),
   ),
+  full_codemode: Schema.Union([Schema.Boolean, Schema.Record(Schema.String, Schema.Boolean)])
+    .pipe(optional)
+    .annotate({ description: ConfigFlag.registry.full_codemode }),
   video_generate: Schema.Union([
     Schema.Boolean,
     Schema.Struct({
