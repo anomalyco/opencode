@@ -7,22 +7,34 @@ import { Wildcard } from "../util/wildcard.js"
 import { ShellScan } from "./scan.js"
 import { ShellSelect } from "./select.js"
 
-// Programs that run the command after their options, each with the options that take the next word as their value.
-const WRAPPERS = new Map<string, readonly string[]>([
-  ["builtin", []],
-  ["command", []],
-  ["doas", ["-a", "-C", "-u"]],
-  ["env", ["-u", "-C", "-P", "--unset", "--chdir"]],
-  ["exec", ["-a"]],
-  ["gtimeout", ["-k", "-s", "--kill-after", "--signal"]],
-  ["nice", ["-n", "--adjustment"]],
-  ["nohup", []],
-  ["setsid", []],
-  ["sudo", ["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-R", "-T", "-U", "--user", "--group", "--chdir"]],
-  ["time", ["-f", "-o", "--format", "--output"]],
-  ["timeout", ["-k", "-s", "--kill-after", "--signal"]],
-  ["xargs", ["-a", "-d", "-E", "-I", "-J", "-L", "-n", "-P", "-R", "-S", "-s"]],
+// Programs that run the command after their options. Each lists the options that take a value: short letters, then
+// long names.
+const WRAPPERS = new Map([
+  ["builtin", ""],
+  ["command", ""],
+  ["doas", "aCu"],
+  ["env", "uCP --unset --chdir"],
+  ["exec", "a"],
+  ["gtimeout", "ks --kill-after --signal"],
+  ["nice", "n --adjustment"],
+  ["nohup", ""],
+  ["setsid", ""],
+  [
+    "sudo",
+    "ugCDhprtRTU --user --group --chdir --chroot --close-from --host --prompt --role --type --other-user --command-timeout",
+  ],
+  ["time", "fo --format --output"],
+  ["timeout", "ks --kill-after --signal"],
+  ["xargs", "adEIJLnPRSs --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var"],
 ])
+
+// Whether the option's value is the next word: `--user root` and `-nu root`, but not `-uroot`.
+function takesNext(option: string, valued: string) {
+  const [short, ...long] = valued.split(" ")
+  if (option.startsWith("--")) return long.includes(option)
+  const at = [...option.slice(1)].findIndex((letter) => short.includes(letter))
+  return at >= 0 && at === option.length - 2
+}
 
 /** Equivalent spellings, one group for the command itself and one for each command a wrapper in it runs. */
 type Spellings = readonly (readonly string[])[]
@@ -56,7 +68,7 @@ export function of(resource: string, shell = "sh"): Spellings {
     const key = powershell ? name.toLowerCase() : name
     const valued = WRAPPERS.get(key)
     // `command -v git` only looks git up.
-    if (!valued || (key === "command" && /^-p*[vV]/.test(words[1] ?? ""))) break
+    if (valued === undefined || (key === "command" && /^-p*[vV]/.test(words[1] ?? ""))) break
     let index = 1
     while (index < words.length) {
       const word = words[index]
@@ -64,7 +76,7 @@ export function of(resource: string, shell = "sh"): Spellings {
         index++
         break
       }
-      if (valued.includes(word)) index += 2
+      if (word.startsWith("-") && takesNext(word, valued)) index += 2
       else if (word.startsWith("-") || /^[A-Za-z_]\w*=/.test(word)) index++
       else break
     }
@@ -86,6 +98,7 @@ function stricter(left: Permission.Effect, right: Permission.Effect) {
 function restriction(rules: Permission.Ruleset, resource: string, spellings: Spellings) {
   if (spellings.length === 0) return "allow"
   const later = rules.slice(rules.findLastIndex((rule) => Wildcard.match(resource, rule.resource)) + 1)
+  if (later.every((rule) => rule.effect === "allow")) return "allow"
   return spellings.reduce<Permission.Effect>(
     (effect, group) =>
       stricter(
@@ -109,20 +122,23 @@ export function judge(base: PermissionPolicy.Policy, resources: readonly string[
   const found = new Map(resources.map((resource) => [resource, of(resource, shell)]))
   const spellings = (resource: string): Spellings => found.get(resource) ?? []
   const rules = PermissionPolicy.relevant(base, "shell")
+  const restrict = (ordered: Permission.Ruleset) =>
+    resources.map((resource) => restriction(ordered, resource, spellings(resource)))
+  const restricted = restrict(rules)
   return {
     spellings,
     evaluate(policy: PermissionPolicy.Policy, layer: Layer = {}) {
-      const ordered = layer.unattended
-        ? [...rules, ...PermissionPolicy.relevant(PermissionPolicy.fromRules(layer.unattended), "shell")]
-        : rules
-      return resources.reduce<Permission.Effect>((effect, resource) => {
-        const extra = restriction(ordered, resource, spellings(resource))
+      const extra = layer.unattended
+        ? restrict([...rules, ...PermissionPolicy.relevant(PermissionPolicy.fromRules(layer.unattended), "shell")])
+        : restricted
+      if (extra.every((effect) => effect === "allow")) return PermissionPolicy.evaluateAll(policy, "shell", resources)
+      return resources.reduce<Permission.Effect>((effect, resource, index) => {
+        const raw = PermissionPolicy.evaluate(policy, "shell", resource).effect
         const approved =
-          extra === "ask" &&
+          extra[index] === "ask" &&
           layer.approvals !== undefined &&
           PermissionPolicy.evaluate(layer.approvals, "shell", resource).effect === "allow"
-        const raw = PermissionPolicy.evaluate(policy, "shell", resource).effect
-        return stricter(effect, approved ? raw : stricter(raw, extra))
+        return stricter(effect, approved ? raw : stricter(raw, extra[index]))
       }, "allow")
     },
   }

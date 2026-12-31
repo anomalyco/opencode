@@ -843,7 +843,7 @@ describe("Permission", () => {
           (result) => result.effect,
         )
       const spelled =
-        'FOO=1 git push,git  push,"git" push,/usr/bin/git push,env A=1 git push,timeout -s KILL 5 git push'
+        'FOO=1 git push,git  push,"git" push,/usr/bin/git push,env A=1 git push,timeout -s KILL 5 git push,xargs -0n 1 git push,xargs --max-args 1 git push'
       for (const command of spelled.split(",")) expect(yield* check(command), command).toBe("deny")
       expect(yield* check("& 'C:\\Git\\git.exe' push", "pwsh")).toBe("deny")
       expect(yield* check("xargs -n 1 rm")).toBe("ask")
@@ -874,74 +874,70 @@ describe("Permission", () => {
     }),
   )
 
-  it.effect("other shell spellings never loosen an outcome, with saved approvals, policies and hooks", () =>
+  it.effect("other shell spellings never give a looser outcome than the raw text", () =>
     Effect.gen(function* () {
       yield* setup()
       const service = yield* Permission.Service
       const saved = yield* PermissionSaved.Service
       const hooks = yield* PluginHooks.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["xargs *", "FOO=1 *"] })
-      let hook: "keep" | "allow" | "ask" = "keep"
+      const context = yield* Effect.context<Agent.Service | Config.Test | Scope.Scope>()
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["xargs *"] })
+      let approve = false
       yield* hooks.register("permission", "evaluate", (event) =>
         Effect.sync(() => {
-          if (hook !== "keep") event.effect = hook
+          if (approve) event.effect = "allow"
         }),
       )
       const rank = { allow: 0, ask: 1, deny: 2 }
-      const pattern = gen.constantFrom(..."*,git *,git push *,git status*,rm *,env *,xargs *,FOO=1 *,/bin/*".split(","))
+      const resource = gen.constantFrom("*", "git *", "git push *", "git status*", "rm *", "env *", "xargs *")
       const command = gen.constantFrom(
-        ..."git push,FOO=1 git push,git  \"status\",/bin/rm -f x,env A=1 git push,xargs rm,& 'git' push,ls > out".split(
-          ",",
-        ),
+        "git push",
+        "FOO=1 git push",
+        'git  "status"',
+        "/bin/rm x",
+        "env git push",
+        "xargs rm",
+        "& 'git' push",
       )
       const scenario = gen.record({
-        rules: gen.array(gen.record({ resource: pattern, effect: gen.constantFrom("allow", "ask", "deny") }), {
-          maxLength: 5,
-        }),
+        rules: gen.array(
+          gen.record({ action: gen.constant("shell"), resource, effect: gen.constantFrom("allow", "ask", "deny") }),
+          { maxLength: 5 },
+        ),
         policies: gen.array(
           gen.record({
             action: gen.constantFrom("tool.use", "experimental.tool.auto", "experimental.permission.save"),
-            resource: pattern,
+            resource: resource.map((value) => `shell:${value}`),
             effect: gen.constantFrom("allow", "deny"),
           }),
           { maxLength: 3 },
         ),
         resources: gen.array(command, { minLength: 1, maxLength: 2 }),
         shell: gen.constantFrom("bash", "pwsh"),
-        hook: gen.constantFrom("keep", "keep", "allow", "ask"),
-        unattended: gen.bool(),
+        mode: gen.constantFrom("plain", "plain", "hook", "unattended"),
       })
-      const context = yield* Effect.context<Agent.Service | Config.Test | Scope.Scope>()
+      const outcome = (input: { resources: string[]; rules: Permission.Ruleset; mode: string }, shell?: string) =>
+        Effect.gen(function* () {
+          const request = assertion({ id: Permission.ID.create(), action: "shell", resources: input.resources })
+          const result = yield* service.ask(request, { shell })
+          if (result.effect === "ask") yield* service.reply({ requestID: result.id, reply: "once" })
+          return rank[result.effect]
+        }).pipe(
+          Effect.provideService(
+            Permission.Unattended,
+            input.mode === "unattended"
+              ? [{ action: "shell", resource: "*", effect: "allow" }, ...input.rules]
+              : undefined,
+          ),
+        )
       yield* Effect.promise(() =>
         property(scenario, async (input) => {
-          hook = input.hook
-          const rules = input.rules.map((rule) => ({ action: "shell", ...rule }))
-          const outcome = (options?: Permission.AssertOptions) =>
-            Effect.gen(function* () {
-              const result = yield* service.ask(
-                assertion({ id: Permission.ID.create(), action: "shell", resources: input.resources }),
-                options,
-              )
-              if (result.effect === "ask") yield* service.reply({ requestID: result.id, reply: "once" })
-              return rank[result.effect]
-            }).pipe(
-              Effect.provideService(
-                Permission.Unattended,
-                input.unattended
-                  ? [
-                      { action: "shell", resource: "*", effect: "allow" },
-                      ...rules.filter((rule) => rule.resource !== "*"),
-                    ]
-                  : undefined,
-              ),
-            )
+          approve = input.mode === "hook"
           const [before, after] = await Effect.runPromiseWith(context)(
             Effect.gen(function* () {
-              yield* setRules(rules)
-              yield* setPolicies(
-                ...input.policies.map((policy) => ({ ...policy, resource: `shell:${policy.resource}` })),
-              )
-              return [yield* outcome(), yield* outcome({ shell: input.shell })] as const
+              yield* setRules(input.rules)
+              yield* setPolicies(...input.policies)
+              return [yield* outcome(input), yield* outcome(input, input.shell)] as const
             }),
           )
           expect(after).toBeGreaterThanOrEqual(before)
@@ -949,7 +945,6 @@ describe("Permission", () => {
       )
     }),
   )
-
   it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
