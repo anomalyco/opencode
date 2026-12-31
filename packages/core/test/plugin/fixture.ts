@@ -1,4 +1,5 @@
 import { Agent } from "@opencode/core/agent"
+import { AgentMailbox } from "@opencode/core/agent-mailbox"
 import { App } from "@opencode/core/app"
 import { Artifact } from "@opencode/core/artifact"
 import { BlobStore } from "@opencode/core/blob-store"
@@ -140,6 +141,7 @@ export const makePluginTestLayer = (
       Plugin.node,
       ProviderRefresh.node,
       Agent.node,
+      AgentMailbox.node,
       Artifact.node,
       AISDK.node,
       Automation.node,
