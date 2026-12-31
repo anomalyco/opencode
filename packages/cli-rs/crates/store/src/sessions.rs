@@ -769,6 +769,10 @@ impl State {
         let previous = self.session(&data.session_id).and_then(|info| info.agent.clone());
         self.edit_info(&data.session_id, |info| info.agent = Some(data.agent.clone()));
         self.touch_selected(&data.session_id);
+        // The session already ran as this agent, so the server records no message.
+        if data.previous.as_ref() == Some(&data.agent) {
+            return;
+        }
         let row = SessionMessageAgentSelected {
             id: from_event(&event.id),
             r#type: tag::AgentSwitched,

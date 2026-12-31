@@ -53,6 +53,23 @@ test("evicts a whole family while preserving metadata and attention", async () =
   }
 })
 
+test("storing the agent a session already ran as updates it without a notice", () => {
+  const setup = fixture()
+  try {
+    setup.emit({
+      id: "evt_agent",
+      created: 1,
+      type: "session.agent.selected",
+      durable: { aggregateID: "ses_parent", seq: 1, version: 1 },
+      data: { sessionID: "ses_parent", agent: "plan", previous: "plan" },
+    })
+    expect(setup.data.session.get("ses_parent")?.agent).toBe("plan")
+    expect(setup.data.session.message.list("ses_parent")).toEqual([])
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("evicting a session retires both the active transcript read and its queued replacement", async () => {
   const requested = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

@@ -1079,6 +1079,8 @@ export function createData(config: CreateDataInput) {
         const previous = store.session.info[event.data.sessionID]?.agent
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "agent", event.data.agent)
+        // The session already ran as this agent, so the server records no message.
+        if (event.data.previous === event.data.agent) return
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "agent-switched",
