@@ -24,6 +24,7 @@ export const view = <View extends Api.AnyApi>(api: Api.Any, modelID: string): Vi
     kind: api.kind,
     baseURL,
     metadataKey: api.metadataKey,
+    ...(api.kind === "language" && api.media !== undefined ? { media: api.media } : {}),
     ...(api.kind === "language" && !isCustom(api) ? { nativeKeys: api.protocol.nativeKeys } : {}),
     with: (patch: never) => view(record.with(patch), modelID),
     [API_INTERNAL]: record,

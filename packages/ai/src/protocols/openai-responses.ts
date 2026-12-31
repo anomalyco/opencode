@@ -477,6 +477,7 @@ const HOSTED_TOOLS = {
 
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: { image: true, pdf: true, audio: true, video: true },
   body: {
     from: fromRequest,
   },

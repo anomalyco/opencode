@@ -15,6 +15,7 @@ import {
   type TextRequest,
   type ToolInputErrorEvent,
 } from "./schema/index.js"
+import { replaceUnsupported } from "./effect-media.js"
 import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
@@ -78,14 +79,17 @@ export const nextRequest = (
   response: TextResponse,
   calls: ReadonlyArray<PendingCall>,
   results: ReadonlyArray<DispatchResult>,
-): TextRequest => ({
-  ...request,
-  toolChoice:
-    request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
-      ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
-      : request.toolChoice,
-  messages: [...request.messages, ...stepMessages(response, calls, results)],
-})
+): TextRequest => {
+  const [assistant, ...tools] = stepMessages(response, calls, results)
+  return {
+    ...request,
+    toolChoice:
+      request.toolChoice?.type === "required" || request.toolChoice?.type === "tool"
+        ? { type: "auto" as const, disableParallelToolUse: request.toolChoice.disableParallelToolUse }
+        : request.toolChoice,
+    messages: [...request.messages, assistant, ...replaceUnsupported(tools, request.model)],
+  }
+}
 
 type UsageCombine = {
   readonly [K in keyof typeof Usage.fields]: (total: Usage[K], step: Usage[K]) => Usage[K]

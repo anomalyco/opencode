@@ -1,5 +1,6 @@
 import { Effect } from "effect"
 import { Base64 } from "effect/encoding"
+import type { Media } from "../../media.js"
 import type { MediaPart } from "../../schema/index.js"
 import { ProviderShared } from "../shared.js"
 
@@ -95,6 +96,14 @@ const VIDEO_FORMATS = new Map<string, VideoFormat>([
   ["video/x-ms-wmv", "wmv"],
   ["video/3gpp", "three_gp"],
 ])
+
+/** Media input support derived directly from Bedrock Converse's format tables. */
+export const support: Media.Support = {
+  image: [...IMAGE_FORMATS.keys()],
+  pdf: true,
+  audio: [...AUDIO_FORMATS.keys()],
+  video: [...VIDEO_FORMATS.keys()],
+}
 
 const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
   ["application/pdf", "pdf"],

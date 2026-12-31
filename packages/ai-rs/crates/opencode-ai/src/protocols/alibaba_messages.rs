@@ -64,6 +64,10 @@ impl LanguageProtocol for AlibabaMessagesProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::IMAGE_PDF_VIDEO)
+    }
+
     fn path(&self) -> &'static str {
         anthropic_messages::PATH
     }

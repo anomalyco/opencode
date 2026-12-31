@@ -6,8 +6,21 @@ import { Media } from "./media.js"
 // `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`,
 // and Effect Schema objects exported as types only where callers need the type.
 
-export { detectMediaType, fromToolFile, image, kindOf, make } from "./media.js"
-export type { AspectRatio, Data, ImageAsset, Info, Inline, Input, Kind, Source } from "./media.js"
+export { replaceUnsupported } from "./effect-media.js"
+export { detectMediaType, fromToolFile, image, kindOf, make, supports } from "./media.js"
+export type {
+  AspectRatio,
+  Data,
+  ImageAsset,
+  Info,
+  Inline,
+  Input,
+  Kind,
+  Source,
+  Support,
+  SupportKind,
+  UnsupportedMedia,
+} from "./media.js"
 
 /**
  * `Media.Asset`, constructed without download `middleware`: pass fetch-typed `middleware` to `from`, `url` and the

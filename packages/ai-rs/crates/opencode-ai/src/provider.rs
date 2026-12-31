@@ -525,6 +525,11 @@ impl Model {
         self.0.modalities.as_ref()
     }
 
+    /// Whether this model and its API support the given input media MIME type.
+    pub fn supports_media(&self, media_type: &str) -> bool {
+        crate::schema::media::supports(self, media_type)
+    }
+
     /// Whether this model's API supports the requested compaction mechanism.
     pub fn can_compact(&self, mechanism: CompactionMechanism) -> bool {
         self.0.api.supports_compaction(mechanism)

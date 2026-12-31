@@ -510,6 +510,10 @@ impl LanguageProtocol for AzureResponsesProtocol {
         OpenAiResponsesProtocol.id()
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        OpenAiResponsesProtocol.media_support()
+    }
+
     fn path(&self) -> &'static str {
         OpenAiResponsesProtocol.path()
     }

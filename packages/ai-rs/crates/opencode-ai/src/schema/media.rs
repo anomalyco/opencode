@@ -68,6 +68,235 @@ pub fn kind_of(media_type: &str) -> MediaKind {
     MediaKind::Other
 }
 
+/// Support rule for one media kind on a language [`Api`](crate::Api).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum MediaSupportRule {
+    /// The API does not encode this media kind.
+    #[default]
+    None,
+    /// The API encodes any MIME subtype of this kind.
+    Any,
+    /// The API encodes only these exact lowercase MIME types.
+    Types(&'static [&'static str]),
+}
+
+impl MediaSupportRule {
+    fn allows(self, essence: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Any => true,
+            Self::Types(types) => types.contains(&essence),
+        }
+    }
+}
+
+/// Per-kind media input support declared by a language [`Api`](crate::Api).
+///
+/// Mirrors `Media.Support` in `@opencode/ai`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct MediaSupport {
+    /// Image (`image/*`) input support.
+    pub image: MediaSupportRule,
+    /// PDF (`application/pdf`) input support.
+    pub pdf: MediaSupportRule,
+    /// Audio (`audio/*`) input support.
+    pub audio: MediaSupportRule,
+    /// Video (`video/*`) input support.
+    pub video: MediaSupportRule,
+}
+
+impl MediaSupport {
+    /// Support for all four media kinds (any subtype).
+    pub const ALL: Self = Self {
+        image: MediaSupportRule::Any,
+        pdf: MediaSupportRule::Any,
+        audio: MediaSupportRule::Any,
+        video: MediaSupportRule::Any,
+    };
+
+    /// Support for image, PDF, and video (no audio).
+    #[cfg(any(proto_open_responses, proto_anthropic_messages))]
+    pub(crate) const IMAGE_PDF_VIDEO: Self = Self {
+        image: MediaSupportRule::Any,
+        pdf: MediaSupportRule::Any,
+        audio: MediaSupportRule::None,
+        video: MediaSupportRule::Any,
+    };
+}
+
+/// Metadata passed to the formatter in [`replace_unsupported_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedMedia<'a> {
+    /// Declared MIME type of the omitted media part or tool-result file.
+    pub media_type: &'a str,
+    /// Optional filename associated with the omitted item.
+    pub filename: Option<&'a str>,
+}
+
+fn mime_essence(value: &str) -> String {
+    value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn support_kind(essence: &str) -> Option<&'static str> {
+    if essence == "application/pdf" {
+        return Some("pdf");
+    }
+    match kind_of(essence) {
+        MediaKind::Image => Some("image"),
+        MediaKind::Audio => Some("audio"),
+        MediaKind::Video => Some("video"),
+        MediaKind::Document | MediaKind::Other => None,
+    }
+}
+
+/// Whether `model` (its API's declared [`MediaSupport`] and its input modalities, when present)
+/// accepts `media_type`.
+///
+/// Undeclared `api.media()` or `model.modalities()` are treated as permissive so custom APIs and
+/// unknown models are not rejected. Mirrors `Media.supports` in `@opencode/ai`.
+pub fn supports(model: &crate::provider::Model, media_type: &str) -> bool {
+    let essence = mime_essence(media_type);
+    let Some(kind) = support_kind(&essence) else {
+        return false;
+    };
+    if let Some(declared) = model.api().media() {
+        let rule = match kind {
+            "image" => declared.image,
+            "pdf" => declared.pdf,
+            "audio" => declared.audio,
+            _ => declared.video,
+        };
+        if !rule.allows(&essence) {
+            return false;
+        }
+    }
+    let Some(modalities) = model.modalities() else {
+        return true;
+    };
+    modalities.input.iter().any(|entry| {
+        let normalized = mime_essence(entry);
+        normalized == kind || normalized == essence
+    })
+}
+
+fn map_changed<T: Clone>(items: &[T], mut f: impl FnMut(&T) -> Option<T>) -> Option<Vec<T>> {
+    let mut out: Option<Vec<T>> = None;
+    for (i, item) in items.iter().enumerate() {
+        match f(item) {
+            Some(updated) => {
+                let buf = out.get_or_insert_with(|| items[..i].to_vec());
+                buf.push(updated);
+            }
+            None => {
+                if let Some(buf) = &mut out {
+                    buf.push(item.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Replace media parts and tool-result file items that `model` does not support with
+/// `[Unsupported <mediaType> omitted]`.
+///
+/// Returns `Cow::Borrowed(messages)` with no cloning when nothing is replaced.
+/// Mirrors `Media.replaceUnsupported` in `@opencode/ai`.
+pub fn replace_unsupported<'a>(
+    messages: &'a [crate::schema::messages::Message],
+    model: &crate::provider::Model,
+) -> Cow<'a, [crate::schema::messages::Message]> {
+    replace_unsupported_with(messages, model, |info| {
+        format!("[Unsupported {} omitted]", info.media_type)
+    })
+}
+
+/// Like [`replace_unsupported`], using `format` to render each omitted item's replacement text.
+pub fn replace_unsupported_with<'a>(
+    messages: &'a [crate::schema::messages::Message],
+    model: &crate::provider::Model,
+    mut format: impl FnMut(UnsupportedMedia<'_>) -> String,
+) -> Cow<'a, [crate::schema::messages::Message]> {
+    use crate::schema::messages::{
+        AssistantContentPart, AssistantMessage, Message, TextPart, ToolMessage, ToolResultPart,
+        UserContentPart, UserMessage,
+    };
+    use crate::schema::tools::{ToolResultContentPart, ToolResultValue};
+
+    let replace_tool_result = |part: &ToolResultPart,
+                               fmt: &mut dyn FnMut(UnsupportedMedia<'_>) -> String|
+     -> Option<ToolResultPart> {
+        let ToolResultValue::Content { value } = &part.result else {
+            return None;
+        };
+        let next = map_changed(value, |item| match item {
+            ToolResultContentPart::File { mime, filename, .. } if !supports(model, mime) => {
+                Some(ToolResultContentPart::Text {
+                    text: fmt(UnsupportedMedia {
+                        media_type: mime,
+                        filename: filename.as_deref(),
+                    }),
+                })
+            }
+            _ => None,
+        })?;
+        let mut updated = part.clone();
+        updated.result = ToolResultValue::Content { value: next };
+        Some(updated)
+    };
+
+    let replaced = map_changed(messages, |message| match message {
+        Message::System(_) => None,
+        Message::User(msg) => {
+            let content = map_changed(&msg.content, |part| match part {
+                UserContentPart::Media(m) if !supports(model, &m.media.media_type) => Some(
+                    UserContentPart::Text(TextPart::new(format(UnsupportedMedia {
+                        media_type: &m.media.media_type,
+                        filename: m.filename.as_deref(),
+                    }))),
+                ),
+                _ => None,
+            })?;
+            Some(Message::User(UserMessage {
+                content,
+                native: msg.native.clone(),
+            }))
+        }
+        Message::Assistant(msg) => {
+            let content = map_changed(&msg.content, |part| match part {
+                AssistantContentPart::Media(m) if !supports(model, &m.media.media_type) => Some(
+                    AssistantContentPart::Text(TextPart::new(format(UnsupportedMedia {
+                        media_type: &m.media.media_type,
+                        filename: m.filename.as_deref(),
+                    }))),
+                ),
+                AssistantContentPart::ToolResult(tr) => {
+                    replace_tool_result(tr, &mut format).map(AssistantContentPart::ToolResult)
+                }
+                _ => None,
+            })?;
+            Some(Message::Assistant(AssistantMessage {
+                content,
+                native: msg.native.clone(),
+            }))
+        }
+        Message::Tool(msg) => {
+            let content = map_changed(&msg.content, |tr| replace_tool_result(tr, &mut format))?;
+            Some(Message::Tool(ToolMessage { content }))
+        }
+    });
+
+    match replaced {
+        Some(owned) => Cow::Owned(owned),
+        None => Cow::Borrowed(messages),
+    }
+}
+
 /// Container-independent facts about a media payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MediaInfo {
@@ -949,5 +1178,286 @@ mod tests {
             assert!(MediaAsset::parse_data_url(input).is_none());
             assert!(MediaAsset::from_data_url(input).is_err());
         }
+    }
+    #[test]
+    fn supports_and_replace_unsupported_match_ts_semantics() {
+        use crate::api::Api;
+        use crate::provider::{ModelDefinition, Provider};
+        use crate::schema::events::EventStream;
+        use crate::schema::messages::{
+            AssistantContentPart, AssistantMessage, MediaPart, Message, TextPart, ToolResultPart,
+            UserContentPart, UserMessage,
+        };
+        use crate::schema::options::ModelModalities;
+        use crate::schema::tools::{ToolResultContentPart, ToolResultValue};
+
+        let custom = Provider::builder("custom")
+            .api(Api::custom_language("custom", |_| {
+                Ok(EventStream::new(futures_util::stream::empty()))
+            }))
+            .build()
+            .unwrap();
+        let permissive = custom.try_model("m").unwrap();
+        assert_eq!(permissive.api().media(), None);
+        assert!(permissive.supports_media("image/png"));
+        assert!(permissive.supports_media("audio/wav"));
+        assert!(!permissive.supports_media("application/octet-stream"));
+
+        let restricted = custom
+            .try_model_with(
+                "m",
+                ModelDefinition {
+                    modalities: Some(ModelModalities {
+                        input: vec!["text".into(), "image/png".into(), "application/pdf".into()],
+                        output: vec!["text".into()],
+                    }),
+                    ..ModelDefinition::default()
+                },
+            )
+            .unwrap();
+        assert!(supports(&restricted, " IMAGE/PNG ; charset=binary "));
+        assert!(!supports(&restricted, "image/gif"));
+        assert!(supports(&restricted, "application/pdf"));
+        assert!(!supports(&restricted, "video/mp4"));
+
+        let ok_messages = vec![Message::User(UserMessage::new(vec![
+            UserContentPart::Media(MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))),
+        ]))];
+        assert!(matches!(
+            replace_unsupported(&ok_messages, &restricted),
+            Cow::Borrowed(_)
+        ));
+
+        let mut gif = MediaPart::new(MediaAsset::from_base64("AQID", "image/gif"));
+        gif.filename = Some("cat.gif".into());
+        let messages = vec![
+            Message::User(UserMessage::new(vec![UserContentPart::Media(gif)])),
+            Message::Assistant(AssistantMessage::new(vec![
+                AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                    "AQID",
+                    "audio/wav",
+                ))),
+                AssistantContentPart::ToolResult(ToolResultPart {
+                    id: "c0".into(),
+                    name: "fetch".into(),
+                    namespace: None,
+                    result: ToolResultValue::Content {
+                        value: vec![ToolResultContentPart::File {
+                            uri: Some("data:video/mp4;base64,AQID".into()),
+                            data: None,
+                            mime: "video/mp4".into(),
+                            filename: Some("clip.mp4".into()),
+                        }],
+                    },
+                    running: None,
+                    provider_executed: None,
+                    cache: None,
+                    native: None,
+                }),
+            ])),
+            Message::tool(ToolResultPart {
+                id: "c1".into(),
+                name: "read".into(),
+                namespace: None,
+                result: ToolResultValue::Content {
+                    value: vec![
+                        ToolResultContentPart::File {
+                            uri: Some("data:image/png;base64,AQID".into()),
+                            data: None,
+                            mime: "image/png".into(),
+                            filename: None,
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:audio/ogg;base64,AQID".into()),
+                            data: None,
+                            mime: "audio/ogg".into(),
+                            filename: None,
+                        },
+                    ],
+                },
+                running: None,
+                provider_executed: None,
+                cache: None,
+                native: None,
+            }),
+        ];
+
+        let replaced = replace_unsupported(&messages, &restricted);
+        assert!(matches!(replaced, Cow::Owned(_)));
+        assert_eq!(
+            replaced[0],
+            Message::User(UserMessage::new(vec![UserContentPart::Text(
+                TextPart::new("[Unsupported image/gif omitted]")
+            )]))
+        );
+        let Message::Assistant(asst) = &replaced[1] else {
+            panic!("expected assistant");
+        };
+        assert_eq!(
+            asst.content[0],
+            AssistantContentPart::Text(TextPart::new("[Unsupported audio/wav omitted]"))
+        );
+        let AssistantContentPart::ToolResult(tr) = &asst.content[1] else {
+            panic!("expected tool result");
+        };
+        assert_eq!(
+            tr.result,
+            ToolResultValue::Content {
+                value: vec![ToolResultContentPart::Text {
+                    text: "[Unsupported video/mp4 omitted]".into(),
+                }],
+            }
+        );
+        let Message::Tool(tool_msg) = &replaced[2] else {
+            panic!("expected tool");
+        };
+        assert_eq!(
+            tool_msg.content[0].result,
+            ToolResultValue::Content {
+                value: vec![
+                    ToolResultContentPart::File {
+                        uri: Some("data:image/png;base64,AQID".into()),
+                        data: None,
+                        mime: "image/png".into(),
+                        filename: None,
+                    },
+                    ToolResultContentPart::Text {
+                        text: "[Unsupported audio/ogg omitted]".into(),
+                    },
+                ],
+            }
+        );
+
+        let custom_fmt = replace_unsupported_with(&messages[..1], &restricted, |info| {
+            format!(
+                "dropped:{}:{}",
+                info.filename.unwrap_or(""),
+                info.media_type
+            )
+        });
+        assert_eq!(
+            custom_fmt[0],
+            Message::User(UserMessage::new(vec![UserContentPart::Text(
+                TextPart::new("dropped:cat.gif:image/gif")
+            )]))
+        );
+    }
+
+    #[cfg(feature = "all-providers")]
+    #[test]
+    fn protocol_media_support_and_loop_fallback() {
+        use crate::agent_loop::next_request;
+        use crate::provider::Provider;
+        use crate::schema::events::TextResponse;
+        use crate::schema::finish::{FinishDetails, FinishReason};
+        use crate::schema::messages::{
+            AssistantMessage, MediaPart, Message, ToolCallPart, UserContentPart, UserMessage,
+        };
+        use crate::schema::request::TextRequest;
+        use crate::schema::tools::{ToolResultContentPart, ToolResultValue};
+        use crate::tool::{DispatchResult, PendingCall};
+
+        assert_eq!(
+            crate::apis::chat_completions().media(),
+            Some(MediaSupport::ALL)
+        );
+        assert_eq!(
+            crate::apis::responses().media(),
+            Some(MediaSupport::IMAGE_PDF_VIDEO)
+        );
+        assert_eq!(
+            crate::protocols::openai_responses::api().media(),
+            Some(MediaSupport::ALL)
+        );
+        assert_eq!(
+            crate::protocols::meta_responses::api().media(),
+            Some(MediaSupport::ALL)
+        );
+        assert_eq!(
+            crate::protocols::xai_responses::api().media(),
+            Some(MediaSupport::IMAGE_PDF_VIDEO)
+        );
+        assert_eq!(
+            crate::apis::messages().media(),
+            Some(MediaSupport::IMAGE_PDF_VIDEO)
+        );
+        assert_eq!(crate::apis::gemini().media(), Some(MediaSupport::ALL));
+        assert_eq!(crate::apis::interactions().media(), Some(MediaSupport::ALL));
+        assert_eq!(
+            crate::apis::mistral_chat().media().unwrap().video,
+            MediaSupportRule::None
+        );
+        assert_eq!(
+            crate::apis::cohere_chat().media().unwrap().pdf,
+            MediaSupportRule::None
+        );
+
+        let bedrock = Provider::builder("bedrock")
+            .api(crate::apis::converse())
+            .build()
+            .unwrap()
+            .try_model("nova")
+            .unwrap();
+        assert!(bedrock.supports_media("image/png"));
+        assert!(!bedrock.supports_media("image/svg+xml"));
+        assert!(bedrock.supports_media("audio/wav; codecs=1"));
+        assert!(!bedrock.supports_media("audio/aiff"));
+
+        let cohere = Provider::builder("cohere")
+            .api(crate::apis::cohere_chat())
+            .build()
+            .unwrap()
+            .try_model("command")
+            .unwrap();
+        let user = Message::User(UserMessage::new(vec![UserContentPart::Media(
+            MediaPart::new(MediaAsset::from_base64("UklGRg==", "audio/wav")),
+        )]));
+        let req = TextRequest::messages(cohere, vec![user.clone()]);
+        let call = ToolCallPart {
+            id: "c1".into(),
+            name: "read".into(),
+            namespace: None,
+            input: serde_json::json!({}),
+            provider_executed: None,
+            cache: None,
+            native: None,
+        };
+        let resp = TextResponse {
+            message: AssistantMessage::new(vec![]),
+            usage: None,
+            finish: FinishDetails::new(FinishReason::ToolCalls),
+        };
+        let next = next_request(
+            &req,
+            &resp,
+            &[PendingCall {
+                call,
+                error: None,
+                result: None,
+            }],
+            &[DispatchResult {
+                result: ToolResultValue::Content {
+                    value: vec![ToolResultContentPart::File {
+                        uri: Some("data:application/pdf;base64,JVBERg==".into()),
+                        data: None,
+                        mime: "application/pdf".into(),
+                        filename: None,
+                    }],
+                },
+                events: Vec::new(),
+            }],
+        );
+        assert_eq!(next.messages[0], user);
+        let Message::Tool(tool_msg) = &next.messages[2] else {
+            panic!("expected tool message");
+        };
+        assert_eq!(
+            tool_msg.content[0].result,
+            ToolResultValue::Content {
+                value: vec![ToolResultContentPart::Text {
+                    text: "[Unsupported application/pdf omitted]".into(),
+                }],
+            }
+        );
     }
 }

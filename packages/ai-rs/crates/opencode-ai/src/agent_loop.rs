@@ -238,9 +238,13 @@ fn advance_request(
         }),
         other => other,
     };
-    request
-        .messages
-        .extend(step_messages(response, calls, results));
+    let mut step = step_messages(response, calls, results);
+    let tool_messages = step.split_off(1);
+    request.messages.extend(step);
+    match crate::schema::media::replace_unsupported(&tool_messages, &request.model) {
+        std::borrow::Cow::Borrowed(_) => request.messages.extend(tool_messages),
+        std::borrow::Cow::Owned(replaced) => request.messages.extend(replaced),
+    }
     request
 }
 

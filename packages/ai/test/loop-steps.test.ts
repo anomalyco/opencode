@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { ai, StreamEvent, Message, Usage } from "../src/effect.js"
+import { ai, Media, StreamEvent, Message, Usage } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
 import { addUsage, nextRequest, pendingCalls } from "../src/loop.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
@@ -33,7 +33,6 @@ describe("pendingCalls", () => {
   test("returns nothing when the step hit the output token limit", () => {
     expect(pendingCalls(cutOff(read, invalid), [invalid])).toEqual([])
   })
-
 })
 
 describe("nextRequest", () => {
@@ -58,6 +57,44 @@ describe("nextRequest", () => {
 
     expect(nextRequest(request, response, calls, results).toolChoice?.type).toBe("auto")
     expect(nextRequest(request, response, calls, results).messages[1].content).toEqual([calls[0].call])
+  })
+  test("replaces unsupported media in new tool results without altering user messages", () => {
+    const textOnly = languageModel({
+      id: "text-only",
+      provider: "fixture",
+      api: OpenAIChat.api,
+      modalities: { input: ["text", "image/png"], output: ["text"] },
+    })
+    const user = Message.user([{ type: "media", media: Media.base64("AQID", "image/gif") }])
+    const request = ai.request({ model: textOnly, messages: [user] })
+    const response = step(read)
+    const results = [
+      {
+        result: {
+          type: "content" as const,
+          value: [
+            { type: "file" as const, uri: "data:image/png;base64,AQID", mime: "image/png" },
+            { type: "file" as const, uri: "data:audio/wav;base64,UklGRg==", mime: "audio/wav" },
+          ],
+        },
+        events: [],
+      },
+    ]
+    const next = nextRequest(request, response, [{ call: read }], results)
+    expect(next.messages[0]).toBe(user)
+    expect(next.messages[2]).toEqual(
+      Message.tool({
+        id: "call-1",
+        name: "read_file",
+        result: {
+          type: "content",
+          value: [
+            { type: "file", uri: "data:image/png;base64,AQID", mime: "image/png" },
+            { type: "text", text: "[Unsupported audio/wav omitted]" },
+          ],
+        },
+      }),
+    )
   })
 })
 

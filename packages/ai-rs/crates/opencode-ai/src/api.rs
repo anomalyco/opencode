@@ -215,6 +215,11 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         BTreeMap::new()
     }
 
+    /// Media input kinds this protocol encodes, or `None` when undeclared.
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        None
+    }
+
     /// Default tool JSON Schema sanitizer for every model on this protocol unless overridden.
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
         None
@@ -672,6 +677,14 @@ impl Api {
     /// Wire-compatibility flags for this item.
     pub fn compatibility(&self) -> &Compatibility {
         &self.overrides.compatibility
+    }
+
+    /// Media input support declared by this language API, or `None` when undeclared.
+    pub fn media(&self) -> Option<crate::MediaSupport> {
+        match &self.implementation {
+            ApiImpl::Language(p) => p.media_support(),
+            _ => None,
+        }
     }
 
     /// Whether this API supports the given compaction mechanism.

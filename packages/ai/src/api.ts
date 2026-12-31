@@ -2,6 +2,7 @@ import { Effect, Stream } from "effect"
 import type { HttpClientError } from "effect/http"
 import type { DecisionCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
 import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
+import type { Support } from "./media.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
 import { resolveApiKey } from "./route/credential.js"
@@ -136,6 +137,8 @@ export interface LanguageApi<
   Options extends NativeOptions = NativeOptions,
   Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > extends Ref<Name, "language"> {
+  /** Media input kinds this API encodes; unset when undeclared (such as custom APIs from `Api.make`). */
+  readonly media?: Support
   /**
    * A copy with `settings` applied; the type argument names the provider options its models take. A method, so an API
    * from the Promise entry, whose `with` takes only a string `baseURL`, is one too.
@@ -338,6 +341,7 @@ export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> =
   readonly path: EndpointPart<Body>
   readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   readonly capabilities?: ByModel<Capabilities>
+  readonly media?: Support
   readonly compact?: Compact
 } & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
   | { readonly transport: Transport<Body, any, Frame>; readonly framing?: never }
@@ -407,6 +411,7 @@ export function http(
     headers: input.headers,
     transport: input.transport ?? HttpTransport.httpJson({ framing: input.framing }),
     capabilities: input.capabilities,
+    media: input.media ?? input.protocol.media,
     compact: input.compact,
     with: withLanguage as Http["with"],
   }

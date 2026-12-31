@@ -220,6 +220,10 @@ impl LanguageProtocol for GeminiProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         "/models/{model}:streamGenerateContent?alt=sse"
     }

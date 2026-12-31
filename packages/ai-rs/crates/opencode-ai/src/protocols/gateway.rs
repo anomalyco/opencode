@@ -55,6 +55,10 @@ impl LanguageProtocol for GatewayProtocol {
         self.id
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        self.inner.media_support()
+    }
+
     fn path(&self) -> &'static str {
         self.inner.path()
     }

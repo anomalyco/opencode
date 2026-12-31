@@ -890,12 +890,10 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
         })
       const next = (resume: Resume) =>
         Stream.unwrap(
-          sse
-            .prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken: resume.token } })
-            .pipe(
-              Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
-              Effect.map((execution) => respond(execution, resume)),
-            ),
+          sse.prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken: resume.token } }).pipe(
+            Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
+            Effect.map((execution) => respond(execution, resume)),
+          ),
         )
       const first = yield* sse.execute(prepared.http, request, runtime)
       return {
@@ -917,6 +915,7 @@ export const nativeKeys = Object.keys(Options.fields)
 
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: { image: true, pdf: true, audio: true, video: true },
   body: {
     from: fromRequest,
   },

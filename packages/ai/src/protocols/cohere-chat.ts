@@ -324,6 +324,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
 
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: { image: true },
   body: { from: fromRequest },
   nativeKeys: Object.keys(Options.fields),
   stream: {

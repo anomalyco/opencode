@@ -35,6 +35,10 @@ impl LanguageProtocol for MantleMessagesProtocol {
         AnthropicMessagesProtocol.id()
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        AnthropicMessagesProtocol.media_support()
+    }
+
     fn path(&self) -> &'static str {
         anthropic_messages::PATH
     }

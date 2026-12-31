@@ -131,6 +131,10 @@ impl LanguageProtocol for AlibabaChatProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         "/chat/completions"
     }

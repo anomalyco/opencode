@@ -311,6 +311,10 @@ impl LanguageProtocol for BedrockConverseProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(MEDIA_SUPPORT)
+    }
+
     fn path(&self) -> &'static str {
         "/converse-stream"
     }
@@ -534,50 +538,88 @@ impl BedrockBreakpoints {
 // Bedrock Media Lowering
 // =============================================================================
 
-fn image_format(mime: &str) -> Option<&'static str> {
-    match mime {
-        "image/png" => Some("png"),
-        "image/jpeg" | "image/jpg" => Some("jpeg"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        _ => None,
+const IMAGE_FORMATS: [(&str, &str); 5] = [
+    ("image/png", "png"),
+    ("image/jpeg", "jpeg"),
+    ("image/jpg", "jpeg"),
+    ("image/gif", "gif"),
+    ("image/webp", "webp"),
+];
+
+const AUDIO_FORMATS: [(&str, &str); 21] = [
+    // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
+    ("audio/mpeg", "mp3"),
+    ("audio/mp3", "mp3"),
+    ("audio/wav", "wav"),
+    ("audio/x-wav", "wav"),
+    ("audio/wave", "wav"),
+    ("audio/vnd.wave", "wav"),
+    ("audio/opus", "opus"),
+    ("audio/aac", "aac"),
+    ("audio/x-aac", "x-aac"),
+    ("audio/flac", "flac"),
+    ("audio/x-flac", "flac"),
+    ("audio/mp4", "mp4"),
+    ("audio/ogg", "ogg"),
+    ("audio/mkv", "mkv"),
+    ("audio/mka", "mka"),
+    ("audio/x-matroska", "mka"),
+    ("audio/m4a", "m4a"),
+    ("audio/x-m4a", "m4a"),
+    ("audio/mpga", "mpga"),
+    ("audio/pcm", "pcm"),
+    ("audio/webm", "webm"),
+];
+
+const VIDEO_FORMATS: [(&str, &str); 9] = [
+    ("video/x-matroska", "mkv"),
+    ("video/quicktime", "mov"),
+    ("video/mp4", "mp4"),
+    ("video/webm", "webm"),
+    ("video/x-flv", "flv"),
+    ("video/mpeg", "mpeg"),
+    ("video/mpg", "mpg"),
+    ("video/x-ms-wmv", "wmv"),
+    ("video/3gpp", "three_gp"),
+];
+
+const fn format_mimes<const N: usize>(
+    table: &[(&'static str, &'static str); N],
+) -> [&'static str; N] {
+    let mut out = [""; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = table[i].0;
+        i += 1;
     }
+    out
+}
+
+const IMAGE_MIMES: [&str; IMAGE_FORMATS.len()] = format_mimes(&IMAGE_FORMATS);
+const AUDIO_MIMES: [&str; AUDIO_FORMATS.len()] = format_mimes(&AUDIO_FORMATS);
+const VIDEO_MIMES: [&str; VIDEO_FORMATS.len()] = format_mimes(&VIDEO_FORMATS);
+
+const MEDIA_SUPPORT: crate::MediaSupport = crate::MediaSupport {
+    image: crate::MediaSupportRule::Types(&IMAGE_MIMES),
+    pdf: crate::MediaSupportRule::Any,
+    audio: crate::MediaSupportRule::Types(&AUDIO_MIMES),
+    video: crate::MediaSupportRule::Types(&VIDEO_MIMES),
+};
+
+fn lookup_format(table: &[(&str, &'static str)], mime: &str) -> Option<&'static str> {
+    table.iter().find(|(k, _)| *k == mime).map(|(_, v)| *v)
+}
+
+fn image_format(mime: &str) -> Option<&'static str> {
+    lookup_format(&IMAGE_FORMATS, mime)
 }
 
 fn audio_format(mime: &str) -> Option<&'static str> {
-    match mime.split(';').next()?.trim() {
-        // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
-        "audio/mpeg" | "audio/mp3" => Some("mp3"),
-        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
-        "audio/opus" => Some("opus"),
-        "audio/aac" => Some("aac"),
-        "audio/x-aac" => Some("x-aac"),
-        "audio/flac" | "audio/x-flac" => Some("flac"),
-        "audio/mp4" => Some("mp4"),
-        "audio/ogg" => Some("ogg"),
-        "audio/mkv" => Some("mkv"),
-        "audio/mka" | "audio/x-matroska" => Some("mka"),
-        "audio/m4a" | "audio/x-m4a" => Some("m4a"),
-        "audio/mpga" => Some("mpga"),
-        "audio/pcm" => Some("pcm"),
-        "audio/webm" => Some("webm"),
-        _ => None,
-    }
+    lookup_format(&AUDIO_FORMATS, mime.split(';').next()?.trim())
 }
 
 fn video_format(mime: &str) -> Option<&'static str> {
-    match mime {
-        "video/x-matroska" => Some("mkv"),
-        "video/quicktime" => Some("mov"),
-        "video/mp4" => Some("mp4"),
-        "video/webm" => Some("webm"),
-        "video/x-flv" => Some("flv"),
-        "video/mpeg" => Some("mpeg"),
-        "video/mpg" => Some("mpg"),
-        "video/x-ms-wmv" => Some("wmv"),
-        "video/3gpp" => Some("three_gp"),
-        _ => None,
-    }
+    lookup_format(&VIDEO_FORMATS, mime)
 }
 
 fn document_format(mime: &str) -> Option<&'static str> {

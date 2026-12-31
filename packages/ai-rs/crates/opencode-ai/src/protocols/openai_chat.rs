@@ -348,6 +348,10 @@ impl LanguageProtocol for OpenAiChatProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         "/chat/completions"
     }

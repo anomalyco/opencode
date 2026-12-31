@@ -6,6 +6,7 @@ import { ProviderID } from "./schema/ids.js"
 import { AIError } from "./schema/errors.js"
 import { NativeMetadata } from "./schema/options.js"
 import { assetState, stateOf } from "./media-state.js"
+import type { Model } from "./model.js"
 import type { HttpMiddleware } from "./route/executor.js"
 import { detectMediaType } from "./utils/media-type.js"
 
@@ -70,6 +71,52 @@ export const kindOf = (mediaType: string): Kind => {
   if (lower.startsWith("audio/")) return "audio"
   if (lower === "application/pdf" || lower.startsWith("text/")) return "document"
   return "other"
+}
+
+/** Media input kinds a language API can declare in `Support`. */
+export type SupportKind = Extract<Kind, "image" | "audio" | "video"> | "pdf"
+
+/**
+ * Per-kind media input support on a language API: `true` for any subtype, or an exact lowercase MIME allowlist.
+ * Omitted kinds are unsupported.
+ */
+export type Support = Readonly<Partial<Record<SupportKind, true | ReadonlyArray<string>>>>
+
+/** Metadata passed to the formatter in `Media.replaceUnsupported`. */
+export interface UnsupportedMedia {
+  readonly mediaType: string
+  readonly filename?: string
+}
+
+const mimeEssence = (value: string) => value.split(";", 1)[0].trim().toLowerCase()
+
+const supportKind = (essence: string): SupportKind | undefined => {
+  if (essence === "application/pdf") return "pdf"
+  const kind = kindOf(essence)
+  return kind === "image" || kind === "audio" || kind === "video" ? kind : undefined
+}
+
+/**
+ * Whether `model` (its API's declared `media` support and its `modalities.input`, when present) accepts `mediaType`.
+ * Undeclared `api.media` or `modalities.input` are treated as permissive so custom APIs and unknown models are not
+ * rejected.
+ */
+export const supports = (model: Pick<Model, "api" | "modalities">, mediaType: string): boolean => {
+  const essence = mimeEssence(mediaType)
+  const kind = supportKind(essence)
+  if (kind === undefined) return false
+  const declared = model.api.media
+  if (declared !== undefined) {
+    const rule = declared[kind]
+    if (rule === undefined) return false
+    if (rule !== true && !rule.includes(essence)) return false
+  }
+  const input = model.modalities?.input
+  if (input === undefined) return true
+  return input.some((entry) => {
+    const normalized = mimeEssence(entry)
+    return normalized === kind || normalized === essence
+  })
 }
 
 /** Container-independent facts about the payload; raw PCM audio relies on these because it has no header. */

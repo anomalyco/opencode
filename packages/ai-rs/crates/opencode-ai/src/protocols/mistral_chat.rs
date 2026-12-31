@@ -47,6 +47,15 @@ impl LanguageProtocol for MistralChatProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport {
+            image: crate::MediaSupportRule::Any,
+            pdf: crate::MediaSupportRule::Any,
+            audio: crate::MediaSupportRule::Any,
+            video: crate::MediaSupportRule::None,
+        })
+    }
+
     fn path(&self) -> &'static str {
         PATH
     }

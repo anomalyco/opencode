@@ -62,6 +62,10 @@ impl LanguageProtocol for OpenRouterChatProtocol {
         "openrouter-chat"
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         "/chat/completions"
     }
@@ -155,6 +159,10 @@ struct OpenRouterResponsesProtocol;
 impl LanguageProtocol for OpenRouterResponsesProtocol {
     fn id(&self) -> &'static str {
         "openrouter-responses"
+    }
+
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::IMAGE_PDF_VIDEO)
     }
 
     fn path(&self) -> &'static str {

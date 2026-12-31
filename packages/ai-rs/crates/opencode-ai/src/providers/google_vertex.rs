@@ -860,6 +860,10 @@ impl LanguageProtocol for VertexGeminiProtocol {
         gemini::ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         "/models/{model}:streamGenerateContent?alt=sse"
     }
@@ -924,6 +928,10 @@ impl LanguageProtocol for VertexInteractionsProtocol {
         google_interactions::ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         "/interactions"
     }
@@ -979,6 +987,10 @@ struct VertexMessagesProtocol;
 impl LanguageProtocol for VertexMessagesProtocol {
     fn id(&self) -> &'static str {
         anthropic_messages::AnthropicMessagesProtocol.id()
+    }
+
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        anthropic_messages::AnthropicMessagesProtocol.media_support()
     }
 
     fn path(&self) -> &'static str {
@@ -1038,6 +1050,10 @@ struct VertexMistralProtocol;
 impl LanguageProtocol for VertexMistralProtocol {
     fn id(&self) -> &'static str {
         mistral_chat::MistralChatProtocol.id()
+    }
+
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        mistral_chat::MistralChatProtocol.media_support()
     }
 
     fn path(&self) -> &'static str {

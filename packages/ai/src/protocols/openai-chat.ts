@@ -1500,6 +1500,7 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
  */
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: { image: true, pdf: true, audio: true, video: true },
   body: {
     from: fromRequest,
   },

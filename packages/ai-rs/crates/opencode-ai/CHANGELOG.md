@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Protocol media support:** added `Api::media()` (`MediaSupport` / `MediaSupportRule`) across built-in language protocols, `Model::supports_media` / `schema::media::supports`, `schema::media::replace_unsupported` and `replace_unsupported_with` (`Cow`-backed, zero-clone when unchanged), and automatic replacement of unsupported media in tool-result messages produced during `agent_loop`.
 - **Default-on retries:** added automatic retries (`max_retries = 2`, jittered 2s–10s backoff, `retry_after` honored, `max_delay = 60s`, timeout cap of 3, pre-first-event only for streams/loops, unexecuted-only for billed one-shot calls) via `RetryOptions`, `RetryEvent`, `RetryPolicy`, `ClientBuilder::retry` / `no_retry`, and per-call `.retry(...)` / `.no_retry()` on `RunOptions`, `LoopOptions`, and retryable call builders; marked permanent TLS certificate failures as non-retryable on `AiErrorReason::Network`.
 - **Gemini (Google provider):** mapped `CachePolicy::None` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
 - **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
