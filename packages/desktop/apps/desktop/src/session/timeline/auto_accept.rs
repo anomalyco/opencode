@@ -58,7 +58,7 @@ impl AutoAcceptHost for App {
     }
 
     fn reply_permission(&mut self, id: &str, decision: &str) {
-        App::reply_permission(self, id, decision);
+        App::auto_reply_permission(self, id, decision);
     }
 }
 

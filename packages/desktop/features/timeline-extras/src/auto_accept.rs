@@ -29,7 +29,7 @@ pub trait AutoAcceptHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
 
     /// Pending permission and form requests across sessions.
     fn pending(&self) -> &[Pending];
-    /// Answers permission request `id` with `decision` (e.g. `"once"`).
+    /// Answers permission request `id` with `decision` (e.g. `"once"`) from client auto-accept.
     fn reply_permission(&mut self, id: &str, decision: &str);
 }
 

@@ -338,7 +338,9 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
     };
     let result = match w {
         Write::Prompt { session, text } => server.send_prompt(&session, &text).await,
-        Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision).await,
+        Write::Permission { session, request, decision, auto } => {
+            server.reply_permission(&session, &request, &decision, auto).await
+        }
         Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()).await,
         Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()).await,
         Write::Interrupt(session) => server.stop(&session).await.map(|interrupted| {

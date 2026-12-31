@@ -253,7 +253,11 @@ impl App {
     }
 
     pub fn reply_permission(&mut self, id: &str, decision: &str) {
-        opencode_feature_timeline_extras::permission::reply_permission(self, id, decision);
+        opencode_feature_timeline_extras::permission::reply_permission(self, id, decision, false);
+    }
+
+    pub(crate) fn auto_reply_permission(&mut self, id: &str, decision: &str) {
+        opencode_feature_timeline_extras::permission::reply_permission(self, id, decision, true);
     }
 
     pub(crate) fn send_form(&mut self, id: &str, action: Action) {

@@ -596,10 +596,14 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/model"), Some(serde_json::json!({ "model": v }))).await.map(|_| ())
     }
 
-    /// `decision`: `once`, `always` or `reject`.
-    pub async fn reply_permission(&self, session: &str, request: &str, decision: &str) -> Result<(), WireError> {
+    /// `decision`: `once`, `always` or `reject`. Set `auto` when replying from client auto-accept.
+    pub async fn reply_permission(&self, session: &str, request: &str, decision: &str, auto: bool) -> Result<(), WireError> {
         let path = format!("/api/session/{session}/permission/{request}/reply");
-        self.write("POST", &path, Some(serde_json::json!({ "decision": decision }))).await.map(|_| ())
+        let mut body = serde_json::json!({ "decision": decision });
+        if auto {
+            body["reason"] = "auto".into();
+        }
+        self.write("POST", &path, Some(body)).await.map(|_| ())
     }
 
     /// Stops the session's current run.
