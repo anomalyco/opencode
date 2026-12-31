@@ -10,10 +10,10 @@
 use opencode_i18n::t;
 use opencode_kit::model::{Pending, PermissionAutomation, PermissionInput, capitalize};
 use opencode_ui::focus::split_half;
-use rune::{Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Direction, El, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{DockHost, Variant, button, face_transition, ops};
+use super::{DockHost, Variant, button, face_transition, ops, submit_chrome, submit_hover};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
@@ -255,11 +255,12 @@ fn permission_split_arrow(p: &Pal, live: bool) -> El {
         .label_static(t!("rune.permission.options"))
         .fill(p.q.submit)
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.q.submit_text));
-    if live {
-        arrow.hover(p.v2.contrast_hover).press(p.v2.contrast_pressed)
+    let arrow = if live {
+        arrow.hover(submit_hover(p)).press(p.v2.contrast_pressed)
     } else {
         arrow.disabled(true).focusable(false).opacity(0.4)
-    }
+    };
+    submit_chrome(arrow, p, true)
 }
 
 #[inline(never)]
@@ -348,25 +349,30 @@ fn permission_card_frame(
             .child(deny)
             .child(approve),
     );
-    col()
+    let card = col()
         .key(PERMISSION_FOCUS)
         .role("region")
         .labelled_by("permission-title")
         .description(said)
         .focusable(true)
         .tab_index(-1)
+        .focus_default(p)
         .landmark_entry()
         .w_full()
         .padding(12.0)
         .gap(10.0)
         .radius(crate::composer::RADIUS)
-        .fill(crate::composer::composer_fill(p))
-        .box_shadow(Pal::ring_out(p.bg_base))
-        .elevate(p.raised)
         .transition(fade)
         .children(header)
         .children(details)
-        .child(footer)
+        .child(footer);
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(card, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        card.fill(crate::composer::composer_fill(p))
+            .box_shadow(Pal::ring_out(p.bg_base))
+            .elevate(p.raised)
+    }
 }
 
 /// The approval covers future runs of the named automation rather than a single invocation.
@@ -420,7 +426,7 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
         Detail::Summary => words.color(p.muted).dir(Direction::Auto),
         Detail::Text => words.dir(Direction::Auto),
         Detail::Argument => words.dir(Direction::Ltr),
-        Detail::Code => col().w_full().px(10.0).py(6.0).radius(6.0).fill(p.bg_base)
+        Detail::Code => col().w_full().px(10.0).py(6.0).radius(6.0).fill(if opencode_ui::glass::is_active() { p.code_bg } else { p.bg_base })
             .box_shadow(Pal::ring_in(p.border))
             .child(words.font(CODE).dir(Direction::Ltr)),
         Detail::Target => {
@@ -587,6 +593,7 @@ mod face_ops {
         fn pane_h(&self) -> Option<f32>;
         fn build_scroller(&self, p: &Pal, key: &str, vp: El, list: El) -> El;
         fn knobs(&self) -> &Knobs;
+        fn reduced_motion(&self) -> bool;
         fn busy(&self, id: &str) -> bool;
         fn capture_bound(&self, id: &str, session: &str) -> Rc<BoundRequest>;
         fn dock(&self) -> &Dock;
@@ -608,6 +615,7 @@ mod face_ops {
             crate::scroller::scroller(key).always_visible().build::<S>(p, vp, list)
         }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
+        fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
         fn busy(&self, id: &str) -> bool { <S as DockHost>::dock_busy(self, id) }
         fn capture_bound(&self, id: &str, session: &str) -> Rc<BoundRequest> {
             ops::bound_capture(self, id, session)
@@ -679,11 +687,18 @@ fn card_inner(
         let body = detail_row(p, &action, lines.len(), code.to_owned(), Detail::Code);
         s.build_scroller(p, "permission-script", vp, body)
     });
+    let fade = || {
+        if s.reduced_motion() || opencode_ui::style::settled_software() {
+            Transition::none()
+        } else {
+            face_transition(s.knobs())
+        }
+    };
     let details = (!lines.is_empty()).then(|| {
         let height = if script.is_some() { limit.min(PATTERNS_MAX_H * 0.5) } else { limit };
         let (vp, list) = permission_patterns_list(p, &action, lines, height);
         let scroll = s.build_scroller(p, "permission-patterns", vp, list);
-        col().key(format!("permission-{id}")).w_full().transition(face_transition(s.knobs())).child(scroll)
+        col().key(format!("permission-{id}")).w_full().transition(fade()).child(scroll)
     });
     let live = !s.busy(&id);
     let bound = s.capture_bound(&id, &session);
@@ -735,7 +750,7 @@ fn card_inner(
         script,
         source,
         (deny, approve),
-        face_transition(s.knobs()),
+        fade(),
     );
     Some(vec![card])
 }

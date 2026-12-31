@@ -46,8 +46,8 @@ struct ShellsHooks {
     apply_reply: fn(&mut dyn SubagentsHost, SubagentReply),
     sync_capsule: fn(&dyn SubagentsHost, Option<&str>) -> bool, poll: fn(&mut dyn SubagentsHost, &mut Tx) -> PollChange,
     tail_start: fn(bool) -> TailOut, tail_resume: fn(tail_impl::Text, bool, bool) -> TailOut, tail_step: fn(tail_impl::Tail, tail_impl::TailEvent) -> TailOut,
-    view_row_of: fn(&dyn Any, &Pal, &Shell, f32) -> El, view_script_row: fn(&dyn Any, &Pal, &Script, f32) -> El,
-    view_media_row: fn(&dyn Any, &Pal, &Media, f32) -> El, view_media_detail: fn(&Media) -> Option<String>,
+    view_row_of: fn(&dyn Any, &Pal, &Shell, Option<&crate::panel::NestRow>, f32) -> El, view_script_row: fn(&dyn Any, &Pal, &Script, &crate::panel::NestRow, f32) -> El,
+    view_media_row: fn(&dyn Any, &Pal, &Media, Option<&crate::panel::NestRow>, f32) -> El, view_media_detail: fn(&Media) -> Option<String>,
     view_stop_on_delete: fn(&mut dyn SubagentsHost, &str, Kind, &KeyEvent, &mut Tx) -> bool, view_badge_w: fn(&str) -> f32,
     view_panel_end_w: fn(f32) -> f32, view_max_time_w: for<'a> fn(i64, &'a mut (dyn Iterator<Item = i64> + 'a)) -> f32,
     view_end: fn(&dyn Any, &Pal, &str, Kind, Option<i64>, f32) -> El, view_panel: fn(&dyn Any, &Pal, &str) -> Option<El>,
@@ -245,9 +245,9 @@ pub mod view {
     pub use super::super::view_impl::COMMAND;
     pub(crate) use super::super::view_impl::{END_GAP_EXTRA, TITLE_FADE_EM};
     use crate::{SubagentsHost, activity::Kind, jobs::{Media, Script}};
-    pub fn row_of<H: SubagentsHost + 'static>(h: &H, p: &Pal, sh: &Shell, w: f32) -> El { HOOKS.get().map_or_else(|| { request_load_if_idle(); rune::el() }, |k| (k.view_row_of)(h, p, sh, w)) }
-    pub fn script_row<H: SubagentsHost + 'static>(h: &H, p: &Pal, sc: &Script, w: f32) -> El { HOOKS.get().map_or_else(|| { request_load_if_idle(); rune::el() }, |k| (k.view_script_row)(h, p, sc, w)) }
-    pub fn media_row<H: SubagentsHost + 'static>(h: &H, p: &Pal, m: &Media, w: f32) -> El { HOOKS.get().map_or_else(|| { request_load_if_idle(); rune::el() }, |k| (k.view_media_row)(h, p, m, w)) }
+    pub fn row_of<H: SubagentsHost + 'static>(h: &H, p: &Pal, sh: &Shell, nesting: Option<&crate::panel::NestRow>, w: f32) -> El { HOOKS.get().map_or_else(|| { request_load_if_idle(); rune::el() }, |k| (k.view_row_of)(h, p, sh, nesting, w)) }
+    pub fn script_row<H: SubagentsHost + 'static>(h: &H, p: &Pal, sc: &Script, nesting: &crate::panel::NestRow, w: f32) -> El { HOOKS.get().map_or_else(|| { request_load_if_idle(); rune::el() }, |k| (k.view_script_row)(h, p, sc, nesting, w)) }
+    pub fn media_row<H: SubagentsHost + 'static>(h: &H, p: &Pal, m: &Media, nesting: Option<&crate::panel::NestRow>, w: f32) -> El { HOOKS.get().map_or_else(|| { request_load_if_idle(); rune::el() }, |k| (k.view_media_row)(h, p, m, nesting, w)) }
     pub(crate) fn media_detail(m: &Media) -> Option<String> { HOOKS.get().and_then(|k| (k.view_media_detail)(m)) }
     pub(crate) fn stop_on_delete(h: &mut dyn SubagentsHost, key: &str, kind: Kind, ev: &KeyEvent, tx: &mut Tx) -> bool { HOOKS.get().is_some_and(|k| (k.view_stop_on_delete)(h, key, kind, ev, tx)) }
     pub(crate) fn badge_w(name: &str) -> f32 { HOOKS.get().map_or(0.0, |k| (k.view_badge_w)(name)) }

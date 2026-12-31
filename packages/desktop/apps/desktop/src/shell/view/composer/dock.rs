@@ -416,7 +416,7 @@ fn composer_body_hash(
     let active_option = assistive.then(|| s.composer_active_option());
     let mut h = DefaultHasher::new();
     (
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         (touch, session_view::style::hover_none(), session_view::style::settled_software(), touch_server_ver, kb_bits),
@@ -453,7 +453,7 @@ fn composer_body_hash(
         (
             chrome_stamp,
             super::composer_body_submit_flags(s, is_session_route, busy || editing || shell_mode || touch),
-            composer_launch_token(s),
+            (composer_launch_token(s), super::composer_focus_flight_id(s)),
             composer_attachments_stamp(s),
             ghost_ver,
             ghost_active,
@@ -547,7 +547,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
     // `model_badge_stamp_for`, so skip the duplicate `selected_model_badge` lookup when present.
     let selected_badge = (!is_child && body_hash.is_none()).then(|| selected_model_badge(s));
-    let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp());
+    let pal_key = (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp());
     let locale_id = opencode_i18n::locale().id();
     let dock_w_bits = session_view::style::dock_w().to_bits();
     let go_stamp = (!is_child && !missing).then(|| crate::go_limit::dock_stamp(s)).flatten();
@@ -602,8 +602,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     }
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
+pub(crate) fn composer_dock(s: &App, p: &Pal) -> El {
     let stamp = composer_dock_hash(
         s,
         p,
@@ -654,8 +653,8 @@ pub(in crate::shell::view) fn composer_dock_with(
     let dock = col()
         .key("composer-dock")
         .transition(Transition::none())
-        .w_full()
-        .center()
+        .w_full().shrink().min_h(0.0)
+        .items_center()
         .px(super::super::DOCK_SIDE)
         .pb(super::super::DOCK_SIDE);
     // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
@@ -730,14 +729,14 @@ pub(in crate::shell::view) fn composer_dock_with(
                 rune::region_with(body_key, (body_hash.unwrap_or(0), surfaces_ver, render_epoch), || {
                     let inner = composer_retained(s, p, &slot.region, &slot.submit_region);
                     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                    col().transition(Transition::none()).w_full().center().child(inner)
+                    col().transition(Transition::none()).w_full().shrink().min_h(0.0).items_center().child(inner)
                 })
             } else {
                 let body_ver = (body_hash.unwrap_or(0), surfaces_ver, render_epoch, rune::Tracked::version(&s.composer));
                 rune::memo(body_key, body_ver, || {
                     let inner = composer(s, p);
                     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.mark_region_built(active_dock_region); }
-                    col().transition(Transition::none()).w_full().center().child(inner)
+                    col().transition(Transition::none()).w_full().shrink().min_h(0.0).items_center().child(inner)
                 })
             }
         };
@@ -754,7 +753,7 @@ pub(in crate::shell::view) fn composer_dock_with(
 #[must_use]
 struct RetainedComposerPalette {
     _untracked_attach: super::AttachQueueUntrackedGuard,
-    pal: crate::view::WindowPalette,
+    pal: crate::shell::focus_mode::RetainedHudPalette,
 }
 
 impl std::ops::Deref for RetainedComposerPalette {
@@ -784,7 +783,7 @@ pub(in crate::shell::view) fn composer_retained(s: &App, p: &Pal, region: &Retai
         Some(submit_region),
         super::multiline_fade_cell(s, is_session),
         |s: &App, cx: &mut rune::Cx<App>| {
-            let pal = crate::view::WindowPalette::sync_retained(s, cx);
+            let pal = crate::shell::focus_mode::sync_retained_palette(s, cx);
             session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
             RetainedComposerPalette { _untracked_attach: super::AttachQueueUntrackedGuard::enter(), pal }
         },

@@ -138,6 +138,7 @@ pub(super) fn on_live_connected(
         crate::telemetry::open_restored(&id, s.transcripts.get(&id).map_or(0, |t| t.messages.len()));
         s.open(&id, tx);
     }
+    s.reconcile_archived_closed_projects();
     crate::shell::navigation::subagents::resume(s, active_srv);
     if crate::plugin_host::retry_failed_resources(s, active_srv) {
         tx.instant();

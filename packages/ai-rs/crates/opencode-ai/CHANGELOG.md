@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Default-on retries:** added automatic retries (`max_retries = 2`, jittered 2s–10s backoff, `retry_after` honored, `max_delay = 60s`, timeout cap of 3, pre-first-event only for streams/loops, unexecuted-only for billed one-shot calls) via `RetryOptions`, `RetryEvent`, `RetryPolicy`, `ClientBuilder::retry` / `no_retry`, and per-call `.retry(...)` / `.no_retry()` on `RunOptions`, `LoopOptions`, and retryable call builders; marked permanent TLS certificate failures as non-retryable on `AiErrorReason::Network`.
+- **Gemini (Google provider):** mapped `CachePolicy::None` to top-level `cacheControl: { mode: "OFF" }` on `generate-content` and `cache_control: { mode: "off" }` on `interactions` (omitted on Vertex AI and other hosts).
+- **OpenAI Images:** mapped `output_format: "svg"` to `image/svg+xml` and preserved response `svg_usage` under `usage.native[provider].svg_usage`.
+- **Gemini:** mapped `ESCALATION` and `PUP_LIMITED_DISABLED` finish reasons to `FinishReason::ContentFilter` and surfaced non-empty candidate `finishMessage` values as `finish.detail`.
 - **Bundled catalogs for all first-class providers:** added models.dev catalogs (behind the `catalog` feature and each provider's own feature) for the remaining 30 first-class providers present in models.dev (33 total, excluding `assemblyai`, `cartesia`, `deepgram`, and the generic `openai-compatible` / `anthropic-compatible` adapters), and added `CloudflareAiGateway::models()`.
 - **Request body compression (`HttpOptions::encoding`):** implemented `RequestEncoding::Gzip` (always available via `flate2`, using level 1 above 2 MiB to match `@opencode/ai`) and `RequestEncoding::Zstd` (behind the new opt-in `zstd` Cargo feature; returns `AiErrorReason::InvalidRequest` when disabled) for non-empty JSON `POST` bodies across language, compaction, continuation, and media routes, applied before `AuthSource::apply_custom` / SigV4 signing and omitted from WebSocket upgrade handshakes unless explicitly set.
 - **Google Vertex AI:** added `GoogleVertexBuilder::no_auth()` to send no authentication header and disable Express Mode routing (including ambient `GOOGLE_VERTEX_API_KEY`), matching `GoogleVertex::no_auth()` and rejecting combination with `api_key`.
@@ -31,6 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Portable `reasoning`:** enabling `TextRequest::reasoning` now also requests visible reasoning summaries (`thinking: { type: "adaptive", display: "summarized" }` on Anthropic Messages and Bedrock Converse Claude 4.6+/compatible models, `thinkingSummaries: "auto"` on Google Interactions, and `reasoningSummary: "auto"` with `include: ["reasoning.encrypted_content"]` on OpenAI, Open, OpenRouter, xAI, Meta, and Vercel AI Gateway Responses); `TextRequest::native` still overrides them.
 - **Breaking: Renamed `Collected` to `LoopResponse` and `loop_runner` to `agent_loop`:** renamed `pub mod loop_runner` to `pub mod agent_loop` (matching `ai::agent_loop` and `Client::agent_loop`) and `Collected` (including its crate-root re-export) to `LoopResponse`, with no aliases.
 - **Breaking: Renamed `apis::google_interactions` to `apis::interactions`:** aligned the public wire API constructor with `@opencode/ai/apis` (`Interactions`) and models.dev, with no alias.
 - **Breaking: Unified `*Options` suffixes:** renamed `CachePolicyObject` to `CacheOptions`, `PollConfig` to `PollOptions`, and `TimeoutConfig` to `TimeoutOptions` (including crate-root re-exports) with no aliases, matching `HttpOptions`, `JobOptions`, `RunOptions`, `AwaitOptions`, and `NativeOptions`.
@@ -48,6 +53,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Breaking: `CacheWritePrice::ByTtl`:** changed the inner map from `BTreeMap<String, f64>` to `indexmap::IndexMap<String, f64>` (adding `indexmap` 2.x as a public dependency on `CacheWritePrice::ByTtl` and `CostFactor::Map`) so JSON insertion order is preserved when falling back to the first listed cache-write lifetime (such as `"5m"` before `"1h"`).
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
+- **Speech examples:** use Deepgram instead of OpenAI's `gpt-4o-mini-tts`, which OpenAI shuts down on January 6, 2027.
 
 ### Removed
 
@@ -57,6 +63,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
+- **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
+- **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
+- **Media type sniffing and extension lookups:** require `GIF87a`/`GIF89a`, `%PDF-`, and FLAC's 34-byte `STREAMINFO` header, and ignore dotless and leading-dot filenames (as well as dots in parent directories) when resolving extensions.
+- **Mistral Chat:** report reasoning tokens when Mistral includes them in `completion_tokens_details`.
+- **Media type sniffing:** validate ISO-BMFF `ftyp` box size (12–1024 bytes, multiple of 4) and require a known MP4 major or compatible brand instead of unconditionally returning `video/mp4`, preventing plain text such as `let ftype` from being sniffed as MP4.
+- **OpenAI Chat reasoning deduplication:** prefer scalar reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) and only fall back to `reasoning_details` display text when no scalar reasoning has streamed yet, preventing duplicate thinking text from trailing `reasoning.text` entries while still keeping `reasoning_details` in `native` for replay.
+- **Retry-After parsing:** ignore negative `retry-after-ms` and negative numeric `Retry-After` values instead of clamping them to `0`, so a negative `retry-after-ms` falls through to `Retry-After` (explicit `0` and past HTTP-dates still resolve to `0`).
+- **Meta Responses URL audio:** encoded URL audio inputs as `input_audio` with `audio_url` instead of falling through to `input_file`.
+- **Open Responses WebSocket:** preserve a caller-supplied non-empty `previous_response_id` (such as via `http.body`) on outgoing `response.create` frames instead of stripping or overwriting it with a socket checkpoint, skip saving a full-history checkpoint for that response, and keep `previous_response_not_found` as a provider failure.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.
 - **HTTP SSE connection reuse:** drain trailing raw response body bytes in the background (up to 1 s / 64 KiB) after a terminal SSE frame instead of dropping the body immediately, so HTTP/1.1 keep-alive connections return to the pool when the final `0\r\n\r\n` chunk arrives late (WebSocket streams and pre-terminal drops are unchanged).
 - **Anthropic Messages:** fold mid-conversation `Message::tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.

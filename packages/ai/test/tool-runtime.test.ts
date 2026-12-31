@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Content } from "@opencode/schema/tool"
+import { ToolContent } from "../src/schema/tools.js"
 import { Effect, Fiber, Schema, Stream } from "effect"
 import { ai, StreamEvent, ToolCallPart } from "../src/effect.js"
 import { responseOf } from "./lib/response.js"
@@ -419,7 +419,7 @@ describe("AI tools", () => {
   )
 
   test("models canonical tool files with URIs", () => {
-    const decode = Schema.decodeUnknownSync(Content)
+    const decode = Schema.decodeUnknownSync(ToolContent)
 
     expect(decode({ type: "file", uri: "data:image/png;base64,AAAA", mime: "image/png" })).toEqual({
       type: "file",

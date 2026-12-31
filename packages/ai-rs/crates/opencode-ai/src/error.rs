@@ -260,7 +260,24 @@ pub enum AiErrorReason {
     },
 }
 
-fn retry_hint(http: Option<&HttpContext>) -> Option<bool> {
+// A certificate failure is permanent until the trust store changes, so another attempt cannot fix it.
+static CERTIFICATE_FAILURE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(
+    || {
+        regex::Regex::new(
+            r"(?i)(?:ERR_CERT_|ERR_TLS_CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|CERT_SIGNATURE_FAILURE|CERT_REVOKED|HOSTNAME_MISMATCH|UNKNOWN_CA|certificate verify failed|self[ -]signed certificate)",
+        )
+        .ok()
+    },
+);
+
+fn is_certificate_failure(code: Option<&str>, message: &str) -> bool {
+    let Some(re) = CERTIFICATE_FAILURE.as_ref() else {
+        return false;
+    };
+    code.is_some_and(|c| re.is_match(c)) || re.is_match(message)
+}
+
+pub(crate) fn retry_hint(http: Option<&HttpContext>) -> Option<bool> {
     let http = http?;
     if http.status < 400 {
         return None;
@@ -446,11 +463,16 @@ impl AiError {
                 delivery,
                 operation,
                 ..
-            } => retry_hint(http).unwrap_or_else(|| {
-                *delivery != Some(NetworkDelivery::Rejected)
-                    && (*delivery != Some(NetworkDelivery::Accepted)
-                        || *operation == TransportOperation::Read)
-            }),
+            } => {
+                if is_certificate_failure(self.0.code.as_deref(), &self.0.message) {
+                    return false;
+                }
+                retry_hint(http).unwrap_or_else(|| {
+                    *delivery != Some(NetworkDelivery::Rejected)
+                        && (*delivery != Some(NetworkDelivery::Accepted)
+                            || *operation == TransportOperation::Read)
+                })
+            }
             AiErrorReason::ProviderConfiguration { .. } => false,
             _ => retry_hint(http).unwrap_or(false),
         }

@@ -7,6 +7,7 @@
 mod dial;
 mod io;
 mod machines;
+pub(super) mod raw;
 mod retire;
 
 use std::collections::VecDeque;

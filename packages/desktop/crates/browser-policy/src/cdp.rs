@@ -102,18 +102,43 @@ fn check_bounded_key_int(params: &serde_json::Value, field: &str, max: i64) -> R
     Ok(n as u64)
 }
 
+fn is_safe_editing_command(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "selectAll"
+            | "undo"
+            | "redo"
+            | "deleteBackward"
+            | "deleteToBeginningOfLine"
+            | "deleteWordBackward"
+            | "moveToBeginningOfLine"
+            | "moveToEndOfLine"
+            | "moveToBeginningOfLineAndModifySelection"
+            | "moveToEndOfLineAndModifySelection"
+            | "moveToBeginningOfDocument"
+            | "moveToEndOfDocument"
+            | "moveWordLeft"
+            | "moveWordRight"
+    )
+}
+
 fn check_key_params(params: &serde_json::Value) -> Result<(), String> {
-    if params.get("commands").is_some_and(|v| !v.is_null()) {
-        return Err("DevTools method 'Input.dispatchKeyEvent' does not permit editing commands.".into());
+    if let Some(cmds) = params.get("commands").filter(|v| !v.is_null()) {
+        let Some(arr) = cmds.as_array() else {
+            return Err("DevTools method 'Input.dispatchKeyEvent' requires 'commands' to be an array.".into());
+        };
+        if arr.len() > 4 || !arr.iter().all(|c| c.as_str().is_some_and(is_safe_editing_command)) {
+            return Err("DevTools method 'Input.dispatchKeyEvent' only permits safe non-clipboard editing commands.".into());
+        }
     }
     let modifiers = check_bounded_key_int(params, "modifiers", 15)?;
     let wvk = check_bounded_key_int(params, "windowsVirtualKeyCode", 255)?;
     let nvk = check_bounded_key_int(params, "nativeVirtualKeyCode", 255)?;
+    let key = params.get("key").and_then(serde_json::Value::as_str).unwrap_or("");
+    let code = params.get("code").and_then(serde_json::Value::as_str).unwrap_or("");
     let shortcuts = (modifiers & 6) != 0;
     let ctrl = (modifiers & 2) != 0;
     let shift = (modifiers & 8) != 0;
-    let key = params.get("key").and_then(serde_json::Value::as_str).unwrap_or("");
-    let code = params.get("code").and_then(serde_json::Value::as_str).unwrap_or("");
     let is_cvx = matches!(key, "c" | "C" | "v" | "V" | "x" | "X")
         || code.eq_ignore_ascii_case("KeyC")
         || code.eq_ignore_ascii_case("KeyV")

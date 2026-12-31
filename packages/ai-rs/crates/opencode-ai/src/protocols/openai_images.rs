@@ -736,6 +736,7 @@ struct CompletedImageMeta {
     background: Option<String>,
     usage: Option<NativeUsage>,
     usage_raw: Option<Map<String, Value>>,
+    svg_usage: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -761,6 +762,14 @@ struct OpenAiImageDocument {
     quality: Option<String>,
     background: Option<String>,
     usage: Option<Value>,
+    svg_usage: Option<Map<String, Value>>,
+}
+
+fn format_media_type(format: &str) -> Cow<'static, str> {
+    match format {
+        "svg" => Cow::Borrowed("image/svg+xml"),
+        other => Cow::Owned(format!("image/{other}")),
+    }
 }
 
 fn parse_size_info(format: Option<&str>, size: Option<&str>) -> Option<MediaInfo> {
@@ -806,7 +815,7 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
         ));
     }
     let format = decoded.output_format.clone();
-    let media_type = format.as_deref().map(|f| format!("image/{f}"));
+    let media_type = format.as_deref().map(format_media_type);
     let info = parse_size_info(format.as_deref(), decoded.size.as_deref());
     let mut events = Vec::with_capacity(decoded.data.len());
     for (index, item) in decoded.data.iter().enumerate() {
@@ -833,6 +842,7 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
         background: decoded.background,
         usage,
         usage_raw,
+        svg_usage: decoded.svg_usage,
     }));
     Ok(events)
 }
@@ -897,7 +907,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             let parsed: OpenAiImagePartialFrame<'_> =
                 serde_json::from_str(frame).map_err(invalid)?;
             let format = parsed.output_format.as_ref();
-            let media_type = format!("image/{format}");
+            let media_type = format_media_type(format);
             let info = parse_size_info(Some(format), parsed.size.as_deref());
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
@@ -919,7 +929,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
             let size = parsed.size.map(Cow::into_owned);
             let quality = parsed.quality.map(Cow::into_owned);
             let background = parsed.background.map(Cow::into_owned);
-            let media_type = format!("image/{format}");
+            let media_type = format_media_type(format);
             let info = parse_size_info(Some(format), size.as_deref());
             let idx = phase.completed_count();
             let image = decoded_asset(
@@ -939,6 +949,7 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
                 background,
                 usage,
                 usage_raw,
+                svg_usage: None,
             }));
             Ok(vec![ImageEvent::Image { index: idx, image }])
         }
@@ -965,34 +976,45 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
 }
 
 fn build_finish_event(state: CompletedImageMeta, provider: &str) -> ImageEvent {
-    let usage = state.usage.and_then(|u| {
-        if u.input_tokens.is_none() && u.output_tokens.is_none() && u.total_tokens.is_none() {
-            return None;
+    // `svg_usage` tracks a separate SVG-authoring model, so preserve it in `usage.native` without mixing token totals.
+    let counts = state.usage.filter(|u| {
+        u.input_tokens.is_some() || u.output_tokens.is_some() || u.total_tokens.is_some()
+    });
+    let usage = if counts.is_none() && state.svg_usage.is_none() {
+        None
+    } else {
+        let in_img = counts
+            .as_ref()
+            .and_then(|u| u.input_tokens_details.as_ref())
+            .and_then(|d| d.get("image_tokens"))
+            .and_then(Value::as_u64);
+        let out_img = counts
+            .as_ref()
+            .and_then(|u| u.output_tokens_details.as_ref())
+            .and_then(|d| d.get("image_tokens"))
+            .and_then(Value::as_u64);
+        let mut raw = if counts.is_some() {
+            state.usage_raw.unwrap_or_default()
+        } else {
+            Map::new()
+        };
+        if let Some(svg_usage) = state.svg_usage {
+            raw.insert("svg_usage".into(), Value::Object(svg_usage));
         }
-        let in_img = u
-            .input_tokens_details
-            .as_ref()
-            .and_then(|d| d.get("image_tokens"))
-            .and_then(Value::as_u64);
-        let out_img = u
-            .output_tokens_details
-            .as_ref()
-            .and_then(|d| d.get("image_tokens"))
-            .and_then(Value::as_u64);
-        let native = state.usage_raw.map(|raw| {
+        let native = (!raw.is_empty()).then(|| {
             let mut m = NativeMetadata::new();
             m.insert(provider.to_owned(), raw);
             m
         });
         Some(Usage {
-            input_tokens: u.input_tokens,
-            output_tokens: u.output_tokens,
-            total_tokens: u.total_tokens,
+            input_tokens: counts.as_ref().and_then(|u| u.input_tokens),
+            output_tokens: counts.as_ref().and_then(|u| u.output_tokens),
+            total_tokens: counts.as_ref().and_then(|u| u.total_tokens),
             image: image_token_flow(in_img, out_img),
             native,
             ..Usage::default()
         })
-    });
+    };
 
     let mut provider_meta = Map::new();
     if let Some(v) = state.format {

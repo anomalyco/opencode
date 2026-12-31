@@ -29,10 +29,14 @@ const switchAccount = Effect.fn("cli.auth.switch.run")(function* (input: {
   const integrations = yield* loadIntegrations(client)
   const integration = yield* chooseIntegration(integrations, input.target)
   const credentialID = yield* chooseCredential(integration, "switch to", input.credential)
+  const credential = integration.connections.find(
+    (connection) => connection.type === "credential" && connection.id === credentialID,
+  )
+  const label = credential?.type === "credential" ? credential.label : credentialID
   const progress = spinner()
   progress.start("Switching account...")
   yield* request((signal) => client.credential.activate({ credentialID }, { signal })).pipe(
-    Effect.tap(() => Effect.sync(() => progress.stop(`Switched account for ${integration.name}`))),
+    Effect.tap(() => Effect.sync(() => progress.stop(`Switched ${integration.name} to ${label}`))),
     Effect.tapCause(() => Effect.sync(() => progress.stop("Failed to switch account", 1))),
   )
   outro("Done")

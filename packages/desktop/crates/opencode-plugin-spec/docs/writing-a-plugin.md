@@ -39,7 +39,6 @@ name = "show-spend"
 
 - `contract` names the [contract version](api.md#versioning) the plugin targets. Any 1.x host runs a 1.0 plugin.
 - `entry` defaults to `init.js`, the window half. Add `app = "app.js"` for an app half.
-- `capabilities` lists the privileged [capabilities](api.md#capability) the plugin needs (for example `capabilities = ["network", "workspace-write"]`). Third-party installed and package plugins are default-deny: any undeclared privileged API call fails closed.
 - `ctx.options` exposes a frozen read-only object with the user's configured options for the plugin from `opencode.json` (or `{}` when unset).
 - The `#:schema` line gives TOML editors completion and checks from [`plugin.schema.json`](../../../plugins/plugin.schema.json).
 
@@ -93,8 +92,6 @@ render: (view, props) => {
                 text: "Compact",
                 size: "small",
                 onPress: view.Handler(() => {
-                    // Mutating host commands (session.compact/undo/redo, prompt.stop)
-                    // require capabilities = ["server-write"] on user/package plugins.
                     Commands.Run("session.compact");
                 }),
             }),
@@ -209,14 +206,14 @@ A plugin is its folder and nothing else: `plugin.toml`, `*.js`/`*.jsx`/`*.ts`/`*
 
 | Where | How it runs |
 |---|---|
-| `opencode-desktop --plugin-dir <folder>` | A plugin folder, or a folder of them, for this launch. It runs without asking. |
-| `<data>/plugins/<id>/` | Installed for every launch. The first run asks. It can't take a built-in's id. |
-| `<config>/plugins-override/<id>/` | Replaces the built-in with the same id. The first run asks. |
+| `opencode-desktop --plugin-dir <folder>` | A plugin folder, or a folder of them, for this launch. |
+| `<data>/plugins/<id>/` | Installed for every launch. It can't take a built-in's id. |
+| `<config>/plugins-override/<id>/` | Replaces the built-in with the same id. |
 
 `<data>` and `<config>` are `%APPDATA%\rune-opencode` on Windows and `~/Library/Application Support/rune-opencode` on macOS; Linux follows XDG.
 
-- **Trust & capabilities.** Third-party installed and package plugins are default-deny and only receive the privileged capabilities declared in `plugin.toml` (`capabilities = [...]`); built-in admin APIs (`Updater`, `Plugins.UpdateAsync`, `Plugins.CheckUpdatesAsync`) stay reserved for built-in plugins. Before an installed, package, or overriding plugin first runs, the app asks *Enable plugin "<name>"?* and lists its source provenance and exact requested capabilities. The answer holds for the plugin's files as they are: the app remembers their SHA-256, and a changed file asks again, also when you reload the plugin after editing it. The plugin runs once the answer is saved, so a crash can't run it under an OK the app then forgets. *Not now* asks again on the next launch. Turning the plugin off in Settings forgets the OK: turning it on asks again.
-- **Reload.** Saving a file reloads the plugin in place in a development build, or in any build started with `--plugin-hot`. Settings › Extensions › Plugins also has Reload, and a switch that turns the plugin off.
+- **Trust & access.** Like server and TUI plugins, desktop plugins start enabled unless disabled in Settings, reload on edit without a trust prompt, and share the full host API surface with no capability manifest.
+- **Reload.** Saving a file reloads the plugin in place automatically (pass `--plugin-hot` in headless runs). Settings › Extensions › Plugins also has Reload in each row's menu, and a switch that turns the plugin off.
 - **Inspect.** `opencode-desktop --plugin-index` prints every plugin, where it runs from, its state and what it contributed.
 
 ## 9. Zero-build TypeScript, JSX, and bundling
@@ -250,20 +247,16 @@ Set `alwaysInTitlebar: true` on `TitlebarItemSpec` to keep a titlebar button in 
 
 `Menu.OpenAsync` accepts `icon`, `shortcut` (keycap chips; alias taking precedence over `keys`), `keybind`, `detail`, `checked`, `danger`, `enabled`, and nested `children` submenus.
 
-### Capabilities (14 `Capability` flags)
-
-`process`, `network`, `workspace-write`, `terminal`, `server-write`, `server-rpc` (implied by `server-write`), `servers`, `secrets`, `embeds`, `windows`, `microphone`, `clipboard-read`, `power`, and `shaders` (high-impact: slow or infinite fragment loops can stall or reset the GPU driver).
-
 ### Services and helpers
 
 | Area | APIs and behavior |
 | --- | --- |
 | In-memory store | `Store.Memory` holds reactive values in the window half with no disk write or `[[stores]]` entry. |
-| Contracts and registries | `Contracts.Use("browser")` returns the desktop `BrowserContract` (`embeds`). `Contracts.Register`, `List`, and `RegistryChanged` store copy-isolated N-to-1 entries (window-half entries stay scoped to one window; app-half entries are visible everywhere). |
-| Confined data files | `App.ReadDataFileAsync`, `ReadDataBytesAsync`, `WriteDataFileAsync`, `ListDataDirAsync`, and `DeleteDataFileAsync` stay inside `PluginDataDir` (or `TempDir` with `{ temp: true }`) with no extra capability, serialized under a shared 64 MiB quota. |
+| Contracts and registries | `Contracts.Use("browser")` returns the desktop `BrowserContract`. `Contracts.Register`, `List`, and `RegistryChanged` store copy-isolated N-to-1 entries (window-half entries stay scoped to one window; app-half entries are visible everywhere). |
+| Confined data files | `App.ReadDataFileAsync`, `ReadDataBytesAsync`, `WriteDataFileAsync`, `ListDataDirAsync`, and `DeleteDataFileAsync` stay inside `PluginDataDir` (or `TempDir` with `{ temp: true }`) serialized under a shared 64 MiB quota. |
 | Remote workspace reads | On remote servers and `wasm32`, `Workspace` reads fall back to `/api/fs/*`, reporting `0` for `size` and `modified`. |
 | Binary processes and audio | `Process` supports `{ encoding: "bytes" }`, `WriteBytes`, `OutputBytes`, and `stdoutBytes`/`stderrBytes`. `Audio.SetVolume` clamps gain to `0..1` on the plugin's active clip. |
-| Surfaces, clipboard, windows | `Images.UpdateEncodedAsync` decodes PNG/JPEG/WebP off the UI thread; `Images.UpdateRgbaRect` patches a rect and resubmits the full frame (returns `false` when readback is unavailable). `System.ClipboardTextAsync` needs `clipboard-read`. `Windows.Displays` and `ParentBounds` return geometry. `Server.OnEvent(type, { allServers: true })` includes `event.server`. |
+| Surfaces, clipboard, windows | `Images.UpdateEncodedAsync` decodes PNG/JPEG/WebP off the UI thread; `Images.UpdateRgbaRect` patches a rect and resubmits the full frame (returns `false` when readback is unavailable). `System.ClipboardTextAsync` reads plain text from the clipboard. `Windows.Displays` and `ParentBounds` return geometry. `Server.OnEvent(type, { allServers: true })` includes `event.server`. |
 | Theme, route, ownership | `Theme.Scheme`/`SetScheme`, `App.Route`/`RouteChanged`, and `Sessions.SetOwner` (`hideFromList` and `badge` are rendered; `icon` is stored for later; entries reap on stop or reload). |
 | Composer, editors, mentions | `Composer.IsEmpty`, `Directory`, `Agent`, `SetAgent`, `Selection`, `SetSelection`, `RevealCaret`, and `Submitted`. `Editor.SelectionUtf16`/`SetSelectionUtf16` pair with the UTF-8 methods. `ctx.AddMentionProvider` is synchronous (32-item aggregate cap, 500 ms inter-callback budget, 500 ms context-keyed TTL cache). |
 
@@ -294,7 +287,7 @@ ui.canvas({
 
 ## 11. Custom WGSL shaders and `ColorMatrix` filters
 
-`ColorMatrix` filters (`ui.shader({ filter })` and `Shaders.SetWindowFilter` on `"content"`, `"sidebar"`, or `"timeline"`) allocate no offscreen layer, need no capability, and run on both desktop and `wasm32`. Targeting `"window"` with `Shaders.SetWindowFilter("window", ...)` requires `shaders` so an untrusted plugin cannot obscure the entire OS window (including Settings). Custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader({ shader })`) run on desktop only and also require the high-impact `shaders` capability (`capabilities = ["shaders"]`). Active window shaders and filters survive dormant VM sleep (0 MB VM heap) and are removed on `Withdraw()`, `Release()`, reload, disable, or window close.
+`ColorMatrix` filters (`ui.shader({ filter })` and `Shaders.SetWindowFilter` on `"window"`, `"content"`, `"sidebar"`, or `"timeline"`) allocate no offscreen layer and run on both desktop and `wasm32`. Custom WGSL fragment shaders (`Shaders.Create`, `Load`, `Release`, `Status`, `SetWindowShader`, and `ui.shader({ shader })`) run on desktop only (avoid slow or infinite fragment loops, which can stall or reset the GPU driver). Active window shaders and filters survive dormant VM sleep (0 MB VM heap) and are removed on `Withdraw()`, `Release()`, reload, disable, or window close.
 
 ```wgsl
 // crt.wgsl (Rune injects RuneShaderIn, u_rune, rune_sample_srgb, rune_from_srgb, rune_param, rune_tex0..3)
@@ -381,13 +374,13 @@ function load(query) {
 | `CodeBlock` | `ctx.AddCodeBlock(...)` / `ctx.AddCodeBlockAction(...)` |
 | `SettingsPage` | `ctx.AddSettingsPage(...)` / `ctx.AddSetting(...)` |
 | `LinkHandler` | `ctx.AddLinkHandler(...)` |
-| `Server` source | `ctx.AddServerSource(...)` (`servers` capability) |
+| `Server` source | `ctx.AddServerSource(...)` |
 | `Theme` | `ctx.AddTheme(...)` |
 | `FileViewer` | `ctx.AddFileViewer(...)` |
-| `Style` (CSS injection) | Semantic tokens on `ui.*`, `ui.frame` / `ui.canvas`, `Shaders.SetWindowFilter` (`ColorMatrix`), `ui.shader` / `Shaders.SetWindowShader` (`shaders` capability) |
+| `Style` (CSS injection) | Semantic tokens on `ui.*`, `ui.frame` / `ui.canvas`, `Shaders.SetWindowFilter` (`ColorMatrix`), `ui.shader` / `Shaders.SetWindowShader` |
 | `Ipc.define` | `app.js` app half + `Contracts.Provide` / `Contracts.Use` |
-| `ctx.embeds` | `ctx.GetService("Embeds")` (`embeds` capability) |
-| `ctx.use(Browser)` | `Contracts.Use("browser")` (`BrowserContract`, `embeds` capability) |
+| `ctx.embeds` | `ctx.GetService("Embeds")` |
+| `ctx.use(Browser)` | `Contracts.Use("browser")` (`BrowserContract`) |
 | `ctx.dialogs`, `ctx.toast`, `ctx.attention` | `Dialog`, `Toast`, `Notifications`, `App.SetBadge` |
 | `ctx.storage` | `Store.Value`, `Store.SessionValue` (`[[stores]]`), `Store.Memory`, `App.*DataFileAsync` |
 | `ctx.desktop`, `ctx.screen.*` | `App`, `System`, `Windows.{Displays,ParentBounds}`, `Theme.{Scheme,SetScheme}` |

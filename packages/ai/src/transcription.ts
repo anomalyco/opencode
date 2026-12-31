@@ -13,6 +13,7 @@ import {
   type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
+import type { RetryOptions } from "./retry.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -157,9 +158,12 @@ const requestEffect = (input: TranscriptionRequestInput) => parseRequest(() => r
 
 export function generate<const M extends Model<"transcription">>(
   input: TranscriptionRequestInput<M>,
-  options?: AwaitOptions,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<TranscriptionResponse, AIError, AIService>
-export function generate(input: TranscriptionRequestInput, options?: AwaitOptions) {
+export function generate(
+  input: TranscriptionRequestInput,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
+) {
   return requestEffect(input).pipe(
     Effect.flatMap((request) => AIService.use((ai) => ai.transcription.generate(request, options))),
   )
@@ -167,9 +171,12 @@ export function generate(input: TranscriptionRequestInput, options?: AwaitOption
 
 export function stream<const M extends Model<"transcription">>(
   input: TranscriptionRequestInput<M>,
-  options?: AwaitOptions,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
 ): Stream.Stream<TranscriptionEvent, AIError, AIService>
-export function stream(input: TranscriptionRequestInput, options?: AwaitOptions) {
+export function stream(
+  input: TranscriptionRequestInput,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
+) {
   return Stream.unwrap(
     requestEffect(input).pipe(
       Effect.flatMap((request) => AIService.useSync((ai) => ai.transcription.stream(request, options))),
@@ -180,9 +187,12 @@ export function stream(input: TranscriptionRequestInput, options?: AwaitOptions)
 /** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
 export function start<const M extends Model<"transcription">>(
   input: TranscriptionRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<TranscriptionJob, AIError, AIService>
-export function start(input: TranscriptionRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.transcription.start(request))))
+export function start(input: TranscriptionRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
+  return requestEffect(input).pipe(
+    Effect.flatMap((request) => AIService.use((ai) => ai.transcription.start(request, options))),
+  )
 }
 
 /** One status read for a job ID. */

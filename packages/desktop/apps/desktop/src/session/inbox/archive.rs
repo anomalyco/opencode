@@ -114,6 +114,8 @@ impl App {
         if info.parent.is_some() { return; }
         let here = crate::servers::runtime::active(self).clone();
         let id_owned = info.id.to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::restore::copies::meta::update_if_cached(self, &here, &id_owned, crate::restore::session_meta_of(&info));
         self.hide_home_project_sessions(&here, std::slice::from_ref(&id_owned));
         let filed = &mut self.sidebar_inbox.archives.entry(here).or_default().list;
         match filed.iter().position(|a| a.id == info.id) {
@@ -160,6 +162,8 @@ impl App {
                 self.sessions.insert(0, info);
             },
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::restore::copies::meta::set_archived_if_cached(self, &here, id, false);
         self.invalidate_home_project_sessions(&here);
     }
 }

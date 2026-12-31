@@ -1,9 +1,8 @@
 import { Effect, Schema, type Stream } from "effect"
-import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import { AIError, ProviderID, Usage, type NativeMetadata } from "../../schema/index.js"
+import { AIError, ProviderID, Usage, type NativeMetadata, type ToolFileContent } from "../../schema/index.js"
 import { knownString, lenient, optionalNull, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
 import { reportedCode } from "../../utils/provider-codes.js"
@@ -119,6 +118,8 @@ const CONTENT_FILTER_REASONS = new Set([
   "IMAGE_PROHIBITED_CONTENT",
   "IMAGE_RECITATION",
   "LANGUAGE",
+  "ESCALATION",
+  "PUP_LIMITED_DISABLED",
 ])
 
 /** Finish reasons for which Gemini stops output on safety or policy grounds. */
@@ -199,7 +200,7 @@ export const path = (model: string, mode: MediaProtocol.Mode) =>
 export const frames = (bytes: Stream.Stream<Uint8Array, AIError>, mode: MediaProtocol.Mode) =>
   mode === "stream" ? Framing.sse.frame(bytes) : Framing.document.frame(bytes)
 
-export const toolMedia = (item: Tool.FileContent) =>
+export const toolMedia = (item: ToolFileContent) =>
   item.mime.startsWith("video/") && item.uri.startsWith("gs://")
     ? Media.ref(PROVIDER, item.uri, item.mime)
     : ProviderShared.toolFileMedia(item).media

@@ -2,11 +2,10 @@ export * as ModelResolver from "./model-resolver.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { ai, type Model as AIModel, AIError, ProviderID } from "@opencode/ai/effect"
-import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
+import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Credential } from "./credential.js"
-import { Flag } from "./flag.js"
 import { Identity } from "./identity.js"
 import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
@@ -118,6 +117,8 @@ export interface Resolved {
   readonly model: AIModel
   /** Selected catalog identity. Durable records and displays must use this, never the API model id. */
   readonly ref: Ref
+  /** Catalog model family, when the provider supplies one. */
+  readonly family?: Info["family"]
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
   readonly credentialID?: Credential.ID
   /** Catalog capabilities used to shape requests before provider lowering. */
@@ -338,13 +339,6 @@ const capabilities = (base: AIModel["capabilities"], compatibility: Compatibilit
       ? { tools: { ...base?.tools, updates: compatibility.supportsToolUpdates } }
       : {}),
   }
-}
-
-/** Strips in-place tool update capability so protocols keep declaring tools at the top level when the flag is off. */
-export const withoutToolUpdates = (model: AIModel): AIModel => {
-  if (model.capabilities?.tools?.updates === undefined) return model
-  const { updates: _, ...tools } = model.capabilities.tools
-  return { ...model, capabilities: { ...model.capabilities, tools } }
 }
 
 const ANTHROPIC_TARGETS = ["tools", "system", "messages"] as const
@@ -605,7 +599,6 @@ export const layer = Layer.effect(
     const identities = yield* Identity.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
-    const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const dependencies: Dependencies = {
       loadPackage: (specifier) => Provider.loadPackage(specifier, npm),
       loadAISDK: (model) => aisdk.model(model),
@@ -674,13 +667,11 @@ export const layer = Layer.effect(
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
       const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
       // AI SDK packages read their own environment, so they keep their settings.
-      const built = yield* fromCatalogModel(
+      const model = yield* fromCatalogModel(
         Provider.isAISDK(runtimeInfo.package) ? runtimeInfo : withKeylessAuth(provider, credential, runtimeInfo),
         credential,
         dependencies,
       )
-      const toolUpdates = flags !== undefined && (yield* flags.enabled("tool_updates"))
-      const model = toolUpdates ? built : withoutToolUpdates(built)
       return {
         model,
         ref: Ref.make({
@@ -688,6 +679,7 @@ export const layer = Layer.effect(
           providerID: selected.providerID,
           ...(variant === undefined ? {} : { variant }),
         }),
+        ...(selected.family === undefined ? {} : { family: selected.family }),
         credentialID,
         capabilities: selected.capabilities,
         cost: selected.cost,
@@ -780,5 +772,5 @@ function withKeylessAuth(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node, Flag.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
 })

@@ -1347,4 +1347,40 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn omits_cache_control_when_cache_is_none() {
+        use crate::schema::options::CachePolicy;
+
+        let client = Client::default();
+        let gv = GoogleVertex::builder()
+            .project("p")
+            .location("global")
+            .access_token("tok")
+            .build();
+
+        let gemini_req = client
+            .compile_request(
+                &TextRequest::prompt(gv.gemini("gemini-2.5-flash").unwrap(), "hi")
+                    .cache(CachePolicy::None),
+            )
+            .unwrap();
+        assert!(!gemini_req.body.contains_key("cacheControl"));
+        assert!(!gemini_req.body.contains_key("generationConfig"));
+
+        let interactions_req = client
+            .compile_request(
+                &TextRequest::prompt(gv.interactions("gemini-3.8-flash").unwrap(), "hi")
+                    .cache(CachePolicy::None),
+            )
+            .unwrap();
+        assert!(!interactions_req.body.contains_key("cache_control"));
+        assert!(
+            interactions_req
+                .body
+                .get("generation_config")
+                .and_then(|v| v.get("cache_control"))
+                .is_none()
+        );
+    }
 }

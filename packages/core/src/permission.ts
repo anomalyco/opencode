@@ -380,10 +380,7 @@ const layer = Layer.effect(
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
         effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
-      if (
-        (effect === "ask" || input.resources.length > 0) &&
-        PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow"
-      )
+      if (PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow")
         return { effect: "allow" as const, policy: effective }
       return {
         effect: "deny" as const,
@@ -499,9 +496,12 @@ const layer = Layer.effect(
             const declined = () =>
               input.message ? new CorrectedError({ feedback: input.message }) : new DeclinedError()
             yield* Deferred.fail(existing.deferred, declined())
+            // Only requests from the same message form a batch; sourceless requests are unrelated.
+            const messageID = existing.request.source?.messageID
+            if (messageID === undefined) return
             for (const item of pending.values()) {
               if (item.request.sessionID !== existing.request.sessionID) continue
-              if (item.request.source?.messageID !== existing.request.source?.messageID) continue
+              if (item.request.source?.messageID !== messageID) continue
               if (!claim(item)) continue
               yield* announce(item, "reject")
               yield* Deferred.fail(item.deferred, declined())

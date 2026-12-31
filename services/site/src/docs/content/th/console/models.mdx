@@ -112,12 +112,10 @@ Console ทำงานเหมือนผู้ให้บริการร
 | MiniMax M2.5                | minimax-m2.5                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3 Flash               | glm-5.3-flash               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3                     | glm-5.3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| GLM 5.3 Fast                | glm-5.3-fast                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.5                   | kimi-k2.5                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.6                   | kimi-k2.6                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3                     | kimi-k3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3.1 Pro               | kimi-k3.1-pro               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
@@ -143,6 +141,7 @@ Console ทำงานเหมือนผู้ให้บริการร
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -304,6 +303,7 @@ Console คิดค่าบริการตามการใช้งาน
 | โมเดล                               | อินพุต           | เอาต์พุต            | อ่านแคช        | เขียนแคช |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | ฟรี            | ฟรี              | ฟรี               | -            |
+| Crux-Alpha Free                     | ฟรี            | ฟรี              | ฟรี               | -            |
 | Tidepool Alpha Free                 | ฟรี            | ฟรี              | ฟรี               | -            |
 | Iceman Free                         | ฟรี            | ฟรี              | ฟรี               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | ฟรี            | ฟรี              | ฟรี               | -            |
@@ -326,9 +326,7 @@ Console คิดค่าบริการตามการใช้งาน
 | MiniMax M2.5                        | $0.30           | $1.20             | $0.06              | -            |
 | GLM 5.3 Flash                       | $0.15           | $0.50             | $0.03              | -            |
 | GLM 5.3 (60% off)                   | ~~$1.40~~ $0.56 | ~~$4.40~~ $1.76   | ~~$0.26~~ $0.104   | -            |
-| GLM 5.3 Fast                        | $2.80           | $8.80             | $0.52              | -            |
 | Kimi K3.1 Pro                       | $2.00           | $10.00            | $0.20              | $2.00        |
-| Kimi K3.1 Pro Fast                  | $4.00           | $20.00            | $0.40              | $4.00        |
 | Kimi K3                             | $3.00           | $15.00            | $0.30              | $3.00        |
 | Kimi K2.6                           | $0.95           | $4.00             | $0.16              | -            |
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
@@ -428,10 +426,6 @@ Console คิดค่าบริการตามการใช้งาน
 
 **DeepSeek V4.1 Flash 1214 Fast:** เวอร์ชันความเร็วสูงนี้เป็นแบบชั่วคราวและให้ใช้งานในระยะเวลาจำกัดเท่านั้น
 
-**GLM 5.3 Fast:** เวอร์ชันความเร็วสูงนี้เป็นแบบชั่วคราวและให้ใช้งานในระยะเวลาจำกัดเท่านั้น
-
-**Kimi K3.1 Pro Fast:** เวอร์ชันความเร็วสูงนี้เป็นแบบชั่วคราวและให้ใช้งานในระยะเวลาจำกัดเท่านั้น
-
 คุณอาจเห็น[โมเดลราคาประหยัด](/models) เช่น Haiku, Nano หรือ Flash ในประวัติการใช้งาน OpenCode ใช้โมเดลเหล่านี้
 สร้างชื่อเซสชัน
 
@@ -472,6 +466,7 @@ Console คิดค่าบริการตามการใช้งาน
 - MiMo-V2.6-Flash Free ใช้งานได้บน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็น
 - Nemotron 3.5 Lightning Free ใช้งานได้บน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
 - Nemotron 3.5 Super VL Free ใช้งานได้บน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
+- Crux-Alpha Free เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล และข้อมูลของคุณอาจถูกใช้สำหรับการฝึกโมเดล
 - Big Pickle เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
 - Tidepool Alpha Free เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
 - Iceman Free เป็นโมเดลลับที่ฟรีบน OpenCode ในระยะเวลาจำกัด ทีมงานใช้ช่วงนี้เก็บความคิดเห็นและปรับปรุงโมเดล
@@ -493,6 +488,8 @@ Console คิดค่าบริการตามการใช้งาน
 
 | โมเดล                   | วันที่เลิกใช้  |
 | ----------------------- | ----------------- |
+| Kimi K3.1 Pro Fast        | 30 ธันวาคม 2026   |
+| GLM 5.3 Fast              | 30 ธันวาคม 2026   |
 | Claude Sonnet 4.5       | 7 ธันวาคม 2026    |
 | Kimi K2.7 Code          | 1 ธันวาคม 2026    |
 | LongCat-2.0             | 22 พฤศจิกายน 2026 |
@@ -522,8 +519,9 @@ Console คิดค่าบริการตามการใช้งาน
 
 ## ความเป็นส่วนตัว
 
-โมเดลทั้งหมดของเราโฮสต์ในสหรัฐอเมริกาและสหภาพยุโรป ผู้ให้บริการของเราปฏิบัติตามนโยบายไม่เก็บรักษาข้อมูลและไม่ใช้ข้อมูลของคุณฝึกโมเดล ยกเว้นดังนี้
+โมเดลทั้งหมดของเราโฮสต์ในสหรัฐอเมริกาและสหภาพยุโรป ยกเว้นตามที่ระบุไว้ด้านล่าง ผู้ให้บริการของเราปฏิบัติตามนโยบายไม่เก็บรักษาข้อมูลและไม่ใช้ข้อมูลของคุณฝึกโมเดล ยกเว้นดังนี้
 
+- Crux-Alpha Free: ใช้ทดลองเท่านั้น — ห้ามส่งข้อมูลส่วนบุคคลหรือข้อมูลลับ ในช่วงฟรี ข้อมูลที่เก็บอาจถูกเก็บรักษาและใช้เพื่อปรับปรุงโมเดล โฮสต์นอกสหรัฐอเมริกาและสหภาพยุโรป ไม่พร้อมใช้งานในสหรัฐอเมริกา
 - Big Pickle: ในช่วงฟรี ข้อมูลที่เก็บอาจถูกใช้เพื่อปรับปรุงโมเดล
 - Tidepool Alpha Free: ในช่วงฟรี ข้อมูลที่เก็บจะถูกเก็บรักษาและใช้เพื่อปรับปรุงโมเดล
 - Iceman Free: ในช่วงฟรี ข้อมูลที่เก็บจะถูกเก็บรักษาและใช้เพื่อปรับปรุงโมเดล

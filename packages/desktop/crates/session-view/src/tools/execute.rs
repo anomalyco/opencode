@@ -1,4 +1,4 @@
-//! Execute: flat `Execute` block under `full_codemode` (`anomalyco/opencode#66509`, `#67434`,
+//! Execute: flat `Execute` block (`anomalyco/opencode#66509`, `#67434`,
 //! `tool-renderer.tsx:2110-2460`, `message-part.css:1213-1240`, `timeline-next.css:71-81`) and
 //! shared helpers for `ScriptTool` (`tools/codemode.rs`), `ExecuteDetails` (`tools/details.rs`),
 //! and script change output rows (`tools/script.rs`).
@@ -133,7 +133,7 @@ pub(crate) fn flat_output_prefix<'a>(c: &Call<'a>, max_bytes: usize) -> Cow<'a, 
     }
 }
 
-/// Whether a flat `execute` block under `full_codemode` renders rows below its title line.
+/// Whether a flat `execute` block renders rows below its title line.
 pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
     if c.summary().execute().is_some_and(|e| e.has_any_tool_str) || has_error(c) {
         return true;
@@ -141,7 +141,7 @@ pub(super) fn shows_flat_body(c: &Call, after_changes: bool) -> bool {
     !after_changes && has_script_output(c)
 }
 
-/// Flat `Execute` block used in the New timeline when `full_codemode` is enabled
+/// Flat `Execute` block used in the New timeline when script flattening is disabled
 /// (`tool-display.tsx:84`, `tool-renderer.tsx:2155-2167`, `opencode#67434`): static muted
 /// title locked open over flush-left calls in the UI sans face, with `Output` moving after the
 /// script's file changes when `after_changes` is true.

@@ -159,7 +159,7 @@
   "settings.open": "Browser settings",
   "settings.unavailable": "The browser is available in the desktop app.",
   "settings.links.title": "Open links in",
-  "settings.links.description": "Hold Shift and click a link to open it in the other one",
+  "settings.links.description": "Used for clicked links and agent browsing. Shift-click to use the other one.",
   "settings.links.opencode": "OpenCode",
   "settings.links.system": "Default browser",
   "settings.remote.title": "Share sign-ins with remote servers",
@@ -386,5 +386,7 @@
   "viewport.zoomExit": "The page is using the pane size because page zoom changed.",
   "viewport.fitFailed": "Couldn’t fit the preview. Use the pane size or try different dimensions.",
   "video.unsupportedCodec": "H.264 and HEVC videos aren't supported in the built-in browser.",
-  "video.openInFiles": "Play in Files"
+  "video.openInFiles": "Play in Files",
+  "settings.description": "Links, sound, extensions, and browsing data",
+  "settings.behavior.title": "Behavior"
 }

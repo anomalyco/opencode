@@ -381,6 +381,17 @@ describe("AISDKNative", () => {
         { additionalModelRequestFields: { reasoning: { effort: "none" } } },
       )
     }
+    for (const modelID of ["us.xai.grok-4.6", "us.amazon.ergo-1.0"]) {
+      expect(map("@ai-sdk/amazon-bedrock", { reasoningConfig: { maxReasoningEffort: "low" } }, modelID)?.body).toEqual({
+        additionalModelRequestFields: { reasoning: { effort: "low" } },
+      })
+    }
+    // Other non-Nova models default to flat `reasoning_effort`.
+    for (const modelID of ["us.moonshotai.kimi-k3.1", "deepseek.v3.2", "qwen.qwen3-32b-v1:0"]) {
+      expect(map("@ai-sdk/amazon-bedrock", { reasoningConfig: { maxReasoningEffort: "high" } }, modelID)?.body).toEqual(
+        { additionalModelRequestFields: { reasoning_effort: "high" } },
+      )
+    }
     expect(
       map(
         "@ai-sdk/amazon-bedrock",

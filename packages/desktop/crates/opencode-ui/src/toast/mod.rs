@@ -28,7 +28,7 @@ mod state;
 mod view;
 
 pub use state::{
-    dismiss, dismiss_id, fail, fail_details, from_server, hotkey, key, noted, plain, poll, raise_id,
+    dismiss, dismiss_id, fail, fail_details, fail_id, from_server, hotkey, key, noted, plain, poll, raise_id,
     retitle, say, show, succeed, update_id, uploads_shown, visibility, waiting, write_title,
 };
 pub use view::{neutral_lift, view};
@@ -60,7 +60,7 @@ pub struct ActionMeta {
 /// How the toast stack clears a bottom composer or dock surface when placed in [`view`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComposerClearance {
-    /// No composer on screen: stay at the standard bottom offset (48 pt desktop, 16 pt narrow).
+    /// No composer on screen: stay at the standard bottom offset (32 pt desktop, 16 pt narrow).
     #[default]
     None,
     /// Active session view: lift 8 pt above `"dock"` / `"composer"` when horizontally overlapping.
