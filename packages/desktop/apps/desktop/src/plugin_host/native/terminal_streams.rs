@@ -13,7 +13,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 
-use opencode_plugin_runtime::bindings::{HostHandle, records::terminal_stream as stream_keys};
+use opencode_plugin_runtime::bindings::{
+    HostHandle, records::pty_session as session_keys, records::terminal_stream as stream_keys,
+};
 use opencode_plugin_runtime::js::{
     HostCtx, JsError, JsResult, Val, arg_opt_i64, arg_str, call_fn_val, method,
 };
@@ -57,6 +59,12 @@ pub struct StreamEntry {
     /// The pinned `Input` and `Resized` signals of the stream object.
     pub input: JsVal,
     pub resized: JsVal,
+    /// The pinned `Exited` and `TitleChanged` signals of the session handle.
+    pub exited_pin: JsVal,
+    pub title_pin: JsVal,
+    /// The stream's event channel sender: `SetTitle` enqueues its `TitleChanged` here, on the
+    /// same FIFO the drain reads the worker's events from.
+    pub events_tx: mpsc::Sender<StreamEvent>,
     /// `Running` reads it; `Exit` sets it.
     pub exited: Cell<bool>,
     /// The stream's title until the tab lands, and the tab's title after.
@@ -69,6 +77,10 @@ pub enum StreamPayload {
     Input(String),
     /// The surface's grid resized.
     Resized { cols: u16, rows: u16 },
+    /// The stream ended; the code it exited with, if any.
+    Exited { code: Option<u32> },
+    /// The stream's title changed.
+    TitleChanged(String),
 }
 
 /// The streams one plugin half holds, keyed by namespaced id.
@@ -115,6 +127,12 @@ impl PluginStreams {
                     )),
                     Ok(StreamEvent::Resized { cols, rows }) => {
                         out.push((entry.resized.clone(), StreamPayload::Resized { cols, rows }));
+                    }
+                    Ok(StreamEvent::Exited { code }) => {
+                        out.push((entry.exited_pin.clone(), StreamPayload::Exited { code }));
+                    }
+                    Ok(StreamEvent::TitleChanged { title }) => {
+                        out.push((entry.title_pin.clone(), StreamPayload::TitleChanged(title)));
                     }
                     Err(_) => break,
                 }
@@ -229,13 +247,19 @@ pub(super) fn open_stream(
     let sig_fn = vmx.script_signal.val(ctx);
     let input_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
     let resized_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let exited_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
+    let title_val = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
     let input = JsVal::pin(ctx, input_val)
         .ok_or_else(|| JsError::runtime("Terminal.OpenStream: failed to pin the Input signal"))?;
     let resized = JsVal::pin(ctx, resized_val)
         .ok_or_else(|| JsError::runtime("Terminal.OpenStream: failed to pin the Resized signal"))?;
+    let exited_pin = JsVal::pin(ctx, exited_val)
+        .ok_or_else(|| JsError::runtime("Terminal.OpenStream: failed to pin the Exited signal"))?;
+    let title_pin = JsVal::pin(ctx, title_val)
+        .ok_or_else(|| JsError::runtime("Terminal.OpenStream: failed to pin the TitleChanged signal"))?;
 
     // The worker and its screen: spawned now, so `Feed` works before the tab lands.
-    let (session, handle, events) = spawn_stream_with_events(
+    let (session, handle, events, events_tx) = spawn_stream_with_events(
         TerminalConfig {
             scrollback_lines: 2_000,
             ..TerminalConfig::default()
@@ -252,18 +276,25 @@ pub(super) fn open_stream(
         owner_sid: Some(owner_sid),
         handle: handle.clone(),
         events,
+        events_tx,
         input,
         resized,
+        exited_pin,
+        title_pin,
         exited: Cell::new(false),
         title: RefCell::new(initial_title.clone()),
     });
     vmx.half.streams.insert(Rc::clone(&entry));
 
     // `Session`: a `PtySession`-shaped handle over the stream — `Write` feeds output,
-    // `Close` ends it, `Id` is the namespaced id `ui.terminalSurface` draws it under.
-    let session_obj = ctx.new_object(6);
+    // `Close` ends it, `Id` is the namespaced id `ui.terminalSurface` draws it under, and
+    // `Exited`/`TitleChanged` are the contract's signals: the drain fires them from the
+    // worker's events and the `SetTitle` enqueue.
+    let session_obj = ctx.new_object(8);
     set_str_field(ctx, session_obj, "Id", &id);
     set_str_field(ctx, session_obj, "sessionId", &id);
+    ctx.obj_set(session_obj, session_keys::KEY_EXITED, exited_val);
+    ctx.obj_set(session_obj, session_keys::KEY_TITLE_CHANGED, title_val);
 
     let (s_title, e_title) = (id.clone(), Rc::clone(&entry));
     method(ctx, session_obj, "Title", move |ctx, _| {
@@ -293,8 +324,12 @@ pub(super) fn open_stream(
 
     let e_close = Rc::clone(&entry);
     method(ctx, session_obj, "Close", move |_, _| {
-        e_close.handle.exit(None);
-        e_close.exited.set(true);
+        // The first end fires `Session.Exited` through the drain; a later one is a no-op, so a
+        // plugin that closes after exiting does not fire the signal twice.
+        if !e_close.exited.get() {
+            e_close.handle.exit(None);
+            e_close.exited.set(true);
+        }
         Ok(Val::UNDEFINED)
     });
 
@@ -338,15 +373,22 @@ pub(super) fn open_stream(
                 }));
                 Ok(())
             })?;
+            // The drain fires `Session.TitleChanged` with the new title, on the same FIFO as the
+            // worker's events: a title set before an exit fires before it.
+            let _ = e_set.events_tx.send(StreamEvent::TitleChanged { title });
             Ok(Val::UNDEFINED)
         },
     );
 
     let e_exit = Rc::clone(&entry);
     method(ctx, obj, stream_keys::KEY_EXIT.as_str(), move |_, args| {
-        let code = arg_opt_i64(args, 0)?;
-        e_exit.handle.exit(code.and_then(|c| u32::try_from(c).ok()));
-        e_exit.exited.set(true);
+        // The first end fires `Session.Exited` through the drain; a later one is a no-op, so a
+        // plugin that exits twice does not fire the signal twice.
+        if !e_exit.exited.get() {
+            let code = arg_opt_i64(args, 0)?;
+            e_exit.handle.exit(code.and_then(|c| u32::try_from(c).ok()));
+            e_exit.exited.set(true);
+        }
         Ok(Val::UNDEFINED)
     });
 
