@@ -335,12 +335,12 @@ export const OpenAIPlugin = define({
           if (!chatgpt) return
           if (evt.baseURL && URL.canParse(evt.baseURL) && new URL(evt.baseURL).origin === "https://api.openai.com")
             evt.baseURL = codexBaseURL
-          const session = yield* ctx.session
-            .get({ sessionID: evt.sessionID })
-            .pipe(Effect.orElseSucceed(() => undefined))
+          const getSession = (sessionID: typeof evt.sessionID) =>
+            ctx.session.get({ sessionID }).pipe(Effect.orElseSucceed(() => undefined))
+          const session = yield* getSession(evt.sessionID)
           evt.headers.originator = "opencode"
           // ChatGPT routes its prompt cache on this header, so children share the parent's.
-          evt.headers["session-id"] = session ? SessionAffinity.get(session) : evt.sessionID
+          evt.headers["session-id"] = session ? yield* SessionAffinity.cacheKey(session, getSession) : evt.sessionID
         }),
       { providerID: Provider.ID.openai },
     )
