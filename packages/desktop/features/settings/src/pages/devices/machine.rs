@@ -1,13 +1,12 @@
-//! Explicit state machine for Settings › Devices: list loading, inline pairing / add-worker flow,
+//! Explicit state machine for Settings › Devices: list loading, inline pairing code,
 //! and device removal confirmation.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::servers::ServerKey;
-use rune::TextEdit;
 
-use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued, WorkerInvite};
+use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued};
 
 #[derive(Default)]
 pub enum LoadPhase {
@@ -24,18 +23,6 @@ pub enum LoadPhase {
 pub enum PairPhase {
     #[default]
     Idle,
-    AddingWorker {
-        submitting: bool,
-        error: Option<String>,
-    },
-    WorkerCode {
-        name: String,
-        id: String,
-        code: String,
-        expires_in: u64,
-        copied_cmd: bool,
-        copied_code: bool,
-    },
     RequestingPair {
         seq: u64,
     },
@@ -66,7 +53,6 @@ pub struct State {
     pub load: LoadPhase,
     pub pair: PairPhase,
     pub remove: RemovePhase,
-    pub worker_name: TextEdit,
     next_seq: u64,
     rev: u64,
 }
@@ -75,14 +61,8 @@ pub enum Event {
     LoadRequested { server: ServerKey },
     RefreshRequested { server: ServerKey },
     LoadFinished { server: ServerKey, seq: u64, outcome: DevicesLoadOutcome },
-    OpenAddWorker,
-    WorkerNameChanged,
-    SubmitAddWorker { server: ServerKey },
-    WorkerInviteSettled { server: ServerKey, seq: u64, name: String, result: Result<WorkerInvite, String> },
     RequestPair { server: ServerKey },
     PairSettled { server: ServerKey, seq: u64, result: Result<PairIssued, String> },
-    CopyWorkerCommand,
-    CopyWorkerCode,
     CopyPairWords,
     CopyPairLink(String),
     CancelPair { server: ServerKey },
@@ -97,23 +77,17 @@ pub enum Event {
 pub enum Effect {
     FetchDevices { server: ServerKey, seq: u64 },
     FetchPair { server: ServerKey, seq: u64 },
-    CreateWorkerInvite { server: ServerKey, name: String, seq: u64 },
     CancelRemotePair { server: ServerKey, id: String },
     DeleteDevice { server: ServerKey, id: String },
     CopyText(String),
 }
 
 impl State {
-    pub fn blur(&mut self) {
-        self.worker_name.focused = false;
-    }
+    pub fn blur(&mut self) {}
 
     pub fn stamp(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.rev.hash(&mut h);
-        if matches!(self.pair, PairPhase::AddingWorker { .. }) {
-            (&self.worker_name.text, self.worker_name.focused, self.worker_name.focus).hash(&mut h);
-        }
         h.finish()
     }
 
@@ -139,7 +113,6 @@ impl State {
 
     fn active_pair_id(&self) -> Option<String> {
         match &self.pair {
-            PairPhase::WorkerCode { id, .. } if !id.is_empty() => Some(id.clone()),
             PairPhase::PairCode { id: Some(id), .. } if !id.is_empty() => Some(id.clone()),
             _ => None,
         }
@@ -159,7 +132,6 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 }
                 state.pair = PairPhase::Idle;
                 state.remove = RemovePhase::Idle;
-                state.worker_name.focused = false;
             }
             let seq = state.bump();
             if switched || !matches!(state.load, LoadPhase::Ready { .. }) {
@@ -196,71 +168,11 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             };
             state.touch();
         }
-        Event::OpenAddWorker => {
-            state.worker_name = TextEdit::new("");
-            state.worker_name.focused = true;
-            state.pair = PairPhase::AddingWorker { submitting: false, error: None };
-            state.touch();
-        }
-        Event::WorkerNameChanged => {
-            if let PairPhase::AddingWorker { error, .. } = &mut state.pair {
-                *error = None;
-                state.touch();
-            }
-        }
-        Event::SubmitAddWorker { server } => {
-            if !matches!(state.pair, PairPhase::AddingWorker { submitting: false, .. }) {
-                return effects;
-            }
-            let trimmed = state.worker_name.text.trim().to_owned();
-            if trimmed.is_empty() {
-                if let PairPhase::AddingWorker { error, .. } = &mut state.pair {
-                    *error = Some("Enter a name for the worker (lowercase letters, digits, hyphens).".to_owned());
-                    state.touch();
-                }
-                return effects;
-            }
-            let seq = state.bump();
-            if let PairPhase::AddingWorker { submitting, error } = &mut state.pair {
-                *submitting = true;
-                *error = None;
-            }
-            effects.push(Effect::CreateWorkerInvite { server, name: trimmed, seq });
-            state.touch();
-        }
-        Event::WorkerInviteSettled { server: _, seq, name, result } => {
-            if seq != state.next_seq && !matches!(state.pair, PairPhase::AddingWorker { submitting: true, .. }) {
-                return effects;
-            }
-            match result {
-                Ok(invite) => {
-                    state.worker_name.focused = false;
-                    state.pair = PairPhase::WorkerCode {
-                        name,
-                        id: invite.id,
-                        code: invite.code,
-                        expires_in: invite.expires_in,
-                        copied_cmd: false,
-                        copied_code: false,
-                    };
-                }
-                Err(message) => {
-                    if let PairPhase::AddingWorker { submitting, error } = &mut state.pair {
-                        *submitting = false;
-                        *error = Some(message);
-                    } else {
-                        state.pair = PairPhase::Error { message };
-                    }
-                }
-            }
-            state.touch();
-        }
         Event::RequestPair { server } => {
             if let Some(id) = state.active_pair_id() {
                 effects.push(Effect::CancelRemotePair { server: server.clone(), id });
             }
             let seq = state.bump();
-            state.worker_name.focused = false;
             state.pair = PairPhase::RequestingPair { seq };
             effects.push(Effect::FetchPair { server, seq });
             state.touch();
@@ -286,22 +198,6 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             state.touch();
         }
-        Event::CopyWorkerCommand => {
-            if let PairPhase::WorkerCode { code, copied_cmd, copied_code, .. } = &mut state.pair {
-                effects.push(Effect::CopyText(format!("opencode-worker join {code}")));
-                *copied_cmd = true;
-                *copied_code = false;
-                state.touch();
-            }
-        }
-        Event::CopyWorkerCode => {
-            if let PairPhase::WorkerCode { code, copied_cmd, copied_code, .. } = &mut state.pair {
-                effects.push(Effect::CopyText(code.clone()));
-                *copied_code = true;
-                *copied_cmd = false;
-                state.touch();
-            }
-        }
         Event::CopyPairWords => {
             if let PairPhase::PairCode { code, copied_words, copied_link, .. } = &mut state.pair {
                 effects.push(Effect::CopyText(code.clone()));
@@ -322,12 +218,10 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             if let Some(id) = state.active_pair_id() {
                 effects.push(Effect::CancelRemotePair { server, id });
             }
-            state.worker_name.focused = false;
             state.pair = PairPhase::Idle;
             state.touch();
         }
         Event::DismissPair => {
-            state.worker_name.focused = false;
             state.pair = PairPhase::Idle;
             state.touch();
         }
@@ -370,7 +264,6 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             if let Some(id) = state.active_pair_id() {
                 effects.push(Effect::CancelRemotePair { server, id });
             }
-            state.worker_name.focused = false;
             state.pair = PairPhase::Idle;
             state.remove = RemovePhase::Idle;
             state.touch();

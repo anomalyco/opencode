@@ -4,11 +4,8 @@ use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_search::query::percent_encode;
-use serde_json::json;
 
-use super::wire::{
-    DevicesLoadOutcome, parse_devices_response, parse_info_urls, parse_pair_response, parse_worker_invite,
-};
+use super::wire::{DevicesLoadOutcome, parse_devices_response, parse_info_urls, parse_pair_response};
 use crate::jobs::SettingsReply;
 
 fn format_err(e: &WireError) -> String {
@@ -35,17 +32,6 @@ pub async fn pair_device(srv: &Server, server: ServerKey, seq: u64) -> SettingsR
         Err(e) => Err(format_err(&e)),
     };
     SettingsReply::DevicePairIssued { server, seq, result }
-}
-
-pub async fn add_worker(srv: &Server, server: ServerKey, name: String, seq: u64) -> SettingsReply {
-    let result = match srv
-        .write("POST", "/api/experimental/device/add", Some(json!({ "name": name })))
-        .await
-    {
-        Ok(v) => parse_worker_invite(&v).ok_or_else(|| "Unexpected worker invite response from server".to_owned()),
-        Err(e) => Err(format_err(&e)),
-    };
-    SettingsReply::WorkerInviteIssued { server, seq, name, result }
 }
 
 pub async fn cancel_pair(srv: &Server, id: String) -> SettingsReply {

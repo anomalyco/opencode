@@ -56,13 +56,6 @@ pub struct PairIssued {
     pub urls: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkerInvite {
-    pub id: String,
-    pub code: String,
-    pub expires_in: u64,
-}
-
 #[derive(Clone, Debug)]
 pub enum DevicesLoadOutcome {
     Loaded(Vec<DeviceInfo>),
@@ -188,14 +181,6 @@ pub fn parse_pair_response(value: &Value, urls: Vec<String>) -> Option<PairIssue
                 .split('-')
                 .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase())));
     Some(PairIssued { id, code, expires_in, words, urls })
-}
-
-pub fn parse_worker_invite(value: &Value) -> Option<WorkerInvite> {
-    let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object())?;
-    let code = non_empty_str(obj.get("code"))?;
-    let id = non_empty_str(obj.get("id")).unwrap_or_default();
-    let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
-    Some(WorkerInvite { id, code, expires_in })
 }
 
 pub fn parse_info_urls(value: &Value) -> Vec<String> {

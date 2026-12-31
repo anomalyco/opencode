@@ -57,20 +57,6 @@ pub fn on_pair_reply(host: &mut dyn SettingsHost, server: ServerKey, seq: u64, r
     run_effects_no_tx(host, effects);
 }
 
-pub fn on_worker_invite_reply(
-    host: &mut dyn SettingsHost,
-    server: ServerKey,
-    seq: u64,
-    name: String,
-    result: Result<wire::WorkerInvite, String>,
-) {
-    let effects = machine::step(
-        &mut host.settings_pages_mut().devices,
-        Event::WorkerInviteSettled { server, seq, name, result },
-    );
-    run_effects_no_tx(host, effects);
-}
-
 pub fn on_remove_reply(host: &mut dyn SettingsHost, server: ServerKey, device_id: String, result: Result<(), String>) {
     let effects = machine::step(&mut host.settings_pages_mut().devices, Event::RemoveSettled { server, device_id, result });
     run_effects_no_tx(host, effects);
@@ -94,12 +80,6 @@ fn run_effect(host: &mut dyn SettingsHost, effect: Effect) {
             host.spawn_job(SettingsJob::ForServer {
                 server: server.clone(),
                 request: SettingsRequest::PairDevice { server, seq },
-            });
-        }
-        Effect::CreateWorkerInvite { server, name, seq } => {
-            host.spawn_job(SettingsJob::ForServer {
-                server: server.clone(),
-                request: SettingsRequest::AddWorkerDevice { server, name, seq },
             });
         }
         Effect::CancelRemotePair { server, id } => {

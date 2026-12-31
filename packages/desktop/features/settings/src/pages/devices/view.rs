@@ -1,5 +1,5 @@
 //! Settings › Devices view: paired workers, clients, and older clients for the selected server,
-//! with inline Pair device / Add worker flows and per-device removal confirmation.
+//! with a single Pair device action and inline per-device removal confirmation.
 
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
@@ -7,14 +7,14 @@ use opencode_ui::popup::PopupHost;
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
-use rune_kit::{ButtonVariant, ControlSize, TextInput};
+use rune_kit::{ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 
 use super::machine::{Event, LoadPhase, PairPhase, RemovePhase};
 use super::wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus};
-use crate::pages::{DESCRIPTION, header_with, page_with, section, servers};
-use crate::list;
 use crate::host::SettingsHost;
+use crate::list;
+use crate::pages::{DESCRIPTION, header_with, page_with, section, servers};
 
 const META: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 const BADGE_TXT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0);
@@ -142,14 +142,6 @@ fn pill(label: &str, fill: Color, fg: Color) -> El {
         .child(text(label).font(BADGE_TXT).color(fg))
 }
 
-fn role_pill(p: &Pal, d: &DeviceInfo) -> El {
-    match d.kind {
-        DeviceKind::Worker => pill(t!("rune.settings.devices.role.worker"), p.layer2, p.text),
-        DeviceKind::Legacy => pill(t!("rune.settings.devices.role.legacy"), p.layer2, p.muted),
-        DeviceKind::Client => pill(t!("rune.settings.devices.role.client"), p.layer2, p.muted),
-    }
-}
-
 fn remove_warning(d: &DeviceInfo) -> String {
     if d.current {
         return t!("rune.settings.devices.removeConfirm.currentBody").to_owned();
@@ -181,9 +173,11 @@ fn device_row<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &DeviceInfo, now_ms:
         .center_y()
         .min_w(0.0)
         .child(status_dot(p, &d.status))
-        .child(text(name).font(BODY_MED).color(p.text).truncate().shrink().min_w(0.0))
-        .child(role_pill(p, d));
+        .child(text(name).font(BODY_MED).color(p.text).truncate().shrink().min_w(0.0));
 
+    if d.kind == DeviceKind::Legacy {
+        title_row = title_row.child(pill(t!("rune.settings.devices.role.legacy"), p.layer2, p.muted));
+    }
     if d.current {
         title_row = title_row.child(pill(t!("rune.settings.devices.thisDevice"), p.layer2, p.muted));
     }
@@ -250,132 +244,6 @@ fn pair_panel<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let server = s.settings_pages().server.key.clone();
     match &st.pair {
         PairPhase::Idle => None,
-        PairPhase::AddingWorker { submitting, error } => {
-            let srv_submit = server.clone();
-            let srv_enter = server.clone();
-            let input = TextInput::new(&st.worker_name)
-                .placeholder("e.g. gpu-box".to_owned())
-                .label(t!("rune.settings.devices.addWorker.title").to_owned())
-                .text_style(META)
-                .height(28.0)
-                .selection_style(p.field_selection)
-                .on_edit(|s: &mut H| &mut s.settings_pages_mut().devices.worker_name)
-                .on_change(|s: &mut H, tx: &mut Tx| {
-                    super::dispatch(s, Event::WorkerNameChanged, tx);
-                })
-                .on_submit(move |s: &mut H, tx: &mut Tx| {
-                    super::dispatch(s, Event::SubmitAddWorker { server: srv_enter.clone() }, tx);
-                })
-                .build(&kit(p))
-                .key("devices-worker-name-input");
-
-            let mut body = col()
-                .w_full()
-                .py(14.0)
-                .gap(10.0)
-                .child(text(t!("rune.settings.devices.addWorker.title")).font(BODY_MED).color(p.text))
-                .child(text(t!("rune.settings.devices.addWorker.description")).font(META).color(p.muted).wrap())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(col().grow(1.0).min_w(0.0).child(input))
-                        .child(
-                            widgets::button(t!("rune.settings.devices.addWorker.create"), ButtonVariant::Contrast)
-                                .control_size(ControlSize::Regular)
-                                .disabled(*submitting)
-                                .on_press(move |s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(
-                                        s,
-                                        Event::SubmitAddWorker { server: srv_submit.clone() },
-                                        tx,
-                                    );
-                                })
-                                .build(&kit(p)),
-                        )
-                        .child(
-                            widgets::button(t!("common.cancel"), ButtonVariant::Ghost)
-                                .control_size(ControlSize::Regular)
-                                .on_press(|s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::DismissPair, tx);
-                                })
-                                .build(&kit(p)),
-                        ),
-                );
-            if let Some(msg) = error {
-                body = body.child(text(msg.clone()).font(META).color(p.danger).wrap());
-            }
-            Some(card(p, vec![body]))
-        }
-        PairPhase::WorkerCode { name, code, expires_in, copied_cmd, copied_code, .. } => {
-            let cmd = format!("opencode-worker join {code}");
-            let mins = (*expires_in).div_ceil(60).max(1);
-            let srv_cancel = server.clone();
-            let body = col()
-                .w_full()
-                .py(14.0)
-                .gap(10.0)
-                .child(text(format!("Worker code for {name}")).font(BODY_MED).color(p.text))
-                .child(text(format!("Run on {name}. Works once and expires in {mins} minutes.")).font(META).color(p.muted).wrap())
-                .child(
-                    row()
-                        .w_full()
-                        .px(12.0)
-                        .py(10.0)
-                        .radius(6.0)
-                        .fill(p.layer2)
-                        .gap(12.0)
-                        .center_y()
-                        .child(text(cmd).font(MONO_CMD).color(p.text).wrap().grow(1.0).min_w(0.0))
-                        .child(
-                            widgets::button(
-                                if *copied_cmd { t!("common.copied") } else { t!("rune.settings.devices.copyCommand") },
-                                ButtonVariant::Neutral,
-                            )
-                            .control_size(ControlSize::Regular)
-                            .on_press(|s: &mut H, tx: &mut Tx| {
-                                super::dispatch(s, Event::CopyWorkerCommand, tx);
-                            })
-                            .build(&kit(p)),
-                        ),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(text(code.clone()).font(MONO_CODE).color(p.muted).grow(1.0).min_w(0.0))
-                        .child(
-                            widgets::button(
-                                if *copied_code { t!("common.copied") } else { t!("rune.settings.devices.copyWords") },
-                                ButtonVariant::Ghost,
-                            )
-                            .control_size(ControlSize::Regular)
-                            .on_press(|s: &mut H, tx: &mut Tx| {
-                                super::dispatch(s, Event::CopyWorkerCode, tx);
-                            })
-                            .build(&kit(p)),
-                        )
-                        .child(
-                            widgets::button(t!("rune.settings.devices.cancelCode"), ButtonVariant::GhostMuted)
-                                .control_size(ControlSize::Regular)
-                                .on_press(move |s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::CancelPair { server: srv_cancel.clone() }, tx);
-                                })
-                                .build(&kit(p)),
-                        )
-                        .child(
-                            widgets::button(t!("rune.settings.devices.done"), ButtonVariant::Ghost)
-                                .control_size(ControlSize::Regular)
-                                .on_press(|s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::DismissPair, tx);
-                                })
-                                .build(&kit(p)),
-                        ),
-                );
-            Some(card(p, vec![body]))
-        }
         PairPhase::RequestingPair { .. } => Some(card(
             p,
             vec![
@@ -402,7 +270,7 @@ fn pair_panel<H: SettingsHost + 'static>(s: &H, p: &Pal) -> Option<El> {
                 .gap(10.0)
                 .child(text(t!("rune.settings.devices.pairCode.title")).font(BODY_MED).color(p.text))
                 .child(
-                    text(format!("Works once for any worker or client. Expires in {mins} minutes."))
+                    text(format!("Works once for any device. Expires in {mins} minutes."))
                         .font(META)
                         .color(p.muted)
                         .wrap(),
@@ -511,7 +379,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     }
     actions = actions.child(
         widgets::button(t!("rune.settings.devices.refresh"), ButtonVariant::GhostMuted)
-            .icon(&ic::REFRESH)
+            .label_with(|_, color| rune::icon(&ic::REFRESH, 14.0).color(color))
             .control_size(ControlSize::Regular)
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 super::dispatch(s, Event::RefreshRequested { server: srv_refresh.clone() }, tx);
@@ -519,24 +387,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             .build(&kit(p)),
     );
     if enabled {
-        actions = actions
-            .child(
-                widgets::button(t!("rune.settings.devices.addWorker.button"), ButtonVariant::Neutral)
-                    .control_size(ControlSize::Regular)
-                    .icon(&ic::PLUS)
-                    .on_press(|s: &mut H, tx: &mut Tx| {
-                        super::dispatch(s, Event::OpenAddWorker, tx);
-                    })
-                    .build(&kit(p)),
-            )
-            .child(
-                widgets::button(t!("rune.settings.devices.pair.button"), ButtonVariant::Contrast)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut H, tx: &mut Tx| {
-                        super::dispatch(s, Event::RequestPair { server: srv_pair.clone() }, tx);
-                    })
-                    .build(&kit(p)),
-            );
+        actions = actions.child(
+            widgets::button(t!("rune.settings.devices.pair.button"), ButtonVariant::Contrast)
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut H, tx: &mut Tx| {
+                    super::dispatch(s, Event::RequestPair { server: srv_pair.clone() }, tx);
+                })
+                .build(&kit(p)),
+        );
     }
 
     let mut body = col().w_full().gap(24.0);

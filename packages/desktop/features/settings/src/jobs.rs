@@ -135,7 +135,6 @@ pub enum SettingsRequest {
     },
     LoadDevices { server: ServerKey, seq: u64 },
     PairDevice { server: ServerKey, seq: u64 },
-    AddWorkerDevice { server: ServerKey, name: String, seq: u64 },
     CancelDevicePair { server: ServerKey, id: String },
     RemoveDevice { server: ServerKey, id: String },
 }
@@ -267,7 +266,6 @@ pub enum SettingsReply {
     },
     DevicesLoaded { server: ServerKey, seq: u64, outcome: devices::wire::DevicesLoadOutcome },
     DevicePairIssued { server: ServerKey, seq: u64, result: Result<devices::wire::PairIssued, String> },
-    WorkerInviteIssued { server: ServerKey, seq: u64, name: String, result: Result<devices::wire::WorkerInvite, String> },
     DevicePairCancelled,
     DeviceRemoved { server: ServerKey, device_id: String, result: Result<(), String> },
 }
@@ -515,7 +513,6 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
         }
         SettingsRequest::LoadDevices { server, seq } => devices::requests::load_devices(srv, server, seq).await,
         SettingsRequest::PairDevice { server, seq } => devices::requests::pair_device(srv, server, seq).await,
-        SettingsRequest::AddWorkerDevice { server, name, seq } => devices::requests::add_worker(srv, server, name, seq).await,
         SettingsRequest::CancelDevicePair { server: _, id } => devices::requests::cancel_pair(srv, id).await,
         SettingsRequest::RemoveDevice { server, id } => devices::requests::remove_device(srv, server, id).await,
     }
@@ -772,10 +769,6 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         SettingsReply::DevicePairIssued { server, seq, result } => {
             tx.instant();
             devices::on_pair_reply(host, server, seq, result);
-        }
-        SettingsReply::WorkerInviteIssued { server, seq, name, result } => {
-            tx.instant();
-            devices::on_worker_invite_reply(host, server, seq, name, result);
         }
         SettingsReply::DevicePairCancelled => {}
         SettingsReply::DeviceRemoved { server, device_id, result } => {
