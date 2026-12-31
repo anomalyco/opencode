@@ -115,6 +115,9 @@ pub struct Observed {
     pub forward: bool,
     /// Deferred `Target.attachedToTarget` events released once a clean web OOPIF commits its URL.
     pub announce: Vec<(Value, Option<String>)>,
+    /// Deferred, stack-free `Page.frameAttached` events released once a child frame commits a
+    /// non-extension URL while extensions are active, hiding uncommitted extension iframes.
+    pub announce_frames: Vec<(Value, Option<String>)>,
     /// URL-free `(frameId, sessionId)` pairs that just left the agent's reach.
     pub excluded: Vec<(String, Option<String>)>,
     /// Newly attached non-extension OOPIF session awaiting `Runtime.runIfWaitingForDebugger`
@@ -420,6 +423,30 @@ impl EngineCdpLedger {
 
     fn excluded(&self, frame_id: &str) -> bool {
         self.access(frame_id) == Access::Extension
+    }
+
+    /// Whether `frame_id` or any tracked ancestor is an extension frame, including before
+    /// `frame_id` commits a URL (unlike `access`, which stops at `Unavailable`).
+    fn frame_is_extension(&self, frame_id: &str) -> bool {
+        let mut id = frame_id;
+        for _ in 0..=self.frames.len() {
+            if self.extension_contexts.contains(id) {
+                return true;
+            }
+            let Some(f) = self.frames.get(id) else { return false };
+            if f.extension {
+                return true;
+            }
+            let Some(p) = f.parent.as_deref() else { return false };
+            id = p;
+        }
+        true
+    }
+
+    fn page_frame_ok(&self, frame_id: &str, require_committed: bool) -> bool {
+        !self.overflow
+            && !self.frame_is_extension(frame_id)
+            && (!require_committed || self.frames.get(frame_id).is_some_and(|f| f.url.is_some()))
     }
 
     fn session_root(&self, session: Option<&str>) -> Option<String> {
@@ -819,7 +846,7 @@ impl EngineCdpLedger {
 
     /// Updates the ledger from one event and returns what to send and whether to forward it. The
     /// resume of a paused child goes out here, before any filter, with no app round trip.
-    pub fn observe_event(&mut self, method: &str, params: &Value, session: Option<&str>) -> Observed {
+    pub fn observe_event(&mut self, method: &str, params: &Value, session: Option<&str>, extensions_active: bool) -> Observed {
         let mut obs = Observed::default();
         let from_extension = session.is_some_and(|s| self.extension_targets.contains_key(s));
         let known = session.is_none_or(|s| self.web_sessions.get(s).is_some_and(|w| w.announced));
@@ -894,18 +921,31 @@ impl EngineCdpLedger {
                 return obs;
             }
             "Page.frameAttached" => {
-                if let Some(id) = params.get("frameId").and_then(Value::as_str) {
-                    let parent = params.get("parentFrameId").and_then(Value::as_str).map(str::to_owned);
-                    self.upsert(id, parent, session, None, String::new(), from_extension);
-                }
+                let Some(id) = params.get("frameId").and_then(Value::as_str) else { return obs };
+                let parent = params.get("parentFrameId").and_then(Value::as_str).map(str::to_owned);
+                let parent_ext = parent.as_deref().is_some_and(|p| self.frame_is_extension(p));
+                self.upsert(id, parent, session, None, String::new(), from_extension || parent_ext);
+                // With extensions active, defer until `on_navigated` commits a non-extension URL
+                // so an extension iframe never leaks its `frameId` or caller `stack`.
+                obs.forward = !extensions_active
+                    && known
+                    && !from_extension
+                    && !self.frame_is_extension(id)
+                    && !extension_stack(&params["stack"]);
+                return obs;
             }
             "Page.frameNavigated" => {
-                if self.on_navigated(&params["frame"], session, from_extension, &mut obs) {
+                if self.on_navigated(&params["frame"], session, from_extension, extensions_active, &mut obs) {
                     return obs;
                 }
+                let announced = session.is_none_or(|s| self.web_sessions.get(s).is_some_and(|w| w.announced));
+                obs.forward = announced && !from_extension && !self.overflow;
+                return obs;
             }
             "Page.navigatedWithinDocument" => {
-                if let (Some(id), Some(url)) = (params["frameId"].as_str(), params["url"].as_str())
+                let id = params["frameId"].as_str();
+                let url = params["url"].as_str();
+                if let (Some(id), Some(url)) = (id, url)
                     && let Some(f) = self.frames.get_mut(id)
                 {
                     f.url = Some(url.to_owned());
@@ -915,20 +955,32 @@ impl EngineCdpLedger {
                         self.exclusion_revision = self.exclusion_revision.wrapping_add(1);
                     }
                 }
+                obs.forward = known
+                    && !from_extension
+                    && !url.is_some_and(extension_origin)
+                    && id.is_some_and(|id| self.page_frame_ok(id, extensions_active));
+                return obs;
             }
             "Page.frameDetached" => {
-                if let Some(id) = params.get("frameId").and_then(Value::as_str) {
-                    self.revision += 1;
-                    // A swap moves the frame to another process; keep what is known (`chromium.ts:632-637`).
-                    if params.get("reason").and_then(Value::as_str) != Some("swap") {
-                        self.extension_contexts.remove(id);
-                        if self.frames.get(id).is_some_and(|f| f.session.as_deref() == session) {
-                            self.frames.remove(id);
-                        }
-                        self.contexts.retain(|_, f| f != id);
-                        self.context_origins.remove(id);
+                let Some(id) = params.get("frameId").and_then(Value::as_str) else { return obs };
+                // Check before removing `id` so an excluded or uncommitted frame never leaks.
+                let frame_ok = self.page_frame_ok(id, extensions_active);
+                self.revision += 1;
+                // A swap moves the frame to another process; keep what is known (`chromium.ts:632-637`).
+                if params.get("reason").and_then(Value::as_str) != Some("swap") {
+                    self.extension_contexts.remove(id);
+                    if self.frames.get(id).is_some_and(|f| f.session.as_deref() == session) {
+                        self.frames.remove(id);
                     }
+                    self.contexts.retain(|_, f| f != id);
+                    self.context_origins.remove(id);
                 }
+                obs.forward = known && !from_extension && frame_ok;
+                return obs;
+            }
+            _ if method.starts_with("Page.") => {
+                obs.forward = known && !from_extension && self.allow_page_event(method, params, extensions_active);
+                return obs;
             }
             "Runtime.executionContextCreated" => {
                 self.on_context(&params["context"], session, from_extension, &mut obs);
@@ -985,6 +1037,29 @@ impl EngineCdpLedger {
         }
         obs.forward = known && !from_extension;
         obs
+    }
+
+    /// Fail-closed filter for `Page.*` events not handled directly in `observe_event`.
+    fn allow_page_event(&self, method: &str, params: &Value, extensions_active: bool) -> bool {
+        if self.overflow
+            || matches!(method, "Page.frameRequestedNavigation" | "Page.windowOpen")
+            || params.get("url").and_then(Value::as_str).is_some_and(extension_origin)
+        {
+            return false;
+        }
+        let fid = params.get("frameId").and_then(Value::as_str).filter(|s| !s.is_empty());
+        match method {
+            "Page.domContentEventFired" | "Page.loadEventFired" | "Page.screencastFrame" => true,
+            "Page.frameStartedNavigating"
+            | "Page.frameStartedLoading"
+            | "Page.frameStoppedLoading"
+            | "Page.lifecycleEvent"
+            | "Page.fileChooserOpened" => fid.is_some_and(|id| self.page_frame_ok(id, extensions_active)),
+            "Page.javascriptDialogOpening" | "Page.javascriptDialogClosed" => {
+                fid.is_none_or(|id| self.page_frame_ok(id, extensions_active))
+            }
+            _ => !extensions_active && fid.is_none_or(|id| !self.frame_is_extension(id)),
+        }
     }
 
     fn page_context(&self, cid: Option<i64>, session: Option<&str>) -> bool {
@@ -1112,11 +1187,19 @@ impl EngineCdpLedger {
     }
 
     /// Returns `true` when the frame is excluded, so the event goes no further.
-    fn on_navigated(&mut self, frame: &Value, session: Option<&str>, from_extension: bool, obs: &mut Observed) -> bool {
-        let Some(id) = frame.get("id").and_then(Value::as_str) else { return false };
+    fn on_navigated(
+        &mut self,
+        frame: &Value,
+        session: Option<&str>,
+        from_extension: bool,
+        extensions_active: bool,
+        obs: &mut Observed,
+    ) -> bool {
+        let Some(id) = frame.get("id").and_then(Value::as_str) else { return true };
         let parent = frame.get("parentId").and_then(Value::as_str).map(str::to_owned);
         self.revision += 1;
         let url = frame.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_owned);
+        let unreachable_ext = frame.get("unreachableUrl").and_then(Value::as_str).is_some_and(extension_origin);
         if session.is_none() && parent.is_none() {
             // The main frame committed: a fresh document, so drop stale root-owned frames and
             // root-owned extension contexts; re-arm if needed, refetch tree if the first fetch failed.
@@ -1140,9 +1223,11 @@ impl EngineCdpLedger {
         if url.as_deref().is_some_and(|u| !inherits_origin(u)) {
             self.context_origins.remove(id);
         }
-        let was_excluded = self.excluded(id);
-        self.upsert(id, parent, session, url.clone(), origin, from_extension);
-        if self.excluded(id) && !was_excluded {
+        let was_excluded = self.frame_is_extension(id);
+        let was_uncommitted = self.frames.get(id).is_some_and(|f| f.url.is_none());
+        self.upsert(id, parent.clone(), session, url.clone(), origin, from_extension || unreachable_ext);
+        let is_ext = self.frame_is_extension(id) || unreachable_ext;
+        if is_ext && !was_excluded {
             match session.filter(|s| self.web_sessions.get(*s).is_some_and(|w| w.target == id)) {
                 Some(sid) => {
                     let sid = sid.to_owned();
@@ -1150,13 +1235,16 @@ impl EngineCdpLedger {
                 }
                 None => obs.excluded.push((id.to_owned(), session.map(str::to_owned))),
             }
-        } else if !self.excluded(id)
-            && let Some(u) = url.as_deref()
-            && let Some(sid) = session.filter(|s| self.web_sessions.get(*s).is_some_and(|w| w.target == id))
-        {
-            self.announce_web_session(sid, u, obs);
+        } else if !is_ext && let Some(u) = url.as_deref() {
+            if let Some(sid) = session.filter(|s| self.web_sessions.get(*s).is_some_and(|w| w.target == id)) {
+                self.announce_web_session(sid, u, obs);
+            }
+            let announced = session.is_none_or(|s| self.web_sessions.get(s).is_some_and(|w| w.announced));
+            if extensions_active && was_uncommitted && announced && !self.overflow && let Some(p) = parent.as_deref() {
+                obs.announce_frames.push((json!({ "frameId": id, "parentFrameId": p }), session.map(str::to_owned)));
+            }
         }
-        self.excluded(id)
+        is_ext || (extensions_active && url.is_none())
     }
 
     fn on_context(&mut self, ctx: &Value, session: Option<&str>, from_extension: bool, obs: &mut Observed) {
