@@ -38,7 +38,7 @@ const provide = <A, E>(
 const executeWith = (implementation: CodeModeAgents.Implementation | undefined, code: string) =>
   Effect.runPromise(provide(implementation, runtime.execute(code)))
 
-// No session: the arguments are checked before agent(), agent.start() or llm() look for one.
+// No session: the arguments are checked before agent() or agent.start() look for one.
 const execute = (code: string) => executeWith(undefined, code)
 
 const output = (schema: unknown) => {
@@ -131,7 +131,7 @@ describe("output and check", () => {
   })
 })
 
-describe("agent(), agent.start() and llm() arguments", () => {
+describe("agent() and agent.start() arguments", () => {
   const failure = async (code: string) => {
     const result = await execute(code)
     if (result.ok) throw new Error("expected failure")
@@ -147,13 +147,11 @@ describe("agent(), agent.start() and llm() arguments", () => {
     const startInvalid = await failure(`await agent.start({ unknown: true })`)
     expect(startInvalid).toContain("agent.start() options are invalid")
     expect(startInvalid).toContain("valid options: agent, model, label")
-    expect(await failure(`await llm("x", { schema: "string" })`)).toContain("schema must be a JSON Schema object")
-    expect(await failure(`await llm("x", { effort: "low" })`)).toContain("valid options:")
   })
 
   test("exposes agent.start on agent and removes the separate agents global", async () => {
-    const result = await execute(`return [typeof agent, typeof agent.start, typeof agents]`)
-    expect(result).toMatchObject({ ok: true, value: ["function", "function", "undefined"] })
+    const result = await execute(`return [typeof agent, typeof agent.start, typeof agents, typeof llm]`)
+    expect(result).toMatchObject({ ok: true, value: ["function", "function", "undefined", "undefined"] })
     expect(CodeModeAgents.display("agent.start", [{ label: "worker", agent: "explore" }])).toEqual({
       label: "worker",
       agent: "explore",
@@ -168,7 +166,6 @@ describe("agent(), agent.start() and llm() arguments", () => {
         cancel: () => Effect.void,
       },
       start: () => Effect.succeed(makeWorker("w1")),
-      llm: () => Effect.succeed("done"),
     }
     const checkFail = async (code: string) => {
       const result = await executeWith(impl, `const w = await agent.start()\n${code}`)
@@ -182,7 +179,7 @@ describe("agent(), agent.start() and llm() arguments", () => {
   })
 })
 
-describe("agent(), agent.start() and llm() runs", () => {
+describe("agent() and agent.start() runs", () => {
   const barrier = (size: number) => {
     let entered = 0
     const release = Promise.withResolvers<void>()
@@ -205,11 +202,10 @@ describe("agent(), agent.start() and llm() runs", () => {
   const implementation = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
     agent: agent(),
     start: (input) => Effect.succeed(makeWorker("w1", {}, input.gate)),
-    llm: () => Effect.succeed("done"),
     ...overrides,
   })
 
-  test("passes model#variant through to agent(), agent.start() and llm()", async () => {
+  test("passes model#variant through to agent() and agent.start()", async () => {
     const models: Array<string | undefined> = []
     const result = await executeWith(
       implementation({
@@ -225,18 +221,12 @@ describe("agent(), agent.start() and llm() runs", () => {
             models.push(input.model)
             return makeWorker("w1")
           }),
-        llm: (input) =>
-          Effect.sync(() => {
-            models.push(input.model)
-            return "done"
-          }),
       }),
       `await agent("x", { model: "openai/gpt-5#low" })
-await agent.start({ model: "openai/gpt-5#thinking" })
-await llm("x", { model: "openai/gpt-5#high" })`,
+await agent.start({ model: "openai/gpt-5#thinking" })`,
     )
     expect(result.ok).toBe(true)
-    expect(models).toEqual(["openai/gpt-5#low", "openai/gpt-5#thinking", "openai/gpt-5#high"])
+    expect(models).toEqual(["openai/gpt-5#low", "openai/gpt-5#thinking"])
   })
 
   test("runs more than 16 agents at once", async () => {
@@ -249,16 +239,6 @@ await llm("x", { model: "openai/gpt-5#high" })`,
     expect(result).toMatchObject({ ok: true, value: 20 })
   })
 
-  test("runs more than 32 llm() calls at once", async () => {
-    const enter = barrier(40)
-    const calls = Array.from({ length: 40 }, (_, index) => `llm("task ${index}")`)
-    const result = await executeWith(
-      implementation({ llm: () => Effect.promise(enter) }),
-      `return (await Promise.all([${calls.join(", ")}])).length`,
-    )
-    expect(result).toMatchObject({ ok: true, value: 40 })
-  })
-
   test("has no total call cap", async () => {
     const result = await executeWith(
       implementation({}),
@@ -269,7 +249,7 @@ await llm("x", { model: "openai/gpt-5#high" })`,
     expect(result).toMatchObject({ ok: true, value: 101 })
   })
 
-  test("stops starting calls after a usage or rate limit across agent(), w.ask(), agent.start() and llm()", async () => {
+  test("stops starting calls after a usage or rate limit across agent(), w.ask(), and agent.start()", async () => {
     let calls = 0
     const result = await executeWith(
       implementation({
@@ -293,10 +273,6 @@ await llm("x", { model: "openai/gpt-5#high" })`,
               input.gate,
             ),
           ),
-        llm: () => {
-          calls++
-          return Effect.succeed("unexpected")
-        },
       }),
       [
         `const w = await agent.start()`,
@@ -305,7 +281,6 @@ await llm("x", { model: "openai/gpt-5#high" })`,
         `try { await agent("blocked") } catch (e) { errors.push(e.message) }`,
         `try { await w.ask("second") } catch (e) { errors.push(e.message) }`,
         `try { await agent.start() } catch (e) { errors.push(e.message) }`,
-        `try { await llm("third") } catch (e) { errors.push(e.message) }`,
         `return errors`,
       ].join("\n"),
     )
@@ -316,13 +291,11 @@ await llm("x", { model: "openai/gpt-5#high" })`,
         "agent() was not started: an earlier call hit a limit (rate limited).",
         "agent() was not started: an earlier call hit a limit (rate limited).",
         "agent() was not started: an earlier call hit a limit (rate limited).",
-        "llm() was not started: an earlier call hit a limit (rate limited).",
       ],
     })
   })
 
-  test("retries non-limit failures in llm() and w.ask()", async () => {
-    let llmCalls = 0
+  test("retries non-limit failures in w.ask()", async () => {
     let askCalls = 0
     const result = await executeWith(
       implementation({
@@ -342,18 +315,11 @@ await llm("x", { model: "openai/gpt-5#high" })`,
               input.gate,
             ),
           ),
-        llm: () =>
-          Effect.suspend(() => {
-            llmCalls++
-            if (llmCalls < 3) return Effect.fail(new CodeModeAgents.CallError({ message: "temporary", limit: false }))
-            return Effect.succeed("llm-ok")
-          }),
       }),
-      `const w = await agent.start()\nreturn [await w.ask("go", { retries: 2 }), await llm("task", { retries: 2 })]`,
+      `const w = await agent.start()\nreturn await w.ask("go", { retries: 2 })`,
     )
     expect(askCalls).toBe(2)
-    expect(llmCalls).toBe(3)
-    expect(result).toMatchObject({ ok: true, value: ["ask-ok", "llm-ok"] })
+    expect(result).toMatchObject({ ok: true, value: "ask-ok" })
   })
 
   test("exposes id, ask, jobs, stop, close and auto-closes handles on return and error", async () => {
@@ -411,12 +377,10 @@ await llm("x", { model: "openai/gpt-5#high" })`,
 describe("instructions", () => {
   test("hides agent() and agent.start() when subagent spawning is denied", async () => {
     const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
-    const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
+    const denied = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
     expect(typeof full === "string" && full).toContain("agent.start(")
     expect(typeof full === "string" && full).toContain("A worker belongs to the script that started it")
-    expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
-    expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
-    expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")
+    expect(typeof denied).not.toBe("string")
   })
 })
 
@@ -476,7 +440,7 @@ describe("sessionMarker and isClosedWorker", () => {
   })
 })
 
-describe("durable agent() and idempotent llm()", () => {
+describe("durable agent()", () => {
   const latch = <A = void>() => {
     let resolve!: (value: A) => void
     const promise = new Promise<A>((done) => (resolve = done))
@@ -523,7 +487,6 @@ describe("durable agent() and idempotent llm()", () => {
   const implementationWith = (overrides: Partial<CodeModeAgents.Implementation>): CodeModeAgents.Implementation => ({
     agent: agent(),
     start: (input) => Effect.succeed(makeWorker("w1", {}, input.gate)),
-    llm: () => Effect.succeed("done"),
     ...overrides,
   })
 
@@ -565,52 +528,6 @@ describe("durable agent() and idempotent llm()", () => {
     }
   }
 
-  test("suspends an in-flight llm() without firing after, then reruns it in a fresh runtime", async () => {
-    const attempts: Array<{ interrupted: boolean; answer: (value: string) => void }> = []
-    let called = latch()
-    const events: Array<string> = []
-    const hooks: CodeMode.Hooks = {
-      "extension.before": (call) => Effect.sync(() => void events.push(`before ${call.name}`)),
-      "extension.after": (call, result) => Effect.sync(() => void events.push(`after ${call.name} ${result.status}`)),
-    }
-    const program = CodeMode.make({ tools: {}, extensions: [CodeModeAgents.extension], hooks }).program(
-      `return await llm("task")`,
-      undefined,
-      { runId: "llm-resume" },
-    )
-    const implementation = implementationWith({
-      llm: () =>
-        Effect.callback<string>((resume) => {
-          const attempt = {
-            interrupted: false,
-            answer: (value: string) => resume(Effect.succeed(value)),
-          }
-          attempts.push(attempt)
-          called.resolve()
-          return Effect.sync(() => void (attempt.interrupted = true))
-        }),
-    })
-    const run = background(implementation, program)
-    await called.promise
-    expect(attempts).toHaveLength(1)
-    expect(events).toEqual(["before llm"])
-
-    const suspended = suspendedOf(await Effect.runPromise(run.suspend))
-    expect(suspendedOf(await Effect.runPromise(run.result))).toBe(suspended)
-    // The call is kept queued under the key its resumed run calls again.
-    expect(JSON.stringify(suspended.state)).toContain("llm-resume:0")
-    expect(attempts[0]!.interrupted).toBe(true)
-    // Detaching to suspend does not fire extension.after.
-    expect(events).toEqual(["before llm"])
-
-    called = latch()
-    const resumed = resumeWith(implementation, suspended.state, hooks)
-    await called.promise
-    expect(attempts).toHaveLength(2)
-    attempts[1]!.answer("done")
-    expect(await Effect.runPromise(resumed.result)).toMatchObject({ ok: true, value: "done" })
-    expect(events).toEqual(["before llm", "after llm success"])
-  })
 
   test("suspends while agent() waits, leaves the child running, and reconnects on resume with agent.start() still working", async () => {
     const starts: Array<CodeModeAgents.AgentInput> = []

@@ -220,7 +220,7 @@ export const Plugin = {
         if (!enabled() || imageGenerate(loaded.entries) === false) return
         editor.namespace({
           name: "generate",
-          description: "Generate or edit images and videos",
+          description: "Generate text, or generate and edit images and videos",
         })
         editor.add({
           name: "image",

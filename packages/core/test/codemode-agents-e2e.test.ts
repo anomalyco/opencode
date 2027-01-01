@@ -40,6 +40,7 @@ import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { TextGenerateTool } from "@opencode/core/tool/plugin/text-generate"
 import { VideoID } from "@opencode/schema/generate"
 import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -63,6 +64,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
         yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
+        yield* registerToolPlugin(TextGenerateTool.Plugin)
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
         })
@@ -432,7 +434,7 @@ describe("agent()", () => {
         "structured_output",
       )
       // The registered plugin is what makes the parent get the guide.
-      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain("llm() in Code Mode")
+      expect(JSON.stringify(requests.find((request) => request.model.id === "build"))).toContain("agent() and agent.start() in Code Mode")
       const [session] = (yield* h.sessions.list({ parentID: h.parent.id })).data
       expect(session?.title).toBe("bug hunt")
       expect(session && CodeModeAgents.isClosedWorker(session.id, session.metadata)).toBe(true)
@@ -502,15 +504,15 @@ describe("agent()", () => {
         },
       )
       expect(JSON.parse(result)).toEqual(["hi", "hi"])
-      // Children at the depth limit only get the llm() guide.
+      // Children at the depth limit don't get the agent() guide, while tools.generate.text remains available.
       const requests = yield* h.llm.requests()
       const parent = requests.find((request) => request.model.id === "build")!
       const child = requests.find((request) => request.model.id === "reviewer")!
       expect(toolNames(parent)).toContain("subagent")
       expect(toolNames(child)).not.toContain("subagent")
       expect(JSON.stringify(parent.system)).toContain("await agent(")
-      expect(JSON.stringify(child.system)).toContain("## llm() in Code Mode")
       expect(JSON.stringify(child.system)).not.toContain("await agent(")
+      expect(JSON.stringify(child.system)).toContain("tools.generate.text")
     }),
   )
 
@@ -553,7 +555,7 @@ describe("agent()", () => {
       const h = yield* harness()
       const implementation = h.implementation
       if (implementation === undefined) throw new Error("agent() is not registered")
-      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+      const execution: Parameters<CodeModeAgents.Implementation["start"]>[1] = {
         sessionID: h.parent.id,
         agent: Agent.ID.make("build"),
         messageID: SessionMessage.ID.make("msg_reminder_resume"),
@@ -635,7 +637,7 @@ describe("agent()", () => {
       const h = yield* harness()
       const implementation = h.implementation
       if (implementation === undefined) throw new Error("agent() is not registered")
-      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+      const execution: Parameters<CodeModeAgents.Implementation["start"]>[1] = {
         sessionID: h.parent.id,
         agent: Agent.ID.make("build"),
         messageID: SessionMessage.ID.make("msg_suspend_close"),
@@ -697,7 +699,7 @@ describe("agent()", () => {
       const h = yield* harness()
       const implementation = h.implementation
       if (implementation === undefined) throw new Error("agent() is not registered")
-      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+      const execution: Parameters<CodeModeAgents.Implementation["start"]>[1] = {
         sessionID: h.parent.id,
         agent: Agent.ID.make("build"),
         messageID: SessionMessage.ID.make("msg_child_interrupted"),
@@ -728,7 +730,7 @@ describe("agent()", () => {
   )
 })
 
-describe("llm()", () => {
+describe("tools.generate.text()", () => {
   e2e.live("keeps provider routing and usage without running session prompt hooks", () =>
     Effect.gen(function* () {
       const h = yield* harness()
@@ -744,7 +746,7 @@ describe("llm()", () => {
         }),
       )
       const result = yield* h.run(
-        `return [await llm("Save crashes.", { system: "Classify the issue." }), await llm("Say ok")]`,
+        `return [await tools.generate.text({ prompt: "Save crashes.", system: "Classify the issue." }), await tools.generate.text({ prompt: "Say ok" })]`,
         { build: [TestLLM.textWithUsage("bug", "classification", 42), TestLLM.text("ok", "plain")] },
       )
       expect(JSON.parse(result)).toEqual(["bug", "ok"])
@@ -773,7 +775,7 @@ describe("llm()", () => {
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
-        `return await llm("Classify: the app crashes on save", { system: "Classify the issue.", schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
+        `return await tools.generate.text({ prompt: "Classify: the app crashes on save", system: "Classify the issue.", schema: { type: "object", properties: { kind: { enum: ["bug", "feature"] } }, required: ["kind"], additionalProperties: false } })`,
         {
           build: [
             TestLLM.toolCall("call-1", "respond", { kind: "crash" }),
@@ -795,7 +797,7 @@ describe("llm()", () => {
     Effect.gen(function* () {
       const h = yield* harness()
       const result = yield* h.run(
-        `return await llm("Say ok", { schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } })`,
+        `return await tools.generate.text({ prompt: "Say ok", schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } })`,
         {
           build: [
             TestLLM.failAfter(

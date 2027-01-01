@@ -1,14 +1,14 @@
 # Code Mode agents
 
-Inside `execute`, `agent` and `llm` let one script run many model calls:
+Inside `execute`, `agent` and `tools.generate.text` let one script run many model calls:
 
-| Call                      | What it does                                                                                   | Cost                |
-| ------------------------- | ---------------------------------------------------------------------------------------------- | ------------------- |
-| `agent(prompt, options?)` | Starts a subagent in its own child session, with tools, waits for its result, and closes it    | A full subagent run |
-| `agent.start(options?)`   | Starts a reusable worker handle for multi-turn `ask()` calls in one script, with clean closure | A full subagent run |
-| `llm(prompt, options?)`   | One model call: no tools, no conversation history                                              | One request         |
+| Call                          | What it does                                                                                   | Cost                |
+| ----------------------------- | ---------------------------------------------------------------------------------------------- | ------------------- |
+| `agent(prompt, options?)`     | Starts a subagent in its own child session, with tools, waits for its result, and closes it    | A full subagent run |
+| `agent.start(options?)`       | Starts a reusable worker handle for multi-turn `ask()` calls in one script, with clean closure | A full subagent run |
+| `tools.generate.text(input)`  | One model call: no tools, no conversation history                                              | One request         |
 
-Use `agent()` when a step needs tools or its own child session, `agent.start()` when one child should keep its history across turns, and `llm()` when the script already has the text.
+Use `agent()` when a step needs tools or its own child session, `agent.start()` when one child should keep its history across turns, and `tools.generate.text()` when the script already has the text (for fast, calibrated yes/no, choice, or score checks that don't need reasoning, prefer `tools.classify` when available).
 
 ## agent()
 
@@ -67,27 +67,28 @@ Handle properties and methods:
 
 Handles close automatically when the script that started them ends, including on a throw or interruption. A script that moves to the background keeps running with its workers until it finishes. Put multi-turn `worker.ask()` calls in that script; a closed worker stays readable in history and the UI, but it cannot be prompted.
 
-## llm()
+## tools.generate.text()
 
 ```js
-const label = await llm(`Is this a bug report or a feature request?\n\n${issue.body}`, {
+const summary = await tools.generate.text({
+  prompt: `Summarize the root cause and affected files.\n\n${issue.body}`,
   schema: {
     type: "object",
     properties: {
-      kind: { enum: ["bug", "feature"] },
-      confidence: { type: "number" },
+      cause: { type: "string" },
+      files: { type: "array", items: { type: "string" } },
     },
-    required: ["kind", "confidence"],
+    required: ["cause", "files"],
     additionalProperties: false,
   },
 })
 ```
 
-Options: `schema`, `system`, `model`, `label`, `retries`; `label` titles the call, not the prompt. Without a `#variant` it uses the model's `low` variant when it has one; pass `model: "providerID/modelID#high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
+Fields: `prompt`, `system?`, `schema?`, `model?`. Without a `#variant` it prefers the model's `low` variant (then `minimal`, then `none`); pass `model: "providerID/modelID#high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to extract, summarize, rewrite, deduplicate, or judge text that needs reasoning. For fast, calibrated yes/no, choice, or score checks that don't need reasoning, prefer `tools.classify` when available. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
 
 ## Schemas
 
-With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `llm()` check it and give the model the exact problems to fix, so the script gets a value it can use without parsing. Repair is bounded: `agent()` and `worker.ask()` allow one reminder per attempt, and `retries` (0–3) adds another attempt; `llm()` makes up to three schema attempts each time it runs.
+With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `tools.generate.text()` check it and give the model the exact problems to fix, so the script gets a value it can use without parsing. Repair is bounded: `agent()` and `worker.ask()` allow one reminder per attempt, and `retries` (0–3) adds another attempt; `tools.generate.text()` makes up to three schema attempts each time it runs.
 
 ```js
 const Findings = {
@@ -157,10 +158,10 @@ Wait for every result first only when the next step needs all of them, such as d
 
 - **Fan out, then verify.** Finders return candidates; independent agents try to disprove each one; keep what survives. Verifiers that try to refute catch more than ones that confirm.
 - **Different lenses.** For one claim, ask a few agents to check it from different angles (correctness, security, does it reproduce) and take the majority.
-- **Several attempts, then judge.** Have a few agents solve the same problem different ways, then score them with `llm()` or an agent and keep the best.
+- **Several attempts, then judge.** Have a few agents solve the same problem different ways, then score them with `tools.generate.text()` or an agent and keep the best.
 - **Iterative worker loop.** Start a worker with `agent.start()`, have it make a change, run tests in the script, and `ask()` the same worker to fix any failures before `close()`.
 - **Loop until nothing new.** Repeat a finding round until two rounds in a row find nothing you haven't seen. Deduplicate against everything seen, including rejected items, or the loop never ends.
-- **Cheap steps with llm().** Use `llm()` to triage, deduplicate or merge agent results instead of another agent.
+- **Cheap steps with tools.generate.text().** Use `tools.generate.text()` to deduplicate or merge agent results instead of another agent (and `tools.classify` for fast yes/no, choice, or score triage when available).
 
 ## Rules of thumb
 

@@ -2,7 +2,7 @@
 
 export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 
-import { AI, ToolFailure } from "@opencode/ai/effect"
+import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Cause, Deferred, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
@@ -15,15 +15,12 @@ import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { Database } from "../../database/database.js"
 import { Flag } from "../../flag.js"
-import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionBackground } from "../../session/background.js"
-import { SessionContext } from "../../session/context.js"
-import { SessionEvent } from "../../session/event.js"
 import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SessionMessageTable } from "../../session/sql.js"
@@ -31,7 +28,6 @@ import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SessionStore } from "../../session/store.js"
 import { SessionStopTree } from "../../session/stop-tree.js"
-import { SessionUsage } from "../../session/usage.js"
 import { toSessionError } from "../../session/to-session-error.js"
 import { Skill } from "../../skill.js"
 import { CodeModeWorker } from "./codemode-worker.js"
@@ -42,7 +38,6 @@ import skillContent from "./codemode-agents.md" with { type: "text" }
 const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
 const DEFAULT_AGENT = "general"
-const LLM_ATTEMPTS = 3
 const REMINDER_PROMPT = `You ended without calling ${OUTPUT_TOOL}. Call it now with your result, and do nothing else.`
 
 const schemaMissError = (sessionID: SessionSchema.ID) =>
@@ -55,16 +50,13 @@ const assistantCallError = (sessionID: SessionSchema.ID, error: { readonly messa
   new CodeModeAgents.CallError({ message: `${error.message} (session ${sessionID})`, limit: isLimit(error.type) })
 
 const SkillDescription =
-  "Optional advanced patterns for Code Mode scripts that call agent(), agent.start() or llm(): fan-out, verification, schemas, retries and worker lifetimes."
+  "Optional advanced patterns for Code Mode scripts that call agent(), agent.start(), or tools.generate.text(): fan-out, verification, schemas, retries and worker lifetimes."
 
 export const Plugin = {
   id: "opencode.tool.codemode-agents",
   effect: Effect.fn("CodeModeAgentsPlugin")(function* (ctx: Context) {
     if (!(yield* Flag.enabled("codemode_agents"))) return
     const sessions = yield* Session.Service
-    const context = yield* SessionContext.Service
-    const ai = yield* AI.Service
-    const bus = yield* Bus.Service
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const store = Option.getOrUndefined(yield* Effect.serviceOption(SessionStore.Service))
     const agents = yield* Agent.Service
@@ -377,7 +369,7 @@ export const Plugin = {
         }),
       )
 
-    type Execution = Parameters<CodeModeAgents.Implementation["llm"]>[1]
+    type Execution = Parameters<CodeModeAgents.Implementation["start"]>[1]
 
     const prepareChild = (
       input: {
@@ -752,88 +744,6 @@ export const Plugin = {
       )
     })
 
-    const llm = Effect.fn("CodeModeAgents.llm")(function* (
-      input: CodeModeAgents.LlmInput,
-      execution: Parameters<CodeModeAgents.Implementation["llm"]>[1],
-    ): Effect.fn.Return<unknown, unknown> {
-      const parent = yield* sessions.get(execution.sessionID)
-      const model = yield* lowVariant(
-        models,
-        input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model),
-      )
-      const agent = parent.agent ?? Agent.defaultID
-      const selected = yield* context.resolveModel(model === undefined ? parent : { ...parent, model }, {
-        kind: "generate",
-        agent,
-      })
-      const modelLabel = `${selected.ref.providerID}/${selected.ref.id}`
-      const output = input.output
-      const run = Effect.fnUntraced(function* (prompt: string) {
-        const result = yield* Generate.text(ai, selected, {
-          prompt,
-          system: input.system,
-          output: output?.json,
-          // Providers need the parent ID for auth and routing. Keep it out of the stateless request headers.
-          prepare: (request) =>
-            context.request.provider(
-              { sessionID: parent.id, agent, model: selected.ref, kind: "generate" },
-              parent.projectID,
-              request,
-            ),
-        })
-        const recorded = SessionUsage.record(result.usage, selected.cost)
-        yield* bus.publish(SessionEvent.UsageRecorded, {
-          sessionID: parent.id,
-          source: "generate",
-          ...recorded,
-        })
-        if (result.finish.reason === "content-filter") {
-          const raw = result.finish.raw ?? result.finish.detail ?? "content-filter"
-          return yield* fail(`llm() response from ${modelLabel} was withheld by a content filter (${raw}).`, false)
-        }
-        if (result.finish.reason === "length") {
-          const state =
-            result.text.trim() === "" && result.output === undefined ? "no output text" : "response truncated"
-          return yield* fail(
-            `llm() hit the output token limit on ${modelLabel} (${state}; output=${recorded.tokens.output}, reasoning=${recorded.tokens.reasoning}).`,
-            false,
-          )
-        }
-        if (result.finish.reason === "error") {
-          const detail = result.finish.detail ?? result.finish.raw ?? "error"
-          return yield* fail(`llm() response from ${modelLabel} ended with an error (${detail}).`)
-        }
-        return { ...result, tokens: recorded.tokens }
-      })
-      if (output === undefined) {
-        const result = yield* run(input.prompt)
-        if (result.text.trim() === "")
-          return yield* fail(
-            `llm() returned an empty response from ${modelLabel} (finish=${result.finish.reason}, output=${result.tokens.output}, reasoning=${result.tokens.reasoning}).`,
-          )
-        return result.text
-      }
-      // Each attempt tells the model what was wrong with the last answer.
-      const attempt = (issues: string | undefined, remaining: number): Effect.Effect<unknown, unknown> =>
-        Effect.gen(function* () {
-          const result = yield* run(
-            issues === undefined
-              ? input.prompt
-              : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`,
-          )
-          const checked =
-            result.output === undefined
-              ? Result.fail("- the answer did not use the required output tool")
-              : CodeModeAgents.check(output, result.output)
-          if (Result.isSuccess(checked)) return checked.success
-          if (remaining > 1) return yield* attempt(checked.failure, remaining - 1)
-          return yield* fail(
-            `llm() did not return a value that matches the schema after ${LLM_ATTEMPTS} attempts:\n${checked.failure}`,
-          )
-        })
-      return yield* attempt(undefined, LLM_ATTEMPTS)
-    })
-
     yield* registry.register({
       agent: {
         start: (input, execution) => startAgent(input, execution).pipe(Effect.mapError(callError)),
@@ -841,7 +751,6 @@ export const Plugin = {
         cancel: (data, execution) => cancelAgent(data, execution),
       },
       start: (input, execution) => start(input, execution).pipe(Effect.mapError(callError)),
-      llm: (input, execution) => llm(input, execution).pipe(Effect.mapError(callError)),
     })
 
     yield* skills.transform((editor) => {
@@ -858,17 +767,6 @@ export const Plugin = {
   }),
 }
 
-// llm() picks the model's low variant (else minimal/none) unless the ref already has one, so fast calls don't burn heavy reasoning tokens.
-const lowVariant = Effect.fn("CodeModeAgents.lowVariant")(function* (
-  models: Model.Interface,
-  ref: Model.Ref | undefined,
-) {
-  if (ref === undefined || ref.variant !== undefined) return ref
-  const info = yield* models.get(ref.providerID, ref.id)
-  const pick = (["low", "minimal", "none"] as const).find((id) => info?.variants.some((variant) => variant.id === id))
-  if (pick === undefined) return ref
-  return Model.Ref.make({ providerID: ref.providerID, id: ref.id, variant: Model.VariantID.make(pick) })
-})
 
 const fail = (message: string, retryable?: boolean) =>
   Effect.fail(

@@ -226,7 +226,7 @@ const layer = Layer.effect(
         ],
         { concurrency: "unbounded" },
       )
-      // The flag alone isn't enough: the plugin that runs agent() and llm() registers only if it was on at startup.
+      // The flag alone isn't enough: the plugin that runs agent() registers only if it was on at startup.
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
