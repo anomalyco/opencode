@@ -1,12 +1,7 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
-#[cfg(any(
-    feature = "mistral",
-    feature = "google-vertex",
-    feature = "amazon-bedrock"
-))]
-use std::collections::HashSet;
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
 #[cfg(any(proto_open_responses, feature = "google"))]
@@ -17,23 +12,24 @@ use serde_json::Number;
 use serde_json::{Map, Value};
 
 use crate::error::{AiError, Result};
+use crate::protocols::prepare::{fold_tools, has_duplicate_sibling, tools_update, withdrawn_tools};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::Message;
 #[cfg(any(test, any_language_protocol))]
-use crate::schema::messages::{SystemPart, ToolResultPart};
-#[cfg(any(test, any_language_protocol))]
-use crate::schema::options::NativeMetadata;
+use crate::schema::messages::ToolResultPart;
+use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(
     feature = "openai",
     feature = "azure",
     feature = "amazon-bedrock",
     feature = "opencode"
 ))]
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
+#[cfg(any(test, any_language_protocol))]
+use crate::schema::options::NativeMetadata;
 use crate::schema::options::ToolSchemaSanitizer;
 #[cfg(any(
     feature = "decision",
@@ -45,10 +41,10 @@ use crate::schema::options::ToolSchemaSanitizer;
     feature = "opencode"
 ))]
 use crate::schema::options::deep_merge_json;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
-use crate::schema::tools::{ToolDefinition, ToolEntry};
+use crate::schema::tools::{ToolChoice, ToolDefinition, ToolEntry};
 
 #[cfg(proto_open_responses)]
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -98,6 +94,188 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
     let mut positions = HashMap::new();
     walk(entries, None, &mut out, &mut positions);
     out
+}
+
+/// The request as a protocol without native namespaces sees it: tools, tool updates, past calls
+/// and results, and a forced choice all use flattened names (mirrors `flattenRequest` in
+/// `packages/ai/src/protocols/shared.ts`).
+pub(crate) fn flatten_request(request: &TextRequest) -> Cow<'_, TextRequest> {
+    if !needs_flattening(request) {
+        return Cow::Borrowed(request);
+    }
+    let all: Vec<ToolEntry> = request
+        .tools
+        .iter()
+        .chain(
+            request
+                .messages
+                .iter()
+                .filter_map(tools_update)
+                .flat_map(|changes| changes.add.iter()),
+        )
+        .cloned()
+        .collect();
+    let declared: HashSet<String> = flatten_tools(&all).into_iter().map(|t| t.name).collect();
+    // A tool update that redefines a namespace drops the tools it leaves out, which only the
+    // namespace shows, so name them as explicit removals.
+    let mut tools = request.tools.clone();
+    let mut out = request.clone();
+    for message in &mut out.messages {
+        match message {
+            Message::System(sys) => {
+                if let Some(changes) = &mut sys.tools {
+                    let next = fold_tools(&tools, &changes.add, &changes.remove);
+                    let remove = withdrawn_tools(&tools, &next);
+                    tools = next;
+                    changes.add = flatten_tools(&changes.add)
+                        .into_iter()
+                        .map(ToolEntry::from)
+                        .collect();
+                    changes.remove = remove;
+                }
+            }
+            Message::Assistant(assistant) => {
+                for part in &mut assistant.content {
+                    match part {
+                        AssistantContentPart::ToolCall(call) => {
+                            flatten_tool_name(&mut call.name, &mut call.namespace, &declared);
+                        }
+                        AssistantContentPart::ToolResult(result) => {
+                            flatten_tool_name(&mut result.name, &mut result.namespace, &declared);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Message::Tool(tool_msg) => {
+                for part in &mut tool_msg.content {
+                    flatten_tool_name(&mut part.name, &mut part.namespace, &declared);
+                }
+            }
+            Message::User(_) => {}
+        }
+    }
+    out.tools = flatten_tools(&request.tools)
+        .into_iter()
+        .map(ToolEntry::from)
+        .collect();
+    out.tool_choice = flatten_tool_choice(out.tool_choice, &all, &declared);
+    Cow::Owned(out)
+}
+
+fn needs_flattening(request: &TextRequest) -> bool {
+    let has_namespace = |entries: &[ToolEntry]| {
+        entries
+            .iter()
+            .any(|entry| matches!(entry, ToolEntry::Namespace(_)))
+    };
+    if has_namespace(&request.tools) || has_duplicate_sibling(&request.tools) {
+        return true;
+    }
+    let is_declared = |name: &str| {
+        request
+            .tools
+            .iter()
+            .chain(
+                request
+                    .messages
+                    .iter()
+                    .filter_map(tools_update)
+                    .flat_map(|changes| changes.add.iter()),
+            )
+            .any(|entry| matches!(entry, ToolEntry::Tool(def) if def.name == name))
+    };
+    let name_changes = |name: &str, namespace: Option<&str>| {
+        if namespace.is_some() {
+            return true;
+        }
+        let clean = !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        !clean && !is_declared(name)
+    };
+    request.messages.iter().any(|message| match message {
+        Message::System(sys) => sys.tools.as_ref().is_some_and(|changes| {
+            !changes.remove.is_empty()
+                || has_namespace(&changes.add)
+                || has_duplicate_sibling(&changes.add)
+        }),
+        Message::Assistant(assistant) => assistant.content.iter().any(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                name_changes(&call.name, call.namespace.as_deref())
+            }
+            AssistantContentPart::ToolResult(result) => {
+                name_changes(&result.name, result.namespace.as_deref())
+            }
+            _ => false,
+        }),
+        Message::Tool(tool_msg) => tool_msg
+            .content
+            .iter()
+            .any(|part| name_changes(&part.name, part.namespace.as_deref())),
+        Message::User(_) => false,
+    })
+}
+
+// A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened
+// definition.
+fn flatten_tool_choice(
+    choice: Option<ToolChoice>,
+    tools: &[ToolEntry],
+    declared: &HashSet<String>,
+) -> Option<ToolChoice> {
+    match choice {
+        Some(ToolChoice::Tool {
+            name,
+            disable_parallel_tool_use,
+        }) if !declared.contains(&name) => {
+            let mut paths = HashMap::new();
+            let mut prefix = Vec::new();
+            collect_namespaced_paths(tools, &mut prefix, &mut paths);
+            let resolved = paths.remove(&name).unwrap_or(name);
+            Some(ToolChoice::Tool {
+                name: resolved,
+                disable_parallel_tool_use,
+            })
+        }
+        other => other,
+    }
+}
+
+// Each namespaced tool's path and the name `flatten_tools` gives it.
+fn collect_namespaced_paths<'a>(
+    tools: &'a [ToolEntry],
+    path: &mut Vec<&'a str>,
+    out: &mut HashMap<String, String>,
+) {
+    for entry in tools {
+        match entry {
+            ToolEntry::Namespace(ns) => {
+                path.push(&ns.name);
+                collect_namespaced_paths(&ns.tools, path, out);
+                path.pop();
+            }
+            ToolEntry::Tool(def) if !path.is_empty() => {
+                path.push(&def.name);
+                out.insert(path.join("."), path.join("_"));
+                path.pop();
+            }
+            ToolEntry::Tool(_) => {}
+        }
+    }
+}
+
+fn flatten_tool_name(
+    name: &mut String,
+    namespace: &mut Option<String>,
+    declared: &HashSet<String>,
+) {
+    let next = sanitize_tool_name(name, namespace.as_deref(), declared);
+    if next != *name || namespace.is_some() {
+        *name = next;
+        *namespace = None;
+    }
 }
 
 /// Whether a finish reason confirms completed tool calls for finalization or dispatch.
@@ -233,7 +411,7 @@ impl MistralIdNormalizer {
 /// Project every tool schema in `request.tools` and `Message::System.tools` through
 /// `objectRoot` and the selected model/protocol sanitizer (`ToolSchemaProjection` in TS).
 pub(crate) fn project_tool_schemas(
-    request: &mut Request,
+    request: &mut TextRequest,
     protocol_sanitizer: Option<ToolSchemaSanitizer>,
 ) {
     let model_id = request.model.id();
@@ -668,6 +846,112 @@ pub fn join_url(base_url: &str, path: &str, query: &BTreeMap<String, String>) ->
     Ok(parsed.to_string())
 }
 
+/// Merge `model.query()` with `merged_http.query` and join onto `base_url` + `path`.
+pub(crate) fn build_request_url(
+    base_url: &str,
+    path: &str,
+    model: &crate::provider::Model,
+    merged_http: &crate::schema::options::HttpOptions,
+) -> Result<String> {
+    let mut query = model.query().clone();
+    query.extend(
+        merged_http
+            .query
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    join_url(base_url, path, &query)
+}
+
+/// Apply standard outbound header precedence:
+/// `fixed_headers` -> API `request_headers` hook (when `text_request` is provided)
+/// -> `model.headers()` -> `auth_headers` -> `merged_http.headers`.
+pub(crate) fn apply_request_headers(
+    req: &mut crate::transport::HttpRequest,
+    model: &crate::provider::Model,
+    fixed_headers: &[(&str, &str)],
+    text_request: Option<&crate::schema::request::TextRequest>,
+    auth_headers: impl IntoIterator<Item = (String, String)>,
+    merged_http: &crate::schema::options::HttpOptions,
+) {
+    for (k, v) in fixed_headers {
+        req.set_header(*k, *v);
+    }
+    if let Some(text_req) = text_request
+        && let Some(resolve_headers) = &model.api().overrides.request_headers
+    {
+        for (k, v) in resolve_headers(text_req) {
+            req.set_header(k, v);
+        }
+    }
+    for (k, v) in model.headers() {
+        req.set_header(k.clone(), v.clone());
+    }
+    for (k, v) in auth_headers {
+        req.set_header(k, v);
+    }
+    for (k, v) in &merged_http.headers {
+        req.set_header(k.clone(), v.clone());
+    }
+}
+
+/// Inputs for [`build_json_request`].
+#[cfg(any(
+    feature = "openai-responses",
+    feature = "xai",
+    feature = "decision",
+    feature = "embedding",
+    feature = "experimental",
+))]
+pub(crate) struct JsonRequestSpec<'a> {
+    pub model: &'a crate::provider::Model,
+    pub base_url: &'a str,
+    pub path: &'a str,
+    pub merged_http: &'a crate::schema::options::HttpOptions,
+    pub api_key: Option<&'a crate::secret::Secret>,
+    pub fixed_headers: &'a [(&'a str, &'a str)],
+    pub text_request: Option<&'a crate::schema::request::TextRequest>,
+    pub body: &'a Map<String, Value>,
+    pub body_label: &'a str,
+}
+
+/// Build an outbound JSON `POST` request with standard URL/query merging, header precedence,
+/// async auth resolution, content encoding, and `apply_custom` signing.
+#[cfg(any(
+    feature = "openai-responses",
+    feature = "xai",
+    feature = "decision",
+    feature = "embedding",
+    feature = "experimental",
+))]
+pub(crate) async fn build_json_request(
+    spec: JsonRequestSpec<'_>,
+) -> Result<crate::transport::HttpRequest> {
+    let url = build_request_url(spec.base_url, spec.path, spec.model, spec.merged_http)?;
+    let bytes = serde_json::to_vec(spec.body).map_err(|err| {
+        AiError::invalid_request(format!("Failed to serialize {}: {err}", spec.body_label))
+    })?;
+    let auth_headers = spec
+        .model
+        .auth()
+        .resolve_async(spec.model.provider(), spec.api_key)
+        .await?;
+    let mut req = crate::transport::HttpRequest::new("POST", url);
+    req.set_header("content-type", "application/json");
+    apply_request_headers(
+        &mut req,
+        spec.model,
+        spec.fixed_headers,
+        spec.text_request,
+        auth_headers,
+        spec.merged_http,
+    );
+    req.body = Some(bytes::Bytes::from(bytes));
+    req.apply_encoding(spec.merged_http.encoding)?;
+    spec.model.auth().apply_custom(&mut req, spec.api_key)?;
+    Ok(req)
+}
+
 /// Parse a tool call's accumulated JSON argument string into either `ToolCall` or `ToolInputError`.
 ///
 /// Empty text decodes as `{}` (matching `StreamEvent.toolCallText` in TS).
@@ -735,85 +1019,103 @@ pub fn total_tokens(input: Option<u64>, output: Option<u64>, reported: Option<u6
     reported.or_else(|| sum_tokens(input, output))
 }
 
-/// Per-modality token count reported by Google/Gemini APIs.
-#[derive(Debug, Clone)]
-#[cfg(any(feature = "decision", feature = "embedding"))]
-pub struct ModalityTokens {
-    pub modality: String,
-    pub tokens: Option<u64>,
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
+fn token_flow<M>(
+    input: Option<u64>,
+    output: Option<u64>,
+    make: fn(u64) -> M,
+) -> Option<crate::schema::events::UsageFlow<M>> {
+    let input = input.filter(|v| *v > 0).map(make);
+    let output = output.filter(|v| *v > 0).map(make);
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    Some(crate::schema::events::UsageFlow { input, output })
+}
+
+/// Build an image token flow when either input or output count is positive.
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
+pub fn image_token_flow(
+    input: Option<u64>,
+    output: Option<u64>,
+) -> Option<crate::schema::events::UsageFlow<crate::schema::events::ImageMeter>> {
+    token_flow(input, output, |tokens| crate::schema::events::ImageMeter {
+        tokens: Some(tokens),
+        ..Default::default()
+    })
+}
+
+/// Build a video token flow when either input or output count is positive.
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
+pub fn video_token_flow(
+    input: Option<u64>,
+    output: Option<u64>,
+) -> Option<crate::schema::events::UsageFlow<crate::schema::events::VideoMeter>> {
+    token_flow(input, output, |tokens| crate::schema::events::VideoMeter {
+        tokens: Some(tokens),
+        ..Default::default()
+    })
 }
 
 /// Per-modality token flows (image, audio, video) derived from provider modality breakdowns.
 #[derive(Debug, Clone, Default)]
-#[cfg(any(feature = "decision", feature = "embedding"))]
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
 pub struct ModalityUsage {
     pub image: Option<crate::schema::events::UsageFlow<crate::schema::events::ImageMeter>>,
     pub audio: Option<crate::schema::events::UsageFlow<crate::schema::events::AudioMeter>>,
     pub video: Option<crate::schema::events::UsageFlow<crate::schema::events::VideoMeter>>,
 }
 
-/// Derive image, audio, and video input/output token meters from modality breakdowns.
-#[cfg(any(feature = "decision", feature = "embedding"))]
+/// Derive image, audio, and video input/output token meters from modality breakdowns using
+/// saturating addition.
+#[cfg(any(
+    feature = "decision",
+    feature = "embedding",
+    feature = "image",
+    feature = "video"
+))]
 pub fn modality_usage(
-    input: Option<&[ModalityTokens]>,
-    output: Option<&[ModalityTokens]>,
+    input: &[(String, Option<u64>)],
+    output: &[(String, Option<u64>)],
 ) -> ModalityUsage {
-    let count = |counts: Option<&[ModalityTokens]>, target: &str| -> u64 {
-        counts
-            .unwrap_or(&[])
+    let sum = |items: &[(String, Option<u64>)], target: &str| -> Option<u64> {
+        let total = items
             .iter()
-            .filter(|item| item.modality.eq_ignore_ascii_case(target))
-            .map(|item| item.tokens.unwrap_or(0))
-            .sum()
+            .filter(|(m, _)| m.eq_ignore_ascii_case(target))
+            .filter_map(|(_, t)| *t)
+            .fold(0u64, u64::saturating_add);
+        (total > 0).then_some(total)
     };
-    let image_in = count(input, "image");
-    let image_out = count(output, "image");
-    let audio_in = count(input, "audio");
-    let audio_out = count(output, "audio");
-    let video_in = count(input, "video");
-    let video_out = count(output, "video");
-
     ModalityUsage {
-        image: (image_in > 0 || image_out > 0).then(|| crate::schema::events::UsageFlow {
-            input: (image_in > 0).then_some(crate::schema::events::ImageMeter {
-                tokens: Some(image_in),
+        image: image_token_flow(sum(input, "image"), sum(output, "image")),
+        audio: token_flow(sum(input, "audio"), sum(output, "audio"), |tokens| {
+            crate::schema::events::AudioMeter {
+                tokens: Some(tokens),
                 ..Default::default()
-            }),
-            output: (image_out > 0).then_some(crate::schema::events::ImageMeter {
-                tokens: Some(image_out),
-                ..Default::default()
-            }),
+            }
         }),
-        audio: (audio_in > 0 || audio_out > 0).then(|| crate::schema::events::UsageFlow {
-            input: (audio_in > 0).then_some(crate::schema::events::AudioMeter {
-                tokens: Some(audio_in),
-                ..Default::default()
-            }),
-            output: (audio_out > 0).then_some(crate::schema::events::AudioMeter {
-                tokens: Some(audio_out),
-                ..Default::default()
-            }),
-        }),
-        video: (video_in > 0 || video_out > 0).then(|| crate::schema::events::UsageFlow {
-            input: (video_in > 0).then_some(crate::schema::events::VideoMeter {
-                tokens: Some(video_in),
-                ..Default::default()
-            }),
-            output: (video_out > 0).then_some(crate::schema::events::VideoMeter {
-                tokens: Some(video_out),
-                ..Default::default()
-            }),
-        }),
+        video: video_token_flow(sum(input, "video"), sum(output, "video")),
     }
-}
-
-/// Inline base64 + data URL extracted from a `MediaAsset`.
-#[derive(Debug, Clone)]
-#[cfg(any(feature = "decision", feature = "embedding"))]
-pub struct InlineMedia {
-    pub media_type: String,
-    pub base64: String,
-    pub data_url: String,
 }
 
 /// Require an inline (`Bytes` or `Base64`) media asset; fail with `InvalidRequest` for URL/Ref sources.
@@ -821,14 +1123,9 @@ pub struct InlineMedia {
 pub fn require_inline_media(
     route: &str,
     asset: &crate::schema::media::MediaAsset,
-) -> Result<InlineMedia> {
-    if let Some(base64) = asset.inline_base64() {
-        let data_url = format!("data:{};base64,{base64}", asset.media_type);
-        return Ok(InlineMedia {
-            media_type: asset.media_type.clone(),
-            base64,
-            data_url,
-        });
+) -> Result<crate::schema::media::InlineMedia> {
+    if let Some(inline) = asset.inline() {
+        return Ok(inline);
     }
     let kind = match &asset.source {
         crate::schema::media::MediaSource::Url { .. } => "url",
@@ -900,32 +1197,50 @@ pub(crate) const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/vnd.oasis.opendocument.spreadsheet",
 ];
 
-/// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
-#[cfg(feature = "decision")]
+/// Resolved media reference for JSON provider payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(any(feature = "decision", feature = "image", feature = "video"))]
+pub enum MediaReference {
+    DataUrl(String),
+    Url(String),
+    Ref(String),
+}
+
+#[cfg(any(feature = "decision", feature = "image", feature = "video"))]
+impl MediaReference {
+    pub fn value(&self) -> &str {
+        match self {
+            Self::DataUrl(s) | Self::Url(s) | Self::Ref(s) => s,
+        }
+    }
+}
+
+/// Resolve an asset into a data URL, http(s) URL, or same-provider ref ID.
+///
+/// Foreign provider refs are always rejected with `InvalidRequest`.
+#[cfg(any(feature = "decision", feature = "image", feature = "video"))]
 pub fn media_reference(
     asset: &crate::schema::media::MediaAsset,
     provider: Option<&str>,
     label: &str,
-) -> Result<String> {
+) -> Result<MediaReference> {
     if let Some(data_url) = asset.inline_data_url() {
-        return Ok(data_url);
+        return Ok(MediaReference::DataUrl(data_url));
     }
     let got = match &asset.source {
         crate::schema::media::MediaSource::Url { url } if !url.is_empty() => {
-            return Ok(url.clone());
+            return Ok(MediaReference::Url(url.clone()));
         }
-        crate::schema::media::MediaSource::Url { .. } => String::new(),
         crate::schema::media::MediaSource::Ref {
             provider: ref_provider,
             id,
         } => {
-            if provider.is_some_and(|expected| expected == ref_provider) {
-                return Ok(id.clone());
+            if provider == Some(ref_provider.as_str()) {
+                return Ok(MediaReference::Ref(id.clone()));
             }
             format!("; got {ref_provider}:{id}")
         }
-        crate::schema::media::MediaSource::Bytes { .. }
-        | crate::schema::media::MediaSource::Base64 { .. } => unreachable!(),
+        _ => String::new(),
     };
     let accepted = match provider {
         Some(p) => format!(", and {p} references"),
@@ -964,7 +1279,6 @@ pub fn validate_probability(value: f64, route: &str, body: &str) -> Result<f64> 
 
 /// Sanitize a replayed tool call/result name when it is not in the declared tool set
 /// (mirrors `flattenToolName` in `packages/ai/src/protocols/shared.ts`).
-#[cfg(feature = "amazon-bedrock")]
 pub fn sanitize_tool_name(
     name: &str,
     namespace: Option<&str>,
@@ -1005,10 +1319,7 @@ pub fn sanitize_tool_name(
     feature = "amazon-bedrock",
     feature = "opencode"
 ))]
-pub fn openai_default_options_for(
-    model_id: &str,
-    reasoning_supported: Option<bool>,
-) -> NativeOptions {
+pub fn openai_default_options_for(model_id: &str, reasoning_supported: Option<bool>) -> NativeMap {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     if reasoning_supported == Some(false) {
@@ -1024,15 +1335,12 @@ pub fn openai_default_options_for(
 
 /// Default OpenAI native options per model ID without catalog capability metadata.
 #[cfg(any(feature = "azure", feature = "amazon-bedrock"))]
-pub fn openai_default_options(model_id: &str) -> NativeOptions {
+pub fn openai_default_options(model_id: &str) -> NativeMap {
     openai_default_options_for(model_id, None)
 }
 
-/// Wrap chronological system update parts in `<system-update>` with XML-escaped body text.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn wrap_system_update(parts: &[SystemPart]) -> String {
-    crate::protocols::prepare::wrap_system_update(parts)
-}
+pub(crate) use crate::protocols::prepare::wrap_system_update;
 
 /// Join text parts with `"\n"` (matching TS `ProviderShared.joinText`).
 #[cfg(any(test, any_language_protocol))]
@@ -1075,7 +1383,7 @@ pub(crate) const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH: usize = 64;
 
 /// Whether body-level `prompt_cache_key` may be sent for this request.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) -> bool {
+pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::TextRequest) -> bool {
     !matches!(
         request.cache,
         Some(crate::schema::options::CachePolicy::None)
@@ -1084,7 +1392,7 @@ pub(crate) fn sends_prompt_cache_key(request: &crate::schema::request::Request) 
 
 /// Unicode-safe 64-char clamped `prompt_cache_key`, or `None` when disabled/unset.
 #[cfg(any(test, any_language_protocol))]
-pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Option<String> {
+pub(crate) fn prompt_cache_key(request: &crate::schema::request::TextRequest) -> Option<String> {
     if !sends_prompt_cache_key(request) {
         return None;
     }
@@ -1104,20 +1412,14 @@ pub(crate) fn prompt_cache_key(request: &crate::schema::request::Request) -> Opt
 /// Format a [`ToolResultPart`] as wire text (matching `ProviderShared.toolResultText`).
 #[cfg(any(test, any_language_protocol))]
 pub(crate) fn tool_result_text(part: &ToolResultPart) -> String {
-    use crate::schema::tools::ToolResultContentPart;
     match &part.result {
         ToolResultValue::Json { value } => {
             serde_json::to_string(value).unwrap_or_else(|_| "null".to_owned())
         }
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => value.clone(),
-        ToolResultValue::Content { value } => value
-            .iter()
-            .filter_map(|item| match item {
-                ToolResultContentPart::Text { text } => Some(text.as_str()),
-                ToolResultContentPart::File { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
+        ToolResultValue::Content { value } => {
+            serde_json::to_string(value).unwrap_or_else(|_| "[]".to_owned())
+        }
     }
 }
 
@@ -1144,7 +1446,7 @@ pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str)
 }
 
 /// Finish reasons for which Gemini / Interactions stop output on safety or policy grounds.
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", any_media_modality))]
 pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
     matches!(
         reason,
@@ -1158,6 +1460,8 @@ pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
             | "IMAGE_PROHIBITED_CONTENT"
             | "IMAGE_RECITATION"
             | "LANGUAGE"
+            | "ESCALATION"
+            | "PUP_LIMITED_DISABLED"
     )
 }
 
@@ -1187,7 +1491,7 @@ pub(crate) fn generate_tool_call_id() -> String {
 pub fn openai_responses_default_options_for(
     model_id: &str,
     reasoning_supported: Option<bool>,
-) -> NativeOptions {
+) -> NativeMap {
     let mut map = Map::new();
     map.insert("store".into(), Value::Bool(false));
     map.insert(
@@ -1203,7 +1507,7 @@ pub fn openai_responses_default_options_for(
 
 /// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options`).
 #[cfg(any(feature = "azure", feature = "amazon-bedrock", feature = "opencode"))]
-pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
+pub fn openai_responses_default_options(model_id: &str) -> NativeMap {
     openai_responses_default_options_for(model_id, None)
 }
 
@@ -1304,7 +1608,7 @@ pub(crate) fn gateway_cache(
 
 /// Requested cache lifetime for routes that send it as a request-level option instead of inline markers.
 #[cfg(any(test, proto_openai_chat))]
-pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<String> {
+pub(crate) fn request_ttl(request: &crate::schema::request::TextRequest) -> Option<String> {
     use crate::schema::options::{CachePolicy, format_cache_ttl};
     match request.cache.as_ref()? {
         CachePolicy::Custom(obj) => obj.ttl.map(format_cache_ttl),
@@ -1314,11 +1618,11 @@ pub(crate) fn request_ttl(request: &crate::schema::request::Request) -> Option<S
 
 /// Whether the cache policy places inline markers on this request.
 #[cfg(any(test, proto_openai_chat))]
-pub(crate) fn places_markers(request: &crate::schema::request::Request) -> bool {
+pub(crate) fn places_markers(request: &crate::schema::request::TextRequest) -> bool {
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
     };
-    let Some(explicit) = request.model.capabilities().explicit_cache() else {
+    let Some(explicit) = request.model.capabilities().effective_explicit_cache() else {
         return false;
     };
     let (mut tools, mut system, mut messages) = match &request.cache {
@@ -1363,7 +1667,7 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 /// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
 /// model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
 #[cfg(any(proto_open_responses, feature = "openai-responses"))]
-pub(crate) fn served_by_meta(request: &Request) -> bool {
+pub(crate) fn served_by_meta(request: &TextRequest) -> bool {
     if request.model.provider() == "meta" {
         return true;
     }
@@ -1465,6 +1769,185 @@ mod flatten_tools_tests {
     }
 
     #[test]
+    fn flatten_request_rewrites_history_updates_and_choice() {
+        use crate::api::Api;
+        use crate::provider::Provider;
+        use crate::schema::messages::{
+            AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
+        };
+        use crate::schema::request::TextRequest;
+        use crate::schema::tools::{ToolChanges, ToolChoice, ToolResultValue};
+
+        let model = Provider::builder("stub")
+            .api(Api::custom_language("stub", |_| unreachable!()))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+        let def = |name: &str| ToolDefinition::new(name, name, serde_json::json!({}));
+        let req = TextRequest::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::ToolCall(
+                        ToolCallPart::new("c1", "customer.lookup", serde_json::json!({}))
+                            .namespace("crm"),
+                    ),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "c2",
+                        "a.b.c",
+                        serde_json::json!({}),
+                    )),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "c3",
+                        "",
+                        serde_json::json!({}),
+                    )),
+                    AssistantContentPart::ToolResult(
+                        ToolResultPart::new("c4", "lookup", ToolResultValue::text("ok"))
+                            .namespace("crm"),
+                    ),
+                ])),
+                Message::tool(
+                    ToolResultPart::new("c1", "customer.lookup", ToolResultValue::text("ok"))
+                        .namespace("crm"),
+                ),
+                Message::tool(ToolResultPart::new(
+                    "c2",
+                    "a.b.c",
+                    ToolResultValue::text("ok"),
+                )),
+                // Redefining `crm` drops `delete`, which must become an explicit removal.
+                Message::tools(ToolChanges::new().add([ToolNamespace::new(
+                    "crm",
+                    [def("customer.lookup"), def("create")],
+                )])),
+            ],
+        )
+        .tools([
+            ToolEntry::from(def("foo_bar")),
+            ToolEntry::from(ToolNamespace::new(
+                "crm",
+                [def("customer.lookup"), def("delete")],
+            )),
+        ])
+        .tool_choice(ToolChoice::Tool {
+            name: "crm.create".into(),
+            disable_parallel_tool_use: Some(true),
+        });
+
+        let flat = super::flatten_request(&req);
+        let names: Vec<&str> = flat.tools.iter().map(ToolEntry::name).collect();
+        assert_eq!(names, vec!["foo_bar", "crm_customer.lookup", "crm_delete"]);
+
+        let Message::Assistant(assistant) = &flat.messages[1] else {
+            panic!("expected assistant message");
+        };
+        let calls: Vec<(&str, &str, Option<&str>)> = assistant
+            .content
+            .iter()
+            .map(|part| match part {
+                AssistantContentPart::ToolCall(c) => {
+                    (c.id.as_str(), c.name.as_str(), c.namespace.as_deref())
+                }
+                AssistantContentPart::ToolResult(r) => {
+                    (r.id.as_str(), r.name.as_str(), r.namespace.as_deref())
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                ("c1", "crm_customer.lookup", None),
+                ("c2", "a_b_c", None),
+                ("c3", "_", None),
+                ("c4", "crm_lookup", None),
+            ]
+        );
+
+        let Message::Tool(t1) = &flat.messages[2] else {
+            panic!("expected tool message");
+        };
+        assert_eq!(t1.content[0].id, "c1");
+        assert_eq!(t1.content[0].name, "crm_customer.lookup");
+        assert_eq!(t1.content[0].namespace, None);
+
+        let Message::Tool(t2) = &flat.messages[3] else {
+            panic!("expected tool message");
+        };
+        assert_eq!(t2.content[0].id, "c2");
+        assert_eq!(t2.content[0].name, "a_b_c");
+
+        let Message::System(sys) = &flat.messages[4] else {
+            panic!("expected system message");
+        };
+        let changes = sys.tools.as_ref().expect("expected tool changes");
+        let added: Vec<&str> = changes.add.iter().map(ToolEntry::name).collect();
+        assert_eq!(added, vec!["crm_customer.lookup", "crm_create"]);
+        assert_eq!(changes.remove, vec!["crm_delete".to_owned()]);
+
+        assert_eq!(
+            flat.tool_choice,
+            Some(ToolChoice::Tool {
+                name: "crm_create".into(),
+                disable_parallel_tool_use: Some(true),
+            })
+        );
+
+        // An unknown dotted choice is left untouched, not rewritten to `foo_bar`.
+        let req = req.tool_choice(ToolChoice::tool("foo.bar"));
+        let unknown = super::flatten_request(&req);
+        assert_eq!(unknown.tool_choice, Some(ToolChoice::tool("foo.bar")));
+    }
+
+    #[test]
+    fn flatten_request_borrows_plain_request() {
+        use std::borrow::Cow;
+
+        use crate::api::Api;
+        use crate::provider::Provider;
+        use crate::schema::messages::{
+            AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
+        };
+        use crate::schema::request::TextRequest;
+        use crate::schema::tools::{ToolChoice, ToolResultValue};
+
+        let model = Provider::builder("stub")
+            .api(Api::custom_language("stub", |_| unreachable!()))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+        let plain_req = TextRequest::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                    ToolCallPart::new("c1", "lookup_user", serde_json::json!({})),
+                )])),
+                Message::tool(ToolResultPart::new(
+                    "c1",
+                    "lookup_user",
+                    ToolResultValue::text("ok"),
+                )),
+            ],
+        )
+        .tools([ToolDefinition::new(
+            "lookup_user",
+            "lookup",
+            serde_json::json!({}),
+        )])
+        .tool_choice(ToolChoice::tool("lookup_user"));
+
+        assert!(matches!(
+            super::flatten_request(&plain_req),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
     fn tool_schema_conformance_vectors() {
         use serde_json::{Map, Value};
 
@@ -1505,7 +1988,7 @@ mod flatten_tools_tests {
                 use crate::provider::ModelDefinition;
                 use crate::providers::openai_compatible::OpenAiCompatible;
                 use crate::schema::options::Compatibility;
-                use crate::schema::request::Request;
+                use crate::schema::request::TextRequest;
 
                 let model = OpenAiCompatible::with_id("conformance", "https://api.example/v1")
                     .api_key("test")
@@ -1517,7 +2000,7 @@ mod flatten_tools_tests {
                         }),
                     )
                     .expect("conformance model");
-                let mut req = Request::prompt(model, "hi");
+                let mut req = TextRequest::prompt(model, "hi");
                 req.tools = vec![
                     ToolDefinition::new("probe", "Probe", Value::Object(case.input.clone())).into(),
                 ];
@@ -1590,5 +2073,36 @@ mod flatten_tools_tests {
                 asset.source
             );
         }
+    }
+
+    #[test]
+    fn tool_result_text_json_encodes_content() {
+        use crate::schema::messages::ToolResultPart;
+        use crate::schema::tools::{ToolResultContentPart, ToolResultValue};
+
+        let empty = ToolResultPart::new("c1", "read", ToolResultValue::Content { value: vec![] });
+        assert_eq!(super::tool_result_text(&empty), "[]");
+
+        let part = ToolResultPart::new(
+            "c2",
+            "read",
+            ToolResultValue::Content {
+                value: vec![
+                    ToolResultContentPart::Text {
+                        text: "first".into(),
+                    },
+                    ToolResultContentPart::File {
+                        uri: Some("https://example.com/a.png".into()),
+                        data: None,
+                        mime: "image/png".into(),
+                        filename: Some("a.png".into()),
+                    },
+                ],
+            },
+        );
+        assert_eq!(
+            super::tool_result_text(&part),
+            r#"[{"type":"text","text":"first"},{"type":"file","uri":"https://example.com/a.png","mime":"image/png","name":"a.png"}]"#
+        );
     }
 }

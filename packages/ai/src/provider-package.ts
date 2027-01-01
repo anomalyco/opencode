@@ -1,4 +1,5 @@
-import type { LanguageModel, NativeOptions } from "./schema/index.js"
+import type { Model as AIModel } from "./model.js"
+import type { NativeOptions } from "./schema/index.js"
 import type { CompactionCapability } from "./api.js"
 
 /**
@@ -21,7 +22,7 @@ export interface Definition<
   Options extends NativeOptions = NativeOptions,
   Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
 > {
-  readonly model: (modelID: string, settings: ProviderSettings & Settings) => LanguageModel<Options, Compact>
+  readonly model: (modelID: string, settings: ProviderSettings & Settings) => AIModel<"language", Options, Compact>
 }
 
 /** A provider's `model` export. */
@@ -29,6 +30,6 @@ export type Model<
   ProviderSettings extends object = Settings,
   Options extends NativeOptions = NativeOptions,
   Compact extends CompactionCapability | undefined = CompactionCapability | undefined,
-> = (modelID: string, ...settings: Arguments<ProviderSettings>) => LanguageModel<Options, Compact>
+> = (modelID: string, ...settings: Arguments<ProviderSettings>) => AIModel<"language", Options, Compact>
 
 export * as ProviderPackage from "./provider-package.js"

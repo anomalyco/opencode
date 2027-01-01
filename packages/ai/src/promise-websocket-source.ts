@@ -2,9 +2,9 @@ export * as WebSocketSource from "./promise-websocket-source.js"
 
 import { Effect, Scope, Stream } from "effect"
 import { WebSocketPool } from "./route/transport/websocket-pool.js"
-import { AIError, type LLMRequest, type PromiseRequest } from "./schema/index.js"
+import { AIError, type TextRequest, type PromiseRequest } from "./schema/index.js"
 
-type PromiseLLMRequest = PromiseRequest<LLMRequest>
+type PromiseTextRequest = PromiseRequest<TextRequest>
 
 /** One open socket. `receive` ends or throws when the socket closes. */
 export interface Channel {
@@ -21,9 +21,9 @@ type Hook = "onEvent" | "onHandshake" | "onSend" | "onReceive"
 type Promised<F> = F extends (input: infer I) => Effect.Effect<infer A> ? (input: I) => A | Promise<A> : never
 
 /** `WebSocketPool.Settings` with times in milliseconds and hooks that return values or Promises. */
-export type Settings = Omit<WebSocketPool.Settings<number, PromiseLLMRequest>, Hook | "connector"> & {
+export type Settings = Omit<WebSocketPool.Settings<number, PromiseTextRequest>, Hook | "connector"> & {
   readonly connector?: Connector
-} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings<number, PromiseLLMRequest>[K]>> }
+} & { readonly [K in Hook]?: Promised<NonNullable<WebSocketPool.Settings<number, PromiseTextRequest>[K]>> }
 
 /** `WebSocketPool.Options` with `idleTimeout` in milliseconds. */
 export type Options = WebSocketPool.Options<number>

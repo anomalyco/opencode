@@ -28,12 +28,8 @@ use crate::protocols::{
 };
 use crate::provider::{AuthResolver, AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::events::EventStream;
-use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
-    ToolUpdateKind,
-};
-use crate::schema::request::Request;
-use crate::schema::tools::ToolEntry;
+use crate::schema::options::{ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions};
+use crate::schema::request::TextRequest;
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
@@ -84,9 +80,13 @@ fn config_error(message: impl Into<String>) -> AiError {
     )
 }
 
-fn service_tier_header(request: &Request) -> BTreeMap<String, String> {
+fn service_tier_header(request: &TextRequest) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
-    if let Some(tier) = request.native.get("serviceTier").and_then(Value::as_str) {
+    if let Some(tier) = request
+        .native_raw
+        .get("serviceTier")
+        .and_then(Value::as_str)
+    {
         headers.insert(
             "x-vertex-ai-llm-shared-request-type".to_owned(),
             tier.to_owned(),
@@ -375,7 +375,7 @@ pub struct GoogleVertexBuilder {
     custom_auth: Option<AuthSource>,
     headers: BTreeMap<String, String>,
     http: HttpOptions,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
 }
 
 impl GoogleVertexBuilder {
@@ -409,6 +409,13 @@ impl GoogleVertexBuilder {
         if !secret.expose().is_empty() {
             self.api_key = Some(secret);
         }
+        self
+    }
+
+    /// Send no authentication header and disable Express Mode routing (including ambient
+    /// `GOOGLE_VERTEX_API_KEY`). Cannot be combined with [`Self::api_key`].
+    pub fn no_auth(mut self) -> Self {
+        self.custom_auth = Some(AuthSource::None);
         self
     }
 
@@ -525,7 +532,9 @@ impl GoogleVertexBuilder {
                 AuthSource::custom(move |req, override_key| {
                     if let Some(key) = override_key {
                         let raw = crate::provider::validate_explicit_key(PROVIDER_ID, key)?;
-                        req.set_header("x-goog-api-key", raw);
+                        if !req.headers.contains_key("x-goog-api-key") {
+                            req.set_header("x-goog-api-key", raw);
+                        }
                         return Ok(());
                     }
                     (inner.0)(req, None)
@@ -668,13 +677,16 @@ impl GoogleVertexBuilder {
                 o.request_headers = Some(Arc::new(service_tier_header));
             });
 
-        let interactions_api = Api::language("interactions", Arc::new(VertexInteractionsProtocol))
-            .with(|o| {
-                o.base_url_fn = Some(interactions_url.clone());
-                o.auth = Some(express_or_oauth_auth.clone());
-                o.query.insert("alt".into(), "sse".into());
-                o.request_headers = Some(Arc::new(service_tier_header));
-            });
+        let interactions_api = Api::language(
+            "interactions",
+            Arc::new(google_interactions::GoogleInteractionsProtocol),
+        )
+        .with(|o| {
+            o.base_url_fn = Some(interactions_url.clone());
+            o.auth = Some(express_or_oauth_auth.clone());
+            o.query.insert("alt".into(), "sse".into());
+            o.request_headers = Some(Arc::new(service_tier_header));
+        });
 
         let chat_api = openai_chat::api().with(|o| {
             o.base_url_fn = Some(make_oauth_url("Chat", openapi_url));
@@ -785,6 +797,10 @@ impl GoogleVertexBuilder {
             builder = builder.header(k.clone(), v.clone());
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            builder = builder.catalog(crate::catalog::google_vertex());
+        }
         builder.build_builtin()
     }
 }
@@ -839,6 +855,10 @@ impl AuthResolver for VertexHybridAuth {
 struct VertexGeminiProtocol;
 
 impl LanguageProtocol for VertexGeminiProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&gemini::GeminiProtocol)
+    }
+
     fn id(&self) -> &'static str {
         gemini::ADAPTER
     }
@@ -847,7 +867,7 @@ impl LanguageProtocol for VertexGeminiProtocol {
         "/models/{model}:streamGenerateContent?alt=sse"
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         let model = request.model.id();
         if is_tuned_model(model) {
             Cow::Owned(format!("/{model}:streamGenerateContent?alt=sse"))
@@ -856,15 +876,11 @@ impl LanguageProtocol for VertexGeminiProtocol {
         }
     }
 
-    fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
-        Some(ToolSchemaSanitizer::Gemini)
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = gemini::encode_gemini_body(request)?;
         // Vertex maps `serviceTier` to `x-vertex-ai-llm-shared-request-type` header instead of body.
         body.remove("serviceTier");
-        if let Some(labels_obj) = request.native.get("labels").and_then(Value::as_object) {
+        if let Some(labels_obj) = request.native_raw.get("labels").and_then(Value::as_object) {
             let filtered: Map<String, Value> = labels_obj
                 .iter()
                 .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), Value::String(s.to_owned()))))
@@ -874,92 +890,33 @@ impl LanguageProtocol for VertexGeminiProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         gemini::GeminiProtocol.decode_stream(request, response)
     }
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
-        gemini::execute_gemini_stream(
-            request.clone(),
-            compiled,
-            executor.clone(),
-            timeouts,
-            options.middlewares.clone(),
-        )
+        gemini::GeminiProtocol.execute_stream(request, compiled, executor, timeouts, options)
     }
 }
 
 // =============================================================================
-// 2. Vertex Interactions Protocol Wrapper
-// =============================================================================
-
-struct VertexInteractionsProtocol;
-
-impl LanguageProtocol for VertexInteractionsProtocol {
-    fn id(&self) -> &'static str {
-        google_interactions::ADAPTER
-    }
-
-    fn path(&self) -> &'static str {
-        "/interactions"
-    }
-
-    fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
-        Some(ToolSchemaSanitizer::Gemini)
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        google_interactions::GoogleInteractionsProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
-        google_interactions::GoogleInteractionsProtocol.tool_update_placeable(request, index)
-    }
-
-    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
-        google_interactions::GoogleInteractionsProtocol.tool_update_declarable(tool)
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        google_interactions::encode_interactions_body(request)
-    }
-
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
-        google_interactions::GoogleInteractionsProtocol.decode_stream(request, response)
-    }
-
-    fn execute_stream<'a>(
-        &'a self,
-        request: &'a Request,
-        compiled: CompiledRequest,
-        executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
-        options: &'a RunOptions,
-    ) -> BoxFuture<'a, Result<EventStream>> {
-        google_interactions::execute_interactions_stream(
-            request.clone(),
-            compiled,
-            executor.clone(),
-            timeouts,
-            options.middlewares.clone(),
-        )
-    }
-}
-
-// =============================================================================
-// 3. Vertex Anthropic Messages Protocol (`:streamRawPredict`)
+// 2. Vertex Anthropic Messages Protocol (`:streamRawPredict`)
 // =============================================================================
 
 struct VertexMessagesProtocol;
 
 impl LanguageProtocol for VertexMessagesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&anthropic_messages::AnthropicMessagesProtocol)
+    }
+
     fn id(&self) -> &'static str {
         anthropic_messages::AnthropicMessagesProtocol.id()
     }
@@ -968,36 +925,11 @@ impl LanguageProtocol for VertexMessagesProtocol {
         "/{model}:streamRawPredict"
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
     }
 
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        anthropic_messages::AnthropicMessagesProtocol.fixed_headers()
-    }
-
-    fn extra_headers(
-        &self,
-        request: &Request,
-        body: &Map<String, Value>,
-        existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        anthropic_messages::AnthropicMessagesProtocol.extra_headers(request, body, existing_headers)
-    }
-
-    fn supports_effort_updates(&self, request: &Request) -> bool {
-        anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
-        anthropic_messages::AnthropicMessagesProtocol.tool_update_placeable(request, index)
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = anthropic_messages::AnthropicMessagesProtocol.encode_request(request)?;
         body.remove("model");
         body.insert(
@@ -1007,18 +939,22 @@ impl LanguageProtocol for VertexMessagesProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         anthropic_messages::AnthropicMessagesProtocol.decode_stream(request, response)
     }
 }
 
 // =============================================================================
-// 5. Vertex Mistral Chat Protocol (`:streamRawPredict`, omits `prompt_cache_key`)
+// 3. Vertex Mistral Chat Protocol (`:streamRawPredict`, omits `prompt_cache_key`)
 // =============================================================================
 
 struct VertexMistralProtocol;
 
 impl LanguageProtocol for VertexMistralProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&mistral_chat::MistralChatProtocol)
+    }
+
     fn id(&self) -> &'static str {
         mistral_chat::MistralChatProtocol.id()
     }
@@ -1027,18 +963,18 @@ impl LanguageProtocol for VertexMistralProtocol {
         "/{model}:streamRawPredict"
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         Cow::Owned(format!("/{}:streamRawPredict", request.model.id()))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let mut body = mistral_chat::MistralChatProtocol.encode_request(request)?;
         // Vertex validates the body strictly and rejects `prompt_cache_key`.
         body.remove("prompt_cache_key");
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         mistral_chat::MistralChatProtocol.decode_stream(request, response)
     }
 }
@@ -1057,7 +993,7 @@ mod tests {
         let model = gv.model("gemini-2.5-flash").unwrap();
         assert_eq!(model.base_url(), Some(EXPRESS_BASE_URL));
         let compiled = client
-            .compile_request(&Request::prompt(model, "hi"))
+            .compile_request(&TextRequest::prompt(model, "hi"))
             .unwrap();
         assert_eq!(
             compiled
@@ -1201,6 +1137,44 @@ mod tests {
     }
 
     #[test]
+    fn builder_no_auth_disables_express_mode_and_rejects_api_key() {
+        let fake_env = |name: &str| match name {
+            "GOOGLE_VERTEX_API_KEY" => Some("ambient-secret".to_owned()),
+            "GOOGLE_VERTEX_PROJECT" => Some("env-proj".to_owned()),
+            _ => None,
+        };
+        let provider = GoogleVertex::builder()
+            .no_auth()
+            .build_provider_with_env(&fake_env);
+        let model = provider.try_model("gemini-2.5-flash").unwrap();
+        assert_eq!(
+            model.base_url(),
+            Some(
+                "https://aiplatform.googleapis.com/v1beta1/projects/env-proj/locations/global/publishers/google"
+            )
+        );
+        assert_eq!(model.auth().resolve(PROVIDER_ID, None).unwrap(), None);
+        assert_eq!(
+            model
+                .auth()
+                .resolve(PROVIDER_ID, Some(&Secret::new("req-k")))
+                .unwrap(),
+            Some(("x-goog-api-key".to_owned(), "req-k".to_owned()))
+        );
+
+        for conflict in [
+            GoogleVertex::builder().api_key("k").no_auth().build(),
+            GoogleVertex::builder().no_auth().api_key("k").build(),
+        ] {
+            let err = conflict.model("gemini-2.5-flash").unwrap_err();
+            assert!(
+                matches!(err.reason(), AiErrorReason::ProviderConfiguration { .. }),
+                "expected ProviderConfiguration, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn service_tier_header_yields_to_request_http_headers() {
         let client = Client::default();
         let gv = GoogleVertex::builder()
@@ -1212,7 +1186,7 @@ mod tests {
             gv.interactions("gemini-3.8-flash").unwrap(),
         ] {
             let default_req = client
-                .compile_request(&Request::prompt(model.clone(), "hi"))
+                .compile_request(&TextRequest::prompt(model.clone(), "hi"))
                 .unwrap();
             assert_eq!(
                 default_req
@@ -1224,7 +1198,7 @@ mod tests {
             );
             let override_req = client
                 .compile_request(
-                    &Request::prompt(model, "hi").http(
+                    &TextRequest::prompt(model, "hi").http(
                         HttpOptions::default()
                             .header("x-vertex-ai-llm-shared-request-type", "priority"),
                     ),
@@ -1262,7 +1236,7 @@ mod tests {
         ] {
             let model = gv.model("gemini-2.5-pro").unwrap();
             let req = client
-                .compile_request(&Request::prompt(model.clone(), "hi"))
+                .compile_request(&TextRequest::prompt(model.clone(), "hi"))
                 .unwrap();
             assert_eq!(
                 req.http_request
@@ -1274,7 +1248,7 @@ mod tests {
             assert!(!req.http_request.headers.contains_key("x-goog-api-key"));
 
             let overridden = client
-                .compile_request(&Request::prompt(model, "hi").api_key("r"))
+                .compile_request(&TextRequest::prompt(model, "hi").api_key("r"))
                 .unwrap();
             assert_eq!(
                 overridden
@@ -1291,5 +1265,41 @@ mod tests {
                     .contains_key("x-custom-auth")
             );
         }
+    }
+
+    #[test]
+    fn omits_cache_control_when_cache_is_none() {
+        use crate::schema::options::CachePolicy;
+
+        let client = Client::default();
+        let gv = GoogleVertex::builder()
+            .project("p")
+            .location("global")
+            .access_token("tok")
+            .build();
+
+        let gemini_req = client
+            .compile_request(
+                &TextRequest::prompt(gv.gemini("gemini-2.5-flash").unwrap(), "hi")
+                    .cache(CachePolicy::None),
+            )
+            .unwrap();
+        assert!(!gemini_req.body.contains_key("cacheControl"));
+        assert!(!gemini_req.body.contains_key("generationConfig"));
+
+        let interactions_req = client
+            .compile_request(
+                &TextRequest::prompt(gv.interactions("gemini-3.8-flash").unwrap(), "hi")
+                    .cache(CachePolicy::None),
+            )
+            .unwrap();
+        assert!(!interactions_req.body.contains_key("cache_control"));
+        assert!(
+            interactions_req
+                .body
+                .get("generation_config")
+                .and_then(|v| v.get("cache_control"))
+                .is_none()
+        );
     }
 }

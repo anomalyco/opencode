@@ -1,6 +1,6 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { expect, test } from "bun:test"
-import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, StreamEvent, Message, ToolDefinition, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
 import { Database } from "@opencode/core/database/database"
@@ -47,10 +47,10 @@ import { asc, eq, inArray, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
-let reject: ((request: LLMRequest) => boolean) | undefined
+let reject: ((request: TextRequest) => boolean) | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -67,7 +67,7 @@ const cost = [
   },
 ]
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     if (reject?.(request)) {
       return Stream.fail(
@@ -484,9 +484,10 @@ it.effect("auto compaction estimates current content against the buffered prompt
       }),
     ).toBe(21)
 
+    const pdf = Buffer.from(`%PDF-1.4\n${"a".repeat(74_984)}\n%%EOF\n`).toString("base64")
     const media = [
       { type: "file", mime: "image/png", uri: `data:image/png;base64,${"a".repeat(100_000)}` },
-      { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${"a".repeat(100_000)}` },
+      { type: "file", mime: "application/pdf", uri: `data:application/pdf;base64,${pdf}` },
     ] as const
     const messages = [
       { ...assistant, content: [{ ...tool, state: { status: "completed" as const, input: {}, content: media } }] },
@@ -496,7 +497,11 @@ it.effect("auto compaction estimates current content against the buffered prompt
       id: SessionMessage.ID.create(),
       type: "user",
       text: "",
-      files: media.map((file) => ({ mime: file.mime, data: "a".repeat(100_000), source: { type: "inline" } })),
+      files: media.map((file) => ({
+        mime: file.mime,
+        data: file.mime === "application/pdf" ? pdf : "a".repeat(100_000),
+        source: { type: "inline" },
+      })),
       time: { created: 0 },
     })
     expect(SessionCompaction.estimateContext({ ...grown, messages: [...messages, user] })).toBe(96_000)

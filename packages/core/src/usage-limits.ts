@@ -8,6 +8,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Context, Clock, Duration, Effect, Layer, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { App } from "./app.js"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
@@ -30,8 +31,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Us
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
+    const app = yield* App.Service
     const integrations = yield* Integration.Service
-    const http = yield* HttpClient.HttpClient
+    const client = yield* HttpClient.HttpClient
+    const http = HttpClient.mapRequest(client, HttpClientRequest.setHeader("User-Agent", App.useragent(app)))
     const refreshes = yield* ProviderRefresh.Service
     // A Console config fetched before the workspace subscribed to Go still lacks its provider, so the first read that
     // reports Go asks the provider plugin to reload. Once a minute per workspace keeps checkout polling, which reads
@@ -95,7 +98,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, ProviderRefresh.node, httpClient],
+  deps: [App.node, Integration.node, ProviderRefresh.node, httpClient],
 })
 
 // One budget as `GET /api/policies/current-budgets` describes it.

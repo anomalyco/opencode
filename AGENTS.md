@@ -1,6 +1,6 @@
 - After changing the public Protocol or Server `HttpApi`, run `bun run generate` from `packages/client` (it also regenerates the Rust client's API files in `packages/cli-rs`, which needs `rustfmt`). Do not edit generated client files directly.
 - When adding or changing public `HttpApi` routes, check whether they belong in `CodeModeApi.allowed` (`packages/core/src/codemode/api.ts`) and run `bun run generate:api-skill` from `packages/core` (`bun run generate` in `packages/protocol` runs it too).
-- Keep `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) in sync at all times; see `packages/ai/AGENTS.md` and `packages/ai-rs/AGENTS.md`.
+- Keep `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) in sync at all times, and keep the Blood port (`packages/ai-blood`) aligned on shared wire behavior, catalogs, and cassettes; see `packages/ai/AGENTS.md`, `packages/ai-rs/AGENTS.md`, and `packages/ai-blood/AGENTS.md`.
 - Keep runtime dependencies directed from Schema to Core and Protocol, then from Core and Protocol to Server. Client runtime code may depend on Schema and Protocol but never Core or Server; `sdk` composes Client, Core, and Server.
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
 - The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
@@ -50,8 +50,8 @@ Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributi
 ## Pull Requests
 
 - Before opening or updating a PR, load the `pull-request` skill in `.opencode/skills/pull-request`.
-- Always use `.github/pull_request_template.md` verbatim, keeping all five required `###` headings (`### Issue for this PR`, `### Type of change`, `### What does this PR do?`, `### How did you verify your code works?`, `### Checklist`), checking at least one `Type of change` box and both `Checklist` boxes. Keep the write-up brief.
-- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`; `feat`, `docs`, and `refactor` PRs are exempt.
+- Keep PR descriptions brief: explain the change and how you verified it.
+- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) in the PR description; `feat`, `docs`, and `refactor` PRs are exempt.
 - Keep each PR focused on one logical change. Split large or multi-feature diffs before opening; review automation closes oversized multi-feature PRs.
 - For UI changes, include before/after screenshots or a short recording when practical.
 

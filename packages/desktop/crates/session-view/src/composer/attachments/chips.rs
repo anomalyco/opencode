@@ -161,7 +161,9 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
                 };
                 (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
-            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
+            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => {
+                (THUMB.0, thumb_flight(att_epoch, &id).fill(p.layer2).box_shadow(Pal::ring_in(p.border)))
+            }
             _ => {
                 let face = card_frame(p, p.hover, &f.name, file_subtitle_text(p, rune::TextStr::from(type_label_cow(&f.name)))).help(f.name.clone()).help_above();
                 let face = if f.is_image() { face } else { queue_card(face, &att_key) };
@@ -192,26 +194,18 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     }
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
-    let fade = |key: &'static str, side: &'static rune::tls::LocalKey<Live<f32>>, angle: f32| {
-        let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
-        side.with(|o| {
-            el().key(key)
-                .pin(left, Some(0.0), right, Some(0.0))
-                .w(24.0)
-                .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
-                .live_opacity(o)
-                .inert()
-        })
-    };
-    let strip = el()
-        .key("attachments-scroll")
-        .w_full()
-        .scroll_x()
-        .on_scroll_offset(|at: ScrollPos| {
+    let glass = opencode_ui::glass::is_active();
+    let strip = el().key("attachments-scroll").w_full().scroll_x();
+    let strip = if glass {
+        reset_fades();
+        strip.scroll_fade(rune::ScrollFade::feather(24.0))
+    } else {
+        strip.on_scroll_offset(|at: ScrollPos| {
             FADE_LEFT.with(|o| o.set(if at.offset[0] > 0.1 { 1.0 } else { 0.0 }));
             FADE_RIGHT.with(|o| o.set(if at.max[0] > 0.0 && at.offset[0] < at.max[0] - 1.0 { 1.0 } else { 0.0 }));
         })
-        .child(r);
+    }
+    .child(r);
     // Let the slot open before the first card becomes legible. The slot's
     // feather ends in the strip's 4 pt bottom padding, clear of the resting card.
     let arrival = if s.smooth_timeline() && !s.reduced_motion() {
@@ -221,17 +215,31 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     } else {
         Transition::none()
     };
-    Some(
-        el().key("attachments")
-            .transition(arrival)
-            .w_full()
-            // The fades keep to the composer's rounded top corners.
-            .clip_corners([10.0, 10.0, 0.0, 0.0])
-            // Only the outer strip fades in. The individual chips mount whole.
-            .child(strip.instant_entrances())
+    let mut out = el()
+        .key("attachments")
+        .transition(arrival)
+        .w_full()
+        // The fades keep to the composer's rounded top corners.
+        .clip_corners([10.0, 10.0, 0.0, 0.0])
+        // Only the outer strip fades in. The individual chips mount whole.
+        .child(strip.instant_entrances());
+    if !glass {
+        let fade = |key: &'static str, side: &'static rune::tls::LocalKey<Live<f32>>, angle: f32| {
+            let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
+            side.with(|o| {
+                el().key(key)
+                    .pin(left, Some(0.0), right, Some(0.0))
+                    .w(24.0)
+                    .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
+                    .live_opacity(o)
+                    .inert()
+            })
+        };
+        out = out
             .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2).instant_entrances())
-            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2).instant_entrances()),
-    )
+            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2).instant_entrances());
+    }
+    Some(out)
 }
 
 rune::tls::thread_local! {
@@ -264,15 +272,31 @@ fn remove_button_inner(p: &Pal, name: &str, w: f32) -> El {
     } else {
         btn.label(format!("{base}: {trimmed}"))
     };
-    btn.absolute(w - 12.0, -4.0)
+    let glass = opencode_ui::glass::is_active();
+    let (fill, outline, ink) = if glass {
+        (
+            rune::color::hex("#18181c").unwrap_or(rune::Color::BLACK),
+            rune::Color::WHITE.alpha(if p.dark { 0.44 } else { 0.80 }),
+            rune::Color::WHITE,
+        )
+    } else {
+        (p.icon_muted, p.icon_contrast, p.icon_contrast)
+    };
+    let btn = btn
+        .absolute(w - 12.0, -4.0)
         .size(16.0, 16.0)
         .radius(8.0)
         .center()
-        .focus_default(p)
-        .fill(p.icon_muted)
-        .outline(1.0, 0.0, p.icon_contrast)
+        .focus_inset(p)
+        .fill(fill)
+        .outline(1.0, 0.0, outline)
         .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
-        .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))
+        .child(icon(&ic::XMARK_SMALL, 12.0).color(ink));
+    if glass {
+        btn.hover(rune::Color::WHITE.alpha(0.14)).press(rune::Color::WHITE.alpha(0.24))
+    } else {
+        btn
+    }
 }
 
 fn thumb_flight(att_epoch: u64, id: &str) -> El {
@@ -307,13 +331,12 @@ fn attachment_chip(
         .key(key)
         .self_start()
         .radius(6.0)
-        .opacity(if dimmed { 0.55 } else { 1.0 })
-        .opacity_motion(chip_fade)
         .hover_group_focus();
     if active {
         chip = chip.box_shadow(focus_ring);
     }
-    chip.child(body).child(remove)
+    let alpha = if dimmed { if opencode_ui::glass::is_active() { 0.70 } else { 0.55 } } else { 1.0 };
+    chip.child(body.opacity(alpha).opacity_motion(chip_fade)).child(remove)
 }
 
 fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
@@ -401,9 +424,10 @@ pub fn progress_circle(p: &Pal, percent: u32) -> El {
     };
     let ring = |from: f32, to: f32, color: rune::Color| rune::Shape::with_capacity(1).view_box(SIZE, SIZE).stroke_with(arc(from, to), false, STROKE, rune::LineCap::Butt, color);
     let done = (percent.min(100) as f32) / 100.0;
+    let track = if opencode_ui::glass::is_active() { p.q.border_strong } else { p.q.layer4 };
     // Settled software renderers paint the exact arc directly without rotated layers (`NeedsGpu::TurnedLayer`).
     if crate::style::settled_software() {
-        let mut out = el().key("progress-circle").size(SIZE, SIZE).shape(ring(0.0, 1.0, p.q.layer4));
+        let mut out = el().key("progress-circle").size(SIZE, SIZE).shape(ring(0.0, 1.0, track));
         if done > 0.0 {
             out = out.child(el().key("progress-arc").absolute(0.0, 0.0).size(SIZE, SIZE).shape(ring(0.0, done, p.icon)));
         }
@@ -419,7 +443,7 @@ pub fn progress_circle(p: &Pal, percent: u32) -> El {
     el()
         .key("progress-circle")
         .size(SIZE, SIZE)
-        .shape(ring(0.0, 1.0, p.q.layer4))
+        .shape(ring(0.0, 1.0, track))
         .child(half("progress-right", SIZE / 2.0, 0.5, (done * 2.0).min(1.0)))
         .child(half("progress-left", 0.0, 0.0, (done * 2.0 - 1.0).max(0.0)))
 }
@@ -429,7 +453,7 @@ pub fn progress_circle(p: &Pal, percent: u32) -> El {
 /// icon, then its type and lines (`TypeScript:12-20`).
 pub fn context_card(p: &Pal, title: &str, icon: El, label: String) -> El {
     let sub = row().h(16.0).gap(4.0).center_y().child(icon).child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0));
-    card_frame(p, if p.dark { p.hover } else { p.bg_base }, title, sub)
+    card_frame(p, if p.dark || opencode_ui::glass::is_active() { p.hover } else { p.bg_base }, title, sub)
 }
 
 fn type_label_cow(name: &str) -> Cow<'static, str> {

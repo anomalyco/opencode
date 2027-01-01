@@ -296,6 +296,19 @@ impl NotificationsHost for App {
         .unwrap_or(false)
     }
 
+    fn can_save_permission_on(&self, server: &ServerKey, request_id: &str) -> bool {
+        let saveable = |p: &opencode_kit::model::Pending| {
+            matches!(p, opencode_kit::model::Pending::Permission { id, can_save: true, .. } if id == request_id)
+        };
+        if same_peer_key(server, crate::servers::runtime::active(self)) {
+            return self.pending.iter().any(saveable);
+        }
+        with_parked_browser_rpc_data(self, server, |_, _, _, pending, _| {
+            pending.iter().any(saveable)
+        })
+        .unwrap_or(false)
+    }
+
     fn has_tab_for_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
         if session_id.is_empty() {
             return false;
@@ -545,7 +558,7 @@ impl App {
                 crate::session::meta::status::pending_kind_of,
             )
             .unwrap_or_else(|| (!req_id.starts_with("per"), false));
-            form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required))
+            form || (!sent.busy(req_id) && (!self.auto_accepts(session) || required || sent.failed(req_id)))
         })
     }
 

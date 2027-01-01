@@ -1,0 +1,917 @@
+/// Pure Sans-I/O multi-step agent tool loop and retry-policy helpers (`namespace ai`, prefix `aial_`).
+/// Mirrors upstream `packages/ai/src/loop.ts`, `packages/ai/src/tool-updates.ts` (`foldTools`),
+/// `packages/ai/src/text.ts` (`runnableTools`), and `packages/ai/src/retry.ts` (`isUnexecuted`,
+/// backoff math), plus the pure core of `packages/ai-rs/crates/opencode-ai/src/agent_loop.rs`.
+///
+/// Reuses `can_finalize_tools` from `src/schema.blood` and leaves `Usage`, `Part`, `Message`, and
+/// `StreamEvent` unchanged so existing exhaustive pattern matches remain backwards-compatible.
+namespace ai
+
+/// Default maximum retries after the initial attempt (mirrors `packages/ai/src/retry.ts`).
+pub const RETRY_DEFAULT_MAX_RETRIES: u64 = 2u64
+/// Default initial exponential-backoff delay in milliseconds (`2s`).
+pub const RETRY_DEFAULT_BASE_DELAY_MS: u64 = 2_000u64
+/// Default per-gap exponential-backoff ceiling before jitter and `retry-after` (`10s`).
+pub const RETRY_DEFAULT_BACKOFF_CAP_MS: u64 = 10_000u64
+/// Default hard cap on any single retry wait, including server `retry-after` (`60s`).
+pub const RETRY_DEFAULT_MAX_DELAY_MS: u64 = 60_000u64
+/// Default ceiling on consecutive/total `Timeout` retries within one call (`3`).
+pub const RETRY_MAX_TIMEOUT_RETRIES: u64 = 3u64
+
+/// Canonical tool call tracked by the agent loop, carrying optional namespace and
+/// `provider_executed` metadata without altering `Part.ToolCall`.
+@derive(Eq, Show)
+pub struct LoopToolCall {
+    pub id: str,
+    pub name: str,
+    pub arguments_json: str,
+    pub thought_signature: Option<str> = .None,
+    pub tool_namespace: Option<str> = .None,
+    pub provider_executed: bool = false,
+}
+
+/// A tool call whose streamed input was not valid JSON (mirrors `StreamEvent.ToolInputError`).
+@derive(Eq, Show)
+pub struct ToolInputError {
+    pub id: str,
+    pub name: str,
+    pub raw_input: str,
+    pub error: str = "",
+    pub tool_namespace: Option<str> = .None,
+}
+
+/// A client tool call to answer after a step. When `error` is `.Some`, the tool is not executed
+/// and the model receives that error string back, paired with an empty-object `{}` replay call.
+@derive(Eq, Show)
+pub struct PendingCall {
+    pub call: LoopToolCall,
+    pub error: Option<str> = .None,
+}
+
+/// Result produced by dispatching one `PendingCall`.
+@derive(Eq, Show)
+pub struct ToolDispatchResult {
+    pub content: str = "",
+    pub is_error: bool = false,
+    pub parts: Vec<ToolResultPart> = [],
+}
+
+/// One completed model step ready for `pending_calls`, `step_assistant`, `step_messages`, and
+/// `next_request`.
+pub struct StepResponse {
+    pub message: Message,
+    pub finish_reason: FinishReason,
+    pub raw_finish: str = "",
+    pub usage: Option<Usage> = .None,
+    /// IDs of `Part.ToolCall` entries in `message` that were executed by the provider and must be
+    /// skipped by `pending_calls`.
+    pub provider_executed_ids: Vec<str> = [],
+}
+
+/// Folded output of a single model step's `StreamEvent` sequence.
+pub struct StepOutcome {
+    pub response: StepResponse,
+    pub invalid: Vec<ToolInputError>,
+    pub pending: Vec<PendingCall>,
+}
+
+/// Mid-conversation tool declaration update (mirrors upstream `Message.tools({ add, remove })`).
+pub struct ToolChanges {
+    pub add: Vec<ToolDef> = [],
+    pub remove: Vec<str> = [],
+}
+
+/// Reported or estimated USD cost for a step or accumulated loop (mirrors upstream `Usage.cost`).
+@derive(Copy, Eq, Show)
+pub struct UsageCost {
+    pub usd: f64,
+    pub source: CostSource,
+}
+
+/// Image modality usage meter (mirrors upstream `Usage.image.{input,output}`).
+@derive(Copy, Eq, Show)
+pub struct ImageUsageMeter {
+    pub tokens: Option<u64> = .None,
+    pub images: Option<u64> = .None,
+    pub megapixels: Option<f64> = .None,
+}
+
+/// Audio modality usage meter (mirrors upstream `Usage.audio.{input,output}`).
+@derive(Copy, Eq, Show)
+pub struct AudioUsageMeter {
+    pub tokens: Option<u64> = .None,
+    pub seconds: Option<f64> = .None,
+}
+
+/// Video modality usage meter (mirrors upstream `Usage.video.{input,output}`).
+@derive(Copy, Eq, Show)
+pub struct VideoUsageMeter {
+    pub tokens: Option<u64> = .None,
+    pub seconds: Option<f64> = .None,
+}
+
+/// Directional image usage flow.
+@derive(Eq, Show)
+pub struct ImageUsageFlow {
+    pub input: Option<ImageUsageMeter> = .None,
+    pub output: Option<ImageUsageMeter> = .None,
+}
+
+/// Directional audio usage flow.
+@derive(Eq, Show)
+pub struct AudioUsageFlow {
+    pub input: Option<AudioUsageMeter> = .None,
+    pub output: Option<AudioUsageMeter> = .None,
+}
+
+/// Directional video usage flow.
+@derive(Eq, Show)
+pub struct VideoUsageFlow {
+    pub input: Option<VideoUsageMeter> = .None,
+    pub output: Option<VideoUsageMeter> = .None,
+}
+
+/// Experimental usage counters (mirrors upstream `Usage.experimental`).
+@derive(Copy, Eq, Show)
+pub struct ExperimentalUsage {
+    pub input_characters: Option<u64> = .None,
+    pub plan_credits: Option<f64> = .None,
+}
+
+/// Full multi-step usage record matching upstream `packages/ai/src/loop.ts` (`COMBINE_USAGE`)
+/// without altering the locked 8-field `Usage` struct in `src/schema.blood`.
+@derive(Eq, Show)
+pub struct LoopUsage {
+    pub context_tokens: Option<u64> = .None,
+    pub input_tokens: Option<u64> = .None,
+    pub output_tokens: Option<u64> = .None,
+    pub non_cached_input_tokens: Option<u64> = .None,
+    pub cache_read_input_tokens: Option<u64> = .None,
+    pub cache_write_input_tokens: Option<u64> = .None,
+    pub reasoning_tokens: Option<u64> = .None,
+    pub total_tokens: Option<u64> = .None,
+    pub web_searches: Option<u64> = .None,
+    pub image: Option<ImageUsageFlow> = .None,
+    pub audio: Option<AudioUsageFlow> = .None,
+    pub video: Option<VideoUsageFlow> = .None,
+    pub experimental: Option<ExperimentalUsage> = .None,
+    pub cost: Option<UsageCost> = .None,
+    /// Per-step provider-native JSON payload; cleared to `.None` when two steps are combined.
+    pub native_json: Option<str> = .None,
+}
+
+/// Converts a compact `Usage` into a `LoopUsage`, attaching `cost` when `u.has_cost` is `true`
+/// and `cost_source` is not `.Absent`.
+pub fn LoopUsage.from_usage(u: Usage, cost_source: CostSource) -> LoopUsage {
+    let cost: Option<UsageCost> = if u.has_cost && cost_source != .Absent {
+        .Some(UsageCost { usd: u.cost_usd, source: cost_source })
+    } else {
+        .None
+    }
+    LoopUsage {
+        input_tokens: .Some(u.input_tokens),
+        output_tokens: .Some(u.output_tokens),
+        cache_read_input_tokens: .Some(u.cache_read_tokens),
+        cache_write_input_tokens: .Some(u.cache_write_tokens),
+        reasoning_tokens: .Some(u.reasoning_tokens),
+        total_tokens: .Some(u.total_tokens),
+        cost,
+    }
+}
+
+priv fn aial_clone_opt_str(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => .Some(s.clone()),
+        .None => .None,
+    }
+}
+
+priv fn aial_clone_str_vec(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(items.len())
+    for i in 0u64..items.len() {
+        out.push(items[i].clone())
+    }
+    out
+}
+
+priv fn aial_clone_media(m: MediaPart) -> MediaPart {
+    MediaPart {
+        media_type: m.media_type.clone(),
+        data_base64: m.data_base64.clone(),
+        url: m.url.clone(),
+        file_uri: m.file_uri.clone(),
+        filename: aial_clone_opt_str(m.filename),
+        detail: aial_clone_opt_str(m.detail),
+    }
+}
+
+priv fn aial_clone_tool_result_parts(parts: Vec<ToolResultPart>) -> Vec<ToolResultPart> {
+    let out: Vec<ToolResultPart> = Vec.with_capacity(parts.len())
+    for i in 0u64..parts.len() {
+        match parts[i] {
+            .Text { text } => out.push(.Text { text: text.clone() }),
+            .Media { media } => out.push(.Media { media: aial_clone_media(media) }),
+        }
+    }
+    out
+}
+
+priv fn aial_clone_part(p: Part) -> Part {
+    match p {
+        .Text { text, thought_signature } => .Text {
+            text: text.clone(),
+            thought_signature: aial_clone_opt_str(thought_signature),
+        },
+        .Reasoning { text, field, signature, protocol } => .Reasoning {
+            text: text.clone(),
+            field: field.clone(),
+            signature: aial_clone_opt_str(signature),
+            protocol: protocol.clone(),
+        },
+        .ToolCall { id, name, arguments_json, thought_signature } => .ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            arguments_json: arguments_json.clone(),
+            thought_signature: aial_clone_opt_str(thought_signature),
+        },
+        .ToolResult { call_id, tool_name, content, is_error, parts } => .ToolResult {
+            call_id: call_id.clone(),
+            tool_name: tool_name.clone(),
+            content: content.clone(),
+            is_error,
+            parts: aial_clone_tool_result_parts(parts),
+        },
+        .Media { media } => .Media { media: aial_clone_media(media) },
+    }
+}
+
+priv fn aial_clone_message(m: Message) -> Message {
+    let parts: Vec<Part> = Vec.with_capacity(m.parts.len())
+    for i in 0u64..m.parts.len() {
+        parts.push(aial_clone_part(m.parts[i]))
+    }
+    Message { role: m.role, parts: move parts, cache: m.cache }
+}
+
+priv fn aial_clone_tool_def(t: ToolDef) -> ToolDef {
+    ToolDef {
+        name: t.name.clone(),
+        description: t.description.clone(),
+        parameters_json: t.parameters_json.clone(),
+        cache: t.cache,
+    }
+}
+
+priv fn aial_clone_reasoning(r: RequestReasoning) -> RequestReasoning {
+    RequestReasoning {
+        enabled: r.enabled,
+        effort: r.effort.clone(),
+        budget_tokens: r.budget_tokens,
+        level: r.level.clone(),
+        include_thoughts: r.include_thoughts,
+        summary: r.summary.clone(),
+        wire: r.wire,
+        adaptive: r.adaptive,
+        display: r.display.clone(),
+        block_binding: r.block_binding,
+    }
+}
+
+priv fn aial_clone_loop_usage(u: LoopUsage) -> LoopUsage {
+    LoopUsage {
+        context_tokens: u.context_tokens,
+        input_tokens: u.input_tokens,
+        output_tokens: u.output_tokens,
+        non_cached_input_tokens: u.non_cached_input_tokens,
+        cache_read_input_tokens: u.cache_read_input_tokens,
+        cache_write_input_tokens: u.cache_write_input_tokens,
+        reasoning_tokens: u.reasoning_tokens,
+        total_tokens: u.total_tokens,
+        web_searches: u.web_searches,
+        image: match u.image { .Some(f) => .Some(ImageUsageFlow { input: f.input, output: f.output }), .None => .None },
+        audio: match u.audio { .Some(f) => .Some(AudioUsageFlow { input: f.input, output: f.output }), .None => .None },
+        video: match u.video { .Some(f) => .Some(VideoUsageFlow { input: f.input, output: f.output }), .None => .None },
+        experimental: u.experimental,
+        cost: u.cost,
+        native_json: aial_clone_opt_str(u.native_json),
+    }
+}
+
+priv fn aial_contains_str(items: Vec<str>, needle: str) -> bool {
+    for i in 0u64..items.len() {
+        if items[i] == needle { return true }
+    }
+    false
+}
+
+priv fn aial_invalid_call(ev: ToolInputError) -> LoopToolCall {
+    LoopToolCall {
+        id: ev.id.clone(),
+        name: ev.name.clone(),
+        arguments_json: "{}",
+        tool_namespace: aial_clone_opt_str(ev.tool_namespace),
+    }
+}
+
+/// Client tool calls to answer after a step (mirrors upstream `pendingCalls`).
+///
+/// - Returns empty unless `can_finalize_tools(response.finish_reason)` (`Stop` or `ToolCalls`).
+/// - Skips calls whose `id` is listed in `response.provider_executed_ids`.
+/// - Appends each `ToolInputError` as an empty-object `{}` replay call carrying the exact upstream
+///   error message `Invalid tool arguments: the input is not valid JSON. Received: <raw_input>`.
+pub fn pending_calls(response: StepResponse, invalid: Vec<ToolInputError>) -> Vec<PendingCall> {
+    if !can_finalize_tools(response.finish_reason) { return [] }
+    let out: Vec<PendingCall> = []
+    for i in 0u64..response.message.parts.len() {
+        if response.message.parts[i] is .ToolCall { id, name, arguments_json, thought_signature } {
+            if !aial_contains_str(response.provider_executed_ids, id) {
+                out.push(PendingCall {
+                    call: LoopToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments_json: arguments_json.clone(),
+                        thought_signature: aial_clone_opt_str(thought_signature),
+                    },
+                    error: .None,
+                })
+            }
+        }
+    }
+    for i in 0u64..invalid.len() {
+        let ev = invalid[i]
+        out.push(PendingCall {
+            call: aial_invalid_call(ev),
+            error: .Some("Invalid tool arguments: the input is not valid JSON. Received: ${ev.raw_input}"),
+        })
+    }
+    out
+}
+
+/// The step's assistant message, appending empty-object `{}` replayed calls for malformed tool
+/// inputs so every emitted tool result has a matching call (mirrors upstream `stepAssistant`).
+pub fn step_assistant(response: StepResponse, calls: Vec<PendingCall>) -> Message {
+    let msg = aial_clone_message(response.message)
+    for i in 0u64..calls.len() {
+        if calls[i].error.is_some() {
+            let c = calls[i].call
+            msg.parts.push(.ToolCall {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                arguments_json: c.arguments_json.clone(),
+                thought_signature: aial_clone_opt_str(c.thought_signature),
+            })
+        }
+    }
+    msg
+}
+
+/// The step's assistant message followed by one `Role.Tool` message per pending call, in call
+/// order (mirrors upstream `stepMessages`). Fails with `ErrorKind.InvalidRequest` when
+/// `calls.len() != results.len()` so no `ToolCall` part is left unmatched.
+pub fn step_messages(
+    response: StepResponse,
+    calls: Vec<PendingCall>,
+    results: Vec<ToolDispatchResult>,
+) -> Vec<Message> fails { Error } {
+    let n = calls.len()
+    if results.len() != n {
+        fail ais_invalid_req("step_messages requires one result per pending tool call (got ${results.len()} for ${n})")
+    }
+    let out: Vec<Message> = Vec.with_capacity(n + 1u64)
+    out.push(step_assistant(response, calls))
+    for i in 0u64..n {
+        let c = calls[i].call
+        let r = results[i]
+        out.push(Message {
+            role: .Tool,
+            parts: [
+                .ToolResult {
+                    call_id: c.id.clone(),
+                    tool_name: c.name.clone(),
+                    content: r.content.clone(),
+                    is_error: r.is_error,
+                    parts: aial_clone_tool_result_parts(r.parts),
+                },
+            ],
+        })
+    }
+    out
+}
+
+/// Builds the request for the step after `response`, appending `step_messages` to `messages`
+/// (mirrors upstream `nextRequest`). A forced `tool_choice` (`.Required` or `.Named`) resets to
+/// `.Auto` after the first step while preserving `disable_parallel_tool_use` and all other fields.
+pub fn next_request(
+    request: Request,
+    response: StepResponse,
+    calls: Vec<PendingCall>,
+    results: Vec<ToolDispatchResult>,
+) -> Request fails { Error } {
+    let appended = step_messages(response, calls, results)?
+    let messages: Vec<Message> = Vec.with_capacity(request.messages.len() + appended.len())
+    for i in 0u64..request.messages.len() {
+        messages.push(aial_clone_message(request.messages[i]))
+    }
+    for m in move appended {
+        messages.push(move m)
+    }
+    let tools: Vec<ToolDef> = Vec.with_capacity(request.tools.len())
+    for i in 0u64..request.tools.len() {
+        tools.push(aial_clone_tool_def(request.tools[i]))
+    }
+    let tool_choice: Option<ToolChoice> = match request.tool_choice {
+        .Some(.Required) | .Some(.Named { .. }) => .Some(.Auto),
+        .Some(.Auto) => .Some(.Auto),
+        .Some(.Disabled) => .Some(.Disabled),
+        .None => .None,
+    }
+    let include: Option<Vec<str>> = match request.include {
+        .Some(items) => .Some(aial_clone_str_vec(items)),
+        .None => .None,
+    }
+    let reasoning: Option<RequestReasoning> = match request.reasoning {
+        .Some(r) => .Some(aial_clone_reasoning(r)),
+        .None => .None,
+    }
+    let part_cache_hints: Vec<PartCacheHint> = Vec.with_capacity(request.part_cache_hints.len())
+    for i in 0u64..request.part_cache_hints.len() {
+        part_cache_hints.push(request.part_cache_hints[i])
+    }
+    Request {
+        model: request.model.clone(),
+        system: request.system.clone(),
+        messages: move messages,
+        tools: move tools,
+        tool_choice,
+        max_tokens: request.max_tokens,
+        temperature_raw: aial_clone_opt_str(request.temperature_raw),
+        top_p_raw: aial_clone_opt_str(request.top_p_raw),
+        top_k: request.top_k,
+        stop_sequences: aial_clone_str_vec(request.stop_sequences),
+        frequency_penalty_raw: aial_clone_opt_str(request.frequency_penalty_raw),
+        presence_penalty_raw: aial_clone_opt_str(request.presence_penalty_raw),
+        seed: request.seed,
+        disable_parallel_tool_use: request.disable_parallel_tool_use,
+        store: request.store,
+        include,
+        prompt_cache_key: request.prompt_cache_key.clone(),
+        service_tier: request.service_tier.clone(),
+        metadata_user_id: request.metadata_user_id.clone(),
+        reasoning,
+        cache: request.cache,
+        system_cache: request.system_cache,
+        part_cache_hints: move part_cache_hints,
+        cache_policy: request.cache_policy,
+        cache_explicit: request.cache_explicit,
+        anthropic: AnthropicRequestOptions {
+            speed: request.anthropic.speed.clone(),
+            inference_geo: request.anthropic.inference_geo.clone(),
+        },
+    }
+}
+
+/// Combines two compact `Usage` values across steps with saturating token sums and `has_cost`-aware
+/// USD addition. For full upstream `COMBINE_USAGE` semantics (`context_tokens`, `cost.source`,
+/// modality meters, and `native_json` clearing), use `add_loop_usage`.
+pub fn add_usage(total: Option<Usage>, step: Option<Usage>) -> Option<Usage> {
+    match (total, step) {
+        (.None, .None) => .None,
+        (.Some(t), .None) => .Some(t),
+        (.None, .Some(s)) => .Some(s),
+        (.Some(t), .Some(s)) => {
+            let (has_cost, cost_usd): (bool, f64) = match (t.has_cost, s.has_cost) {
+                (false, false) => (false, 0.0),
+                (true, false) => (true, t.cost_usd),
+                (false, true) => (true, s.cost_usd),
+                (true, true) => (true, t.cost_usd + s.cost_usd),
+            }
+            .Some(Usage {
+                input_tokens: std.u64.saturating_add(t.input_tokens, s.input_tokens),
+                output_tokens: std.u64.saturating_add(t.output_tokens, s.output_tokens),
+                reasoning_tokens: std.u64.saturating_add(t.reasoning_tokens, s.reasoning_tokens),
+                cache_read_tokens: std.u64.saturating_add(t.cache_read_tokens, s.cache_read_tokens),
+                cache_write_tokens: std.u64.saturating_add(t.cache_write_tokens, s.cache_write_tokens),
+                total_tokens: std.u64.saturating_add(t.total_tokens, s.total_tokens),
+                cost_usd,
+                has_cost,
+            })
+        },
+    }
+}
+
+/// Combines two optional `UsageCost` values. A total is `.Provider` only when both steps report
+/// `.Provider`; otherwise it is `.Estimate` (mirrors upstream `addCost`).
+pub fn add_usage_cost(left: Option<UsageCost>, right: Option<UsageCost>) -> Option<UsageCost> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(UsageCost {
+            usd: l.usd + r.usd,
+            source: if l.source == .Provider && r.source == .Provider { .Provider } else { .Estimate },
+        }),
+    }
+}
+
+priv fn aial_add_count(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(std.u64.saturating_add(l, r)),
+    }
+}
+
+priv fn aial_add_f64(left: Option<f64>, right: Option<f64>) -> Option<f64> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(l + r),
+    }
+}
+
+priv fn aial_add_image_meter(left: Option<ImageUsageMeter>, right: Option<ImageUsageMeter>) -> Option<ImageUsageMeter> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(ImageUsageMeter {
+            tokens: aial_add_count(l.tokens, r.tokens),
+            images: aial_add_count(l.images, r.images),
+            megapixels: aial_add_f64(l.megapixels, r.megapixels),
+        }),
+    }
+}
+
+priv fn aial_add_audio_meter(left: Option<AudioUsageMeter>, right: Option<AudioUsageMeter>) -> Option<AudioUsageMeter> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(AudioUsageMeter {
+            tokens: aial_add_count(l.tokens, r.tokens),
+            seconds: aial_add_f64(l.seconds, r.seconds),
+        }),
+    }
+}
+
+priv fn aial_add_video_meter(left: Option<VideoUsageMeter>, right: Option<VideoUsageMeter>) -> Option<VideoUsageMeter> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(VideoUsageMeter {
+            tokens: aial_add_count(l.tokens, r.tokens),
+            seconds: aial_add_f64(l.seconds, r.seconds),
+        }),
+    }
+}
+
+priv fn aial_add_image_flow(left: Option<ImageUsageFlow>, right: Option<ImageUsageFlow>) -> Option<ImageUsageFlow> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(ImageUsageFlow { input: l.input, output: l.output }),
+        (.None, .Some(r)) => .Some(ImageUsageFlow { input: r.input, output: r.output }),
+        (.Some(l), .Some(r)) => .Some(ImageUsageFlow {
+            input: aial_add_image_meter(l.input, r.input),
+            output: aial_add_image_meter(l.output, r.output),
+        }),
+    }
+}
+
+priv fn aial_add_audio_flow(left: Option<AudioUsageFlow>, right: Option<AudioUsageFlow>) -> Option<AudioUsageFlow> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(AudioUsageFlow { input: l.input, output: l.output }),
+        (.None, .Some(r)) => .Some(AudioUsageFlow { input: r.input, output: r.output }),
+        (.Some(l), .Some(r)) => .Some(AudioUsageFlow {
+            input: aial_add_audio_meter(l.input, r.input),
+            output: aial_add_audio_meter(l.output, r.output),
+        }),
+    }
+}
+
+priv fn aial_add_video_flow(left: Option<VideoUsageFlow>, right: Option<VideoUsageFlow>) -> Option<VideoUsageFlow> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(VideoUsageFlow { input: l.input, output: l.output }),
+        (.None, .Some(r)) => .Some(VideoUsageFlow { input: r.input, output: r.output }),
+        (.Some(l), .Some(r)) => .Some(VideoUsageFlow {
+            input: aial_add_video_meter(l.input, r.input),
+            output: aial_add_video_meter(l.output, r.output),
+        }),
+    }
+}
+
+priv fn aial_add_experimental(left: Option<ExperimentalUsage>, right: Option<ExperimentalUsage>) -> Option<ExperimentalUsage> {
+    match (left, right) {
+        (.None, .None) => .None,
+        (.Some(l), .None) => .Some(l),
+        (.None, .Some(r)) => .Some(r),
+        (.Some(l), .Some(r)) => .Some(ExperimentalUsage {
+            input_characters: aial_add_count(l.input_characters, r.input_characters),
+            plan_credits: aial_add_f64(l.plan_credits, r.plan_credits),
+        }),
+    }
+}
+
+/// Combines `LoopUsage` across steps with exact upstream `COMBINE_USAGE` semantics:
+/// - If either side is `.None`, returns the other side unchanged (including `native_json`).
+/// - `context_tokens` keeps the latest step's value (`step` when `.Some`, else `total`).
+/// - `cost` sums `usd` and is `.Provider` only when both steps report `.Provider`.
+/// - `native_json` is cleared to `.None` (per-step, not additive).
+/// - All remaining counters, modality flows, and experimental fields are summed.
+pub fn add_loop_usage(total: Option<LoopUsage>, step: Option<LoopUsage>) -> Option<LoopUsage> {
+    match (total, step) {
+        (.None, .None) => .None,
+        (.Some(t), .None) => .Some(aial_clone_loop_usage(t)),
+        (.None, .Some(s)) => .Some(aial_clone_loop_usage(s)),
+        (.Some(t), .Some(s)) => .Some(LoopUsage {
+            context_tokens: if s.context_tokens.is_some() { s.context_tokens } else { t.context_tokens },
+            input_tokens: aial_add_count(t.input_tokens, s.input_tokens),
+            output_tokens: aial_add_count(t.output_tokens, s.output_tokens),
+            non_cached_input_tokens: aial_add_count(t.non_cached_input_tokens, s.non_cached_input_tokens),
+            cache_read_input_tokens: aial_add_count(t.cache_read_input_tokens, s.cache_read_input_tokens),
+            cache_write_input_tokens: aial_add_count(t.cache_write_input_tokens, s.cache_write_input_tokens),
+            reasoning_tokens: aial_add_count(t.reasoning_tokens, s.reasoning_tokens),
+            total_tokens: aial_add_count(t.total_tokens, s.total_tokens),
+            web_searches: aial_add_count(t.web_searches, s.web_searches),
+            image: aial_add_image_flow(t.image, s.image),
+            audio: aial_add_audio_flow(t.audio, s.audio),
+            video: aial_add_video_flow(t.video, s.video),
+            experimental: aial_add_experimental(t.experimental, s.experimental),
+            cost: add_usage_cost(t.cost, s.cost),
+            native_json: .None,
+        }),
+    }
+}
+
+priv fn aial_find_tool_index(items: Vec<ToolDef>, name: str) -> Option<u64> {
+    for i in 0u64..items.len() {
+        if items[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Applies one mid-conversation tool change (mirrors upstream `foldTools`): removals first, then
+/// additions replace a same-named kept tool in place or append in first-seen order (last write
+/// wins on duplicate names inside `add`). A tool present in both `remove` and `add` is removed
+/// from its previous slot and appended at the end.
+pub fn fold_tools(tools: Vec<ToolDef>, add: Vec<ToolDef>, remove: Vec<str>) -> Vec<ToolDef> {
+    let added: Vec<ToolDef> = []
+    for i in 0u64..add.len() {
+        match aial_find_tool_index(added, add[i].name) {
+            .Some(idx) => { added[idx] = aial_clone_tool_def(add[i]) },
+            .None => added.push(aial_clone_tool_def(add[i])),
+        }
+    }
+    let out: Vec<ToolDef> = []
+    for i in 0u64..tools.len() {
+        if !aial_contains_str(remove, tools[i].name) {
+            match aial_find_tool_index(added, tools[i].name) {
+                .Some(idx) => out.push(aial_clone_tool_def(added[idx])),
+                .None => out.push(aial_clone_tool_def(tools[i])),
+            }
+        }
+    }
+    for i in 0u64..added.len() {
+        if aial_find_tool_index(out, added[i].name).is_none() {
+            out.push(aial_clone_tool_def(added[i]))
+        }
+    }
+    out
+}
+
+/// Resolves the active tool declarations for a loop by folding `updates` in message order over
+/// `tools` (mirrors upstream `runnableTools` over `Message.tools` markers).
+pub fn runnable_tools(tools: Vec<ToolDef>, updates: Vec<ToolChanges>) -> Vec<ToolDef> {
+    let current: Vec<ToolDef> = Vec.with_capacity(tools.len())
+    for i in 0u64..tools.len() {
+        current.push(aial_clone_tool_def(tools[i]))
+    }
+    for i in 0u64..updates.len() {
+        current = fold_tools(current, updates[i].add, updates[i].remove)
+    }
+    current
+}
+
+@derive(Copy, Eq)
+priv enum AialSlotKind {
+    Text,
+    Reasoning,
+}
+
+priv struct AialSlot {
+    kind: AialSlotKind,
+    id: str,
+    part_index: u64,
+    field: str = "",
+    signature: Option<str> = .None,
+    buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn aial_find_slot(slots: Vec<AialSlot>, kind: AialSlotKind, id: str) -> Option<u64> {
+    for i in 0u64..slots.len() {
+        if slots[i].kind == kind && slots[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Folds a single step's `StreamEvent` sequence into a `StepOutcome` (assistant `Message`,
+/// `FinishReason`, `Usage`, `ToolInputError` list, and `pending_calls`), preserving first-seen
+/// block order and signatures. Fails with `ErrorKind.IncompleteStream` (`retryable: true`) if the
+/// sequence ends without a `Finish` or `StepFinish` event.
+pub fn fold_step_events(events: Vec<StreamEvent>) -> StepOutcome fails { Error } {
+    let parts: Vec<Part> = []
+    let slots: Vec<AialSlot> = []
+    let invalid: Vec<ToolInputError> = []
+    let finish_reason: Option<FinishReason> = .None
+    let raw_finish: str = ""
+    let usage: Option<Usage> = .None
+
+    for i in 0u64..events.len() {
+        match events[i] {
+            .TextStart { id } => {
+                if aial_find_slot(slots, .Text, id).is_none() {
+                    let idx = parts.len()
+                    parts.push(.Text { text: "" })
+                    slots.push(AialSlot { kind: .Text, id: id.clone(), part_index: idx })
+                }
+            },
+            .TextDelta { id, text } => {
+                match aial_find_slot(slots, .Text, id) {
+                    .Some(si) => slots[si].buf.push_str(text),
+                    .None => {
+                        let idx = parts.len()
+                        parts.push(.Text { text: "" })
+                        let buf = std.bytes.Bytes.with_capacity(text.len())
+                        buf.push_str(text)
+                        slots.push(AialSlot { kind: .Text, id: id.clone(), part_index: idx, buf: move buf })
+                    },
+                }
+            },
+            .TextEnd { id, thought_signature } => {
+                if thought_signature is .Some(sig) {
+                    if aial_find_slot(slots, .Text, id) is .Some(si) {
+                        slots[si].signature = .Some(sig.clone())
+                    }
+                }
+            },
+            .ReasoningStart { id, field } => {
+                if aial_find_slot(slots, .Reasoning, id).is_none() {
+                    let idx = parts.len()
+                    parts.push(.Reasoning { text: "", field: "" })
+                    slots.push(AialSlot { kind: .Reasoning, id: id.clone(), part_index: idx, field: field.clone() })
+                }
+            },
+            .ReasoningDelta { id, text, field } => {
+                match aial_find_slot(slots, .Reasoning, id) {
+                    .Some(si) => slots[si].buf.push_str(text),
+                    .None => {
+                        let idx = parts.len()
+                        parts.push(.Reasoning { text: "", field: "" })
+                        let buf = std.bytes.Bytes.with_capacity(text.len())
+                        buf.push_str(text)
+                        slots.push(AialSlot { kind: .Reasoning, id: id.clone(), part_index: idx, field: field.clone(), buf: move buf })
+                    },
+                }
+            },
+            .ReasoningEnd { id, signature } => {
+                if signature is .Some(sig) {
+                    if aial_find_slot(slots, .Reasoning, id) is .Some(si) {
+                        slots[si].signature = .Some(sig.clone())
+                    }
+                }
+            },
+            .ToolCall { id, name, arguments_json, thought_signature, provider_executed } => {
+                if !provider_executed {
+                    parts.push(.ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments_json: arguments_json.clone(),
+                        thought_signature: aial_clone_opt_str(thought_signature),
+                    })
+                }
+            },
+            .ToolInputError { id, name, raw_input, error } => {
+                invalid.push(ToolInputError {
+                    id: id.clone(),
+                    name: name.clone(),
+                    raw_input: raw_input.clone(),
+                    error: error.clone(),
+                })
+            },
+            .StepFinish { reason, raw_reason, usage: u, .. } | .Finish { reason, raw_reason, usage: u } => {
+                finish_reason = .Some(reason)
+                raw_finish = raw_reason.clone()
+                usage = .Some(u)
+            },
+            .StepStart { .. } | .ToolInputStart { .. } | .ToolInputDelta { .. } | .ToolInputEnd { .. }
+            | .ToolResult { .. } | .Compaction { .. } => (),
+        }
+    }
+
+    let .Some(reason) = finish_reason else {
+        fail Error {
+            kind: .IncompleteStream,
+            message: "The stream ended without a finish event.",
+            retryable: true,
+        }
+    }
+    for slot in move slots {
+        let joined: str = slot.buf.to_str() ?? ""
+        match slot.kind {
+            .Text => {
+                parts[slot.part_index] = .Text { text: joined, thought_signature: slot.signature }
+            },
+            .Reasoning => {
+                parts[slot.part_index] = .Reasoning { text: joined, field: slot.field, signature: slot.signature }
+            },
+        }
+    }
+    let response = StepResponse {
+        message: Message { role: .Assistant, parts: move parts },
+        finish_reason: reason,
+        raw_finish,
+        usage,
+    }
+    let pending = pending_calls(response, invalid)
+    StepOutcome { response: move response, invalid: move invalid, pending: move pending }
+}
+
+/// Whether a billed one-shot call (media generation, decision) clearly never ran on the provider
+/// (mirrors upstream `isUnexecuted` in `packages/ai/src/retry.ts`).
+///
+/// - `ContentFilter` is always `false` (even if `x-should-retry: true`).
+/// - Otherwise an explicit `should_retry_hint` (from `parse_should_retry_headers`) wins.
+/// - `RateLimit` is `true`.
+/// - Provider failures (`ProviderInternal`, `ProviderUnknown`, `IncompleteStream`) are `true` only
+///   for HTTP `503` or `529`.
+/// - `Network` is `true` only when `err.retryable && not_sent` (e.g. DNS/connect failure before
+///   sending the request, matching `delivery === "not-sent"` / `ECONNREFUSED` / `ENOTFOUND` /
+///   `EAI_AGAIN`).
+pub fn is_unexecuted_error(err: Error, not_sent: bool, should_retry_hint: Option<bool>) -> bool {
+    if err.kind == .ContentFilter { return false }
+    if should_retry_hint is .Some(hint) { return hint }
+    match err.kind {
+        .RateLimit => true,
+        .ProviderInternal | .ProviderUnknown | .IncompleteStream => err.status == 503u16 || err.status == 529u16,
+        .Network => err.retryable && not_sent,
+        _ => false,
+    }
+}
+
+priv fn aial_sat_shl(base: u64, shift: u64) -> u64 {
+    if base == 0u64 { return 0u64 }
+    if shift >= 64u64 { return std.u64.MAX }
+    let limit = std.u64.MAX >> shift
+    if base > limit { std.u64.MAX } else { base << shift }
+}
+
+/// Computes one retry delay in milliseconds matching upstream `packages/ai/src/retry.ts`:
+/// exponential backoff `min(base_ms * 2^attempt, backoff_cap_ms)`, scaled by jitter in
+/// `[0.8, 1.2]` from `jitter_unit` in `[0.0, 1.0]` (`0.5` = exact `1.0x` unjittered; NaN defaults
+/// to `0.5`, out-of-range values clamp), raised to `retry_after_ms` when present, rounded up to
+/// whole milliseconds, and clamped to `max_delay_ms`.
+pub fn retry_backoff_ms(
+    attempt: u64,
+    base_ms: u64,
+    backoff_cap_ms: u64,
+    max_delay_ms: u64,
+    retry_after_ms: Option<u64>,
+    jitter_unit: f64,
+) -> u64 {
+    if max_delay_ms == 0u64 { return 0u64 }
+    let exp_ms = std.num.min<u64>(aial_sat_shl(base_ms, attempt), backoff_cap_ms)
+    let unit = if std.f64.is_nan(jitter_unit) {
+        0.5
+    } else if jitter_unit < 0.0 {
+        0.0
+    } else if jitter_unit > 1.0 {
+        1.0
+    } else {
+        jitter_unit
+    }
+    let jittered: u64 = if exp_ms == 0u64 {
+        0u64
+    } else if unit == 0.5 {
+        std.num.min<u64>(exp_ms, max_delay_ms)
+    } else {
+        let factor = 0.8 * (1.0 - unit) + 1.2 * unit
+        let scaled = exp_ms.to_f64() * factor
+        if scaled >= max_delay_ms.to_f64() {
+            max_delay_ms
+        } else {
+            let whole = scaled.to_u64()
+            let ceiled = if whole.to_f64() < scaled { std.u64.saturating_add(whole, 1u64) } else { whole }
+            std.num.min<u64>(ceiled, max_delay_ms)
+        }
+    }
+    match retry_after_ms {
+        .None => jittered,
+        .Some(ra) => std.num.max<u64>(jittered, std.num.min<u64>(ra, max_delay_ms)),
+    }
+}

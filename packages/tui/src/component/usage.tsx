@@ -12,6 +12,8 @@ import { Link } from "../ui/link"
 import { DIALOG_LIST_INSET, DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { DialogSelect } from "../ui/dialog-select"
 import { useToast } from "../ui/toast"
+import { DialogIntegration } from "./dialog-integration"
+import { openAfterSignIn } from "./dialog-model"
 import {
   formatDollars,
   formatDay,
@@ -79,7 +81,18 @@ export function limitLabel(usage: ModelUsage | undefined, model: ModelInfo) {
 export function DialogUsage() {
   const limits = useUsageLimits()
   const dialog = useDialog()
+  const local = useLocal()
   const theme = useTheme().surface("dialog")
+  const connect = () => {
+    dialog.replace(() => (
+      <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
+    ))
+  }
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    enabled: limits.info() === null,
+    commands: [{ bind: "return", title: "Sign in", group: "Dialog", run: connect }],
+  }))
   onMount(() => limits.load(true))
   const key = (model: ModelInfo) => `${model.providerID}/${model.id}`
   const rows = createMemo(() =>
@@ -140,7 +153,7 @@ export function DialogUsage() {
             emptyView={
               <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
                 <text fg={theme.text.muted} wrapMode="word">
-                  No limits apply to your models. Paid models stop only if the workspace runs out of credits.
+                  No limits apply to your models. Paid models stop only if the workspace runs out of balance.
                 </text>
               </box>
             }
@@ -148,7 +161,10 @@ export function DialogUsage() {
         )}
       </Match>
       <Match when={limits.info() === null}>
-        <DialogLayout header={<DialogHeader title="Usage" />}>
+        <DialogLayout
+          header={<DialogHeader title="Usage" />}
+          footer={{ actions: { primary: [{ title: "sign in", key: "enter", onTrigger: connect }] } }}
+        >
           <text fg={theme.text.muted} wrapMode="word">
             Sign in to OpenCode Console with /connect to see your workspace's usage limits.
           </text>
@@ -285,7 +301,7 @@ export function useUsageAlerts(sessionID: () => string) {
   })
 }
 
-/** Why a turn stopped at a usage limit or for lack of credits, and how to keep going; nothing for other errors. */
+/** Why a turn stopped at a usage limit or for lack of balance, and how to keep going; nothing for other errors. */
 export function useLimitNotice(message: () => SessionMessageAssistant) {
   const limits = useUsageLimits()
   const shortcut = Keymap.useShortcut("model.list")
@@ -302,10 +318,10 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
     if (go) return { ...go, key: shortcut() ?? "/models" }
     if (error.type === "provider.go-limit")
       return {
-        title: `OpenCode Go ${[goLimitName(error), "usage limit reached"].filter(Boolean).join(" ")}`,
+        title: `OpenCode Go ${[goWindowName(goLimitName(error)), "usage limit reached"].filter(Boolean).join(" ")}`,
         body: `${resets}Switch to a free model with`,
         key: shortcut() ?? "/models",
-        link: { label: "Or turn on Extra Usage on your Go page to keep going now:", href: goLimitLink(error) },
+        link: { label: "Or turn on Use balance on your Go page to keep going now:", href: goLimitLink(error) },
       }
     if (error.type === "provider.model-budget-limit")
       return { title: `${name} usage limit reached`, body: `${resets}Switch model with`, key: shortcut() ?? "/models" }
@@ -317,8 +333,10 @@ export function useLimitNotice(message: () => SessionMessageAssistant) {
       }
     if (error.status === 402 && limits.served(value.model.providerID))
       return {
-        title: `${limits.info()?.workspace.name ?? "Your workspace"} is out of credits`,
-        body: "Paid models are paused until an admin adds credits in OpenCode Console.",
+        title: `${limits.info()?.workspace.name ?? "Your workspace"} is out of balance`,
+        body: "Paid models are paused until an admin adds balance in OpenCode Console. Switch to a free model with",
+        key: shortcut() ?? "/models",
+        link: { label: "Add balance in OpenCode Console:", href: "https://opencode.ai/console" },
       }
     return undefined
   })
@@ -333,7 +351,7 @@ function goNotice(error: NonNullable<SessionMessageAssistant["error"]>, resets: 
   // Console's free limit says the workspace has Go while this client is still on a free model: the fix is to pick a
   // Go model, not a step in Console's metadata.
   if (error.type === "provider.go-active")
-    return { title: "OpenCode Go is active", body: "Switch to an OpenCode Go model with" }
+    return { title: "Free usage limit reached", body: "Switch to an OpenCode Go model with" }
   // Any provider can answer 402 with a body, so only OpenCode Console's own gets Go's wording.
   const funding = error.status === 402 && fromConsole
   if (!funding && error.type !== "provider.go-limit" && error.type !== "provider.go-access") return

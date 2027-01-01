@@ -3,8 +3,9 @@ import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import { FileDiff } from "@opencode/schema/file-diff"
 import type { Permission } from "@opencode/schema/permission"
 import type { Session } from "@opencode/schema/session"
+import { LineDiff } from "@opencode/util/line-diff"
 import { Patch } from "@opencode/util/patch"
-import { applyPatch, parsePatch, reversePatch, structuredPatch, type StructuredPatch } from "diff"
+import { applyPatch, parsePatch, reversePatch, type StructuredPatch } from "diff"
 import { Effect, Option, Schema } from "effect"
 import { ACPChild } from "./child"
 import { ACPClient } from "./client"
@@ -117,7 +118,7 @@ export const withCompletedDiffs = Effect.fnUntraced(function* (
           return []
         const chunks = hunk.chunks.map((chunk) => ({ ...chunk, oldLines: chunk.newLines, newLines: chunk.oldLines }))
         const rebuilt = (yield* Effect.try(() => Patch.derive(hunk.path, chunks, newText))).content
-        return ranges(yield* Effect.try(() => structuredPatch(path, path, rebuilt, newText))) === ranges(recorded)
+        return ranges(yield* Effect.try(() => LineDiff.bounded(path, rebuilt, newText))) === ranges(recorded)
           ? [diff(path, rebuilt, newText)]
           : []
       }).pipe(Effect.orElseSucceed((): Preview[] => [])),

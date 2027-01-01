@@ -231,6 +231,9 @@ pub struct Launch {
     /// What the saved state says of the tab the restored page was in, held until the page's
     /// family is loaded up to its root or the route leaves it (`saved::page_tab`).
     pub page_tab: saved::page_tab::PageTab,
+    /// Restored unarchived session tabs queued for `Request::Lookup` on connect, so a session
+    /// archived while the client was closed closes its tab once `Incoming::Info` returns.
+    pub(crate) verify_archived: std::collections::HashMap<ServerId, std::collections::HashSet<String>>,
     /// Desktop Beta tabs waiting for Stage B storage to confirm `!seed_deferred()` before applying.
     pub(super) pending_beta_tabs: Option<Vec<crate::tabs::Tab>>,
     /// The first reads' thread `setup` started before the first frame, for `on_ready`'s Start.
@@ -259,6 +262,7 @@ impl Launch {
     pub fn forget(&mut self, server: &str) {
         self.phases.remove(server);
         self.saved_lists.remove(server);
+        self.verify_archived.remove(server);
     }
     /// Whether `server`'s sessions on screen are its saved ones: it hasn't listed its own yet.
     pub(crate) fn lists_saved(&self, server: &str) -> bool { self.saved_lists.contains_key(server) }
@@ -392,23 +396,22 @@ pub fn inbox_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     coalescing_waker(handle, |_, tx| { tx.wake_after(Duration::ZERO); false })
 }
 
-/// Wakes on browser-engine messages (and agent RPC announcements via `rpc::express`): drains them
-/// in a quiet poll so DevTools round trips skip a 17-45 ms frame wait; a frame follows only on change.
+/// Wakes on browser-engine messages: drains them in a quiet poll so DevTools round trips skip a
+/// 17-45 ms frame wait; a frame follows only on change.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
     // Even ASCII `WakeKey` (`b"brw_scr0"`, LSB `0`) for deferred scroll-cursor settle.
     const BROWSER_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x6272_775f_7363_7230);
     coalescing_waker(handle, |s, tx| {
-        crate::surfaces::browser::rpc::express::poll(s);
         let changed = s.poll_browser();
-        let rpc_changed = crate::surfaces::browser::rpc::poll(s, tx);
-        if !changed && !rpc_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
+        let browse_changed = crate::surfaces::browser::browse::poll(s, tx);
+        if !changed && !browse_changed && let Some(at) = s.workspace_panes.browser.host.scroll_cursor_wake_at() {
             rune::Tracked::untracked(&s.launch).scroll_wake_armed.set(true);
             tx.wake_after_key(BROWSER_SCROLL_WAKE_KEY, at.saturating_duration_since(Instant::now()));
         } else if rune::Tracked::untracked(&s.launch).scroll_wake_armed.replace(false) {
             tx.cancel_wake(BROWSER_SCROLL_WAKE_KEY);
         }
-        changed | rpc_changed
+        changed | browse_changed
     })
 }
 
@@ -549,6 +552,7 @@ fn engine_fetch(s: &mut App, tx: &mut Tx) {
     s.launch.engine_fetch = EngineFetch::Asked;
     wake::sync_engine(rune::Tracked::untracked(&s.launch), None, now, tx);
     crate::surfaces::browser::cookie_import::sweep_left_copies();
+    crate::surfaces::browser::browse::start_after_launch(s);
     #[cfg(target_os = "macos")]
     boot::prewarm::schedule();
     if !s.use_mock_browser() && s.plugins.plugin_available(crate::surfaces::browser::PLUGIN) {

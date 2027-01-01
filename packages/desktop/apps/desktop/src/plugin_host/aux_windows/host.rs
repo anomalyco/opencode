@@ -47,6 +47,8 @@ pub struct AuxHostConfig {
     pub focused_embed_tab: Option<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     pub live_scale: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub families: (String, String),
 }
 
 /// Kernel state slot present on auxiliary plugin windows.
@@ -306,16 +308,24 @@ pub fn forward_requests(app: &mut App) {
     });
 }
 
-/// Minimal `poll` for auxiliary windows: stays completely idle unless woken by parent updates.
+/// Stores the auxiliary window's waker so renderer-tier changes can wake [`poll_aux`].
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn poll_aux(s: &mut App, now: f64, _tx: &mut Tx) -> bool {
+fn setup_aux(s: &mut App, waker: rune::Waker) {
+    *s.waker = Some(waker);
+}
+
+/// Minimal `poll` for auxiliary windows: stays idle unless woken by parent updates or a
+/// renderer-tier transition that changes GPU-gated text rendering.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn poll_aux(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     *s.clock = now;
-    false
+    crate::text_rendering::poll(s, tx)
 }
 
 /// View function for a lightweight plugin auxiliary window.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn view(s: &App, cx: &mut Cx<App>) -> El {
+    crate::text_rendering::note_renderer(s, cx.renderer_kind(), cx.render_tier());
     let _render_tier = opencode_ui::style::enter_render_tier(cx.render_tier());
     let _system_accent = opencode_ui::enter_system_accent(cx.core.system_accent);
     match cx.system_contrast() {
@@ -434,6 +444,8 @@ pub(super) struct SpawnParams {
     pub theme: String,
     pub scheme: crate::settings::Scheme,
     pub reduced_motion: bool,
+    pub text_renderer: crate::text_rendering::TextRenderer,
+    pub families: (&'static str, &'static str),
     pub generation: u64,
 }
 
@@ -509,6 +521,8 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
         theme,
         scheme,
         reduced_motion,
+        text_renderer,
+        families,
         generation,
     } = params;
     let initial_title: &'static str = if title.is_empty() {
@@ -520,15 +534,22 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
     let init_plugin = plugin_id.clone();
     let init_win = window_id.clone();
     let init_theme = theme;
+    let init_families = (families.0.to_owned(), families.1.to_owned());
+    let initial_smoothing = crate::text_rendering::effective_mode(
+        text_renderer,
+        crate::text_rendering::HardwareGpu::Pending,
+    );
     let app_spec = AppSpec {
         fonts: crate::fonts(),
-        families: crate::appearance::launch_families(),
+        families,
+        setup: Some(setup_aux),
         poll: Some(poll_aux),
         ..AppSpec::new(initial_title, (width, height), App::default, view)
     };
     let mut rune_app = rune::App::new(app_spec)
         .gpu_backend(rune::GpuBackend::Metal)
         .color_scheme(scheme.color_scheme())
+        .font_smoothing(initial_smoothing)
         .cpu_first(crate::appearance::launch_cpu_first())
         .release_gpu_when_minimized(std::time::Duration::from_secs(30))
         .init(move || {
@@ -536,6 +557,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
             *app.window = crate::windows::Window::unsaved();
             app.settings.theme = init_theme;
             app.settings.scheme = scheme;
+            app.settings.text_renderer = text_renderer;
             *app.appearance_state.reduced_motion = reduced_motion;
             app.kernel.slots.insert(
                 &AUX_HOST,
@@ -550,6 +572,7 @@ pub(super) fn spawn_os_window(params: SpawnParams) -> (WindowHandle, AppHandle<A
                         last_size: (width, height),
                         focused_embed_tab: None,
                         live_scale: 1.0,
+                        families: init_families,
                     }),
                 },
             );

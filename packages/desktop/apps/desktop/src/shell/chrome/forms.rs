@@ -20,6 +20,7 @@ struct DockFaceStamp {
     project_sandboxes: u64,
     settings: u64,
     question: (u64, u64),
+    permission_sent: (u64, u64),
     new_worktree: (u64, u64),
     checkout: u64,
 }
@@ -88,6 +89,10 @@ impl App {
             project_sandboxes: opencode_kit::model::project_sandboxes_version(),
             settings: Tracked::version(&self.settings),
             question: (sl.cell_id(&crate::question::QUESTION), sl.version(&crate::question::QUESTION)),
+            permission_sent: (
+                sl.cell_id(&crate::permission::PERMISSION_SENT),
+                sl.version(&crate::permission::PERMISSION_SENT),
+            ),
             new_worktree: (
                 sl.cell_id(&crate::new_worktree::NEW_WORKTREE),
                 sl.version(&crate::new_worktree::NEW_WORKTREE),
@@ -123,6 +128,7 @@ impl App {
             Tracked::token(&self.settings).record();
             Tracked::token(self.checkout.tracked()).record();
             let _ = self.kernel.slots.get(&crate::question::QUESTION);
+            let _ = self.kernel.slots.get(&crate::permission::PERMISSION_SENT);
             let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
             return idx.and_then(|i| self.pending.get(i));
         }
@@ -141,6 +147,7 @@ impl App {
         let mut first_perm: Option<usize> = None;
         let mut pinned_perm: Option<usize> = None;
         let mut pinned_slot: Option<Option<&str>> = None;
+        let mut perm_sent = None;
 
         let family = self.pending.iter().enumerate().filter(|(_, p)| self.root_of(p.session()) == root);
         let globals = global_dir.into_iter().flat_map(|sdir| {
@@ -172,8 +179,17 @@ impl App {
                             _ => None,
                         }
                     });
-                    if (!self.auto_accepts(session) || *required)
-                        && (!is_child || self.is_under_session(session, active))
+                    let show = *required
+                        || !self.auto_accepts(session)
+                        || perm_sent
+                            .get_or_insert_with(|| {
+                                self.kernel
+                                    .slots
+                                    .get(&crate::permission::PERMISSION_SENT)
+                                    .for_server(self.checkout.active_untracked())
+                            })
+                            .failed(id);
+                    if show && (!is_child || self.is_under_session(session, active))
                     {
                         if first_perm.is_none() {
                             first_perm = Some(idx);

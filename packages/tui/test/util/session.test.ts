@@ -69,6 +69,50 @@ test("scriptLabel names a script by its first line of code, then its title", () 
   expect(scriptLabel([], job)).toBe("Script")
 })
 
+test("scriptLabel skips leading @input heredoc blocks", () => {
+  const job: JobInfo = { kind: "codemode", id: "cm_1", sessionID: "session", status: "running", time: { started: 1 } }
+  const label = (code: string, title?: string) => {
+    const messages = [
+      {
+        id: "msg",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "part",
+            name: "execute",
+            state: { status: "completed", input: { code }, metadata: { jobID: "cm_1" } },
+          },
+        ],
+      },
+    ] as unknown as SessionMessageInfo[]
+    return scriptLabel(messages, title ? { ...job, title } : job)
+  }
+
+  expect(label("// @input: prompt <<'END'\nhello\nEND\n\n  await agent(inputs.prompt)")).toBe(
+    "await agent(inputs.prompt)",
+  )
+  expect(
+    label(
+      "\n// @input: old <<'END_OLD'\na\nEND_OLD\n\n// @input: next <<\"END_NEXT\"\nb\nEND_NEXT\n\nawait tools.edit({})",
+    ),
+  ).toBe("await tools.edit({})")
+  expect(label("// @input: a <<END\nx\nEND\nreturn 1")).toBe("return 1")
+  expect(label("// @input: $a_1 <<'_END$2'\nx\n_END$2\nreturn 2")).toBe("return 2")
+  expect(label('// @input: a <<"END"\nx\nEND\nreturn 3')).toBe("return 3")
+  expect(label("// @input: a <<'END\"\nx\nEND\nreturn 4")).toBe("// @input: a <<'END\"")
+  expect(label("  //  @input:  a  <<  'END'  \nx\nEND\nreturn 5")).toBe("return 5")
+  expect(label("// @input: a <<'END'\n  END\n// END\nEND\nreturn 6")).toBe("return 6")
+  expect(label("// @input: a <<'END'\nx\nEND  \t \nreturn 7")).toBe("return 7")
+  expect(label("// @input: a <<'END'\r\nx\r\nEND\r\n\r\nreturn 8\r\n")).toBe("return 8")
+  expect(label("// @input: a <<'END'\nstill streaming", "Code Mode script")).toBe("Code Mode script")
+  expect(label("// @input: a <<'END'\nstill streaming")).toBe("Script")
+  expect(label("// @input: a <<'END'\nx\nEND\n  \n", "Code Mode script")).toBe("Code Mode script")
+  expect(label("// @input: a <<'END'\nx\nEND\n")).toBe("Script")
+  expect(label("// Build both\n// @input: a <<'END'\nx\nEND\nawait 1")).toBe("// Build both")
+  expect(label("const x = 1\n// @input: a <<'END'\nx\nEND")).toBe("const x = 1")
+})
+
 test("listedJobs keeps the session's own scripts, images and videos", () => {
   const jobs: JobInfo[] = [
     { kind: "codemode", id: "cm_own", sessionID: "session", status: "running", time: { started: 1 } },

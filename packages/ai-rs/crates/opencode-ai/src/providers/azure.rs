@@ -15,9 +15,8 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
-use crate::schema::options::{HttpOptions, ToolUpdateKind};
-use crate::schema::request::Request;
-use crate::schema::tools::ToolEntry;
+use crate::schema::options::HttpOptions;
+use crate::schema::request::TextRequest;
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
 
@@ -35,35 +34,9 @@ impl std::fmt::Debug for Azure {
     }
 }
 
+impl_provider_handle_methods!(Azure);
+
 impl Azure {
-    /// Return ID.
-    pub fn id(&self) -> &crate::schema::ids::ProviderId {
-        self.inner.id()
-    }
-
-    /// All model IDs bundled in this provider's models.dev catalog (empty if none).
-    pub fn models(&self) -> Vec<&str> {
-        self.inner.models()
-    }
-
-    /// Return a modified copy with an explicit API key (keeping auth header/prefix).
-    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.inner = self.inner.api_key(key);
-        self
-    }
-
-    /// Return a modified copy that sends no authentication header.
-    pub fn no_auth(mut self) -> Self {
-        self.inner = self.inner.no_auth();
-        self
-    }
-
-    /// Return a modified copy replacing the authentication source.
-    pub fn auth(mut self, auth: AuthSource) -> Self {
-        self.inner = self.inner.auth(auth);
-        self
-    }
-
     /// Return a modified copy overriding `base_url`, re-deriving proxy, `/v1`, or deployment
     /// routing and `api-version` while preserving auth and default headers.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
@@ -113,34 +86,6 @@ impl Azure {
             );
         }
         self
-    }
-
-    /// Return a modified copy with an additional default request header.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner = self.inner.header(name, value);
-        self
-    }
-
-    /// Borrow the underlying dynamic [`Provider`].
-    pub fn as_provider(&self) -> &Provider {
-        &self.inner
-    }
-
-    /// Convert into the underlying dynamic [`Provider`].
-    pub fn into_provider(self) -> Provider {
-        self.inner
-    }
-}
-
-impl AsRef<Provider> for Azure {
-    fn as_ref(&self) -> &Provider {
-        &self.inner
-    }
-}
-
-impl From<Azure> for Provider {
-    fn from(provider: Azure) -> Self {
-        provider.inner
     }
 }
 
@@ -326,7 +271,7 @@ impl AzureBuilder {
 
     /// Send no Azure key: the caller's `authorization` header, such as a Microsoft Entra ID token set with
     /// [`Self::header`], is the credential. A per-request `api_key` still replaces it.
-    pub fn without_api_key(mut self) -> Self {
+    pub fn no_auth(mut self) -> Self {
         self.api_key = AzureKey::None;
         self
     }
@@ -446,6 +391,11 @@ impl AzureBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::azure());
+        }
+
         pb.build().map(|inner| Azure {
             inner,
             routing: routing_config,
@@ -484,7 +434,9 @@ fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
                 })?,
         };
         request.headers.remove("authorization");
-        request.set_header(header, raw);
+        if !request.headers.contains_key(header) {
+            request.set_header(header, raw);
+        }
         Ok(())
     })
 }
@@ -499,32 +451,16 @@ fn missing_azure_key(message: impl Into<String>) -> AiError {
 struct AzureResponsesProtocol;
 
 impl LanguageProtocol for AzureResponsesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&OpenAiResponsesProtocol)
+    }
+
     fn id(&self) -> &'static str {
         OpenAiResponsesProtocol.id()
     }
 
     fn path(&self) -> &'static str {
         OpenAiResponsesProtocol.path()
-    }
-
-    fn supports_effort_updates(&self, request: &Request) -> bool {
-        OpenAiResponsesProtocol.supports_effort_updates(request)
-    }
-
-    fn supports_async_tools(&self) -> bool {
-        OpenAiResponsesProtocol.supports_async_tools()
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        OpenAiResponsesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_declarable(&self, entry: &ToolEntry) -> bool {
-        OpenAiResponsesProtocol.tool_update_declarable(entry)
-    }
-
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
-        OpenAiResponsesProtocol.tool_update_placeable(request, index)
     }
 
     fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
@@ -542,11 +478,11 @@ impl LanguageProtocol for AzureResponsesProtocol {
         Some(Arc::new(OpenAiResponsesEndpointCompaction))
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         OpenAiResponsesProtocol.encode_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         OpenAiResponsesProtocol.decode_stream(request, response)
     }
 }
@@ -637,7 +573,7 @@ mod tests {
             .header("x-trace", "abc")
             .base_url("https://my-res.services.ai.azure.com/models/");
         let resp_req = client
-            .compile_request(&Request::prompt(proxied.responses("gpt-5.4"), "hi"))
+            .compile_request(&TextRequest::prompt(proxied.responses("gpt-5.4"), "hi"))
             .unwrap();
         assert_eq!(
             resp_req.http_request.url,
@@ -674,7 +610,7 @@ mod tests {
             .header("authorization", "Bearer entra")
             .base_url("https://other.openai.azure.com/openai/");
         let restored_req = client
-            .compile_request(&Request::prompt(restored.chat("gpt-5.4"), "hi"))
+            .compile_request(&TextRequest::prompt(restored.chat("gpt-5.4"), "hi"))
             .unwrap();
         assert_eq!(
             restored_req.http_request.url,
@@ -698,7 +634,7 @@ mod tests {
             .unwrap()
             .base_url("https://other.openai.azure.com/openai");
         let dep_req = client
-            .compile_request(&Request::prompt(deployed.chat("my-dep"), "hi"))
+            .compile_request(&TextRequest::prompt(deployed.chat("my-dep"), "hi"))
             .unwrap();
         assert_eq!(
             dep_req.http_request.url,

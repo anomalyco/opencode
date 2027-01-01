@@ -7,54 +7,25 @@
 use std::cell::Cell;
 
 use opencode_kit::path::basename;
-use rune::{El, Player, TextStyle, Tx, WakeKey, el, icon, row, text};
+use rune::{El, Tx, WakeKey};
 
 use super::{
-    ClipFace, ClipKey, ClipSlots, PAUSE_ICON, PLAY_ICON, ReplyMediaLoad, format_clock,
-    inline_play_pill, parse::middle_truncate, toggle_player,
+    ClipFace, ClipKey, ClipSlots, PLAY_ICON, ReplyMediaLoad,
+    inline_play_pill, parse::middle_truncate,
 };
 use crate::TimelineHost;
-use crate::focus::FocusExt as _;
+use crate::video::Clip;
 use crate::palette::Pal;
 use crate::style::UI_SMALL;
 
 const MAX_BAR_W: f32 = 576.0;
-const BAR_H: f32 = 36.0;
-const TIME_FONT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
 /// Replaceable, cancellable per-window wake key (`b"aud_pll0"`, LSB `0`) for 4 Hz active
 /// audio-clip playback polls.
 const AUDIO_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x6175_645f_706c_6c30);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Presentation {
-    face: ClipFace,
-    second: u64,
-    total: Option<u64>,
-}
-
-struct AudioClip {
-    player: Player,
-    reported: Cell<Option<Presentation>>,
-}
-
-impl AudioClip {
-    fn presentation(&self) -> Presentation {
-        Presentation {
-            face: ClipFace::of(&self.player),
-            second: self.player.time().max(0.0) as u64,
-            total: self.player.duration().filter(|d| d.is_finite() && *d > 0.0).map(|d| d as u64),
-        }
-    }
-
-    fn presentation_changed(&self) -> bool {
-        let next = self.presentation();
-        self.reported.replace(Some(next)) != Some(next)
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct AudioClips {
-    slots: ClipSlots<AudioClip>,
+    slots: ClipSlots<Clip>,
     poll_wake_armed: Cell<bool>,
 }
 
@@ -101,7 +72,7 @@ impl AudioClips {
     }
 
     pub(super) fn has_active_work_impl(&self) -> bool {
-        self.poll_wake_armed.get() || self.slots.any_active(|c| c.player.is_playing())
+        self.poll_wake_armed.get() || self.slots.any_active(Clip::active_audio)
     }
 
     #[inline]
@@ -118,7 +89,7 @@ impl AudioClips {
             if is_active && c.player.is_playing() {
                 any_playing = true;
             }
-            c.presentation_changed()
+            c.poll_audio(is_active, tx)
         });
         match any_playing.then(|| tx.clock() + 0.25).filter(|d| d.is_finite()) {
             Some(due) => {
@@ -131,8 +102,9 @@ impl AudioClips {
         changed
     }
 
-    fn cancel_wake_if_idle(&self, tx: &mut Tx) {
-        if !self.slots.any_active(|c| c.player.is_playing()) && self.poll_wake_armed.replace(false) {
+    pub(crate) fn invalidate(&self, tx: &mut Tx) {
+        self.slots.invalidate();
+        if !self.slots.any_active(Clip::active_audio) && self.poll_wake_armed.replace(false) {
             tx.cancel_wake(AUDIO_POLL_WAKE_KEY);
         }
     }
@@ -145,9 +117,7 @@ impl AudioClips {
             if ClipFace::of(&clip.player) == ClipFace::Failed {
                 return s.failed_button(p, format!("audio-failed-{}", a.index), a.path.to_owned(), &name, clip);
             }
-            let pres = clip.presentation();
-            let play_btn = s.wire_toggle(toggle_button_face(p, pres.face == ClipFace::Playing, &name), clip);
-            return resolved_bar(p, a.index, name, pres, play_btn);
+            return s.bar(p, a.index, name, clip);
         }
         let loading = self.slots.is_loading(&key, a.path);
         s.wire_load(
@@ -180,23 +150,20 @@ struct AudioViewArgs<'a> {
 }
 
 mod ops {
-    use std::cell::Cell;
     use std::rc::Rc;
 
-    use rune::{El, Tx};
+    use rune::{El, Tx, col, text};
 
-    use super::{AudioClip, AudioClips, AudioViewArgs, on_load, on_toggle};
+    use super::{AudioClips, AudioViewArgs, Clip, MAX_BAR_W, UI_SMALL, on_load};
     use crate::TimelineHost;
     use crate::media::{ClipFace, ClipKey, ClipKind, ReplyMediaLoad, failed_clip_button};
     use crate::palette::Pal;
 
     pub(super) trait AudioOps: 'static {
-        fn resolve(&self, clips: &AudioClips, a: &AudioViewArgs<'_>) -> (ClipKey, Option<Rc<AudioClip>>);
-        fn failed_button(&self, p: &Pal, key: String, target: String, name: &str, clip: Rc<AudioClip>) -> El;
-        fn wire_toggle(&self, btn: El, clip: Rc<AudioClip>) -> El;
+        fn resolve(&self, clips: &AudioClips, a: &AudioViewArgs<'_>) -> (ClipKey, Option<Rc<Clip>>);
+        fn failed_button(&self, p: &Pal, key: String, target: String, name: &str, clip: Rc<Clip>) -> El;
+        fn bar(&self, p: &Pal, index: usize, name: String, clip: Rc<Clip>) -> El;
         fn wire_load(&self, btn: El, key: ClipKey, path: String, folder: Option<String>, lookup: bool) -> El;
-        fn invalidate_audio(&mut self);
-        fn cancel_idle_audio_wake(&self, tx: &mut Tx);
         fn begin_loading(&mut self, key: ClipKey, path: String) -> Option<u64>;
         fn load_reply_media(&mut self, key: &ClipKey, token: u64, path: &str, folder: Option<&str>, lookup: bool, tx: &mut Tx) -> ReplyMediaLoad;
         fn finish_loading(&mut self, key: &ClipKey, token: u64, path: String, source: Option<String>);
@@ -205,24 +172,19 @@ mod ops {
     const _: Option<&dyn AudioOps> = None;
 
     impl<S: TimelineHost> AudioOps for S {
-        fn resolve(&self, clips: &AudioClips, a: &AudioViewArgs<'_>) -> (ClipKey, Option<Rc<AudioClip>>) {
-            clips.slots.resolve_player(self, a.session, a.gallery_key, a.index, a.path, ClipKind::Audio, |player| AudioClip {
-                player,
-                reported: Cell::default(),
-            })
+        fn resolve(&self, clips: &AudioClips, a: &AudioViewArgs<'_>) -> (ClipKey, Option<Rc<Clip>>) {
+            clips.slots.resolve_player(self, a.session, a.gallery_key, a.index, a.path, ClipKind::Audio, Clip::new)
         }
-        fn failed_button(&self, p: &Pal, key: String, target: String, name: &str, clip: Rc<AudioClip>) -> El {
+        fn failed_button(&self, p: &Pal, key: String, target: String, name: &str, clip: Rc<Clip>) -> El {
             failed_clip_button::<S>(p, key, target, name, true, move || ClipFace::of(&clip.player) == ClipFace::Failed)
         }
-        fn wire_toggle(&self, btn: El, clip: Rc<AudioClip>) -> El {
-            btn.on_press(move |s: &mut S, tx: &mut Tx| on_toggle(s, &clip, tx))
+        fn bar(&self, p: &Pal, index: usize, name: String, clip: Rc<Clip>) -> El {
+            col().key(format!("audio-bar-{index}")).w_full().max_w(MAX_BAR_W).gap(4.0)
+                .child(clip.audio_bar::<S>(p, &name))
+                .child(text(name).font(UI_SMALL).color(p.muted).truncate_fade())
         }
         fn wire_load(&self, btn: El, key: ClipKey, path: String, folder: Option<String>, lookup: bool) -> El {
             btn.on_press(move |s: &mut S, tx: &mut Tx| on_load(s, &key, &path, folder.as_deref(), lookup, tx))
-        }
-        fn invalidate_audio(&mut self) { <S as TimelineHost>::media_store_mut(self).audio.slots.invalidate(); }
-        fn cancel_idle_audio_wake(&self, tx: &mut Tx) {
-            <S as TimelineHost>::media_store(self).audio.cancel_wake_if_idle(tx);
         }
         fn begin_loading(&mut self, key: ClipKey, path: String) -> Option<u64> {
             <S as TimelineHost>::media_store_mut(self).audio.slots.begin_loading(key, path)
@@ -234,18 +196,6 @@ mod ops {
             <S as TimelineHost>::media_store_mut(self).audio.slots.finish_loading(key, token, path, source);
         }
     }
-}
-
-#[inline(never)]
-fn on_toggle(s: &mut dyn ops::AudioOps, clip: &AudioClip, tx: &mut Tx) {
-    toggle_player(&clip.player);
-    if clip.presentation_changed() {
-        s.invalidate_audio();
-    }
-    if !clip.player.is_playing() {
-        s.cancel_idle_audio_wake(tx);
-    }
-    tx.instant();
 }
 
 #[inline(never)]
@@ -263,67 +213,6 @@ fn on_load(s: &mut dyn ops::AudioOps, key: &ClipKey, path: &str, folder: Option<
         s.finish_loading(key, token, path.to_owned(), source);
     }
     tx.instant();
-}
-
-#[inline(never)]
-fn toggle_button_face(p: &Pal, playing: bool, name: &str) -> El {
-    let action = if playing { opencode_i18n::t!("lab.pause") } else { opencode_i18n::t!("lab.play") };
-    el().key("toggle")
-        .size(26.0, 26.0)
-        .center()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .role("button")
-        .focusable(true)
-        .focus_default(p)
-        .label(format!("{action}: {name}"))
-        .child(icon(if playing { &PAUSE_ICON } else { &PLAY_ICON }, 14.0).color(p.text))
-}
-
-#[inline(never)]
-fn resolved_bar(p: &Pal, index: usize, name: String, pres: Presentation, play_btn: El) -> El {
-    let time_label = match pres.total {
-        Some(total) => format!("{} / {}", format_clock(pres.second), format_clock(total)),
-        None => format_clock(pres.second),
-    };
-    let frac = pres
-        .total
-        .filter(|&d| d > 0)
-        .map_or(0.0, |d| (pres.second as f32 / d as f32).clamp(0.0, 1.0));
-    let track = el()
-        .key("track")
-        .w(0.0)
-        .grow(1.0)
-        .min_w(48.0)
-        .h(4.0)
-        .radius(2.0)
-        .fill(p.border_muted)
-        .child(el().key("fill").h(4.0).w_frac(frac).radius(2.0).fill(p.text));
-    row()
-        .key(format!("audio-bar-{index}"))
-        .w_full()
-        .max_w(MAX_BAR_W)
-        .h(BAR_H)
-        .px(8.0)
-        .gap(8.0)
-        .radius(8.0)
-        .fill(p.layer2)
-        .border(1.0, p.border_muted)
-        .center_y()
-        .label(name.clone())
-        .child(play_btn)
-        .child(
-            text(name)
-                .font(UI_SMALL)
-                .color(p.text)
-                .shrink()
-                .min_w(0.0)
-                .max_w(160.0)
-                .truncate_fade(),
-        )
-        .child(track)
-        .child(text(time_label).font(TIME_FONT.features("'tnum' 1")).color(p.muted))
 }
 
 #[inline(never)]

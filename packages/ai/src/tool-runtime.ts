@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Context, Effect, Schema } from "effect"
 import {
   AIError,
   StreamEvent,
@@ -8,6 +8,11 @@ import {
   type ToolResultValue as ToolResultValueType,
 } from "./schema/index.js"
 import { compiled, project, type AnyTool, type ToolExecuteContext } from "./tool.js"
+
+/** The signal passed to a Promise call, which interrupts the call a moment after it aborts. */
+export const CallerSignal = Context.Reference<AbortSignal | undefined>("@opencode/ai/ToolRuntime/CallerSignal", {
+  defaultValue: () => undefined,
+})
 
 const isToolResultValue = Schema.is(ToolResultValue)
 
@@ -70,9 +75,11 @@ type ExecuteFn = (input: unknown, context: ToolExecuteContext & { readonly signa
 
 // `execute` may be a Promise tool's, which reads `context.signal`; it is aborted when the call is interrupted.
 const invoke = (execute: ExecuteFn, input: unknown, context: ToolExecuteContext): Effect.Effect<unknown, ToolFailure> =>
-  Effect.suspend(() => {
+  Effect.gen(function* () {
+    // A tool in the same step may have just aborted it. Wait for the interruption, which ends the call with its reason.
+    if ((yield* CallerSignal)?.aborted) return yield* Effect.never
     const controller = new AbortController()
-    return Effect.try({
+    return yield* Effect.try({
       try: () => execute(input, { ...context, signal: controller.signal }),
       catch: toToolFailure,
     }).pipe(

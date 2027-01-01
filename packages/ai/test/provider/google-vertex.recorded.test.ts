@@ -8,7 +8,7 @@ import { generateResponse } from "../lib/response.js"
 
 const model = GoogleVertex.googleVertex({
   apiKey: process.env.GOOGLE_VERTEX_API_KEY ?? "fixture",
-}).model("gemini-3.5-flash")
+}).model("gemini-3.5-flash", { api: "generate-content" })
 
 const lookupWeather = ToolDefinition.make({
   name: "lookup_weather",

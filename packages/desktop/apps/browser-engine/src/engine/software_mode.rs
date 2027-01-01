@@ -354,7 +354,7 @@ impl EngineManager {
             let was_app_attached = tab.cdp_ledger.lock().unwrap().app_attached;
             self.permissions.on_tab_closed(tab_id);
             tab.menu.cancel_all();
-            tab.prompts.dismiss_all();
+            tab.prompts.dismiss_for_close();
             tab.download_alive.store(false, Ordering::Release);
             tab.close_cef(true, &self.events);
             if self.downloads.has_tab_files(tab_id) {

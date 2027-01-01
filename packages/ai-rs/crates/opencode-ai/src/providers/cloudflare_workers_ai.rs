@@ -14,6 +14,7 @@ pub use crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImage
 
 /// Configuration for Cloudflare Workers AI.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareWorkersAiConfig {
     /// Account ID.
     pub account_id: Option<String>,
@@ -214,6 +215,10 @@ fn build_workers_ai_provider(config: CloudflareWorkersAiConfig) -> Provider {
                 Err(msg) => o.config_error = Some(msg.clone()),
             });
         builder = builder.api(decision_api);
+    }
+    #[cfg(feature = "catalog")]
+    {
+        builder = builder.catalog(crate::catalog::cloudflare_workers_ai());
     }
     builder.build_builtin()
 }

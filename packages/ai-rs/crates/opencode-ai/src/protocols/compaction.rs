@@ -7,13 +7,10 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-#[cfg(feature = "openai-responses")]
-use crate::api::ApiImpl;
-use crate::api::CompactionProtocol;
+use crate::api::{ApiImpl, CompactionProtocol};
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
 #[cfg(feature = "openai-responses")]
@@ -27,9 +24,13 @@ use crate::protocols::openai_responses::{
     persistent_reasoning_deadline,
 };
 use crate::protocols::prepare::{plan_tool_updates, strip_effort_updates};
+#[cfg(feature = "xai")]
+use crate::protocols::shared::flatten_request;
 #[cfg(feature = "openai-responses")]
 use crate::protocols::shared::mint_item_id;
-use crate::protocols::shared::{apply_openai_request_ttl, join_url, prompt_cache_key};
+use crate::protocols::shared::{
+    JsonRequestSpec, apply_openai_request_ttl, build_json_request, prompt_cache_key,
+};
 #[cfg(feature = "openai-responses")]
 use crate::schema::events::CompactionCheckpointResponse;
 use crate::schema::events::CompactionResponse;
@@ -39,16 +40,16 @@ use crate::schema::messages::{
     ReasoningPart, TextPart, UserContentPart, UserMessage,
 };
 use crate::schema::options::{CachePolicy, deep_merge_json, format_cache_ttl};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 #[cfg(feature = "openai-responses")]
 use crate::transport::WebSocketOptions;
 #[cfg(feature = "openai-responses")]
 use crate::transport::sse::{SseOptions, SseStream};
 #[cfg(feature = "openai-responses")]
 use crate::transport::websocket::{FrameStream, WebSocketChannelExchange, WebSocketSource};
-use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor};
+use crate::transport::{BoxFuture, HttpMiddleware, RequestExecutor};
 
-/// Allowed top-level wire keys on `POST /responses/compact` before lowered `ProviderOptions` keys.
+/// Allowed top-level wire keys on `POST /responses/compact` before lowered `NativeOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -81,7 +82,7 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -90,7 +91,7 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
 
     fn compact_trigger<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
         websocket: Option<(&'a WebSocketSource, &'a WebSocketOptions)>,
@@ -116,7 +117,7 @@ impl CompactionProtocol for OpenAiResponsesEndpointCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -145,7 +146,7 @@ impl CompactionProtocol for OpenResponsesEndpointCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -164,13 +165,13 @@ impl CompactionProtocol for OpenResponsesEndpointCompaction {
 
 fn build_endpoint_compaction_body(
     adapter: &dyn ProviderAdapter,
-    request: &Request,
-    lower_tools: impl FnOnce(&Request) -> Result<Vec<Value>>,
+    request: &TextRequest,
+    lower_tools: impl FnOnce(&TextRequest) -> Result<Vec<Value>>,
 ) -> Result<Map<String, Value>> {
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
     let folded = plan_tool_updates(strip_effort_updates(request.clone()), None);
     let input = open_responses::lower_conversation_with_adapter(&folded, adapter)?;
-    let options = open_responses::resolve_options(&request.native);
+    let options = open_responses::resolve_options(&request.native_raw);
     let lowered_tools = if folded.tools.is_empty() {
         Vec::new()
     } else {
@@ -233,18 +234,21 @@ fn build_endpoint_compaction_body(
 #[cfg(feature = "xai")]
 async fn execute_open_responses_endpoint_compaction(
     adapter: &dyn ProviderAdapter,
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
-    let base_url = require_base_url(request)?;
-    let candidate = build_endpoint_compaction_body(adapter, request, |folded| {
+    // `/compact` lowers history itself, so flatten the whole request just as non-namespace
+    // protocols do before encoding each step's body.
+    let flat = flatten_request(request);
+    let base_url = require_base_url(&flat)?;
+    let candidate = build_endpoint_compaction_body(adapter, &flat, |folded| {
         open_responses::lower_tools_with_adapter(folded, adapter)
     })?;
-    send_endpoint_compaction(request, base_url, candidate, executor, middlewares).await
+    send_endpoint_compaction(&flat, base_url, candidate, executor, middlewares).await
 }
 
-fn require_base_url(request: &Request) -> Result<&str> {
+fn require_base_url(request: &TextRequest) -> Result<&str> {
     request.model.base_url().ok_or_else(|| {
         AiError::invalid_request(format!(
             "{}/{} needs a base_url",
@@ -256,12 +260,12 @@ fn require_base_url(request: &Request) -> Result<&str> {
 
 #[cfg(feature = "openai-responses")]
 async fn execute_endpoint_compaction(
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
     let base_url = require_base_url(request)?;
-    let persistent = persistent_reasoning_deadline(&request.native)?;
+    let persistent = persistent_reasoning_deadline(&request.native_raw)?;
     let mut candidate = build_endpoint_compaction_body(&OpenAiAdapter, request, |folded| {
         let custom = openai_freeform::tools(folded);
         folded
@@ -294,7 +298,7 @@ async fn execute_endpoint_compaction(
 }
 
 async fn send_endpoint_compaction(
-    request: &Request,
+    request: &TextRequest,
     base_url: &str,
     mut candidate: Map<String, Value>,
     executor: &RequestExecutor,
@@ -331,40 +335,23 @@ async fn send_endpoint_compaction(
         .as_deref()
         .unwrap_or(PATH);
     let compact_path = format!("{}/compact", base_path.trim_end_matches('/'));
-    let mut query = request.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &compact_path, &query)?;
-
-    let bytes = serde_json::to_vec(&final_body).map_err(|err| {
-        AiError::invalid_request(format!("Failed to serialize compaction body: {err}"))
-    })?;
-
-    let mut http_req = HttpRequest::new("POST", url.clone());
-    http_req.set_header("content-type", "application/json");
-    for (k, v) in request.model.headers() {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_req.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    http_req.body = Some(Bytes::from(bytes));
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_req, request.api_key.as_ref())?;
+    let fixed_headers = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.fixed_headers(),
+        _ => &[],
+    };
+    let http_req = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path: &compact_path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers,
+        text_request: Some(request),
+        body: &final_body,
+        body_label: "compaction body",
+    })
+    .await?;
+    let url = http_req.url.clone();
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor.execute(http_req, timeouts, middlewares).await?;
@@ -690,7 +677,7 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
 
 #[cfg(feature = "openai-responses")]
 async fn execute_trigger_compaction(
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
@@ -738,41 +725,23 @@ async fn execute_trigger_compaction(
         .path
         .as_deref()
         .unwrap_or(PATH);
-    let mut query = request.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, path, &query)?;
-
-    let mut http_req = HttpRequest::new("POST", url.clone());
-    http_req.set_header("content-type", "application/json");
-    for (k, v) in request.model.headers() {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_req.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!(
-            "Failed to serialize trigger compaction body: {err}"
-        ))
-    })?;
-    http_req.body = Some(Bytes::from(bytes));
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_req, request.api_key.as_ref())?;
+    let fixed_headers = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.fixed_headers(),
+        _ => &[],
+    };
+    let http_req = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers,
+        text_request: Some(request),
+        body: &body,
+        body_label: "trigger compaction body",
+    })
+    .await?;
+    let url = http_req.url.clone();
 
     let timeouts = merged_http.timeout.unwrap_or_default();
 
@@ -834,6 +803,7 @@ async fn execute_trigger_compaction(
     while let Some(ev_res) = sse.next().await {
         let ev = ev_res?;
         if let Some(done) = collector.step(&ev.data, Some(&http_ctx))? {
+            sse.drain_in_background();
             return Ok(done);
         }
     }
@@ -852,7 +822,7 @@ struct CheckpointCollector {
 
 #[cfg(feature = "openai-responses")]
 impl CheckpointCollector {
-    fn new(request: &Request) -> Self {
+    fn new(request: &TextRequest) -> Self {
         Self {
             route: request.model.api().name().to_owned(),
             provider: request.model.provider().to_owned(),

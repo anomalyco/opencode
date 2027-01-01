@@ -144,7 +144,7 @@ pub struct ExecuteScriptCounts {
     pub namespaces: Box<[Box<str>]>,
 }
 
-/// Pre-aggregated facts for `activity::label`'s `record_script_calls` under `full_codemode`.
+/// Pre-aggregated facts for `activity::label`'s `record_script_calls`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecuteGroupFacts {
     pub any: bool,

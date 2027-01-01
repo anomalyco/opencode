@@ -1,0 +1,521 @@
+/// Transport & multi-provider protocol configuration (`namespace ai`, prefix `ait_`).
+namespace ai
+
+priv const AIT_ANTHROPIC_VERSION: str = "2023-06-01"
+priv const AIT_ANTHROPIC_BETA: str = "interleaved-thinking-2025-05-14"
+
+/// Default `max_tokens` emitted by Anthropic Messages when `Request.max_tokens` is `.None`.
+pub const ANTHROPIC_DEFAULT_MAX_TOKENS: u64 = 32_000u64
+
+/// Anthropic beta flag enabling `speed` fast-mode requests.
+pub const ANTHROPIC_FAST_MODE_BETA: str = "fast-mode-2026-02-01"
+
+/// Anthropic beta flag enabling thinking-block prefix-binding controls.
+pub const ANTHROPIC_THINKING_BINDING_BETA: str = "thinking-binding-controls-2026-08-01"
+
+/// Anthropic beta flag enabling `thinking.display = "titles"`.
+pub const ANTHROPIC_THINKING_TITLES_BETA: str = "thinking-display-titles-2026-12-01"
+
+/// Anthropic beta flag enabling `thinking.display = "updates"`.
+pub const ANTHROPIC_THINKING_UPDATES_BETA: str = "thinking-display-updates-2026-08-18"
+
+@derive(Copy, Eq, Show)
+pub enum Protocol {
+    OpenAiChat,
+    OpenAiResponses,
+    Anthropic,
+    Google,
+}
+
+pub fn Protocol.wire(p: Protocol) -> str {
+    match p {
+        .OpenAiChat => "openai-chat"
+        .OpenAiResponses => "openai-responses"
+        .Anthropic => "anthropic"
+        .Google => "google"
+    }
+}
+
+pub fn Protocol.parse(s: str) -> Option<Protocol> {
+    match std.text.ascii_lower_str(s) {
+        "openai-chat" | "openai" | "chat" => .Some(.OpenAiChat),
+        "openai-responses" | "responses" => .Some(.OpenAiResponses),
+        "anthropic" | "anthropic-messages" | "messages" => .Some(.Anthropic),
+        "google" | "gemini" => .Some(.Google),
+        _ => .None,
+    }
+}
+
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct HttpPost {
+    pub url: str,
+    pub headers: Vec<Header>,
+    pub body: str,
+    pub timeout_ms: u64 = 900_000,
+}
+
+/// Terminal outcome of a streaming SSE HTTP POST.
+pub enum StreamStop {
+    Done { status: u16 },
+    Cancelled,
+    Error { err: Error },
+}
+
+pub struct ProviderConfig {
+    pub id: str,
+    pub protocol: Protocol = .OpenAiChat,
+    pub base_url: str,
+    pub path: str = "",
+    pub api_key: str,
+    pub auth_header: str = "Authorization",
+    pub auth_prefix: str = "Bearer ",
+    pub reasoning_field: str = "reasoning_content",
+    pub use_max_tokens: bool = false,
+    pub emit_strict: bool = true,
+    pub include_stream_usage: bool = true,
+    pub is_native_anthropic: bool = false,
+    pub legacy_media: bool = false,
+    pub anthropic_version: str = AIT_ANTHROPIC_VERSION,
+    pub anthropic_beta: str = AIT_ANTHROPIC_BETA,
+    pub send_developer_role: bool = false,
+    pub require_assistant_content: bool = false,
+    pub require_assistant_after_tool: bool = false,
+}
+
+pub fn provider_opencode(api_key: str) -> ProviderConfig {
+    provider_opencode_for(.OpenAiChat, api_key)
+}
+
+pub fn provider_opencode_for(proto: Protocol, api_key: str) -> ProviderConfig {
+    let base_url: str = match proto {
+        .OpenAiChat | .OpenAiResponses => AIP_URL_OPENCODE_OPENAI,
+        .Anthropic => AIP_URL_OPENCODE_ANTHROPIC,
+        .Google => AIP_URL_OPENCODE_GOOGLE,
+    }
+    provider_with_protocol("opencode", proto, base_url, api_key)
+}
+
+pub fn provider_anthropic(api_key: str) -> ProviderConfig {
+    provider_with_protocol("anthropic", .Anthropic, AIP_URL_ANTHROPIC, api_key)
+}
+
+pub fn provider_openai_responses(api_key: str) -> ProviderConfig {
+    provider_with_protocol("openai", .OpenAiResponses, AIP_URL_OPENAI, api_key)
+}
+
+pub fn provider_google(api_key: str) -> ProviderConfig {
+    provider_with_protocol("google", .Google, AIP_URL_GOOGLE, api_key)
+}
+
+/// Builds a `ProviderConfig` with default authentication and header settings for `proto`.
+/// For `.Anthropic`, `id` selects `is_native_anthropic` (`id == "anthropic"`), which causes
+/// `ProviderConfig.endpoint_url` to append `?beta=true` to `/messages` for native Anthropic.
+pub fn provider_with_protocol(id: str, proto: Protocol, base_url: str, api_key: str) -> ProviderConfig {
+    match proto {
+        .OpenAiChat => ProviderConfig {
+            id: id.clone(),
+            protocol: .OpenAiChat,
+            base_url: base_url.clone(),
+            api_key: api_key.clone(),
+            anthropic_version: "",
+            anthropic_beta: "",
+        }
+        .OpenAiResponses => ProviderConfig {
+            id: id.clone(),
+            protocol: .OpenAiResponses,
+            base_url: base_url.clone(),
+            api_key: api_key.clone(),
+            anthropic_version: "",
+            anthropic_beta: "",
+        }
+        .Anthropic => ProviderConfig {
+            id: id.clone(),
+            protocol: .Anthropic,
+            base_url: base_url.clone(),
+            api_key: api_key.clone(),
+            auth_header: "x-api-key",
+            auth_prefix: "",
+            is_native_anthropic: id == "anthropic",
+        }
+        .Google => ProviderConfig {
+            id: id.clone(),
+            protocol: .Google,
+            base_url: base_url.clone(),
+            api_key: api_key.clone(),
+            auth_header: "x-goog-api-key",
+            auth_prefix: "",
+            anthropic_version: "",
+            anthropic_beta: "",
+        }
+    }
+}
+
+/// Percent-encodes a Google model ID as a single RFC 3986 path segment (matching
+/// `bedrock_converse_endpoint`), also escaping standalone `.` / `..` segments delimited by `/`
+/// or `\` as `%2E` / `%2E%2E` so they cannot traverse `/models/` if a proxy decodes separators.
+priv fn ait_encode_google_model(model: str) -> str {
+    let n: u64 = model.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        let at_end: bool = i == n
+        if at_end || model.byte(i) == '/' || model.byte(i) == '\\' {
+            let seg_len: u64 = i - start
+            if seg_len == 1u64 && model.byte(start) == '.' {
+                out.push_str("%2E")
+            } else if seg_len == 2u64 && model.byte(start) == '.' && model.byte(start + 1u64) == '.' {
+                out.push_str("%2E%2E")
+            } else if seg_len > 0u64 {
+                let seg: str = ""
+                if start == 0u64 && at_end {
+                    std.enc.push_percent(mut seg, model, std.enc.PercentSet.Component)
+                } else {
+                    std.enc.push_percent(mut seg, model[start..i].clone(), std.enc.PercentSet.Component)
+                }
+                out.push_str(seg)
+            }
+            if !at_end {
+                if model.byte(i) == '/' {
+                    out.push_str("%2F")
+                } else {
+                    out.push_str("%5C")
+                }
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ait_trim_leading_slashes(s: str) -> str {
+    let start: u64 = 0u64
+    while start < s.len() && s.byte(start) == '/' {
+        start += 1u64
+    }
+    if start == 0u64 { return s.clone() }
+    if start == s.len() { return "" }
+    s[start..s.len()].clone()
+}
+
+pub fn ProviderConfig.endpoint_url(config: ProviderConfig, model: str) -> str {
+    let base = ais_trim_trailing_slashes(config.base_url)
+    if config.path.len() > 0u64 {
+        let trimmed = ait_trim_leading_slashes(config.path)
+        if trimmed.len() == 0u64 { return base }
+        return "${base}/${trimmed}"
+    }
+    match config.protocol {
+        .OpenAiChat => "${base}/chat/completions"
+        .OpenAiResponses => "${base}/responses"
+        .Anthropic => if config.is_native_anthropic { "${base}/messages?beta=true" } else { "${base}/messages" }
+        .Google => "${base}/models/${ait_encode_google_model(model)}:streamGenerateContent?alt=sse"
+    }
+}
+
+priv fn is_claude_version_delim(s: str, idx: u64) -> bool {
+    if idx == s.len() { return true }
+    let b = s.byte(idx)
+    b == '-' || b == ':' || b == '@'
+}
+
+/// Parses `(major, minor)` from a Claude model ID matching upstream `claudeVersion`:
+/// `/(?:^|[./])claude-([a-z]+)-(\d+)(?:[.-](\d{1,2}))?(?:$|[-:@])/i`.
+/// Accepts gateway prefixes and Vertex suffixes without treating snapshot dates as minor versions.
+priv fn parse_claude_version(model: str) -> Option<(u64, u64)> {
+    let low = std.text.ascii_lower_str(model)
+    let n = low.len()
+    let pos = 0u64
+    while pos < n {
+        let boundary = pos == 0u64 || low.byte(pos - 1u64) == '.' || low.byte(pos - 1u64) == '/'
+        if boundary && std.text.matches_at(low, pos, "claude-") {
+            let i = pos + 7u64
+            let fam_start = i
+            while i < n && low.byte(i) >= 'a' && low.byte(i) <= 'z' {
+                i += 1u64
+            }
+            if i > fam_start && i < n && low.byte(i) == '-' {
+                i += 1u64
+                let maj_start = i
+                let major = 0u64
+                let overflow = false
+                while i < n && std.text.is_ascii_digit(low.byte(i)) {
+                    let d = (low.byte(i) - '0').to_u64()
+                    if major > (std.u64.MAX - d) / 10u64 {
+                        overflow = true
+                    } else {
+                        major = major * 10u64 + d
+                    }
+                    i += 1u64
+                }
+                if i > maj_start && !overflow {
+                    if i < n && (low.byte(i) == '.' || low.byte(i) == '-') {
+                        let j = i + 1u64
+                        if j + 1u64 < n
+                            && std.text.is_ascii_digit(low.byte(j))
+                            && std.text.is_ascii_digit(low.byte(j + 1u64))
+                            && is_claude_version_delim(low, j + 2u64)
+                        {
+                            let d0 = (low.byte(j) - '0').to_u64()
+                            let d1 = (low.byte(j + 1u64) - '0').to_u64()
+                            return .Some((major, d0 * 10u64 + d1))
+                        }
+                        if j < n
+                            && std.text.is_ascii_digit(low.byte(j))
+                            && is_claude_version_delim(low, j + 1u64)
+                        {
+                            let d0 = (low.byte(j) - '0').to_u64()
+                            return .Some((major, d0))
+                        }
+                    }
+                    if is_claude_version_delim(low, i) {
+                        return .Some((major, 0u64))
+                    }
+                }
+            }
+        }
+        pos += 1u64
+    }
+    .None
+}
+
+/// Whether `model` identifies a Claude release at or above `major.minor`
+/// (mirrors upstream `claudeAtLeast`).
+pub fn claude_at_least(model: str, major: u64, minor: u64) -> bool {
+    let .Some(ver) = parse_claude_version(model) else { return false }
+    let (maj, min) = ver
+    maj > major || (maj == major && min >= minor)
+}
+
+/// Whether `model` defaults to thinking-block prefix binding (Claude 5.1+, mirrors upstream
+/// `supportsThinkingBlockBinding` without capability override).
+pub fn claude_supports_block_binding(model: str) -> bool {
+    claude_at_least(model, 5u64, 1u64)
+}
+
+/// Whether `model` pairs reasoning effort with adaptive thinking (Claude 4.6+, mirrors upstream
+/// `supportsAdaptiveThinking`).
+pub fn claude_supports_adaptive_thinking(model: str) -> bool {
+    claude_at_least(model, 4u64, 6u64)
+}
+
+priv fn push_unique_beta(mut out: Vec<str>, token: str) {
+    for i in 0u64..out.len() {
+        if out[i] == token { return }
+    }
+    out.push(token.clone())
+}
+
+priv fn push_beta_tokens(mut out: Vec<str>, raw: str) {
+    let n = raw.len()
+    if n == 0u64 { return }
+    let start = 0u64
+    let i = 0u64
+    while i <= n {
+        let at_end = i == n
+        if at_end || raw.byte(i) == ',' {
+            let (lo, hi) = ais_trim_bounds(raw, start, i)
+            if lo < hi {
+                push_unique_beta(mut out, raw[lo..hi].clone())
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+}
+
+/// Effective Anthropic Messages `thinking` mode resolved from a `Request`.
+@derive(Copy, Eq, Show)
+pub enum AnthropicThinkingMode {
+    /// `thinking.type = "adaptive"`.
+    Adaptive,
+    /// `thinking.type = "enabled"` with a fitted `budget_tokens`.
+    Enabled { budget_tokens: u64 },
+}
+
+/// Effective Anthropic Messages `thinking` configuration shared by request encoding and
+/// `anthropic_beta_header`.
+@derive(Eq, Show)
+pub struct AnthropicThinkingConfig {
+    pub mode: AnthropicThinkingMode,
+    pub display: str = "",
+    pub block_binding: bool = false,
+}
+
+/// Resolves the effective Anthropic Messages `thinking` configuration for `req`, fitting explicit
+/// budgets against `req.max_tokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS` via
+/// `fit_anthropic_thinking_budget`. Returns `.None` when thinking is omitted or disabled.
+pub fn resolve_anthropic_thinking(req: Request) -> Option<AnthropicThinkingConfig> {
+    match req.reasoning {
+        .None => if claude_supports_block_binding(req.model) {
+            .Some(AnthropicThinkingConfig {
+                mode: .Adaptive,
+                block_binding: true,
+            })
+        } else {
+            .None
+        },
+        .Some(r) => {
+            if !r.enabled { return .None }
+            let want_binding = r.block_binding ?? claude_supports_block_binding(req.model)
+            let raw_budget = r.budget_tokens ?? 0u64
+            if r.adaptive || (raw_budget == 0u64 && want_binding) {
+                .Some(AnthropicThinkingConfig {
+                    mode: .Adaptive,
+                    display: r.display.clone(),
+                    block_binding: want_binding,
+                })
+            } else if raw_budget > 0u64 {
+                let max_tokens = req.max_tokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS
+                let fitted = fit_anthropic_thinking_budget(raw_budget, .Some(max_tokens))
+                .Some(AnthropicThinkingConfig {
+                    mode: .Enabled { budget_tokens: fitted },
+                    display: r.display.clone(),
+                    block_binding: want_binding,
+                })
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+/// Computes the `anthropic-beta` header value for `req`. Returns `""` when `config.anthropic_beta` is
+/// empty or blank (preserving the opt-out for non-beta Anthropic-compatible hosts); otherwise trims
+/// and deduplicates existing tokens from `config.anthropic_beta` and appends required betas in
+/// upstream `requiredBetaHeaders` order (`interleaved-thinking-2025-05-14`, `fast-mode-2026-02-01`
+/// when `req.anthropic.speed` is set, then thinking-binding and thinking-titles from
+/// `resolve_anthropic_thinking`).
+pub fn anthropic_beta_header(config: ProviderConfig, req: Request) -> str {
+    let tokens: Vec<str> = []
+    push_beta_tokens(mut tokens, config.anthropic_beta)
+    if tokens.len() == 0u64 { return "" }
+    push_unique_beta(mut tokens, AIT_ANTHROPIC_BETA)
+    if req.anthropic.speed.len() > 0u64 {
+        push_unique_beta(mut tokens, ANTHROPIC_FAST_MODE_BETA)
+    }
+    if resolve_anthropic_thinking(req) is .Some(thinking) {
+        if thinking.block_binding {
+            push_unique_beta(mut tokens, ANTHROPIC_THINKING_BINDING_BETA)
+        }
+        if thinking.display == "titles" {
+            push_unique_beta(mut tokens, ANTHROPIC_THINKING_TITLES_BETA)
+        }
+        if thinking.display == "updates" {
+            push_unique_beta(mut tokens, ANTHROPIC_THINKING_UPDATES_BETA)
+        }
+    }
+    std.text.join(tokens, ",")
+}
+
+/// Replaces the first ASCII case-insensitive match for `name` (removing any later duplicates), or
+/// appends `Header { name, value }` when absent.
+priv fn set_header_ci(mut hs: Vec<Header>, name: str, value: str) {
+    let kept = Vec.new<Header>()
+    let replaced = false
+    for h in hs {
+        if std.text.eq_ignore_ascii_case(h.name, name) {
+            if !replaced {
+                kept.push(Header { name: name.clone(), value: value.clone() })
+                replaced = true
+            }
+        } else {
+            kept.push(Header { name: h.name.clone(), value: h.value.clone() })
+        }
+    }
+    if !replaced {
+        kept.push(Header { name: name.clone(), value: value.clone() })
+    }
+    hs = kept
+}
+
+/// Removes all ASCII case-insensitive matches for `name` from `hs`.
+priv fn remove_header_ci(mut hs: Vec<Header>, name: str) {
+    let kept = Vec.new<Header>()
+    for h in hs {
+        if !std.text.eq_ignore_ascii_case(h.name, name) {
+            kept.push(Header { name: h.name.clone(), value: h.value.clone() })
+        }
+    }
+    hs = kept
+}
+
+/// Replaces (case-insensitively, removing duplicates) or appends the `anthropic-beta` header when
+/// `beta` is non-empty; removes all case-insensitive `anthropic-beta` headers when `beta` is empty.
+priv fn set_anthropic_beta_header(mut headers: Vec<Header>, beta: str) {
+    if beta.len() == 0u64 {
+        remove_header_ci(mut headers, "anthropic-beta")
+        return
+    }
+    set_header_ci(mut headers, "anthropic-beta", beta)
+}
+
+/// Merges any existing case-insensitive `anthropic-beta` header tokens in `headers` with `derived`
+/// (comma-separated, trimmed, deduplicated, preserving order, skipping blank tokens), replacing
+/// duplicates in place or removing the header when no tokens remain.
+priv fn merge_anthropic_beta_header(mut headers: Vec<Header>, derived: str) {
+    let tokens: Vec<str> = []
+    for i in 0u64..headers.len() {
+        if std.text.eq_ignore_ascii_case(headers[i].name, "anthropic-beta") {
+            push_beta_tokens(mut tokens, headers[i].value)
+        }
+    }
+    push_beta_tokens(mut tokens, derived)
+    set_anthropic_beta_header(mut headers, std.text.join(tokens, ","))
+}
+
+priv fn ProviderConfig.headers_with_beta(cfg: ProviderConfig, beta: str) -> Vec<Header> {
+    let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
+    if cfg.protocol == .Anthropic {
+        if cfg.anthropic_version.len() > 0 {
+            hs.push(Header { name: "anthropic-version", value: cfg.anthropic_version.clone() })
+        }
+        if beta.trim_view().len() > 0u64 {
+            hs.push(Header { name: "anthropic-beta", value: beta.clone() })
+        }
+    }
+    if cfg.api_key.len() > 0 && cfg.auth_header.len() > 0 {
+        hs.push(Header { name: cfg.auth_header.clone(), value: "${cfg.auth_prefix}${cfg.api_key}" })
+    }
+    hs
+}
+
+pub fn ProviderConfig.build_headers(config: ProviderConfig) -> Vec<Header> {
+    let beta = if config.protocol == .Anthropic {
+        let tokens: Vec<str> = []
+        push_beta_tokens(mut tokens, config.anthropic_beta)
+        std.text.join(tokens, ",")
+    } else {
+        ""
+    }
+    config.headers_with_beta(beta)
+}
+
+/// Combines `endpoint_url`, request-aware headers (including `anthropic_beta_header` on
+/// `.Anthropic`), and `try_encode_request` into a ready-to-send `HttpPost`.
+/// Applies caller-supplied header overrides ASCII case-insensitively so `req.headers` always beats
+/// `Auth`-generated and default headers (matching upstream `route/auth.ts`).
+priv fn ait_apply_header_overrides(mut hs: Vec<Header>, overrides: Vec<Header>) {
+    for i in 0u64..overrides.len() {
+        set_header_ci(mut hs, overrides[i].name, overrides[i].value)
+    }
+}
+
+pub fn ProviderConfig.build_post(config: ProviderConfig, req: Request) -> HttpPost fails { Error } {
+    let body = try_encode_request(req, config)?
+    let beta = if config.protocol == .Anthropic { anthropic_beta_header(config, req) } else { "" }
+    let headers = config.headers_with_beta(beta)
+    ait_apply_header_overrides(mut headers, req.headers)
+    HttpPost {
+        url: config.endpoint_url(req.model),
+        headers,
+        body,
+    }
+}

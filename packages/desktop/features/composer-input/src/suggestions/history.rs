@@ -101,7 +101,7 @@ fn prepare_history_view<'a>(host: &'a dyn SuggestionsHost, p: &Pal, boundary: Op
     let active = list.active.id();
     let active_index = active.and_then(parse_history_id);
     let font = if host.shell_mode() { SHELL_TITLE } else { TITLE };
-    let lit = if p.dark { Color::WHITE.alpha(0.10) } else { p.hover };
+    let lit = if opencode_ui::glass::is_active() { p.row_active } else if p.dark { Color::WHITE.alpha(0.10) } else { p.hover };
     let limit = max_height(boundary.unwrap_or(2.0 * 320.0), true, true);
     let list_h = (rows.len().max(1) as f32 * ROW_H).min(limit - 2.0 * PAD - 28.0);
     Some(PreparedHistory { rows, active, active_index, font, lit, list_h })
@@ -149,20 +149,23 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>, w
         // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
         viewport = viewport.on_scroll_offset(|_| {});
     }
-    col()
-        .elevate(p.raised)
+    let base = col()
         .key("history")
         .above("composer", 8.0)
         .w(width)
         .padding(PAD)
         .radius(10.0)
-        .fill(composer_fill(p))
         .clip_soft(0.0)
         .transition(Transition::none())
         .preserve_focus_on_press(true)
         .child(search)
         // `MenuScroll` (`editor.tsx:1314`).
-        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items))
+        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items));
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.elevate(p.raised).fill(composer_fill(p))
+    }
 }
 
 pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {

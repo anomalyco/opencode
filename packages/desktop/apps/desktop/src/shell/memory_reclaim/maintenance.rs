@@ -350,8 +350,6 @@ fn run_tail_hooks_impl(
     if mode.is_rest_or_maintenance() {
         Tracked::untracked(&s.appearance_state.icons).trim_unused();
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     match mode {
         SweepMode::FullRest => {
             crate::plugin_host::dormant::sleep_unused(s);
@@ -368,7 +366,6 @@ fn run_tail_hooks_impl(
                     store.evict_index();
                     store.checkpoint_idle();
                 }
-                crate::surfaces::browser::rpc::trim_cold_captures(s);
                 Tracked::untracked(&s.workspace_panes.browser).host.trim_idle_cpu_pools();
             }
             let scheduler = s.kernel.scheduler.clone();
@@ -427,8 +424,6 @@ fn run_maintenance_quiet_tail_impl(s: &mut App, tx: &mut rune::Tx) {
     super::trim::trim_caches_post_sweep(s, SweepMode::Maintenance);
     crate::panels::trim_panel_root_cache(s, true);
     Tracked::untracked(&s.appearance_state.icons).trim_unused();
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     run_quiet_tail_body(s);
     tx.request_cold_trim();
 }
@@ -460,8 +455,6 @@ pub(super) fn run_active_tail_hooks(s: &mut App, kept_ids: &HashSet<String>, now
 fn run_active_tail_hooks_impl(s: &mut App, kept_ids: &HashSet<String>, now: f64) {
     super::trim::trim_caches_post_sweep(s, SweepMode::Active);
     crate::panels::trim_panel_root_cache(s, false);
-    #[cfg(not(target_arch = "wasm32"))]
-    crate::surfaces::browser::rpc::trim_reconcile_scratch(s);
     run_active_tail_body(s, kept_ids, now);
 }
 
@@ -556,7 +549,6 @@ fn run_quiet_cleanups(s: &mut App) {
             }
             store.checkpoint_idle();
         }
-        crate::surfaces::browser::rpc::trim_cold_captures(s);
     }
     #[cfg(feature = "office")]
     if !crate::office::is_open() {

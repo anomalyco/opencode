@@ -1,0 +1,203 @@
+name: build-worker
+
+# Internal reusable workflow called by release.yml to build pure-Blood opencode-worker binaries for all 4
+# targets (linux-x86_64, linux-aarch64, darwin-arm64, darwin-x86_64), stamped with OPENCODE_VERSION.
+# Worker binaries are always version-synced with OpenCode releases (dev and latest) and never published standalone.
+on:
+  workflow_call:
+    inputs:
+      sha:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: "SHA-256 digest of the opencode-worker-binaries artifact manifest"
+        value: ${{ jobs.package.outputs.digest }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BLOOD_DEV_JIT: "0"
+  OPENCODE_VERSION: ${{ inputs.version }}
+
+jobs:
+  build-linux:
+    name: Build (${{ matrix.binary }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: linux_x86_64
+            binary: opencode-worker-linux-x86_64
+            runner: blacksmith-4vcpu-ubuntu-2404
+          - key: linux_aarch64
+            binary: opencode-worker-linux-aarch64
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
+    outputs:
+      digest_linux_x86_64: ${{ steps.digest.outputs.digest_linux_x86_64 }}
+      digest_linux_aarch64: ${{ steps.digest.outputs.digest_linux_aarch64 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Ensure clang >= 19 and lld
+        run: |
+          set -euo pipefail
+          major="$(clang --version 2>/dev/null | grep -oE 'version [0-9]+' | head -n1 | awk '{print $2}' || echo 0)"
+          if [ "$major" -lt 19 ] || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 binutils >/dev/null
+            mkdir -p "$RUNNER_TEMP/bin"
+            ln -sf "$(command -v clang-19)" "$RUNNER_TEMP/bin/clang"
+            ln -sf "$(command -v ld.lld-19)" "$RUNNER_TEMP/bin/ld.lld"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install pinned Blood toolchain
+        run: bash packages/worker/scripts/install-toolchain.sh >> "$GITHUB_PATH"
+
+      - name: Build and verify ${{ matrix.binary }}
+        working-directory: packages/worker
+        env:
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid OPENCODE_VERSION: $OPENCODE_VERSION" >&2; exit 1; }
+          printf 'namespace worker_proto\npub const WORKER_VERSION: str = "%s"\n' "$OPENCODE_VERSION" > pkg/worker_proto/proto.blood
+          mkdir -p .build/out
+          blood --no-color build worker_app.main --release -o ".build/out/$BINARY"
+          chmod +x ".build/out/$BINARY"
+          ls -lh ".build/out/$BINARY"
+          ver_json=$(".build/out/$BINARY" version --json)
+          echo "$ver_json"
+          jq -e --arg v "$OPENCODE_VERSION" '.version == $v' <<< "$ver_json" >/dev/null
+
+      - id: upload
+        name: Upload ${{ matrix.binary }}
+        uses: ./.github/release/upload
+        with:
+          name: worker-build-${{ matrix.key }}
+          path: packages/worker/.build/out
+
+      - id: digest
+        name: Record digest
+        env:
+          KEY: ${{ matrix.key }}
+          DIGEST: ${{ steps.upload.outputs.digest }}
+        run: echo "digest_${KEY}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Build (darwin-arm64 + darwin-x86_64)
+    runs-on: blacksmith-6vcpu-macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Install pinned Blood toolchain
+        run: bash packages/worker/scripts/install-toolchain.sh >> "$GITHUB_PATH"
+
+      - name: Build and verify darwin-arm64 and darwin-x86_64
+        working-directory: packages/worker
+        run: |
+          set -euo pipefail
+          [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid OPENCODE_VERSION: $OPENCODE_VERSION" >&2; exit 1; }
+          printf 'namespace worker_proto\npub const WORKER_VERSION: str = "%s"\n' "$OPENCODE_VERSION" > pkg/worker_proto/proto.blood
+          mkdir -p .build/out
+          blood --no-color build worker_app.main --release \
+            -o .build/out/opencode-worker-darwin-arm64
+          blood --no-color build worker_app.main --target x86_64-apple-darwin --release \
+            -o .build/out/opencode-worker-darwin-x86_64
+          chmod +x .build/out/opencode-worker-darwin-arm64 .build/out/opencode-worker-darwin-x86_64
+          ls -lh .build/out/opencode-worker-darwin-arm64 .build/out/opencode-worker-darwin-x86_64
+
+          lipo -info .build/out/opencode-worker-darwin-arm64 .build/out/opencode-worker-darwin-x86_64
+          lipo -info .build/out/opencode-worker-darwin-arm64 | grep -q 'arm64'
+          lipo -info .build/out/opencode-worker-darwin-x86_64 | grep -q 'x86_64'
+
+          ver_arm64=$(.build/out/opencode-worker-darwin-arm64 version --json)
+          echo "$ver_arm64"
+          jq -e --arg v "$OPENCODE_VERSION" '.version == $v' <<< "$ver_arm64" >/dev/null
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            ver_x64=$(.build/out/opencode-worker-darwin-x86_64 version --json)
+            echo "$ver_x64"
+            jq -e --arg v "$OPENCODE_VERSION" '.version == $v' <<< "$ver_x64" >/dev/null
+          else
+            echo "Rosetta not available on runner; verified x86_64 Mach-O architecture via lipo -info"
+          fi
+
+      - id: upload
+        name: Upload macOS worker binaries
+        uses: ./.github/release/upload
+        with:
+          name: worker-build-darwin
+          path: packages/worker/.build/out
+
+  package:
+    name: Package opencode-worker-binaries
+    needs: [build-linux, build-macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - name: Check out release scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download verified platform binaries
+        uses: ./.github/release/download
+        with:
+          pattern: "worker-build-*"
+          digests: >-
+            worker-build-linux_x86_64=${{ needs.build-linux.outputs.digest_linux_x86_64 }}
+            worker-build-linux_aarch64=${{ needs.build-linux.outputs.digest_linux_aarch64 }}
+            worker-build-darwin=${{ needs.build-macos.outputs.digest }}
+          require-digests: "true"
+
+      - name: Combine binaries
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/opencode-worker-binaries"
+          mkdir -p "$out"
+          cp "$RUNNER_TEMP/in/worker-build-linux_x86_64/opencode-worker-linux-x86_64" "$out/"
+          cp "$RUNNER_TEMP/in/worker-build-linux_aarch64/opencode-worker-linux-aarch64" "$out/"
+          cp "$RUNNER_TEMP/in/worker-build-darwin/opencode-worker-darwin-arm64" "$out/"
+          cp "$RUNNER_TEMP/in/worker-build-darwin/opencode-worker-darwin-x86_64" "$out/"
+          chmod +x "$out"/opencode-worker-*
+          ls -lh "$out"
+
+      - id: upload
+        name: Upload opencode-worker-binaries
+        uses: ./.github/release/upload
+        with:
+          name: opencode-worker-binaries
+          path: ${{ runner.temp }}/opencode-worker-binaries

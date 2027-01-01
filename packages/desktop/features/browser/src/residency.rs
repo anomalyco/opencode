@@ -6,7 +6,7 @@ use browser_pane::{ContextKind, DownloadState, PermissionKind, PreviewSpec, Site
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
-use super::host::{BrowserRpcHost, BrowserSurfaceHost};
+use super::host::BrowserSurfaceHost;
 use super::openers::browser_tab_owner;
 use super::preview::{bind_preview_tab_for, preview_server_for_owner, revoke_preview_binding};
 
@@ -115,7 +115,7 @@ pub fn can_hibernate_tab(app: &dyn BrowserSurfaceHost, tab_id: u64, for_session_
     if !for_session_close && (matches!(t.context, ContextKind::Private) || has_idle_tab_blockers(browser, t, tab_id)) {
         return false;
     }
-    if app.rpc_tab_or_session_busy(tab_id) {
+    if app.tab_session_busy(tab_id) {
         return false;
     }
     if for_session_close {
@@ -139,8 +139,7 @@ pub fn can_hibernate_tab(app: &dyn BrowserSurfaceHost, tab_id: u64, for_session_
 }
 
 /// Canonical Tier 3 hibernation: ensures `tab_id` is hidden, tears down its CEF browser via
-/// `BrowserHost::hibernate_tab`, revokes any in-flight preview fetch binding, and notifies
-/// `browser::rpc::on_tab_hibernated` (clearing frames/refs and bumping generation ON HIBERNATE).
+/// `BrowserHost::hibernate_tab`, and revokes any in-flight preview fetch binding.
 pub fn hibernate_browser_tab(app: &mut dyn BrowserSurfaceHost, tab_id: u64) -> bool {
     let can_attempt = {
         let host = &app.browser().host;
@@ -169,7 +168,6 @@ pub fn hibernate_browser_tab(app: &mut dyn BrowserSurfaceHost, tab_id: u64) -> b
         return false;
     }
     revoke_preview_binding(app, tab_id);
-    app.rpc_on_tab_hibernated(tab_id);
     true
 }
 
@@ -280,7 +278,7 @@ pub fn wake_browser_tab(app: &mut dyn BrowserSurfaceHost, tab_id: u64, focused: 
     }
     if let Some(url) = remote_grant {
         let owner = browser_tab_owner(app, tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
-        app.rpc_grant_remote_navigation_for( owner.as_ref().map(|(k, _)| k), owner.as_ref().map(|(_, s)| s.as_str()), &url,
+        app.grant_remote_navigation_for( owner.as_ref().map(|(k, _)| k), owner.as_ref().map(|(_, s)| s.as_str()), &url,
         );
     }
     let woke = app.browser_mut().host.wake_tab(tab_id, focused);
@@ -332,7 +330,7 @@ pub fn wake_browser_tab_to_url(
     app.browser_mut().host.wake_tab_to_url(tab_id, url, context, focused)
 }
 
-fn lookup_residency_cache(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> ResidencyCacheLookup {
+fn lookup_residency_cache(app: &dyn BrowserSurfaceHost, now: Instant, connected: bool) -> ResidencyCacheLookup {
     let browser = app.browser_untracked();
     let host = &browser.host;
     let can_manage_tiers = connected && host.engine_tab_hibernation();
@@ -358,7 +356,7 @@ fn lookup_residency_cache(app: &dyn BrowserRpcHost, now: Instant, connected: boo
 /// `Hidden` tabs reaching [`FREEZE_AFTER`], and hibernates eligible `Hidden`/`Frozen` tabs
 /// reaching [`HIBERNATE_AFTER`]. Read-only fast exit when no tab is due so
 /// `Tracked<BrowserPane>` is never dirtied needlessly.
-pub fn tick_browser_residency_at(app: &mut dyn BrowserRpcHost, now: Instant, connected: bool) {
+pub fn tick_browser_residency_at(app: &mut dyn BrowserSurfaceHost, now: Instant, connected: bool) {
     let ResidencyCacheLookup::Miss(stamp) = lookup_residency_cache(&*app, now, connected) else { return };
     let browser = app.browser_untracked();
     let host = &browser.host;
@@ -450,7 +448,7 @@ pub fn tick_browser_residency_at(app: &mut dyn BrowserRpcHost, now: Instant, con
 
 /// Earliest deadline at which a hidden/frozen browser tab reaches [`DROP_HIDDEN_SURFACE_AFTER`],
 /// [`FREEZE_AFTER`], or [`HIBERNATE_AFTER`].
-pub fn browser_residency_wake_at(app: &dyn BrowserRpcHost, now: Instant, connected: bool) -> Option<Instant> {
+pub fn browser_residency_wake_at(app: &dyn BrowserSurfaceHost, now: Instant, connected: bool) -> Option<Instant> {
     let stamp = match lookup_residency_cache(app, now, connected) {
         ResidencyCacheLookup::Skip => return None,
         ResidencyCacheLookup::Hit(wake) => return wake,

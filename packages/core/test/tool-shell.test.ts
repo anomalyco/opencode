@@ -64,7 +64,7 @@ import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { CallID, Service, durable as durableExecute, durablePhases, node } from "@opencode/core/tool"
-import type { Context, Info, Interface, Metadata } from "@opencode/core/tool"
+import type { Context, Info, Interface, Metadata, SnapshotOptions } from "@opencode/core/tool"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -218,7 +218,7 @@ const replacements = [
   ...daemonReplacements,
   PersistentPty.node.replace(disabledPersistentPtyLayer),
 ] satisfies LayerNode.Replacements
-const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const noFlagOverrides = Layer.succeed(Flag.Overrides, "-full_codemode")
 const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements).pipe(Layer.provide(noFlagOverrides)))
 const shellLayer = AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(shellPluginSupervisor)])
 const it = testEffect(shellLayer.pipe(Layer.provideMerge(noFlagOverrides)))
@@ -350,9 +350,16 @@ const withSession = <A, E, R>(directory: string, body: (registry: Interface) => 
       const plugins = yield* Plugin.Service
       yield* plugins.awaitActivation
       const registry = yield* Service
-      return yield* body(registry)
+      const flags = yield* Flag.Service
+      // Mirror SessionContext.select: shell always registers Code Mode metadata and model policy keeps it direct.
+      const scoped: Interface = flags.current().full_codemode.enabled
+        ? registry
+        : { ...registry, snapshot: (policy, options) => registry.snapshot(policy, options ?? directShell) }
+      return yield* body(scoped)
     }).pipe(Effect.provide(locationLayer), Effect.ensuring(locations.invalidate(location)))
   })
+
+const directShell: SnapshotOptions = { tools: { direct: new Set(["shell"]) } }
 
 // Runs a full Code Mode script as a job, as a session drain does, so the script's own timeout and background apply.
 const runScript = (registry: Interface, id: string, input: { code: string; timeout?: number; background?: boolean }) =>
@@ -1061,16 +1068,20 @@ describe("ShellTool", () => {
             )
             const cat = yield* writePayload(tmp.path, "cm-exec-truncated.txt", "x".repeat(ShellTool.CODEMODE_MAX_BYTES + 1024))
             const command = `${cat}${isWindows ? "; exit 3" : " && exit 3"}`
-            const result = yield* executeTool(registry, {
-              sessionID,
-              ...toolIdentity,
-              call: {
-                type: "tool-call",
-                id: "call-truncated-shell",
-                name: "execute",
-                input: { code: `return await tools.shell(${JSON.stringify({ command })})` },
+            const result = yield* executeTool(
+              registry,
+              {
+                sessionID,
+                ...toolIdentity,
+                call: {
+                  type: "tool-call",
+                  id: "call-truncated-shell",
+                  name: "execute",
+                  input: { code: `return await tools.shell(${JSON.stringify({ command })})` },
+                },
               },
-            })
+              {},
+            )
             expect(result.status).toBe("completed")
             const toolOutput = yield* ToolOutput.Service
             const truncated = yield* toolOutput.truncate({ content: result.content!, metadata: result.metadata })
@@ -1490,6 +1501,7 @@ describe("ShellTool", () => {
             sessionID,
             ...toolIdentity,
             id: CallID.make("call-durable-shell-retained"),
+            codemode: true,
             progress: () => Effect.void,
             tool: noToolCalls,
           }
@@ -2898,8 +2910,8 @@ describe("ShellTool", () => {
     }),
   )
 
-  // Without full_codemode a call never waits across a restart, so its command is not kept past the exited cap.
-  fakeDaemonIt.live("does not retain a shell the shell tool starts without full_codemode", () =>
+  // A direct shell call never waits across a restart via durable execute, so it is not kept past the exited cap.
+  fakeDaemonIt.live("does not retain a direct shell the shell tool starts", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -2939,7 +2951,7 @@ describe("ShellTool", () => {
           const shell = yield* Shell.Service
           const run = (id: string) =>
             Effect.gen(function* () {
-              const settled = yield* executeTool(registry, call({ command: "work", background: true }, id))
+              const settled = yield* executeTool(registry, call({ command: "work", background: true }, id), directShell)
               return yield* shell.get(ID.make(String(settled.metadata?.shellID)))
             })
           return { finishing: yield* run("call-finishing"), cancelled: yield* run("call-cancelled") }
@@ -3804,14 +3816,18 @@ describe("ShellTool stopped", () => {
           const jobs = yield* Job.Service
           const cancel = SessionStep.makeCancel()
           const started = yield* Deferred.make<string>()
-          const fiber = yield* executeTool(registry, {
-            ...call({ command: idleCommand }, "call-reloaded"),
-            progress: (update) =>
-              typeof update.shellID === "string"
-                ? Deferred.succeed(started, update.shellID).pipe(Effect.asVoid)
-                : Effect.void,
-            cancel: cancel.effect,
-          }).pipe(Effect.forkChild({ startImmediately: true }))
+          const fiber = yield* executeTool(
+            registry,
+            {
+              ...call({ command: idleCommand }, "call-reloaded"),
+              progress: (update) =>
+                typeof update.shellID === "string"
+                  ? Deferred.succeed(started, update.shellID).pipe(Effect.asVoid)
+                  : Effect.void,
+              cancel: cancel.effect,
+            },
+            directShell,
+          ).pipe(Effect.forkChild({ startImmediately: true }))
           const shellID = yield* Deferred.await(started)
           // The call still holds the old Location when a reload closes it.
           yield* locations.invalidate(location)

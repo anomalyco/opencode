@@ -20,7 +20,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, header_plan_credits, pcm,
     pull_raw_audio_stream, timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
@@ -28,6 +28,7 @@ pub const PATH: &str = "/v1/text-to-speech";
 
 /// Typed provider-native options for ElevenLabs Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ElevenLabsSpeechOptions {
     /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
@@ -44,14 +45,37 @@ pub struct ElevenLabsSpeechOptions {
 }
 
 impl ElevenLabsSpeechOptions {
+    /// Create a new `ElevenLabsSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set output format.
     pub fn output_format(mut self, format: impl Into<String>) -> Self {
         self.output_format = Some(format.into());
         self
     }
+
+    /// Set voice settings.
+    pub fn voice_settings(mut self, voice_settings: Value) -> Self {
+        self.voice_settings = Some(voice_settings);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set apply text normalization.
+    pub fn apply_text_normalization(mut self, apply_text_normalization: impl Into<String>) -> Self {
+        self.apply_text_normalization = Some(apply_text_normalization.into());
+        self
+    }
 }
 
-impl From<ElevenLabsSpeechOptions> for NativeOptions {
+impl From<ElevenLabsSpeechOptions> for NativeMap {
     fn from(options: ElevenLabsSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -77,7 +101,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Str
     let provider = request.model.provider();
     let route = request.model.api().name();
     let native_fmt = request
-        .native
+        .native_raw
         .get("outputFormat")
         .and_then(Value::as_str)
         .map(str::to_owned);
@@ -206,7 +230,7 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
             body.insert("voice_settings".into(), Value::Object(vs));
         }
 
-        let mut native = request.native.clone();
+        let mut native = request.native_raw.clone();
         native.remove("outputFormat");
         if !native.is_empty() {
             deep_merge_json(&mut body, native);

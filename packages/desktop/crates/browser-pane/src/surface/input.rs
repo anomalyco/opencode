@@ -225,6 +225,14 @@ pub(super) fn wheel_send(host: &BrowserHost, tab_id: u64, z: f32, w: WheelEvent,
     true
 }
 
+fn is_scroll_key(key: &Key) -> bool {
+    match key {
+        Key::PageUp | Key::PageDown | Key::Home | Key::End | Key::Up | Key::Down => true,
+        Key::Text(s) => s == " ",
+        _ => false,
+    }
+}
+
 #[inline(never)]
 pub(super) fn key_down(
     host: &mut BrowserHost,
@@ -240,6 +248,9 @@ pub(super) fn key_down(
     let out = host.forward_key(tab_id, ev, true, tx, true);
     if !is_popup && !matches!(out, KeyForward::Ignored) && let Some(t) = host.tab_mut(tab_id) {
         t.prompts.record_document_input();
+        if matches!(out, KeyForward::Forwarded) && is_scroll_key(&ev.key) {
+            t.surface.luma().note_scroll();
+        }
     }
     match out {
         KeyForward::Ignored => Some(false),

@@ -147,6 +147,7 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn format_wire_error(&self, err: &WireError) -> String { err.to_string() }
     fn touch_peer(&mut self) {}
     fn toast_rewound(&mut self, undo: UndoRewind) -> u64;
+    fn toast_rewind_failed(&mut self, title: String, description: String) -> u64;
     fn toast_dismiss_id(&mut self, id: u64);
     fn dismiss_rewound_toast(&mut self, session: &str);
     fn popup_open_at(&self, _anchor: &str) -> bool { false }
@@ -344,9 +345,7 @@ pub fn undo_rewind(host: &mut dyn RewindHost, undo: UndoRewind, _tx: &mut Tx) {
 fn step_revert(host: &mut dyn RewindHost, session: &str, event: Event) {
     let key = (host.rewind_server().to_owned(), session.to_owned());
     let effects = host.rewind_mut().sessions.entry(key).or_default().step(event);
-    for effect in effects {
-        revert_effect(host, session, effect);
-    }
+    for effect in effects { revert_effect(host, session, effect); }
     host.touch_peer();
 }
 
@@ -383,7 +382,9 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
                 }
             }
             let why = why.split_once(": ").map_or(why.as_str(), |(_, why)| why).to_owned();
-            host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), why);
+            let id = host.toast_rewind_failed(opencode_i18n::t!("common.requestFailed").to_owned(), why);
+            let key = (host.rewind_server().to_owned(), session.to_owned());
+            if let Some(r) = host.rewind_mut().sessions.get_mut(&key) { r.set_doubt_toast(id); }
         }
         // `revert.ts` `restore`: the withdrawn prompt replaces the draft.
         Effect::RestoreMessage { message, draft } => {
@@ -397,14 +398,12 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
         // prompt comes back unless something was typed over the rolled-back draft since.
         Effect::Land { attempt, boundary, rolled_back, restored } => {
             host.set_session_revert(session, Some(boundary));
-            if host.owns_draft(session) && host.capture_draft(session).same_words(&rolled_back) {
-                host.exit_shell();
-                host.apply_draft(session, restored);
-            }
+            if host.owns_draft(session) && host.capture_draft(session).same_words(&rolled_back) { host.exit_shell(); host.apply_draft(session, restored); }
             let server = host.rewind_server().to_owned();
             let _ = host.toast_rewound(UndoRewind { server, session: session.to_owned(), attempt });
         }
         Effect::DismissToast => host.dismiss_rewound_toast(session),
+        Effect::DismissToastId(id) => host.toast_dismiss_id(id),
     }
 }
 
@@ -747,7 +746,7 @@ fn restore_pills(
     let mentions = mention::user_mentions(id);
     let attachments = model::user_file_mentions(id);
     let mut marks: Vec<(Range<usize>, SpanKind<'_>)> = session_view::user_parts::recorded_mentions(body, &mentions)
-        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind)))
+        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind.clone())))
         .collect();
     marks.extend(mention::session_tokens(body).into_iter().map(|(r, sid)| (r, SpanKind::Session(sid))));
     marks.sort_by_key(|(r, _)| r.start);
@@ -770,21 +769,21 @@ fn restore_pills(
                 format!("session:{sid}")
             }
             SpanKind::Recorded(mk) => {
-                out.push_str(raw);
+                match &mk {
+                    MentionKind::Catalog(target) => out.push_str(&format!("@{}", target.name())),
+                    _ => out.push_str(raw),
+                }
                 let val = raw.strip_prefix('@').unwrap_or(raw);
                 match mk {
                     MentionKind::Agent => format!("agent:{val}"),
                     MentionKind::Skill => {
-                        let sid = resolve_skill_id(val);
-                        format!("skill:{}", sid.as_deref().unwrap_or(val))
+                        format!("skill:{}", resolve_skill_id(val).as_deref().unwrap_or(val))
                     }
-                    MentionKind::File | MentionKind::Image | MentionKind::Directory => {
-                        match attachments.get(&body[..r.start].encode_utf16().count()) {
-                            Some(key) => format!("attachment:{key}"),
-                            None => format!("file:{val}"),
-                        }
-                    }
+                    MentionKind::File | MentionKind::Image | MentionKind::Directory => attachments
+                        .get(&body[..r.start].encode_utf16().count())
+                        .map_or_else(|| format!("file:{val}"), |key| format!("attachment:{key}")),
                     MentionKind::Session => format!("session:{val}"),
+                    MentionKind::Catalog(target) => target.key(),
                 }
             }
         };

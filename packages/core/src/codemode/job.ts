@@ -5,6 +5,7 @@ import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, S
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
+import { Permission } from "../permission.js"
 import { CodeModeAgents } from "./agents.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { CodeModeRepl } from "./repl.js"
@@ -35,11 +36,8 @@ export const backgrounded = (id: string) => `Script ${id} is still running; its 
  */
 export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
-// How long a call waited before its script moved to the background, as its receipt says it.
-const waited = (timeout: number | undefined) => CodeModeTool.formatTimeout(timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS)
-
 type Execute = (context: Tool.Context) => Effect.Effect<Tool.NormalizedResult, Tool.Error>
-/** The execute call's own `timeout` and `background` inputs, which only exist with `full_codemode`. */
+/** The execute call's own `timeout` and `background` inputs. */
 export type Options = { readonly timeout?: number; readonly background?: boolean }
 type Run = (context: Tool.Context, execute: Execute, options?: Options) => ReturnType<Execute>
 
@@ -239,9 +237,9 @@ export const make = Effect.fnUntraced(function* (
   if (Option.isNone(services)) return
   const { flags, output } = services.value
   const repl = Option.getOrUndefined(yield* Effect.serviceOption(CodeModeRepl.Service))
+  const permission = Option.getOrUndefined(yield* Effect.serviceOption(Permission.Service))
 
   return Effect.fn("CodeModeJob.execute")(function* (context: Tool.Context, execute: Execute, options?: Options) {
-    if (!(yield* flags.enabled("full_codemode"))) return yield* execute(context)
     const id = `cm_${Identifier.ascending()}`
     const sessionID = context.sessionID
     const worker = CodeModeAgents.isOpenWorker(sessionID)
@@ -260,6 +258,14 @@ export const make = Effect.fnUntraced(function* (
             id,
             execute({
               ...context,
+              // A stop belongs to the step that made the call, so it no longer reaches a script in the background.
+              cancel: context.cancel
+                ? Effect.raceFirst(
+                    // First, so it also wins when the script starts listening only after the stop.
+                    Deferred.await(detached).pipe(Effect.as(false)),
+                    Effect.as(context.cancel, true),
+                  ).pipe(Effect.flatMap((stopped) => (stopped ? Effect.void : Effect.never)))
+                : undefined,
               progress: (update) =>
                 progress.withPermit(
                   Deferred.isDone(detached).pipe(
@@ -272,12 +278,25 @@ export const make = Effect.fnUntraced(function* (
             result,
           ),
         })
+        const timeoutMs = Math.min(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS, CodeModeTool.MAX_TIMEOUT_MS)
+        const timeout = Duration.millis(timeoutMs)
+        const hasPending = () =>
+          permission === undefined
+            ? Effect.succeed(false)
+            : permission
+                .forSession(sessionID)
+                .pipe(Effect.map((requests) => requests.some((request) => request.source?.id === context.id)))
+        // Don't auto-background while this script is waiting on a user permission prompt; check again next window.
+        const waitForTimeout = Effect.gen(function* () {
+          do {
+            yield* Effect.sleep(timeout)
+          } while (yield* hasPending())
+          return Option.none()
+        })
         const blocked = options?.background
           ? Option.none()
           : yield* restore(
-              jobs
-                .block({ id, sessionID })
-                .pipe(Effect.timeoutOption(Duration.millis(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS))),
+              Effect.raceFirst(jobs.block({ id, sessionID }).pipe(Effect.map(Option.some)), waitForTimeout),
             ).pipe(
               // A saved script's job belongs to the next server; only an unsaved one is cancelled with this step.
               Effect.onInterrupt(() => (CodeModeTool.savedRun(id) ? Effect.void : jobs.cancel(id))),
@@ -307,8 +326,11 @@ export const make = Effect.fnUntraced(function* (
           ? `Script ${id} started in the background.`
           : Option.isSome(blocked)
             ? `Script ${id} was moved to the background.`
-            : `Script ${id} is still running after ${waited(options?.timeout)} and moved to the background.`
-        const text = `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.`
+            : `Script ${id} is still running after ${CodeModeTool.formatTimeout(timeoutMs)} and moved to the background.`
+        const waiting = (yield* hasPending())
+          ? " It is waiting for user approval on a pending permission prompt; don't cancel it or work around it."
+          : ""
+        const text = `${status} You'll be notified when it finishes. Don't poll, sleep, or run it again.${waiting}`
         return {
           content: [{ type: "text" as const, text }],
           output: { output: text, toolCalls: [], files: [] },

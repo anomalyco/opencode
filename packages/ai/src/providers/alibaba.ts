@@ -4,9 +4,11 @@ import { AlibabaChat } from "../protocols/alibaba-chat.js"
 import { AlibabaImages } from "../protocols/alibaba-images.js"
 import { AlibabaMessages } from "../protocols/alibaba-messages.js"
 import { AlibabaResponses } from "../protocols/alibaba-responses.js"
+import { AlibabaVideo } from "../protocols/alibaba-video.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
 import { Provider } from "../provider.js"
 import { ToolDefinition } from "../schema/index.js"
+import catalog from "./catalog/alibaba.json" with { type: "json" }
 
 export type Region =
   | "ap-southeast-1"
@@ -20,6 +22,7 @@ export type ChatOptionsInput = AlibabaChat.OptionsInput
 export type MessagesOptionsInput = AlibabaMessages.OptionsInput
 export type ResponsesOptionsInput = AlibabaResponses.OptionsInput
 export type { AlibabaImageOptions } from "../protocols/alibaba-images.js"
+export type { AlibabaVideoOptions } from "../protocols/alibaba-video.js"
 
 type AtLeastOne<T> = { [K in keyof T]: Required<Pick<T, K>> & Partial<Omit<T, K>> }[keyof T]
 
@@ -63,6 +66,7 @@ export const alibaba = ({
     id: "alibaba",
     baseURL: at("/compatible-mode/v1"),
     auth: Provider.apiKey(["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"]),
+    catalog,
     apis: {
       language: [
         AlibabaChat.api.with<ChatOptionsInput>({ compatibility: AlibabaChat.compatibility }),
@@ -73,6 +77,8 @@ export const alibaba = ({
         AlibabaResponses.api.with<ResponsesOptionsInput>({}),
       ],
       image: AlibabaImages.api.with({ baseURL: at("/api/v1") }),
+      // The video API takes the host root; its paths carry the `/api/v1` prefix.
+      video: AlibabaVideo.api.with({ baseURL: at("") }),
       embedding: OpenAIEmbeddings.api,
     },
   })(settings)

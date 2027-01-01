@@ -297,12 +297,12 @@ pub(super) fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut Tx, check_tracked: 
 pub(super) fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
     if let Some(h) = HOOKS.get() { return (h.row)(s, p, session, live, words, drum_key); }
     if live || !words.is_empty() { defer_render(); }
-    static_row(p, live, s.reduced_motion() || s.software_decorative_reduced(), words)
+    static_row(p, live, s.software_decorative_reduced(), words)
 }
 
 pub(super) fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     if let Some(h) = HOOKS.get() { return (h.shimmer)(s, p, words, font); }
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let quiet = s.software_decorative_reduced();
     if !quiet && !words.is_empty() { defer_render(); }
     static_shimmer(p, words, font, quiet)
 }

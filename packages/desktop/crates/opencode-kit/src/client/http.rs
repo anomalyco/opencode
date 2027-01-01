@@ -198,13 +198,13 @@ impl Server {
     /// thread, so an `https` server's first use reads the certificate store there, not where the
     /// server was named.
     pub(crate) fn agent(&self) -> std::borrow::Cow<'_, ureq::Agent> {
-        let (cached_base, agent) = self.agent.get_or_init(|| (self.base.clone(), agent_for(&self.base)));
-        if *cached_base == self.base {
-            std::borrow::Cow::Borrowed(agent)
-        } else {
-            // Defensive fallback if an external embedder mutated `pub base` after construction.
-            std::borrow::Cow::Owned(agent_for(&self.base))
-        }
+        let make = || {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(cfg) = &self.p2p { return super::p2p::p2p_agent(cfg, MAX_IDLE_CONNECTIONS_PER_SERVER); }
+            agent_for(&self.base)
+        };
+        let (cached_base, agent) = self.agent.get_or_init(|| (self.base.clone(), make()));
+        if *cached_base == self.base { std::borrow::Cow::Borrowed(agent) } else { std::borrow::Cow::Owned(make()) }
     }
 
     /// Approximate Rust-heap bytes retained by this server's lazily initialized HTTP agent
@@ -595,8 +595,14 @@ impl Server {
             req = req.header(*k, *v);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if has_range && !has_accept_encoding {
-            req = req.header("Accept-Encoding", "identity");
+        if !has_accept_encoding {
+            if has_range {
+                req = req.header("Accept-Encoding", "identity");
+            } else if self.remote_files && req.method_ref() != Some(&ureq::http::Method::HEAD) {
+                // `net_trust`'s `GzipMiddleware` skips adding `Accept-Encoding: gzip` on loopback
+                // hosts, which hides SSH-tunneled servers; it still decompresses gzip replies.
+                req = req.header("Accept-Encoding", "gzip");
+            }
         }
         // Avoid allocating a request-level config when no timeout override is requested so
         // `RustlsConnector`'s agent-level `OnceLock` cache populates on the first HTTPS call.

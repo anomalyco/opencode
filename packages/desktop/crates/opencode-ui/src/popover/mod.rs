@@ -27,6 +27,7 @@ use rune::{Align, Color, El, Side, Span, TextEdit, TextStyle, Transition, Tx, co
 use rune_knobs::Knobs;
 use rune_theme_opencode::icons as ic;
 
+use crate::focus::FocusExt as _;
 use crate::palette::{Elevate as _, Pal};
 use crate::style::{UI, UI_MED};
 use crate::virtual_key::{format_index_key, with_prefixed_key};
@@ -180,19 +181,22 @@ fn surface_inner<S: 'static>(p: &Pal, look: Look, key: String, label: String) ->
 }
 
 fn surface_shell(p: &Pal, look: Look, key: String, label: String) -> El {
-    col()
+    let base = col()
         .key(key)
         .role("menu")
         .label(label)
         .radius(look.radius())
-        .fill(p.layer1)
-        .elevate(p.floating)
         .clip_soft(0.0)
         .transition(Transition::none())
         // Its height and rows follow a filter in the keystroke, and what it holds comes and goes
         // with it, in commits that play its entrance or exit.
         .motion(rune::Spring::NONE)
-        .instant_changes()
+        .instant_changes();
+    if crate::glass::is_active() {
+        crate::glass::apply(base, crate::glass::popover_tier())
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    }
 }
 
 /// Puts `surface` on `side` of the element keyed `anchor`, `gap` away. It flips when it doesn't
@@ -279,7 +283,7 @@ pub fn search_row(p: &Pal, key: &str, field: El, trailing: Vec<El>) -> El {
 /// `icon.tsx:59`): a muted 16 pt icon on the hover and pressed overlays, its name in a tooltip.
 pub fn search_button<S: 'static>(p: &Pal, key: &str, glyph: &'static rune::Icon, label: &str, press: impl Fn(&mut S, &mut Tx) + 'static) -> El {
     row().key(key.to_owned()).role("button").label(label.to_owned()).help(label.to_owned())
-        .size(24.0, 24.0).center().radius(6.0).hover(p.hover).press(p.pressed)
+        .size(24.0, 24.0).center().radius(6.0).hover(p.hover).press(p.pressed).focus_inset(p)
         .on_press(press)
         .child(icon(glyph, SLOT).color(p.icon_muted))
 }
@@ -389,7 +393,7 @@ pub(crate) fn option_hover_tx<S: 'static>(
             // Not `on_hover`: its commit would animate the highlight's fill from row to row.
             .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
                 if inside {
-                    tx.instant();
+                    tx.color_motion(rune::Spring::NONE);
                     if slides { slide::jump(); }
                 }
                 hover(s, inside, tx);
@@ -562,6 +566,8 @@ pub struct ComposerPopupSpec {
     /// Optional leading section header and divider after the first `count` rows (used for the
     /// `Attached` section in the `@` mentions popover, `opencode#68157`).
     pub section: Option<(String, usize)>,
+    /// Sticky group headings indexed by their first selectable row.
+    pub headers: Vec<(usize, &'static str)>,
     pub style: ComposerPopupStyle,
 }
 
@@ -642,7 +648,7 @@ fn composer_popup_row_shell(
     };
     let fill = match style {
         ComposerPopupStyle::ListSurface => lit(p, is_active),
-        ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
+        ComposerPopupStyle::ComposerRaised => if is_active { if crate::glass::is_active() { p.row_active } else { p.hover } } else { Color::TRANSPARENT },
     };
     let mut el = row()
         .key(r.key.into_owned()).role("option").label(r.label.into_owned()).focus_selected(is_active).preserve_focus_on_press(true)
@@ -684,7 +690,10 @@ fn composer_popup_inner(
     let search_h = if searching { SEARCH_H } else { 0.0 };
     let section = spec.section.filter(|(_, split)| *split > 0 && *split < count);
     let section_h = if section.is_some() { COMPOSER_SECTION_HEADER_H + COMPOSER_SECTION_SEP_H } else { 0.0 };
-    let total_h = search_h + section_h + count as f32 * row_h + 2.0 * COMPOSER_PAD;
+    let sticky = !spec.headers.is_empty();
+    let headers_h = spec.headers.len() as f32 * COMPOSER_SECTION_HEADER_H;
+    let mut headers = spec.headers.into_iter().peekable();
+    let total_h = search_h + headers_h + section_h + count as f32 * row_h + 2.0 * COMPOSER_PAD;
     let mut h = total_h.min(composer_max_height(spec.boundary.unwrap_or(2.0 * COMPOSER_MAX_H), searching, false));
     if count > 0 {
         let top_inset = crate::style::safe_area()[0];
@@ -721,6 +730,16 @@ fn composer_popup_inner(
         }
     };
     for idx in 0..count {
+        if let Some((_, title)) = headers.next_if(|(first, _)| *first == idx) {
+            flush_gap(&mut items, &mut skipped);
+            items.push(
+                row().key(format!("group-{idx}")).w_full().h(COMPOSER_SECTION_HEADER_H).px(8.0).gap(8.0).center_y()
+                    .transition(Transition::none()).fill(crate::style::composer_fill(p)).sticky_top(0.0)
+                    .child(text(title).font(TextStyle::new(11.0, 500.0).lh(16.0)).color(p.muted))
+                    .child(el().grow(1.0).h(1.0).fill(p.border_muted)),
+            );
+            y += COMPOSER_SECTION_HEADER_H;
+        }
         if split == Some(idx) {
             flush_gap(&mut items, &mut skipped);
             items.push(el().key("section-sep").w_full().py(4.0).px(8.0).child(el().w_full().h(1.0).fill(p.border_muted)));
@@ -752,7 +771,8 @@ fn composer_popup_inner(
         with_prefixed_key(spec.key, "-scroll", |k| empty.key(k))
     } else {
         // Rows scroll under the padding with no fade and no bar (`no-scrollbar`), cut where the height ends.
-        let mut viewport = col().w_full().h(h).scroll_margin(COMPOSER_PAD);
+        let margin = if sticky { COMPOSER_SECTION_HEADER_H } else { COMPOSER_PAD };
+        let mut viewport = col().w_full().h(h).scroll_margin(margin);
         if window.is_some() {
             // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
             viewport = viewport.on_scroll_offset(|_| {});
@@ -761,7 +781,14 @@ fn composer_popup_inner(
     };
     let frame = match style {
         ComposerPopupStyle::ListSurface => surface_shell(p, LIST, spec.key.to_owned(), spec.label.to_owned()),
-        ComposerPopupStyle::ComposerRaised => col().elevate(p.raised).key(spec.key).radius(10.0).fill(crate::style::composer_fill(p)),
+        ComposerPopupStyle::ComposerRaised => {
+            let base = col().key(spec.key).radius(10.0);
+            if crate::glass::is_active() {
+                crate::glass::apply(base, crate::glass::GlassTier::Popover)
+            } else {
+                base.elevate(p.raised).fill(crate::style::composer_fill(p))
+            }
+        }
     };
     frame
         .role("listbox").label(spec.label).above("composer", 8.0).w(spec.width).clip_soft(0.0).transition(Transition::none())

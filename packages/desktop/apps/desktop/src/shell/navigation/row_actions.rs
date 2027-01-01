@@ -150,7 +150,7 @@ pub(crate) fn hide_menu(title: &str, verb: bool) -> Menu {
 
 /// Hides `(server, id)` on a middle click: uses the configured quick-hide choice when the Hide
 /// row action is enabled with a specific choice, otherwise hides until the next reply.
-pub(super) fn quick_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, tx: &mut Tx) {
+pub(crate) fn quick_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, tx: &mut Tx) {
     tx.instant();
     let before = (*s.route).clone();
     let nav = &s.settings.new_navigation;
@@ -333,6 +333,7 @@ pub(super) fn open_session_menu(
     }
     menu = menu.item(Item::new("delete", format!("{}\u{2026}", t!("common.delete"))).danger(true));
     let (srv, sid, suid) = (server.clone(), id.to_owned(), uid.to_owned());
+    s.finish_rename(true);
     s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = Some(target.clone());
     tx.instant();
     popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {

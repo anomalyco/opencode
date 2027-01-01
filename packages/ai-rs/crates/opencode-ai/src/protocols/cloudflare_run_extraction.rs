@@ -74,7 +74,7 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
             fields.insert(name.clone(), Value::Object(obj));
         }
 
-        let mut body = merge_json_records(&request.native, request.http.body_object()?);
+        let mut body = merge_json_records(&request.native_raw, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -211,6 +211,7 @@ fn decode_field_answer(
 
 /// Settings for [`cloudflare_workers_ai_extraction_model`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareExtractionSettings {
     /// Account ID.
     pub account_id: Option<String>,

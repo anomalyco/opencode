@@ -26,7 +26,7 @@ describe("Deepgram Speech recorded", () => {
 
       expect(response.audio.mediaType).toBe("audio/mpeg")
       expect(response.audio.info).toEqual({ format: "mp3" })
-      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
+      expect((yield* ai.media.bytes(response.audio)).length).toBeGreaterThan(0)
       expect(response.usage).toEqual({ experimental: { inputCharacters: expect.any(Number) } })
     }),
   )

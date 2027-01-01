@@ -406,12 +406,16 @@ fn capitalize(s: &str) -> String {
     }
 }
 
+/// Non-empty menu item id for clearing a role override; native pop-up menus reject empty ids,
+/// and model entries always contain `/`.
+const DEFAULT_MODEL_ID: &str = "default";
+
 fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_label: &str) -> Menu {
     let current = roles_current_op(s, agent_id);
     let mut menu = Menu::new(select_label.to_owned())
         .align(Align::End)
         .gap(4.0)
-        .item(Item::new("", default_label.to_owned()).checked(current.is_empty()));
+        .item(Item::new(DEFAULT_MODEL_ID, default_label.to_owned()).checked(current.is_empty()));
 
     // Allow picking any connected model for title generation or subagents, even ones hidden from the primary coding picker.
     let groups = group_models_op(s.models(), "");
@@ -464,6 +468,7 @@ struct RoleTriggerArgs {
 trait RoleRowOps {
     fn menu_open(&self, anchor: &str) -> bool;
     fn switcher(&self, p: &Pal) -> Option<El>;
+    fn subtabs(&self, _p: &Pal) -> Option<El> { None }
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El;
     fn wire_reset(&self, reset: El, agent_id: String) -> El;
 }
@@ -473,7 +478,8 @@ const _: Option<&dyn RoleRowOps> = None;
 fn on_role_pick(s: &mut dyn SettingsHost, agent_id: &str, picked: Option<&str>, tx: &mut Tx) {
     if let Some(val) = picked {
         tx.instant();
-        select_op(s, agent_id.to_owned(), val.to_owned());
+        let value = if val == DEFAULT_MODEL_ID { String::new() } else { val.to_owned() };
+        select_op(s, agent_id.to_owned(), value);
     }
 }
 
@@ -488,9 +494,8 @@ impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
         self.popup().open_at(anchor)
     }
 
-    fn switcher(&self, p: &Pal) -> Option<El> {
-        super::servers::switcher(self, p)
-    }
+    fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { super::subtabs::models::<H>(self, p, &super::Page::Roles) }
 
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
         let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
@@ -515,6 +520,7 @@ struct WasmRoleRowOps<'a, H> { host: &'a dyn Any, _marker: PhantomData<fn() -> H
 impl<H: 'static> RoleRowOps for WasmRoleRowOps<'_, H> {
     fn menu_open(&self, anchor: &str) -> bool { split_bridge::menu_open(self.host, anchor) }
     fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { split_bridge::roles_subtabs(self.host, p) }
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
         let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
         let anchor_open = anchor.clone();
@@ -720,7 +726,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
         body = body.child(section_op(p, "settings-roles-subagents", Some(t!("settings.roles.section.subagents")), list_op(p, "settings-roles-subagents-list", rows)));
     }
     body = body.child(section_op(p, "settings-roles-background", Some(t!("settings.roles.section.background")), list_op(p, "settings-roles-background-list", vec![title_model_row(s, ops, p)])));
-    let header = header_with_op(p, t!("settings.roles.title"), t!("settings.roles.description"), ops.switcher(p));
+    let header = col().w_full().gap(20.0).child(header_with_op(p, t!("settings.models.title"), t!("settings.roles.description"), ops.switcher(p))).children(ops.subtabs(p));
     page_with_op(p, "settings-roles-page", header, body, true)
 }
 

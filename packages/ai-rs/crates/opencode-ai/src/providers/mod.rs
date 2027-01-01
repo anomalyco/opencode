@@ -41,7 +41,19 @@ macro_rules! define_provider_handle {
             pub(crate) fn from_provider(inner: crate::provider::Provider) -> Self {
                 Self { inner }
             }
+        }
 
+        impl_provider_handle_methods!($Name);
+    };
+}
+
+/// Implement the shared forwarding methods and `AsRef`/`From` conversions for a typed provider
+/// handle with an `inner: Provider` field (used by `define_provider_handle!` and handles that
+/// carry extra routing state).
+#[cfg(any_provider)]
+macro_rules! impl_provider_handle_methods {
+    ($Name:ident) => {
+        impl $Name {
             /// Return ID.
             pub fn id(&self) -> &crate::schema::ids::ProviderId {
                 self.inner.id()
@@ -187,10 +199,9 @@ macro_rules! impl_provider_image {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Image,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves an image API"),
                 )
             }
@@ -219,10 +230,9 @@ macro_rules! impl_provider_video {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Video,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a video API"),
                 )
             }
@@ -251,10 +261,9 @@ macro_rules! impl_provider_speech {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Speech,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a speech API"),
                 )
             }
@@ -283,10 +292,9 @@ macro_rules! impl_provider_transcription {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Transcription,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a transcription API"),
                 )
             }
@@ -315,10 +323,9 @@ macro_rules! impl_provider_embedding {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Embedding,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves an embedding API"),
                 )
             }
@@ -347,10 +354,9 @@ macro_rules! impl_provider_decision {
                 &self,
                 model_id: impl Into<crate::schema::ids::ModelId>,
             ) -> crate::provider::Model {
-                self.inner.expect_model_for_kind(
+                self.inner.expect_default_model_for_kind(
                     crate::api::ApiKind::Decision,
                     model_id,
-                    crate::provider::ModelDefinition::default(),
                     concat!(stringify!($Name), " serves a decision API"),
                 )
             }
@@ -510,7 +516,7 @@ pub use openrouter::OpenRouter;
 #[cfg(feature = "togetherai")]
 pub use togetherai::TogetherAi;
 #[cfg(feature = "typesafe-ai")]
-pub use typesafe_ai::TypeSafeAi;
+pub use typesafe_ai::TypesafeAi;
 #[cfg(feature = "venice")]
 pub use venice::Venice;
 #[cfg(feature = "vercel-ai-gateway")]

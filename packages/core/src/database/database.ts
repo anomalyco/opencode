@@ -43,6 +43,7 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
         yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA busy_timeout = 5000")
         yield* db.run("PRAGMA cache_size = -64000")
+        yield* db.run("PRAGMA temp_store = MEMORY")
         yield* db.run("PRAGMA foreign_keys = ON")
       }
       const semaphore = yield* lock

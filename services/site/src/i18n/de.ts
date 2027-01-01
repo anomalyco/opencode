@@ -214,7 +214,7 @@ export const dict = {
     "Für die Nutzung aller API-Funktionen werden Protokolle zur Missbrauchsüberwachung erstellt und bis zu 30 Tage lang aufbewahrt.",
   "go.faq.a5.learnMore": "Mehr erfahren",
   "go.faq.a5.deepseekRetention":
-    "Die ZDR-Vereinbarung wird monatlich erneuert. Die aktuelle Vereinbarung gilt bis einschließlich 31. Dezember 2026.",
+    "Die ZDR-Vereinbarung wird monatlich erneuert. Die aktuelle Vereinbarung gilt bis einschließlich 31. Januar 2027.",
   "go.faq.q6": "Kann ich Guthaben aufladen?",
   "go.faq.a6": "Wenn du mehr brauchst, kannst du in deinem Konto Guthaben aufladen.",
   "go.faq.q7": "Kann ich kündigen?",
@@ -361,6 +361,7 @@ export const dict = {
   "docs.version.label": "Doku-Version",
   "docs.version.latest": "(aktuell)",
   "docs.version.latestDocs": "Aktuelle Doku",
+  "docs.version.latestName": "Aktuell",
   "docs.version.v1Docs": "V1-Doku",
   "docs.version.switch": "{{version}}, Doku-Version wechseln",
   "docs.version.notice": "Du siehst eine ältere Version der Doku.",

@@ -1,26 +1,21 @@
 //! Speech generation example mirroring `packages/ai/examples/media/speech.ts`.
 
-#[cfg(all(feature = "speech", feature = "openai"))]
+#[cfg(all(feature = "speech", feature = "deepgram"))]
 mod example {
-    use opencode_ai::providers::openai;
+    use opencode_ai::providers::deepgram;
     use opencode_ai::{Client, Result, SpeechEvent, SpeechRequest};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, usize)> {
         let provider = match api_key {
-            Some(key) => openai::OpenAi::from_env().api_key(key),
-            None => openai::OpenAi::from_env(),
+            Some(key) => deepgram::Deepgram::from_env().api_key(key),
+            None => deepgram::Deepgram::from_env(),
         };
-        let model = provider.speech("gpt-4o-mini-tts");
+        let model = provider.speech("aura-2-thalia-en");
         // #region speech
-        // The whole file.
+        // The whole file, MP3 unless `format` says otherwise.
         let response = client
             .speech()
-            .generate(
-                SpeechRequest::new(model.clone(), "Hello from OpenCode.")
-                    .voice("coral")
-                    .format("mp3")
-                    .instructions("Warm and unhurried."),
-            )
+            .generate(SpeechRequest::new(model.clone(), "Hello from OpenCode."))
             .await?;
         let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
 
@@ -28,11 +23,7 @@ mod example {
         let mut received = 0usize;
         let mut stream = client
             .speech()
-            .stream(
-                SpeechRequest::new(model, "Hello from OpenCode.")
-                    .voice("coral")
-                    .format("pcm"),
-            )
+            .stream(SpeechRequest::new(model, "Hello from OpenCode.").format("pcm"))
             .await?;
         while let Some(event) = stream.next().await {
             if let SpeechEvent::AudioDelta { chunk } = event? {
@@ -44,7 +35,11 @@ mod example {
     }
 }
 
-#[cfg(all(feature = "speech", feature = "openai", feature = "reqwest-transport"))]
+#[cfg(all(
+    feature = "speech",
+    feature = "deepgram",
+    feature = "reqwest-transport"
+))]
 #[tokio::main]
 async fn main() -> opencode_ai::Result<()> {
     let client = opencode_ai::Client::default_http();
@@ -53,10 +48,14 @@ async fn main() -> opencode_ai::Result<()> {
     Ok(())
 }
 
-#[cfg(not(all(feature = "speech", feature = "openai", feature = "reqwest-transport")))]
+#[cfg(not(all(
+    feature = "speech",
+    feature = "deepgram",
+    feature = "reqwest-transport"
+)))]
 fn main() {}
 
-#[cfg(all(test, feature = "speech", feature = "openai"))]
+#[cfg(all(test, feature = "speech", feature = "deepgram"))]
 mod tests {
     use std::sync::Arc;
 

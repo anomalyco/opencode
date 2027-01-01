@@ -23,7 +23,7 @@ use opencode_i18n::t;
 use opencode_kernel::AppEnv;
 use rune::split::{SplitSlot, slot};
 use rune::tracked::Paused;
-use rune::{Anim, El, FileDialogOptions, FileHandle, Tracked, Tx, WakeKey, Waker, el};
+use rune::{Anim, El, FileDialogOptions, FileHandle, Tracked, Tx, WakeKey, Waker, WebFile, el};
 use session_view::palette::Pal;
 
 use super::COMPOSER_INPUT_SPLIT;
@@ -44,6 +44,7 @@ const SURFACE_NAME: &str = "attachments";
 pub(super) struct AttachModule {
     attach_path: fn(&mut App, &Path),
     attach_handles: fn(&mut App, Vec<FileHandle>),
+    attach_web_files: fn(&mut App, Vec<WebFile>),
     handle_picked_file_handles: fn(&mut App, PickedHandlesResult, &mut Tx),
     upload_clipboard: fn(&mut App, String, &str, Vec<u8>),
     stage_incompatible_audio: fn(&mut App) -> bool,
@@ -62,6 +63,7 @@ fn build_module() -> AttachModule {
     AttachModule {
         attach_path: |s, path| attachments::attach_path(s, path),
         attach_handles: |s, handles| attachments::attach_handles(s, handles),
+        attach_web_files: |s, files| attachments::attach_web_files(s, files),
         handle_picked_file_handles: |s, result, tx| attachments::handle_picked_file_handles(s, result, tx),
         upload_clipboard: |s, name, mime, bytes| attachments::upload_clipboard(s, name, mime, bytes),
         stage_incompatible_audio: |s| attachments::stage_incompatible_audio(s),
@@ -87,6 +89,7 @@ mod loader {
 enum PendingAttach {
     AttachPath { path: PathBuf, origin: Box<ComposerOrigin> },
     AttachHandles { handles: Vec<FileHandle>, origin: Box<ComposerOrigin> },
+    AttachWebFiles { files: Vec<WebFile>, origin: Box<ComposerOrigin> },
     PickedHandles { handles: Vec<FileHandle>, origin: Box<ComposerOrigin> },
     UploadClipboard { name: String, mime: String, bytes: Vec<u8>, origin: Box<ComposerOrigin> },
     StageIncompatibleAudio { origin: Box<ComposerOrigin> },
@@ -98,6 +101,7 @@ impl PendingAttach {
         match self {
             Self::AttachPath { origin, .. }
             | Self::AttachHandles { origin, .. }
+            | Self::AttachWebFiles { origin, .. }
             | Self::PickedHandles { origin, .. }
             | Self::UploadClipboard { origin, .. }
             | Self::StageIncompatibleAudio { origin }
@@ -115,7 +119,7 @@ impl PendingAttach {
             Self::StageIncompatibleAudio { .. } => !shell_mode(s, false) && has_incompatible_inline_audio(s),
             Self::CancelUpload { id, .. } => Tracked::untracked(s.composer_ext.attach.queue_tracked())
                 .uploads.list().iter().any(|u| u.id == *id),
-            Self::AttachPath { .. } | Self::AttachHandles { .. } | Self::PickedHandles { .. } => {
+            Self::AttachPath { .. } | Self::AttachHandles { .. } | Self::AttachWebFiles { .. } | Self::PickedHandles { .. } => {
                 crate::dropzone::accepts_attachments(s)
             }
         }
@@ -532,6 +536,7 @@ fn replay_attach(s: &mut App, m: AttachModule, item: PendingAttach, tx: &mut Tx)
     match item {
         PendingAttach::AttachPath { path, .. } => (m.attach_path)(s, &path),
         PendingAttach::AttachHandles { handles, .. } => (m.attach_handles)(s, handles),
+        PendingAttach::AttachWebFiles { files, .. } => (m.attach_web_files)(s, files),
         PendingAttach::PickedHandles { handles, .. } => (m.handle_picked_file_handles)(s, Ok(Some(handles)), tx),
         PendingAttach::UploadClipboard { name, mime, bytes, .. } => (m.upload_clipboard)(s, name, &mime, bytes),
         PendingAttach::StageIncompatibleAudio { .. } => { let _staged = (m.stage_incompatible_audio)(s); }
@@ -614,6 +619,13 @@ pub(super) fn attach_handles(s: &mut App, handles: Vec<FileHandle>) {
     if handles.is_empty() || !crate::dropzone::accepts_attachments(s) { return; }
     let origin = Box::new(ComposerOrigin::capture(s));
     enqueue_attach(s, PendingAttach::AttachHandles { handles, origin }, None);
+}
+
+pub(super) fn attach_web_files(s: &mut App, files: Vec<WebFile>) {
+    if let Some(m) = ready_module(s) { (m.attach_web_files)(s, files); return; }
+    if files.is_empty() || !crate::dropzone::accepts_attachments(s) { return; }
+    let origin = Box::new(ComposerOrigin::capture(s));
+    enqueue_attach(s, PendingAttach::AttachWebFiles { files, origin }, None);
 }
 
 pub(super) fn handle_picked_file_handles(s: &mut App, result: PickedHandlesResult, tx: &mut Tx) {

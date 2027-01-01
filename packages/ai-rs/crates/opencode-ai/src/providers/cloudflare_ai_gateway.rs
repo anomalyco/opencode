@@ -20,6 +20,7 @@ use crate::secret::Secret;
 
 /// Configuration for Cloudflare AI Gateway.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareAiGatewayConfig {
     /// Account ID.
     pub account_id: Option<String>,
@@ -156,29 +157,6 @@ impl CloudflareAiGateway {
         }
     }
 
-    /// Set ID.
-    pub fn id(&self) -> &crate::schema::ids::ProviderId {
-        self.inner.id()
-    }
-
-    /// Set API key.
-    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.inner = self.inner.api_key(key);
-        self
-    }
-
-    /// Set no auth.
-    pub fn no_auth(mut self) -> Self {
-        self.inner = self.inner.no_auth();
-        self
-    }
-
-    /// Set auth.
-    pub fn auth(mut self, auth: AuthSource) -> Self {
-        self.inner = self.inner.auth(auth);
-        self
-    }
-
     /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         let base_url = base_url.into();
@@ -219,22 +197,6 @@ impl CloudflareAiGateway {
             self.native_passthrough = false;
         }
         self
-    }
-
-    /// Set header.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner = self.inner.header(name, value);
-        self
-    }
-
-    /// Return as provider.
-    pub fn as_provider(&self) -> &Provider {
-        &self.inner
-    }
-
-    /// Into provider.
-    pub fn into_provider(self) -> Provider {
-        self.inner
     }
 
     /// Build a language [`Model`], routing `openai/*` -> Responses, `anthropic/*` -> Messages,
@@ -344,17 +306,7 @@ impl CloudflareAiGateway {
     }
 }
 
-impl AsRef<Provider> for CloudflareAiGateway {
-    fn as_ref(&self) -> &Provider {
-        &self.inner
-    }
-}
-
-impl From<CloudflareAiGateway> for Provider {
-    fn from(provider: CloudflareAiGateway) -> Self {
-        provider.inner
-    }
-}
+impl_provider_handle_methods!(CloudflareAiGateway);
 
 impl CloudflareAiGatewayConfig {
     /// Finalize this configuration into a [`CloudflareAiGateway`] provider handle.
@@ -466,6 +418,10 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig, gateway: &str) -> P
         builder = builder.header("cf-aig-collect-log", log.to_string());
     }
 
+    #[cfg(feature = "catalog")]
+    {
+        builder = builder.catalog(crate::catalog::cloudflare_ai_gateway());
+    }
     let built = builder.build_builtin();
 
     match config.gateway_api_key {

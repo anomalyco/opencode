@@ -127,6 +127,18 @@ impl SideState {
         )
     }
 
+    /// Whether the side card is being uncovered from its leading edge as it slides into Full
+    /// panel: it already has the Full width and its trailing edge stays put, so a page still
+    /// showing a frame from before the resize keeps it against that edge, not the hidden one.
+    #[inline]
+    pub fn reveals_from_end(&self) -> bool {
+        matches!(
+            self.transition.get(),
+            crate::state::SideTransition::SlidingOpen { shown }
+                | crate::state::SideTransition::ModeSwitch { shown, .. } if shown.expanded
+        )
+    }
+
     /// Whether any width or height slot is waiting for its seeding frame to latch.
     #[inline]
     pub fn any_slot_arming(&self) -> bool {

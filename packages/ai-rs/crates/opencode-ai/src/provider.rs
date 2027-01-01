@@ -14,7 +14,7 @@ use crate::schema::events::CompactionMechanism;
 use crate::schema::ids::{ModelId, ProviderId};
 use crate::schema::options::{
     Capabilities, Compatibility, GenerationOptions, HttpOptions, ModelCost, ModelLimits,
-    ModelModalities, NativeOptions, deep_merge_json,
+    ModelModalities, NativeMap, deep_merge_json,
 };
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, HttpRequest};
@@ -24,6 +24,10 @@ pub type CustomAuthFn = Arc<dyn Fn(&mut HttpRequest, Option<&Secret>) -> Result<
 
 /// Custom per-request authentication hook (e.g. AWS SigV4 signing or Azure header rewriting).
 #[derive(Clone)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed newtype wrapper"
+)]
 pub struct CustomAuth(pub CustomAuthFn);
 
 impl fmt::Debug for CustomAuth {
@@ -53,6 +57,7 @@ pub trait AuthResolver: Send + Sync {
 
 /// How a provider authenticates outbound HTTP requests.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AuthSource {
     /// Read the first non-empty environment variable in `env_vars` when a request is sent.
     Env {
@@ -307,7 +312,7 @@ pub struct ModelDefinition {
     pub http: HttpOptions,
     /// Default portable generation options applied under each language request for this model.
     pub generation: GenerationOptions,
-    pub(crate) native_defaults: NativeOptions,
+    pub(crate) native_defaults: NativeMap,
     /// Optional token and context limits from the bundled catalog.
     pub limits: Option<ModelLimits>,
     /// Optional pricing metadata from the bundled catalog.
@@ -351,9 +356,9 @@ impl ModelDefinition {
     }
 
     /// Set default typed per-provider options applied to every language request on this model.
-    pub fn provider_options(
+    pub fn native(
         mut self,
-        options: impl Into<crate::schema::provider_options::ProviderOptions>,
+        options: impl Into<crate::schema::native_options::NativeOptions>,
     ) -> Self {
         deep_merge_json(&mut self.native_defaults, options.into().to_wire_map());
         self
@@ -379,7 +384,7 @@ struct ModelInner {
     http: HttpOptions,
     capabilities: Capabilities,
     compatibility: Compatibility,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
     generation: GenerationOptions,
     limits: Option<ModelLimits>,
     cost: Option<ModelCost>,
@@ -439,6 +444,10 @@ impl Model {
         &self.0.api
     }
 
+    pub(crate) fn route_label(&self) -> String {
+        format!("{}/{}", self.0.provider, self.0.api.name())
+    }
+
     /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
@@ -496,18 +505,13 @@ impl Model {
         &self.0.compatibility
     }
 
-    pub(crate) fn native_defaults(&self) -> &NativeOptions {
+    pub(crate) fn native_defaults(&self) -> &NativeMap {
         &self.0.native_defaults
     }
 
     /// Return default portable generation options applied under each language request.
     pub fn generation(&self) -> &GenerationOptions {
         &self.0.generation
-    }
-
-    /// Return default top p.
-    pub fn default_top_p(&self) -> Option<f64> {
-        self.0.generation.top_p
     }
 
     /// Return limits.
@@ -579,8 +583,8 @@ pub struct Provider {
     http: HttpOptions,
     capabilities: Capabilities,
     compatibility: Compatibility,
-    native_defaults: NativeOptions,
-    bundled_catalog: Option<Catalog>,
+    native_defaults: NativeMap,
+    bundled_catalog: Option<&'static Catalog>,
 }
 
 impl fmt::Debug for Provider {
@@ -628,7 +632,7 @@ impl Provider {
             http: HttpOptions::default(),
             capabilities: Capabilities::default(),
             compatibility: Compatibility::default(),
-            native_defaults: NativeOptions::new(),
+            native_defaults: NativeMap::new(),
             bundled_catalog: None,
         }
     }
@@ -641,7 +645,6 @@ impl Provider {
     /// All model IDs bundled in this provider's models.dev catalog (empty if none).
     pub fn models(&self) -> Vec<&str> {
         self.bundled_catalog
-            .as_ref()
             .map(Catalog::model_ids)
             .unwrap_or_default()
     }
@@ -690,7 +693,7 @@ impl Provider {
     pub fn auth(mut self, auth: AuthSource) -> Self {
         if matches!(auth, AuthSource::None) {
             // Keep `self.auth` and per-API overrides intact so a later `.api_key(...)` or
-            // per-request `Request::api_key(...)` still formats the key with the API's header.
+            // per-request `TextRequest::api_key(...)` still formats the key with the API's header.
             self.auth_disabled = true;
             return self;
         }
@@ -763,31 +766,27 @@ impl Provider {
         self
     }
 
-    fn default_language_definition(&self, id: &ModelId) -> ModelDefinition {
-        self.bundled_catalog
-            .as_ref()
-            .and_then(|cat| cat.model_definition(id))
-            .map(|mut def| {
-                if let Some(ref api_name) = def.api {
-                    let has_api = self
-                        .apis
-                        .get(&ApiKind::Language)
-                        .is_some_and(|list| list.iter().any(|a| a.name() == api_name));
-                    if !has_api {
-                        def.api = None;
-                    }
-                }
-                def
-            })
+    fn default_definition_for_kind(&self, kind: ApiKind, id: &ModelId) -> ModelDefinition {
+        let Some(cat) = self.bundled_catalog else {
+            return ModelDefinition::default();
+        };
+        let Some(list) = self.apis.get(&kind) else {
+            return ModelDefinition::default();
+        };
+        cat.model_definition_for_apis(list.iter().map(Api::name), id)
             .unwrap_or_default()
+    }
+
+    fn default_model_for_kind(&self, kind: ApiKind, model_id: impl Into<ModelId>) -> Result<Model> {
+        let id = model_id.into();
+        let definition = self.default_definition_for_kind(kind, &id);
+        self.model_for_kind(kind, id, definition)
     }
 
     /// Build a language [`Model`] on this provider's default (first listed) language API,
     /// consulting the provider's bundled models.dev catalog when present.
     pub fn try_model(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        let id = model_id.into();
-        let definition = self.default_language_definition(&id);
-        self.model_for_kind(ApiKind::Language, id, definition)
+        self.default_model_for_kind(ApiKind::Language, model_id)
     }
 
     /// Build a language [`Model`] selecting an explicit API name and/or overrides.
@@ -799,10 +798,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Language, model_id, definition)
     }
 
-    /// Build a speech [`Model`] on this provider's default speech API.
+    /// Build a speech [`Model`] on this provider's default speech API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "speech")]
     pub fn try_speech(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Speech, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Speech, model_id)
     }
 
     /// Build a speech [`Model`] selecting an explicit API name and/or overrides.
@@ -815,10 +815,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Speech, model_id, definition)
     }
 
-    /// Build a transcription [`Model`] on this provider's default transcription API.
+    /// Build a transcription [`Model`] on this provider's default transcription API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "transcription")]
     pub fn try_transcription(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Transcription, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Transcription, model_id)
     }
 
     /// Build a transcription [`Model`] selecting an explicit API name and/or overrides.
@@ -831,10 +832,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Transcription, model_id, definition)
     }
 
-    /// Build an embedding [`Model`] on this provider's default embedding API.
+    /// Build an embedding [`Model`] on this provider's default embedding API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "embedding")]
     pub fn try_embedding(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Embedding, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Embedding, model_id)
     }
 
     /// Build an embedding [`Model`] selecting an explicit API name and/or overrides.
@@ -847,10 +849,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Embedding, model_id, definition)
     }
 
-    /// Build a decision [`Model`] on this provider's default decision API.
+    /// Build a decision [`Model`] on this provider's default decision API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "decision")]
     pub fn try_decision(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Decision, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Decision, model_id)
     }
 
     /// Build a decision [`Model`] selecting an explicit API name and/or overrides.
@@ -863,10 +866,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Decision, model_id, definition)
     }
 
-    /// Build an image [`Model`] on this provider's default image API.
+    /// Build an image [`Model`] on this provider's default image API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "image")]
     pub fn try_image(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Image, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Image, model_id)
     }
 
     /// Build an image [`Model`] selecting an explicit API name and/or overrides.
@@ -879,10 +883,11 @@ impl Provider {
         self.model_for_kind(ApiKind::Image, model_id, definition)
     }
 
-    /// Build a video [`Model`] on this provider's default video API.
+    /// Build a video [`Model`] on this provider's default video API,
+    /// consulting the provider's bundled models.dev catalog when present.
     #[cfg(feature = "video")]
     pub fn try_video(&self, model_id: impl Into<ModelId>) -> Result<Model> {
-        self.model_for_kind(ApiKind::Video, model_id, ModelDefinition::default())
+        self.default_model_for_kind(ApiKind::Video, model_id)
     }
 
     /// Build a video [`Model`] selecting an explicit API name and/or overrides.
@@ -897,9 +902,37 @@ impl Provider {
 
     /// Resolve the default language model on a statically-guaranteed typed built-in provider.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
+    }
+
+    /// Resolve the default model for a statically-guaranteed modality on a typed built-in
+    /// provider, consulting the bundled models.dev catalog restricted to that kind's APIs.
+    #[cfg(all(
+        any_provider,
+        any(
+            feature = "image",
+            feature = "video",
+            feature = "speech",
+            feature = "transcription",
+            feature = "embedding",
+            feature = "decision",
+        )
+    ))]
+    pub(crate) fn expect_default_model_for_kind(
+        &self,
+        kind: ApiKind,
+        model_id: impl Into<ModelId>,
+        context: &'static str,
+    ) -> Model {
+        let id = model_id.into();
+        let definition = self.default_definition_for_kind(kind, &id);
+        self.expect_model_for_kind(kind, id, definition, context)
     }
 
     /// Resolve a model on a statically-guaranteed modality/API for typed built-in providers.
@@ -907,6 +940,10 @@ impl Provider {
     /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
     /// handles (which only expose modalities/APIs they register) route through this helper.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,
@@ -1146,8 +1183,8 @@ pub struct ProviderBuilder {
     http: HttpOptions,
     capabilities: Capabilities,
     compatibility: Compatibility,
-    native_defaults: NativeOptions,
-    bundled_catalog: Option<Catalog>,
+    native_defaults: NativeMap,
+    bundled_catalog: Option<&'static Catalog>,
 }
 
 impl ProviderBuilder {
@@ -1184,7 +1221,7 @@ impl ProviderBuilder {
     }
 
     #[cfg(feature = "catalog")]
-    pub(crate) fn catalog(mut self, catalog: Catalog) -> Self {
+    pub(crate) fn catalog(mut self, catalog: &'static Catalog) -> Self {
         self.bundled_catalog = Some(catalog);
         self
     }
@@ -1241,7 +1278,7 @@ impl ProviderBuilder {
     }
 
     #[cfg(any(feature = "amazon-bedrock", feature = "google-vertex"))]
-    pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
+    pub(crate) fn native_defaults(mut self, defaults: NativeMap) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self
     }
@@ -1669,16 +1706,16 @@ mod tests {
     #[test]
     fn builtin_provider_api_defaults_yield_to_caller_overrides() {
         use crate::providers::{
-            azure::Azure, cloudflare_ai_gateway::CloudflareAiGateway, typesafe_ai::TypeSafeAi,
+            azure::Azure, cloudflare_ai_gateway::CloudflareAiGateway, typesafe_ai::TypesafeAi,
             vercel_ai_gateway::VercelAiGateway,
         };
-        use crate::{Client, Request};
+        use crate::{Client, TextRequest};
 
         let client = Client::default();
 
         // Vercel AI Gateway: `anthropic-version` default vs caller `.header(...)`.
         let vg_default = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 VercelAiGateway::from_env()
                     .api_key("k")
                     .messages("anthropic/claude-sonnet-4-6"),
@@ -1694,7 +1731,7 @@ mod tests {
             Some("2023-06-01")
         );
         let vg_custom = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 VercelAiGateway::from_env()
                     .api_key("k")
                     .header("anthropic-version", "2024-01-01")
@@ -1713,7 +1750,7 @@ mod tests {
 
         // Cloudflare AI Gateway: `cf-aig-gateway-id` default vs caller `.header(...)`.
         let cf_default = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 CloudflareAiGateway::account("acct")
                     .gateway_id("gw")
                     .build()
@@ -1731,7 +1768,7 @@ mod tests {
             Some("gw")
         );
         let cf_custom = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 CloudflareAiGateway::account("acct")
                     .gateway_id("gw")
                     .build()
@@ -1752,7 +1789,7 @@ mod tests {
 
         // TypeSafeAI: `typesafe-danger-zone-images` default vs caller `.header(...)`.
         assert_eq!(
-            TypeSafeAi::from_env()
+            TypesafeAi::from_env()
                 .decision("system-one")
                 .headers()
                 .get("typesafe-danger-zone-images")
@@ -1760,7 +1797,7 @@ mod tests {
             Some("true")
         );
         assert_eq!(
-            TypeSafeAi::from_env()
+            TypesafeAi::from_env()
                 .header("typesafe-danger-zone-images", "false")
                 .decision("system-one")
                 .headers()

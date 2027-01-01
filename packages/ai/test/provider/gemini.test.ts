@@ -95,6 +95,27 @@ describe("Gemini route", () => {
     }),
   )
 
+  it.effect("maps cache none to top-level cacheControl on google only", () =>
+    Effect.gen(function* () {
+      const disabled = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "none" }))
+      const auto = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "auto" }))
+      const unset = yield* compileRequest(ai.request({ model, prompt: "Hi" }))
+      const other = yield* compileRequest(
+        ai.request({
+          model: languageModel({ id: "gemini-2.5-flash", provider: "opencode", api: geminiApi }),
+          prompt: "Hi",
+          cache: "none",
+        }),
+      )
+
+      expect(disabled.body.cacheControl).toEqual({ mode: "OFF" })
+      expect(disabled.body.generationConfig).toBeUndefined()
+      expect(auto.body).not.toHaveProperty("cacheControl")
+      expect(unset.body).not.toHaveProperty("cacheControl")
+      expect(other.body).not.toHaveProperty("cacheControl")
+    }),
+  )
+
   it.effect("fits the thinking budget to half the output limit", () =>
     Effect.gen(function* () {
       const thinkingBudget = (budget: number, maxTokens = 32_000) =>
@@ -1016,6 +1037,28 @@ describe("Gemini route", () => {
     }),
   )
 
+  it.effect("preserves unmodeled usageMetadata fields in usage.native", () =>
+    Effect.gen(function* () {
+      const usageMetadata = {
+        promptTokenCount: 8,
+        candidatesTokenCount: 1,
+        totalTokenCount: 9,
+        promptTokensDetails: [{ modality: "TEXT", tokenCount: 8 }],
+        candidatesTokensDetails: [{ modality: "TEXT", tokenCount: 1 }],
+        serviceTier: "STANDARD",
+        trafficType: "ON_DEMAND",
+        opencode: { billing_source: "balance", list_cost: 0.0000049 },
+      }
+      const body = sseEvents({
+        candidates: [{ content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+        usageMetadata,
+      })
+      const response = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.usage?.native).toEqual({ google: usageMetadata })
+    }),
+  )
+
   it.effect("parses text, reasoning, and usage stream fixtures", () =>
     Effect.gen(function* () {
       const body = sseEvents(
@@ -1777,6 +1820,37 @@ describe("Gemini route", () => {
     }),
   )
 
+  it.effect("surfaces non-empty candidate finishMessage as finish.detail", () =>
+    Effect.gen(function* () {
+      const withMessage = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({
+              candidates: [{ finishReason: "ESCALATION", finishMessage: "Filtered by escalation rule." }],
+            }),
+          ),
+        ),
+      )
+      const emptyMessage = yield* ai.generate(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents({
+              candidates: [{ finishReason: "SAFETY", finishMessage: "" }],
+            }),
+          ),
+        ),
+      )
+
+      expect(withMessage.finish).toEqual({
+        reason: "content-filter",
+        raw: "ESCALATION",
+        detail: "Filtered by escalation rule.",
+      })
+      expect(emptyMessage.finish).toEqual({ reason: "content-filter", raw: "SAFETY" })
+      expect("detail" in emptyMessage.finish).toBe(false)
+    }),
+  )
+
   it.effect("preserves candidate-less prompt safety blocks as content-filter outcomes", () =>
     Effect.gen(function* () {
       const blocked = yield* generateResponse(request).pipe(
@@ -1832,6 +1906,8 @@ describe("Gemini route", () => {
         ["IMAGE_PROHIBITED_CONTENT", "content-filter"],
         ["IMAGE_RECITATION", "content-filter"],
         ["LANGUAGE", "content-filter"],
+        ["ESCALATION", "content-filter"],
+        ["PUP_LIMITED_DISABLED", "content-filter"],
         ["IMAGE_OTHER", "unknown"],
       ] as const
 

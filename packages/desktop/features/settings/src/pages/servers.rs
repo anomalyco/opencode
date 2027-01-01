@@ -241,7 +241,7 @@ pub fn status_mark(p: &Pal, ind: Indicator) -> El {
         Indicator::Unreachable => dot(widgets::status_ink(p, "failed")),
         Indicator::Unknown => dot(p.icon_faint),
         Indicator::Auth => slot().label_static(t!("server.status.authentication")).child(icon(&ic::LOCK, 12.0).color(p.icon_muted)),
-        Indicator::Connecting => slot().label_static(t!("server.status.connecting")).child(rune_kit::Loader::new().size(12.0).build(&kit(p))),
+        Indicator::Connecting => slot().label_static(t!("server.status.connecting")).child(widgets::loader().size(12.0).build(&kit(p))),
         Indicator::Incompatible => icon(&ic::WARNING, 16.0).color(p.v1_icon_warning),
     }
 }
@@ -309,11 +309,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let single = servers.len() <= 1;
     let sections = if single {
         match servers.first() {
-            Some(own) => {
-                let conn = connection_row(s, p, own, false);
-                let shells = own.availability.pages_connection().is_some().then(|| shell_row(s, p, own, "settings-shell"));
-                servers_single_sections(p, conn, shells)
-            }
+            Some(own) => servers_single_sections(p, connection_row(s, p, own, false), None),
             None => Vec::new(),
         }
     } else {
@@ -325,13 +321,21 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     servers_page_frame(s, p, single, add, sections)
 }
 
-fn shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, target: &str) -> Vec<El> {
+/// Terminal shell row for the currently selected reachable server, rendered on Settings › Terminal.
+pub(crate) fn selected_shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<(&'static str, El)> {
+    let server = inventory::selected(s);
+    server.availability.pages_connection()?;
     let st = s.settings_pages().servers.shells.get(&server.key).cloned().unwrap_or_default();
     let key = server.key.clone();
     let control = with_prefixed_key("settings-shell-select-", server.key.as_str(), |anchor| {
         select_cb(s, p, anchor, t!("settings.general.row.shell.title"), options(&st), &st.current, move |s, value, _| set_shell(s, &key, value))
     });
-    super::rows(s, p, 20.0, vec![(target, setting(p, target, t!("settings.general.row.shell.title"), t!("settings.general.row.shell.description"), control))])
+    let desc = if count(s) > 1 {
+        format!("{} ({})", t!("settings.general.row.shell.description"), server.name)
+    } else {
+        t!("settings.general.row.shell.description").to_owned()
+    };
+    Some(("settings-shell", setting(p, "settings-shell", t!("rune.settings.terminal.row.shell"), &desc, control)))
 }
 
 fn card(p: &Pal, rows: Vec<El>) -> El {
@@ -355,14 +359,15 @@ fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
 }
 
 #[inline(never)]
-fn plugin_server_row_wrap(s: &dyn SettingsHost, p: &Pal, server_key: &ServerKey, rec_name: &str, hidden: bool) -> El {
-    let drawn = s.plugin_server_row(p, server_key.as_str()).unwrap_or_else(|| text(rec_name.to_owned()).font(BODY_MED.lh(16.0)).color(p.text));
-    let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
-    with_prefixed_key("settings-server-row-", server_key.as_str(), |k| col().key(k)).w_full().py(20.0).child(drawn)
+fn plugin_fallback_row_frame(p: &Pal, server: &Server, name: &str, hidden: bool, dots: El) -> El {
+    let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
+    row().w_full().gap(16.0).center_y()
+        .child(server_lead(p, server.health.as_ref(), name.to_owned(), server.address(), badge, hidden))
+        .child(dots)
 }
 
 #[inline(never)]
-fn http_server_row_wrap(server_key: &ServerKey, inner: El) -> El {
+fn server_row_wrap(server_key: &ServerKey, inner: El) -> El {
     with_prefixed_key("settings-server-row-", server_key.as_str(), |k| col().key(k)).w_full().py(20.0).child(inner)
 }
 
@@ -370,12 +375,24 @@ fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server:
     let shell_key = shell_menu.then(|| server.key.clone());
     let hidden = s.server_is_hidden(&server.key);
     match &server.kind {
-        Kind::Plugin(rec) => plugin_server_row_wrap(s, p, &server.key, &rec.name, hidden),
+        Kind::Plugin(rec) => {
+            let inner = match s.plugin_server_row(p, server.key.as_str()) {
+                Some(drawn) => if hidden { drawn.opacity(0.6) } else { drawn },
+                None => {
+                    let name = if rec.name.is_empty() { server.name.as_str() } else { rec.name.as_str() };
+                    let anchor = format!("settings-server-menu-{}", server.key.as_str());
+                    let open = s.popup().open_at(&anchor);
+                    let dots = server_dots::<H>(p, anchor, name, server.key.clone(), None, shell_key, open);
+                    plugin_fallback_row_frame(p, server, name, hidden, dots)
+                }
+            };
+            server_row_wrap(&server.key, inner)
+        }
         Kind::Http(http) => {
             let key = ServerConn::http_server(&http.url).map_or_else(|| ServerKey::new(&http.url), |c| c.key());
             let health = s.server_health(&key);
             let open = with_prefixed_key("settings-server-menu-", &http.url, |k| s.popup().open_at(k));
-            http_server_row_wrap(&server.key, http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
+            server_row_wrap(&server.key, http_row_with::<H>(p, http, health.as_ref(), shell_key, open, hidden))
         }
         Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden),
     }
@@ -445,7 +462,7 @@ fn build_server_menu(s: &dyn SettingsHost, server_key: &ServerKey, http_url: Opt
     }
     let sign_out = match http_url {
         Some(url) => s.is_page_server(url),
-        None => s.can_page_sign_out(),
+        None => is_own && s.can_page_sign_out(),
     };
     let menu = if sign_out { menu.separator().item(Item::new("sign-out", t!("rune.web.signOut"))) } else { menu };
     (menu, opts)

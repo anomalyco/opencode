@@ -102,7 +102,7 @@ impl Inner {
         }
         let more = tui.data.read(|state| match next {
             true => state.has_newer_messages(&session),
-            false => state.has_more_messages(&session),
+            false => super::messages::list::has_more_history(state, &session),
         });
         if !more {
             return;
