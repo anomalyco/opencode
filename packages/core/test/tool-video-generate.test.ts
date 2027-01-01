@@ -69,7 +69,7 @@ const it = testEffect(
     Layer.succeed(
       Generate.Service,
       Generate.Service.of({
-        text: () => Effect.succeed(""),
+        text: () => Effect.succeed({ text: "" }),
         speech: () => Effect.die("unused"),
         image: () => Effect.die("unused"),
         decisions: (input) =>

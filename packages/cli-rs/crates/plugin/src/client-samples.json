@@ -63,7 +63,7 @@
 "message.list":{"sessionID":"s0","limit":2,"order":"asc","cursor":"s1","type":"agent-switched"},
 "model.list":{"location":{"directory":"s3"},"types":["chat"]},
 "model.default":{"location":{"directory":"s3"}},
-"experimental.generate.text":{"prompt":"s0","model":{"id":"s2","providerID":"s2","variant":"s2"}},
+"generate.text":{"prompt":"s0","system":"s0","schema":{"key":"any"},"model":{"id":"s1","providerID":"s1","variant":"s1"}},
 "experimental.generate.image":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"prompt":"s0","images":[{"data":"s2","mime":"s2","name":"s2"}],"n":2,"aspect":"s0","resolution":"1K"},
 "experimental.generate.speech":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"text":"s0","voice":"s0","format":"s0","speed":1.5,"language":"s0","instructions":"s0"},
 "experimental.generate.transcription":{"model":{"id":"s1","providerID":"s1","variant":"s1"},"audio":{"data":"s1","mime":"s1","name":"s1"},"images":[{"data":"s2","mime":"s2","name":"s2"}],"language":"s0","prompt":"s0","timestamps":"segment"},

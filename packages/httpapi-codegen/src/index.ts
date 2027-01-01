@@ -131,6 +131,8 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
      * Endpoints added after the move have no old path to keep.
      */
     readonly aliases?: ReadonlySet<string>
+    /** Explicit `from -> to` dotted client paths kept as deprecated aliases (for example after graduating). */
+    readonly aliasMap?: Readonly<Record<string, string>>
   },
 ): Contract {
   const endpoints: Array<Endpoint> = []
@@ -340,11 +342,12 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
   }
   visit(groupTree(groups), [])
   const shipped = options?.aliases
-  if (shipped === undefined) return { groups }
-  const aliases = groups.flatMap((group) =>
+  const mapped = options?.aliasMap
+  if (shipped === undefined && mapped === undefined) return { groups }
+  const aliases: Array<Alias> = groups.flatMap((group) =>
     group.endpoints.flatMap((endpoint): Array<Alias> => {
       const previous = unnamespaced.get(endpoint)
-      if (previous === undefined) return []
+      if (previous === undefined || shipped === undefined) return []
       const from = [...previous.path, ...endpoint.clientPath]
       if (!shipped.has(from.join("."))) return []
       return [
@@ -358,6 +361,21 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
       ]
     }),
   )
+  for (const [fromKey, toKey] of Object.entries(mapped ?? {})) {
+    const match = groups
+      .flatMap((group) => group.endpoints.map((endpoint) => ({ group, endpoint })))
+      .find(({ group, endpoint }) => [...group.path, ...endpoint.clientPath].join(".") === toKey)
+    if (match === undefined) throw new GenerationError({ reason: `Client alias target not found: ${toKey}` })
+    const from = fromKey.split(".")
+    const fromGroup = from.slice(0, from.length - match.endpoint.clientPath.length).join(".")
+    aliases.push({
+      from,
+      to: [...match.group.path, ...match.endpoint.clientPath],
+      fromGroup,
+      group: match.group,
+      endpoint: match.endpoint,
+    })
+  }
   const paths = groups.flatMap((group) => group.endpoints.map((endpoint) => [...group.path, ...endpoint.clientPath]))
   for (const alias of aliases) {
     const key = alias.from.join("\0")

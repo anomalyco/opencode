@@ -1,5 +1,5 @@
 import type { OpenCodeClient } from "@opencode/client"
-import type { CredentialApi, ExperimentalGenerateApi, PluginApi } from "@opencode/client/promise/api"
+import type { CredentialApi, ExperimentalGenerateApi, GenerateApi, PluginApi } from "@opencode/client/promise/api"
 import type { Location } from "@opencode/schema/location"
 import type { PluginOptions } from "../options.js"
 import type { App } from "../app.js"
@@ -50,8 +50,7 @@ export interface Context {
   readonly integration: IntegrationDomain
   readonly mcp: MCPDomain
   readonly model: ModelDomain
-  /** @deprecated Use `experimental.generate.text`. */
-  readonly generate: Pick<ExperimentalGenerateApi, "text">
+  readonly generate: Pick<GenerateApi, "text">
   readonly permission: PermissionDomain
   readonly plugin: Pick<PluginApi, "list">
   readonly provider: ProviderDomain

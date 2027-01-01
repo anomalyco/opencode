@@ -30,7 +30,7 @@ const imageProvider = (requests: ImageRequest[]) =>
   Layer.succeed(
     Generate.Service,
     Generate.Service.of({
-      text: () => Effect.succeed(""),
+      text: () => Effect.succeed({ text: "" }),
       speech: () => Effect.die("unused"),
       image: (input) => {
         const result: ImageResult = { images: [{ type: "image", data: PNG, mime: "image/png" }] }
@@ -51,7 +51,7 @@ const videoProvider = (starts: Generate.VideoInput[]) =>
   Layer.succeed(
     Generate.Service,
     Generate.Service.of({
-      text: () => Effect.succeed(""),
+      text: () => Effect.succeed({ text: "" }),
       speech: () => Effect.die("unused"),
       image: () => Effect.die("unused"),
       decisions: () => Effect.die("unused"),

@@ -18,11 +18,11 @@ const generate = makeLocationNode({
       return Generate.Service.of({
         text: () =>
           config.entries().pipe(
-            Effect.map((entries) =>
-              JSON.stringify({
+            Effect.map((entries) => ({
+              text: JSON.stringify({
                 model: Config.latest(entries, "model"),
               }),
-            ),
+            })),
           ),
         image: () => Effect.die("unused"),
         decisions: () => Effect.die("unused"),
@@ -71,6 +71,9 @@ it.live("uses base configuration without depending on process.cwd()", () =>
     )
 
     expect(global).not.toBe(process.cwd())
+    expect(yield* request(handler, new URL("http://opencode.local/api/generate/text"))).toEqual({
+      model: { providerID: "base", model: "default" },
+    })
     expect(yield* request(handler, new URL("http://opencode.local/api/experimental/generate/text"))).toEqual({
       model: { providerID: "base", model: "default" },
     })

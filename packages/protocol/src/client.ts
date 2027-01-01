@@ -84,7 +84,6 @@ export const deprecatedClientPaths = new Set([
   "file.write",
   "generate.decisions",
   "generate.image",
-  "generate.text",
   "integration.wellknown.add",
   "mcp.add",
   "mcp.client.token",
@@ -112,6 +111,7 @@ export const promiseOmitEndpoints = new Set([
   "mcp.client",
   "device.link",
   "browser.tunnel",
+  "generate.textExperimental",
   "generate.textLegacy",
 ])
 export const effectOmitEndpoints = new Set([
@@ -126,5 +126,11 @@ export const effectOmitEndpoints = new Set([
   "mcp.client",
   "device.link",
   "browser.tunnel",
+  "generate.textExperimental",
   "generate.textLegacy",
 ])
+
+// Graduated endpoints that keep their old namespaced client path as a deprecated alias for one minor.
+export const graduatedClientAliases: Readonly<Record<string, string>> = {
+  "experimental.generate.text": "generate.text",
+}

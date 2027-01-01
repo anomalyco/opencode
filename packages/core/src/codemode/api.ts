@@ -81,6 +81,7 @@ export const allowed = [
   "GET /api/plugin",
   "POST /api/plugin/check",
   // Generation (excluding the deprecated `POST /api/experimental/generate`), and the stored blobs it returns.
+  "POST /api/generate/text",
   "* /api/experimental/generate/*",
   "* /api/experimental/blob*",
 ] as const

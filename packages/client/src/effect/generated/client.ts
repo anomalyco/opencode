@@ -127,8 +127,8 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
-  ExperimentalGenerateTextInput,
-  ExperimentalGenerateTextOutput,
+  GenerateTextInput,
+  GenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
   ExperimentalGenerateSpeechInput,
@@ -1101,14 +1101,17 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
   default: EndpointModelDefault(raw),
 })
 
-const EndpointExperimentalGenerateText =
-  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTextInput) =>
-    preserveEffect<ExperimentalGenerateTextOutput>()(
-      raw["generate.text"]({ payload: { prompt: input["prompt"], model: input["model"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
+const EndpointGenerateText = (raw: RawClient["server.generate"]) => (input: GenerateTextInput) =>
+  preserveEffect<GenerateTextOutput>()(
+    raw["generate.text"]({
+      payload: { prompt: input["prompt"], system: input["system"], schema: input["schema"], model: input["model"] },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const adaptGroupGenerate = (raw: RawClient["server.generate"]) => ({ text: EndpointGenerateText(raw) })
 
 const EndpointExperimentalGenerateImage =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateImageInput) =>
@@ -1204,7 +1207,6 @@ const EndpointExperimentalGenerateDecisions =
     )
 
 const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
-  text: EndpointExperimentalGenerateText(raw),
   image: EndpointExperimentalGenerateImage(raw),
   speech: EndpointExperimentalGenerateSpeech(raw),
   transcription: EndpointExperimentalGenerateTranscription(raw),
@@ -2636,6 +2638,7 @@ const adaptClient = (raw: RawClient) => {
     },
     message: adaptGroupMessage(raw["server.message"]),
     model: adaptGroupModel(raw["server.model"]),
+    generate: adaptGroupGenerate(raw["server.generate"]),
     provider: adaptGroupProvider(raw["server.provider"]),
     integration: adaptGroupIntegration(raw["server.integration"]),
     mcp: adaptGroupMcp(raw["server.mcp"]),
@@ -2686,10 +2689,8 @@ const adaptClient = (raw: RawClient) => {
       /** @deprecated Use `client.experimental.session.log`. Removed in the next minor. */
       log: client.experimental.session.log,
     },
-    /** @deprecated Use `client.experimental.generate`. Removed in the next minor. */
     generate: {
-      /** @deprecated Use `client.experimental.generate.text`. Removed in the next minor. */
-      text: client.experimental.generate.text,
+      ...client.generate,
       /** @deprecated Use `client.experimental.generate.image`. Removed in the next minor. */
       image: client.experimental.generate.image,
       /** @deprecated Use `client.experimental.generate.decisions`. Removed in the next minor. */
@@ -2750,6 +2751,14 @@ const adaptClient = (raw: RawClient) => {
       ...client.config,
       /** @deprecated Use `client.experimental.config.update`. Removed in the next minor. */
       update: client.experimental.config.update,
+    },
+    experimental: {
+      ...client.experimental,
+      generate: {
+        ...client.experimental.generate,
+        /** @deprecated Use `client.generate.text`. Removed in the next minor. */
+        text: client.generate.text,
+      },
     },
   }
 }

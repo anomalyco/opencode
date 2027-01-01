@@ -79,7 +79,6 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const vcs = yield* Vcs.Service
   const websearch = yield* WebSearch.Service
   const generate = yield* Generate.Service
-  const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
   const pushList = yield* PushList.Service
@@ -318,7 +317,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         read: (input) => persistentPty.read(input.sessionID, input.lines),
       },
       generate: {
-        text: generateText,
+        text: generate.text,
         image: generate.image,
         decisions: generate.decisions,
         transcription: generate.transcription,
@@ -381,7 +380,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       },
     },
     generate: {
-      text: generateText,
+      text: generate.text,
     },
     integration: {
       list: (input) => fromLocation(input, Integration.Service, integration, (integration) => integration.list()),

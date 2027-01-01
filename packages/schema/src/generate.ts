@@ -3,10 +3,12 @@ export * as Generate from "./generate.js"
 import { Schema } from "effect"
 import { BlobStore } from "./blob-store.js"
 import { descending } from "./identifier.js"
+import { FinishReason } from "./llm.js"
 import { Model } from "./model.js"
 import { Money } from "./money.js"
 import { Base64 } from "./prompt.js"
 import { PositiveInt, optional, statics } from "./schema.js"
+import { TokenUsage } from "./token-usage.js"
 
 const description = (text: string) => ({ description: text })
 
@@ -32,6 +34,27 @@ export const Usage = Schema.Struct({
   input: Schema.Finite.pipe(optional),
   output: Schema.Finite.pipe(optional),
 }).annotate({ identifier: "Generate.Usage", description: "Token counts, when the provider reports them" })
+
+// ---------------------------------------------------------------------------
+// Text
+// ---------------------------------------------------------------------------
+
+export interface TextRequest extends Schema.Schema.Type<typeof TextRequest> {}
+export const TextRequest = Schema.Struct({
+  prompt: Schema.String,
+  system: Schema.String.pipe(optional),
+  schema: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
+  model: Model.Ref.pipe(optional),
+}).annotate({ identifier: "Generate.TextRequest" })
+
+export interface TextResult extends Schema.Schema.Type<typeof TextResult> {}
+export const TextResult = Schema.Struct({
+  text: Schema.String,
+  output: Schema.Unknown.pipe(optional),
+  finish: FinishReason.pipe(optional),
+  cost: Money.USD.pipe(optional),
+  tokens: TokenUsage.Info.pipe(optional),
+}).annotate({ identifier: "Generate.TextResult" })
 
 export const Native = Schema.Record(Schema.String, Schema.Unknown).annotate({
   identifier: "Generate.Native",

@@ -97,7 +97,7 @@ it.effect("loads dynamic AI SDK models", () =>
       model: Ref.make({ providerID: selected.providerID, id: selected.id }),
     })
 
-    expect(result).toBe("OK")
+    expect(result.text).toBe("OK")
   }),
 )
 
@@ -123,7 +123,7 @@ retryIt.effect("retries a stateless call the provider never received", () =>
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* llm.wait(1)
     yield* TestClock.adjust("3 seconds")
-    expect(yield* Fiber.join(result)).toBe("Fresh answer")
+    expect((yield* Fiber.join(result)).text).toBe("Fresh answer")
     const requests = yield* llm.requests()
     expect(requests).toHaveLength(2)
     expect(requests[1]).toBe(requests[0])
@@ -262,10 +262,12 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
         expect(
-          yield* generate.text({
-            prompt: "Return exactly OK",
-            model: Ref.make({ providerID: selected.providerID, id: selected.id }),
-          }),
+          (
+            yield* generate.text({
+              prompt: "Return exactly OK",
+              model: Ref.make({ providerID: selected.providerID, id: selected.id }),
+            })
+          ).text,
         ).toBe("OK")
       }
     }).pipe(

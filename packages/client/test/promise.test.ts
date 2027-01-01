@@ -13,6 +13,7 @@ test("exposes every standard HTTP API group", () => {
     "session",
     "message",
     "model",
+    "generate",
     "provider",
     "integration",
     "mcp",
@@ -33,7 +34,6 @@ test("exposes every standard HTTP API group", () => {
     "debug",
     "websearch",
     "config",
-    "generate",
     "voice",
     "migration",
     "usage",
@@ -136,14 +136,6 @@ test("nests a method under client.experimental exactly when its route is experim
         await visit(value, [...path, name])
         continue
       }
-      const target = [...path, name].reduce<unknown>(
-        (parent, key) => (parent as Record<string, unknown> | undefined)?.[key],
-        client.experimental,
-      )
-      if (path[0] !== "experimental" && target === value) {
-        deprecated.push([...path, name].join("."))
-        continue
-      }
       url = undefined
       const result: unknown = value(input)
       if (typeof result === "object" && result !== null && Symbol.asyncIterator in result) {
@@ -154,7 +146,28 @@ test("nests a method under client.experimental exactly when its route is experim
       } else await Promise.resolve(result).catch(() => undefined)
       const method = [...path, name].join(".")
       if (url === undefined) throw new Error(`${method} did not send a request`)
-      routes.push({ method, experimentalRoute: url.pathname.startsWith("/api/experimental/") })
+      const experimentalRoute = url.pathname.startsWith("/api/experimental/")
+      if (path[0] !== "experimental" && experimentalRoute) {
+        const target = [...path, name].reduce<unknown>(
+          (parent, key) => (parent as Record<string, unknown> | undefined)?.[key],
+          client.experimental,
+        )
+        if (target === value) {
+          deprecated.push(method)
+          continue
+        }
+      }
+      if (path[0] === "experimental" && !experimentalRoute) {
+        const target = [...path.slice(1), name].reduce<unknown>(
+          (parent, key) => (parent as Record<string, unknown> | undefined)?.[key],
+          client,
+        )
+        if (target === value) {
+          deprecated.push(method)
+          continue
+        }
+      }
+      routes.push({ method, experimentalRoute })
     }
   }
   await visit(client, [])
@@ -168,12 +181,12 @@ test("nests a method under client.experimental exactly when its route is experim
   // Pre-experimental paths kept as deprecated aliases until the next minor.
   expect(deprecated.toSorted()).toEqual([
     "config.update",
+    "experimental.generate.text",
     "file.unwatch",
     "file.watch",
     "file.write",
     "generate.decisions",
     "generate.image",
-    "generate.text",
     "integration.wellknown.add",
     "mcp.add",
     "mcp.client.token",
@@ -392,9 +405,12 @@ test("generate.text uses the locationless public contract", async () => {
     },
   })
 
-  expect(await client.experimental.generate.text({ prompt: "ping" })).toEqual({ text: "pong" })
-  expect(request?.url).toBe("http://localhost:3000/api/experimental/generate/text")
+  expect(await client.generate.text({ prompt: "ping" })).toEqual({ text: "pong" })
+  expect(request?.url).toBe("http://localhost:3000/api/generate/text")
   expect(await request?.json()).toEqual({ prompt: "ping" })
+
+  expect(await client.experimental.generate.text({ prompt: "ping" })).toEqual({ text: "pong" })
+  expect(request?.url).toBe("http://localhost:3000/api/generate/text")
 })
 
 test("websearch.query uses the public HTTP contract", async () => {

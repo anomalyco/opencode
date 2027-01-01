@@ -2284,6 +2284,14 @@ declare module "opencode:plugin" {
     }>
   }
 
+  export type GenerateTextResult = {
+    text: string
+    output?: unknown
+    finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+    cost?: MoneyUSD
+    tokens?: TokenUsageInfo
+  }
+
   export type GenerateTranscriptionResult = {
     text: string
     language?: string
@@ -5264,12 +5272,6 @@ declare module "opencode:plugin" {
           language?: string
           instructions?: string
         }) => Promise<string>
-        text: (input: {
-          prompt: string
-          model?: ModelRef | null
-        }) => Promise<{
-          text: string
-        }>
         transcription: (input: {
           model: ModelRef
           audio: GenerateFile
@@ -5672,6 +5674,14 @@ declare module "opencode:plugin" {
         location: LocationPublicRef
         data: FormInfo[]
       }>
+    }
+    generate: {
+      text: (input: {
+        prompt: string
+        system?: string
+        schema?: Record<string, unknown>
+        model?: ModelRef
+      }) => Promise<GenerateTextResult>
     }
     integration: {
       command: {

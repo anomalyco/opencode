@@ -1,5 +1,4 @@
 import { Generate } from "@opencode/schema/generate"
-import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
@@ -24,24 +23,30 @@ const errors = [
 ]
 
 const textContract = {
-  payload: Schema.Struct({
-    prompt: Schema.String,
-    model: Model.Ref.pipe(Schema.optional),
-  }),
-  success: Schema.Struct({
-    data: Schema.Struct({ text: Schema.String }),
-  }).annotate({ identifier: "GenerateTextResponse" }),
+  payload: Generate.TextRequest,
+  success: Schema.Struct({ data: Generate.TextResult }).annotate({ identifier: "GenerateTextResponse" }),
   error: errors,
 }
 
 export const GenerateGroup = HttpApiGroup.make("server.generate")
   .add(
-    HttpApiEndpoint.post("generate.text", "/api/experimental/generate/text", textContract).annotateMerge(
+    HttpApiEndpoint.post("generate.text", "/api/generate/text", textContract).annotateMerge(
       OpenApi.annotations({
-        identifier: "experimental.generate.text",
+        identifier: "generate.text",
         summary: "Generate text",
         description:
-          "Run one stateless model generation using the server's base configuration and return the assistant text. Uses the base configuration's default model when none is specified.",
+          "Run one stateless model generation using the server's base configuration and return the result. Uses the base configuration's default model when none is specified.",
+      }),
+    ),
+  )
+  // Kept for one minor after graduating to /api/generate/text; omitted from generated clients (aliased instead).
+  .add(
+    HttpApiEndpoint.post("generate.textExperimental", "/api/experimental/generate/text", textContract).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.text",
+        summary: "Generate text (deprecated path)",
+        description: "Deprecated alias of POST /api/generate/text. Removed in the next minor.",
+        deprecated: true,
       }),
     ),
   )
@@ -51,7 +56,7 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
       OpenApi.annotations({
         identifier: "experimental.generate.textLegacy",
         summary: "Generate text (deprecated path)",
-        description: "Deprecated alias of POST /api/experimental/generate/text.",
+        description: "Deprecated alias of POST /api/generate/text. Removed in the next minor.",
         deprecated: true,
       }),
     ),

@@ -1614,11 +1614,24 @@ export interface ModelApi<E = never> {
   readonly default: ModelDefaultOperation<E>
 }
 
-export type ExperimentalGenerateTextInput = { readonly prompt: string; readonly model?: Model.Ref | undefined }
-export type ExperimentalGenerateTextOutput = { readonly text: string }
-export type ExperimentalGenerateTextOperation<E = never> = (
-  input: ExperimentalGenerateTextInput,
-) => Effect.Effect<ExperimentalGenerateTextOutput, E>
+export type GenerateTextInput = {
+  readonly prompt: string
+  readonly system?: string | undefined
+  readonly schema?: { readonly [x: string]: unknown } | undefined
+  readonly model?: Model.Ref | undefined
+}
+export type GenerateTextOutput = Generate.TextResult
+export type GenerateTextOperation<E = never> = (input: GenerateTextInput) => Effect.Effect<GenerateTextOutput, E>
+
+export interface GenerateApi<E = never> {
+  readonly text: GenerateTextOperation<E>
+
+  /** @deprecated Use `client.experimental.generate.image`. Removed in the next minor. */
+  readonly image: ExperimentalGenerateImageOperation<E>
+
+  /** @deprecated Use `client.experimental.generate.decisions`. Removed in the next minor. */
+  readonly decisions: ExperimentalGenerateDecisionsOperation<E>
+}
 
 export type ExperimentalGenerateImageInput = {
   readonly model: Model.Ref
@@ -1693,7 +1706,6 @@ export type ExperimentalGenerateDecisionsOperation<E = never> = (
 ) => Effect.Effect<ExperimentalGenerateDecisionsOutput, E>
 
 export interface ExperimentalGenerateApi<E = never> {
-  readonly text: ExperimentalGenerateTextOperation<E>
   readonly image: ExperimentalGenerateImageOperation<E>
   readonly speech: ExperimentalGenerateSpeechOperation<E>
   readonly transcription: ExperimentalGenerateTranscriptionOperation<E>
@@ -1702,6 +1714,9 @@ export interface ExperimentalGenerateApi<E = never> {
     readonly get: ExperimentalGenerateVideoGetOperation<E>
   }
   readonly decisions: ExperimentalGenerateDecisionsOperation<E>
+
+  /** @deprecated Use `client.generate.text`. Removed in the next minor. */
+  readonly text: GenerateTextOperation<E>
 }
 
 export type ExperimentalVoiceModelsOutput = {
@@ -3561,15 +3576,6 @@ export type SessionLogOutput = ExperimentalSessionLogOutput
 /** @deprecated Use `ExperimentalSessionLogOperation`. Removed in the next minor. */
 export type SessionLogOperation<E = never> = ExperimentalSessionLogOperation<E>
 
-/** @deprecated Use `ExperimentalGenerateTextInput`. Removed in the next minor. */
-export type GenerateTextInput = ExperimentalGenerateTextInput
-
-/** @deprecated Use `ExperimentalGenerateTextOutput`. Removed in the next minor. */
-export type GenerateTextOutput = ExperimentalGenerateTextOutput
-
-/** @deprecated Use `ExperimentalGenerateTextOperation`. Removed in the next minor. */
-export type GenerateTextOperation<E = never> = ExperimentalGenerateTextOperation<E>
-
 /** @deprecated Use `ExperimentalGenerateImageInput`. Removed in the next minor. */
 export type GenerateImageInput = ExperimentalGenerateImageInput
 
@@ -3699,8 +3705,14 @@ export type ConfigUpdateOutput = ExperimentalConfigUpdateOutput
 /** @deprecated Use `ExperimentalConfigUpdateOperation`. Removed in the next minor. */
 export type ConfigUpdateOperation<E = never> = ExperimentalConfigUpdateOperation<E>
 
-/** @deprecated Use `ExperimentalGenerateApi`. Removed in the next minor. */
-export type GenerateApi<E = never> = ExperimentalGenerateApi<E>
+/** @deprecated Use `GenerateTextInput`. Removed in the next minor. */
+export type ExperimentalGenerateTextInput = GenerateTextInput
+
+/** @deprecated Use `GenerateTextOutput`. Removed in the next minor. */
+export type ExperimentalGenerateTextOutput = GenerateTextOutput
+
+/** @deprecated Use `GenerateTextOperation`. Removed in the next minor. */
+export type ExperimentalGenerateTextOperation<E = never> = GenerateTextOperation<E>
 
 /** @deprecated Use `ExperimentalVoiceApi`. Removed in the next minor. */
 export type VoiceApi<E = never> = ExperimentalVoiceApi<E>
@@ -3731,6 +3743,7 @@ export interface AppApi<E = never> {
   }
   readonly message: MessageApi<E>
   readonly model: ModelApi<E>
+  readonly generate: GenerateApi<E>
   readonly provider: ProviderApi<E>
   readonly integration: IntegrationApi<E>
   readonly mcp: McpApi<E>
@@ -3751,18 +3764,6 @@ export interface AppApi<E = never> {
   readonly debug: DebugApi<E>
   readonly websearch: WebsearchApi<E>
   readonly config: ConfigApi<E>
-
-  /** @deprecated Use `client.experimental.generate`. Removed in the next minor. */
-  readonly generate: {
-    /** @deprecated Use `client.experimental.generate.text`. Removed in the next minor. */
-    readonly text: ExperimentalGenerateTextOperation<E>
-
-    /** @deprecated Use `client.experimental.generate.image`. Removed in the next minor. */
-    readonly image: ExperimentalGenerateImageOperation<E>
-
-    /** @deprecated Use `client.experimental.generate.decisions`. Removed in the next minor. */
-    readonly decisions: ExperimentalGenerateDecisionsOperation<E>
-  }
 
   /** @deprecated Use `client.experimental.voice`. Removed in the next minor. */
   readonly voice: {
