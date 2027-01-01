@@ -22,7 +22,14 @@ CAT_DIR="$AI_DIR/src/providers/catalog"
 REC_DIR="$AI_DIR/test/fixtures/recordings"
 TMP_BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "${TMP_BASE%/}/ai-blood-verify.XXXXXX")"
-trap 'rm -rf "$WORK" "$PKG_ROOT/pkg" "$PKG_ROOT/.blood"' EXIT
+HAD_PKG=0; [[ -e "$PKG_ROOT/pkg" ]] && HAD_PKG=1
+HAD_BLOOD=0; [[ -e "$PKG_ROOT/.blood" ]] && HAD_BLOOD=1
+cleanup() {
+  rm -rf "$WORK"
+  if [[ -n "${CI:-}" || "$HAD_PKG" -eq 0 ]]; then rm -rf "$PKG_ROOT/pkg"; fi
+  if [[ -n "${CI:-}" || "$HAD_BLOOD" -eq 0 ]]; then rm -rf "$PKG_ROOT/.blood"; fi
+}
+trap cleanup EXIT
 
 run_blood_lint() {
   local label="$1"
