@@ -97,7 +97,7 @@ it.effect("loads dynamic AI SDK models", () =>
       model: Ref.make({ providerID: selected.providerID, id: selected.id }),
     })
 
-    expect(result).toBe("OK")
+    expect(result.text).toBe("OK")
   }),
 )
 
@@ -123,7 +123,7 @@ retryIt.effect("retries a stateless call the provider never received", () =>
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* llm.wait(1)
     yield* TestClock.adjust("3 seconds")
-    expect(yield* Fiber.join(result)).toBe("Fresh answer")
+    expect((yield* Fiber.join(result)).text).toBe("Fresh answer")
     const requests = yield* llm.requests()
     expect(requests).toHaveLength(2)
     expect(requests[1]).toBe(requests[0])
@@ -162,6 +162,51 @@ for (const [reason, expected] of [
       yield* llm.push(TestLLM.failAfter(new AIError({ reason })))
       const result = yield* generate.text({ prompt: "Answer privately", model: reference }).pipe(Effect.flip)
       expect(result).toMatchObject({ ...expected, message: reason.message })
+      expect(yield* llm.requests()).toHaveLength(1)
+    }),
+  )
+}
+
+const person = { type: "object", properties: { name: { type: "string" } }, required: ["name"] }
+const list = { type: "array", items: { type: "string" } }
+
+for (const [name, schema, event, expected] of [
+  ["returns a checked object", person, TestLLM.toolCall("1", "respond", { name: "a" }), { output: { name: "a" } }],
+  ["unwraps a checked array", list, TestLLM.toolCall("1", "respond", { value: ["a"] }), { output: ["a"] }],
+  [
+    "fails on an object mismatch",
+    person,
+    TestLLM.toolCall("1", "respond", { name: 5 }),
+    { _tag: "Generate.ProviderRequestError", reason: "provider", message: expect.stringContaining("- name:") },
+  ],
+  [
+    "fails on a wrapped mismatch without exposing the wrapper",
+    list,
+    TestLLM.toolCall("1", "respond", { value: "a" }),
+    { _tag: "Generate.ProviderRequestError", reason: "provider", message: expect.stringContaining("- root:") },
+  ],
+  [
+    "fails when the output tool is never called",
+    person,
+    TestLLM.text("hi", "1"),
+    { _tag: "Generate.ProviderRequestError", reason: "provider" },
+  ],
+  [
+    "reports withheld output as content_filter",
+    person,
+    TestLLM.complete({ reason: "content-filter" }),
+    { _tag: "Generate.ProviderRequestError", reason: "content_filter" },
+  ],
+] as const) {
+  retryIt.effect(`structured text ${name}`, () =>
+    Effect.gen(function* () {
+      const generate = yield* Generate.Service
+      const llm = yield* TestLLM.Test
+      yield* llm.push(event)
+      const result = yield* generate
+        .text({ prompt: "Answer", model: reference, schema })
+        .pipe(Effect.catch((error) => Effect.succeed(error)))
+      expect(result).toMatchObject(expected)
       expect(yield* llm.requests()).toHaveLength(1)
     }),
   )
@@ -262,10 +307,12 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       const generate = yield* Generate.Service
       for (let index = 0; index < 2; index++) {
         expect(
-          yield* generate.text({
-            prompt: "Return exactly OK",
-            model: Ref.make({ providerID: selected.providerID, id: selected.id }),
-          }),
+          (
+            yield* generate.text({
+              prompt: "Return exactly OK",
+              model: Ref.make({ providerID: selected.providerID, id: selected.id }),
+            })
+          ).text,
         ).toBe("OK")
       }
     }).pipe(

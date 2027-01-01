@@ -277,8 +277,6 @@ export type ModelPromotion = { factor: number; until: string }
 
 export type MoneyUSDPerMillionTokens = number
 
-export type GenerateTextResponse = { data: { text: string } }
-
 export type GenerateUsage = { input?: number; output?: number }
 
 export type GenerateNative = { [x: string]: JsonValue }
@@ -651,6 +649,14 @@ export type SessionMessageCompactionRunning = {
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
+
+export type GenerateTextResult = {
+  text: string
+  output?: JsonValue
+  finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+  cost?: MoneyUSD
+  tokens?: TokenUsageInfo
+}
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
 
@@ -1519,6 +1525,8 @@ export type UsageLimitsBudget = {
   shared: boolean
   resetsAt: number
 }
+
+export type GenerateTextResponse = { data: GenerateTextResult }
 
 export type GenerateImageResult = {
   images: Array<GenerateImageOutput2>
@@ -4794,12 +4802,14 @@ export type ModelDefaultInput = { readonly location?: { readonly directory?: str
 
 export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo | null }
 
-export type ExperimentalGenerateTextInput = {
+export type GenerateTextInput = {
   readonly prompt: string
-  readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly system?: string | undefined
+  readonly schema?: { readonly [x: string]: JsonValue } | undefined
+  readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | undefined
 }
 
-export type ExperimentalGenerateTextOutput = GenerateTextResponse["data"]
+export type GenerateTextOutput = GenerateTextResponse["data"]
 
 export type ExperimentalGenerateImageInput = {
   readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
@@ -6057,12 +6067,6 @@ export type SessionLogInput = ExperimentalSessionLogInput
 /** @deprecated Use `ExperimentalSessionLogOutput`. Removed in the next minor. */
 export type SessionLogOutput = ExperimentalSessionLogOutput
 
-/** @deprecated Use `ExperimentalGenerateTextInput`. Removed in the next minor. */
-export type GenerateTextInput = ExperimentalGenerateTextInput
-
-/** @deprecated Use `ExperimentalGenerateTextOutput`. Removed in the next minor. */
-export type GenerateTextOutput = ExperimentalGenerateTextOutput
-
 /** @deprecated Use `ExperimentalGenerateImageInput`. Removed in the next minor. */
 export type GenerateImageInput = ExperimentalGenerateImageInput
 
@@ -6152,3 +6156,9 @@ export type ConfigUpdateInput = ExperimentalConfigUpdateInput
 
 /** @deprecated Use `ExperimentalConfigUpdateOutput`. Removed in the next minor. */
 export type ConfigUpdateOutput = ExperimentalConfigUpdateOutput
+
+/** @deprecated Use `GenerateTextInput`. Removed in the next minor. */
+export type ExperimentalGenerateTextInput = GenerateTextInput
+
+/** @deprecated Use `GenerateTextOutput`. Removed in the next minor. */
+export type ExperimentalGenerateTextOutput = GenerateTextOutput

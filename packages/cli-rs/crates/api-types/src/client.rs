@@ -773,17 +773,18 @@ pub fn model_default(input: &ModelDefaultInput) -> Call<ModelDefaultOutput> {
     call
 }
 
-/// `POST /api/experimental/generate/text` (`text`)
-pub fn experimental_generate_text(input: &ExperimentalGenerateTextInput) -> Call<ExperimentalGenerateTextOutput> {
-    let mut call = Call::new(
-        "POST",
-        "/api/experimental/generate/text".to_owned(),
-        Reply::Data,
-        200,
-        &[400, 401, 404, 422, 502, 503],
-    );
+/// `POST /api/generate/text` (`text`)
+pub fn generate_text(input: &GenerateTextInput) -> Call<GenerateTextOutput> {
+    let mut call =
+        Call::new("POST", "/api/generate/text".to_owned(), Reply::Data, 200, &[400, 401, 404, 422, 502, 503]);
     call.object();
     call.field("prompt", &input.prompt);
+    if let Some(value) = &input.system {
+        call.field("system", value);
+    }
+    if let Some(value) = &input.schema {
+        call.field("schema", value);
+    }
     if let Some(value) = &input.model {
         call.field("model", value);
     }
@@ -3077,9 +3078,11 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "model.default" => {
             Some((|| Ok(model_default(&ModelDefaultInput { location: field(input, "location")? }).cast()))())
         }
-        "experimental.generate.text" => Some((|| {
-            Ok(experimental_generate_text(&ExperimentalGenerateTextInput {
+        "generate.text" => Some((|| {
+            Ok(generate_text(&GenerateTextInput {
                 prompt: field(input, "prompt")?,
+                system: field(input, "system")?,
+                schema: field(input, "schema")?,
                 model: field(input, "model")?,
             })
             .cast())

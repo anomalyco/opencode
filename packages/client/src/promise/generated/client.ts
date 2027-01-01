@@ -123,8 +123,8 @@ import type {
   ModelListOutput,
   ModelDefaultInput,
   ModelDefaultOutput,
-  ExperimentalGenerateTextInput,
-  ExperimentalGenerateTextOutput,
+  GenerateTextInput,
+  GenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
   ExperimentalGenerateSpeechInput,
@@ -918,18 +918,6 @@ export function make(options: ClientOptions) {
           ),
       },
       generate: {
-        text: (input: ExperimentalGenerateTextInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalGenerateTextOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/generate/text`,
-              body: { prompt: input["prompt"], model: input["model"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 404, 422, 502, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
         image: (input: ExperimentalGenerateImageInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalGenerateImageOutput }>(
             {
@@ -2587,6 +2575,20 @@ export function make(options: ClientOptions) {
           requestOptions,
         ),
     },
+    generate: {
+      text: (input: GenerateTextInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: GenerateTextOutput }>(
+          {
+            method: "POST",
+            path: `/api/generate/text`,
+            body: { prompt: input["prompt"], system: input["system"], schema: input["schema"], model: input["model"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404, 422, 502, 503],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+    },
     provider: {
       list: (input?: ProviderListInput, requestOptions?: RequestOptions) =>
         request<ProviderListOutput>(
@@ -3519,10 +3521,8 @@ export function make(options: ClientOptions) {
       /** @deprecated Use `client.experimental.session.log`. Removed in the next minor. */
       log: client.experimental.session.log,
     },
-    /** @deprecated Use `client.experimental.generate`. Removed in the next minor. */
     generate: {
-      /** @deprecated Use `client.experimental.generate.text`. Removed in the next minor. */
-      text: client.experimental.generate.text,
+      ...client.generate,
       /** @deprecated Use `client.experimental.generate.image`. Removed in the next minor. */
       image: client.experimental.generate.image,
       /** @deprecated Use `client.experimental.generate.decisions`. Removed in the next minor. */
@@ -3585,6 +3585,14 @@ export function make(options: ClientOptions) {
       ...client.config,
       /** @deprecated Use `client.experimental.config.update`. Removed in the next minor. */
       update: client.experimental.config.update,
+    },
+    experimental: {
+      ...client.experimental,
+      generate: {
+        ...client.experimental.generate,
+        /** @deprecated Use `client.generate.text`. Removed in the next minor. */
+        text: client.generate.text,
+      },
     },
   }
 }

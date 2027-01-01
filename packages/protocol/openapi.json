@@ -5978,6 +5978,108 @@
         "summary": "Get default model"
       }
     },
+    "/api/generate/text": {
+      "post": {
+        "tags": ["generate"],
+        "operationId": "generate.text",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "GenerateTextResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateTextResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "ProviderNotFoundError | ModelNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ModelNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "UnsupportedModelError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedModelErrorEncoded"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "ProviderRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Run one stateless model generation using the server's base configuration and return the result. Uses the base configuration's default model when none is specified.",
+        "summary": "Generate text",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Generate.TextRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/generate/text": {
       "post": {
         "tags": ["generate"],
@@ -6066,8 +6168,9 @@
             }
           }
         },
-        "description": "Run one stateless model generation using the server's base configuration and return the assistant text. Uses the base configuration's default model when none is specified.",
-        "summary": "Generate text",
+        "description": "Deprecated alias of POST /api/generate/text. Removed in the next minor.",
+        "summary": "Generate text (deprecated path)",
+        "deprecated": true,
         "requestBody": {
           "content": {
             "application/json": {
@@ -6076,6 +6179,12 @@
                 "properties": {
                   "prompt": {
                     "type": "string"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "schema": {
+                    "type": "object"
                   },
                   "model": {
                     "anyOf": [
@@ -6185,7 +6294,7 @@
             }
           }
         },
-        "description": "Deprecated alias of POST /api/experimental/generate/text.",
+        "description": "Deprecated alias of POST /api/generate/text. Removed in the next minor.",
         "summary": "Generate text (deprecated path)",
         "deprecated": true,
         "requestBody": {
@@ -6196,6 +6305,12 @@
                 "properties": {
                   "prompt": {
                     "type": "string"
+                  },
+                  "system": {
+                    "type": "string"
+                  },
+                  "schema": {
+                    "type": "object"
                   },
                   "model": {
                     "anyOf": [
@@ -25750,6 +25865,46 @@
         "required": ["model", "text"],
         "additionalProperties": false
       },
+      "Generate.TextRequest": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "system": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "object"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      },
+      "Generate.TextResult": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "output": {},
+          "finish": {
+            "type": "string",
+            "enum": ["stop", "length", "tool-calls", "content-filter", "error", "unknown"]
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
       "Generate.TranscriptionRequest": {
         "type": "object",
         "properties": {
@@ -26008,14 +26163,7 @@
         "type": "object",
         "properties": {
           "data": {
-            "type": "object",
-            "properties": {
-              "text": {
-                "type": "string"
-              }
-            },
-            "required": ["text"],
-            "additionalProperties": false
+            "$ref": "#/components/schemas/Generate.TextResult"
           }
         },
         "required": ["data"],

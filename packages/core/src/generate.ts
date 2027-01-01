@@ -4,7 +4,7 @@ import {
   ai,
   AI,
   AIError,
-  type TextRequest,
+  type TextRequest as AITextRequest,
   Media,
   MediaPart,
   Message,
@@ -24,6 +24,8 @@ import type {
   TranscriptionRequest,
   TranscriptionResult,
   SpeechRequest,
+  TextRequest,
+  TextResult,
   VideoRequest,
 } from "@opencode/schema/generate"
 import { Money } from "@opencode/schema/money"
@@ -39,13 +41,10 @@ import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
 import { Provider } from "./provider.js"
+import { CodeModeAgents } from "./codemode/agents.js"
 import { SessionModelRequest } from "./session/model-request.js"
+import { SessionUsage } from "./session/usage.js"
 import { Token } from "./util/token.js"
-
-export interface TextInput {
-  readonly prompt: string
-  readonly model?: Model.Ref
-}
 
 export interface VideoInput {
   readonly model: Model.Ref
@@ -145,7 +144,7 @@ export type Error =
   | UnavailableError
 
 export interface Interface {
-  readonly text: (input: TextInput) => Effect.Effect<string, Error>
+  readonly text: (input: TextRequest) => Effect.Effect<TextResult, Error>
   readonly image: (input: ImageRequest) => Effect.Effect<ImageResult, Error>
   readonly decisions: (input: DecisionRequest) => Effect.Effect<DecisionResult, Error>
   readonly transcription: (input: TranscriptionRequest) => Effect.Effect<TranscriptionResult, Error>
@@ -195,7 +194,7 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prompt: string
     readonly system?: string
     readonly output?: JsonSchema.JsonSchema
-    readonly prepare?: (base: TextRequest) => Effect.Effect<{ request: TextRequest; options: StreamOptions }>
+    readonly prepare?: (base: AITextRequest) => Effect.Effect<{ request: AITextRequest; options: StreamOptions }>
   },
 ) {
   const base = ai.request({
@@ -219,7 +218,7 @@ export const text = Effect.fn("Generate.text")(function* (
     toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
   })
   const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
-  const send = (request: TextRequest) =>
+  const send = (request: AITextRequest) =>
     llm.generate(request, { ...prepared.options, retry: false }).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
@@ -256,17 +255,66 @@ export const layer = Layer.effect(
     const models = yield* Model.Service
     const http = yield* AIHttpClient
 
-    const runText = Effect.fn("Generate.runText")(function* (input: TextInput) {
+    const runText = Effect.fn("Generate.runText")(function* (input: TextRequest) {
+      const output =
+        input.schema === undefined
+          ? undefined
+          : yield* Result.match(CodeModeAgents.output(input.schema), {
+              onFailure: (message) => Effect.fail(new InvalidRequestError({ message })),
+              onSuccess: Effect.succeed,
+            })
       const resolved = yield* resolver
         .resolve(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "chat", error)))
       if (!resolved && input.model) return yield* missing(input.model, "chat")
       if (!resolved)
         return yield* new UnavailableError({ message: "No model specified and no supported model is available" })
-      const response = yield* text(llm, resolved, input).pipe(
-        Effect.mapError((error) => providerError(resolved.ref, error)),
-      )
-      return response.text
+      const response = yield* text(llm, resolved, {
+        prompt: input.prompt,
+        system: input.system,
+        output: output?.json,
+      }).pipe(Effect.mapError((error) => providerError(resolved.ref, error)))
+      const recorded = response.usage === undefined ? undefined : SessionUsage.record(response.usage, resolved.cost)
+      const parsed =
+        output === undefined
+          ? undefined
+          : yield* Effect.gen(function* () {
+              if (response.output === undefined) {
+                return yield* new ProviderRequestError({
+                  providerID: resolved.ref.providerID,
+                  reason: response.finish.reason === "content-filter" ? "content_filter" : "provider",
+                  message: "Model response did not return a value matching the requested schema.",
+                })
+              }
+              const checked = yield* Result.match(CodeModeAgents.check(output, response.output), {
+                onFailure: (issues) =>
+                  Effect.fail(
+                    new ProviderRequestError({
+                      providerID: resolved.ref.providerID,
+                      reason: "provider",
+                      message: `Model response did not match the requested schema:\n${issues}`,
+                    }),
+                  ),
+                onSuccess: Effect.succeed,
+              })
+              return yield* Result.match(Schema.decodeUnknownResult(Schema.Json)(checked), {
+                onFailure: () =>
+                  Effect.fail(
+                    new ProviderRequestError({
+                      providerID: resolved.ref.providerID,
+                      reason: "provider",
+                      message: "Model response output is not valid JSON.",
+                    }),
+                  ),
+                onSuccess: Effect.succeed,
+              })
+            })
+      return {
+        text: response.text,
+        ...(parsed === undefined ? {} : { output: parsed }),
+        finish: response.finish.reason,
+        ...(recorded === undefined ? {} : { cost: recorded.cost, tokens: recorded.tokens }),
+      }
     })
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).

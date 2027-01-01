@@ -6059,17 +6059,30 @@ pub struct ModelDefaultOutput {
     pub data: Option<ModelInfo>,
 }
 
-/// Input of `Client::experimental_generate_text`.
+/// Input of `Client::generate_text`.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalGenerateTextInput {
+pub struct GenerateTextInput {
     pub prompt: String,
-    pub model: Option<Option<ModelRef>>,
+    pub system: Option<String>,
+    pub schema: Option<IndexMap<String, serde_json::Value>>,
+    pub model: Option<ModelRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalGenerateTextOutput {
+pub struct GenerateTextResult {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<SessionMessageAssistantFinish>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenUsageInfo>,
 }
+
+/// Output of `Client::generate_text`.
+pub type GenerateTextOutput = GenerateTextResult;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GenerateFile {

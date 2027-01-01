@@ -55,7 +55,7 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 ## api/generate/text.md
 
-- POST /api/experimental/generate/text (experimental): Generate text
+- POST /api/generate/text: Generate text
 
 ## api/generate/transcription.md
 

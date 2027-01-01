@@ -4,6 +4,7 @@ import {
   ClientApi,
   clientNamespace,
   deprecatedClientPaths,
+  graduatedClientAliases,
   effectOmitEndpoints,
   groupNames,
   promiseOmitEndpoints,
@@ -63,12 +64,14 @@ const promiseContract = compile(ClientApi, {
   omitEndpoints: promiseOmitEndpoints,
   namespace: clientNamespace,
   aliases: deprecatedClientPaths,
+  aliasMap: graduatedClientAliases,
 })
 const effectContract = compile(ClientApi, {
   groupNames,
   omitEndpoints: effectOmitEndpoints,
   namespace: clientNamespace,
   aliases: deprecatedClientPaths,
+  aliasMap: graduatedClientAliases,
 })
 const effectTypeReferences = [
   ...namespaceTypes("Agent", "@opencode/schema/agent", Agent),

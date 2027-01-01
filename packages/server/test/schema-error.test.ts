@@ -12,7 +12,7 @@ const generate = makeLocationNode({
   layer: Layer.succeed(
     Generate.Service,
     Generate.Service.of({
-      text: () => Effect.succeed(42 as unknown as string),
+      text: () => Effect.succeed({ text: 42 as unknown as string }),
       image: () => Effect.die("unused"),
       decisions: () => Effect.die("unused"),
       transcription: () => Effect.die("unused"),
