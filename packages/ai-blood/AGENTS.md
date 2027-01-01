@@ -6,7 +6,7 @@
 
 - **Same wire behavior and cassettes.** Keep `packages/ai-blood` aligned with `@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) on wire formats, defaults, error classification, providers, and catalog parsing. When a shared change is large, open a linked follow-up PR rather than letting parity drift silently.
 - **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them directly in place via `BLOOD_AI_RECORDINGS_DIR=../ai/test/fixtures/recordings` or `--recordings-dir ../ai/test/fixtures/recordings`; never copy, edit, or re-record a cassette for one side only.
-- **Catalogs and oracle manifests.** Provider catalogs are read directly from `packages/ai/src/providers/catalog/*.json` (never committed under `packages/ai-blood/catalog/`). Only `oracle/catalog.sha256`, `oracle/recordings.sha256`, and `oracle/index.jsonl` are committed; refresh them with `tools/sync_catalog.py` and `tools/index_recordings.py` when upstream catalogs or recordings change.
+- **Catalogs and oracle manifests.** Provider catalogs are read and validated directly from `packages/ai/src/providers/catalog/*.json` via `ai_replay --check-catalog` (never committed under `packages/ai-blood/catalog/`, and no pinned catalog hash manifest so automated catalog refreshes stay JSON-only). Only `oracle/recordings.sha256` and `oracle/index.jsonl` are committed; refresh them with `tools/index_recordings.py` when recordings change.
 - **Never loosen parity checks.** If a cassette or conformance check fails in Blood, fix the Blood code rather than weakening `tools/diff_cassettes.ts`, `tools/check_noncore_parity.py`, or `tools/check_provider_parity.py`.
 
 ## Package constraints
@@ -22,7 +22,6 @@ Run from `packages/ai-blood` with the pinned Blood toolchain (`scripts/pins.env`
 # Python tooling and manifest checks
 python3 -m py_compile tools/*.py
 python3 -m unittest discover -s tools -p 'test_*.py'
-python3 tools/sync_catalog.py --source ../ai/src/providers/catalog --manifest oracle/catalog.sha256 --check-manifest
 python3 tools/index_recordings.py --recordings-dir ../ai/test/fixtures/recordings --out oracle/index.jsonl --manifest oracle/recordings.sha256 --check
 python3 tools/check_provider_parity.py --recordings-dir ../ai/test/fixtures/recordings
 

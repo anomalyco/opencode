@@ -86,15 +86,11 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      - name: Verify Python tooling and catalog manifest
+      - name: Verify Python tooling
         run: |
           set -euo pipefail
           python3 -m py_compile tools/*.py
           python3 -m unittest discover -s tools -p 'test_*.py'
-          python3 tools/sync_catalog.py \
-            --source ../ai/src/providers/catalog \
-            --manifest oracle/catalog.sha256 \
-            --check-manifest
 
       - name: Check, lint, test, and verify parity
         run: |
