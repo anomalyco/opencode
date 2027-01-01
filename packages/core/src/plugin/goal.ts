@@ -4,6 +4,7 @@ import { AIError, Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
+import type { PromptInput } from "@opencode/schema/prompt-input"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Cause, Clock, Context, DateTime, Duration, Effect, FiberMap, Layer, Option, Schema, Stream } from "effect"
@@ -433,8 +434,12 @@ export const Plugin = define({
         description: "keep working until an objective is met [pause|resume|clear]",
         execute: (input) =>
           Effect.gen(function* () {
-            const text = unquote(input.prompt.text.trim())
-            const control = text.toLowerCase()
+            // Clients that turn a long paste into a text attachment (for example the mobile "Pasted Text" chip) send
+            // `/goal` with an empty argument and the paste as a file. Use that text as the objective.
+            const pasted = input.prompt.text.trim() === "" ? pastedText(input.prompt.files) : undefined
+            const text = pasted ? unquote(pasted.text) : unquote(input.prompt.text.trim())
+            // Pasted text is always an objective, even when it reads "pause", "resume" or "clear".
+            const control = pasted ? "" : text.toLowerCase()
             const goal = yield* read(input.sessionID)
             if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
 
@@ -497,14 +502,16 @@ export const Plugin = define({
               yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
             const kickoff = render(KICKOFF, { objective: escape(text) })
             const metadata = { source: "goal", goalID: created.id }
-            const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
+            // Pasted text already became the objective, so it is not attached again as a file.
+            const files = pasted ? pasted.files : input.prompt.files
+            const attached = [files, input.prompt.agents, input.prompt.skills].some(
               (items) => items !== undefined && items.length > 0,
             )
             // Timelines show a described synthetic message as one notice row instead of the whole kickoff. Only a
             // prompt can carry attachments, so those still go through as the user's message.
             const message = { sessionID: input.sessionID, text: kickoff, metadata, delivery: input.delivery }
             yield* attached
-              ? ctx.session.prompt({ ...input.prompt, ...message })
+              ? ctx.session.prompt({ ...input.prompt, files, ...message })
               : ctx.session.synthetic({ ...message, description: `Goal: ${truncate(text, 120)}` })
             yield* write(input.sessionID, created)
           }).pipe(locks.withLock(input.sessionID), Effect.asVoid),
@@ -557,6 +564,39 @@ function parseVerdict(text: string): Verdict | undefined {
   const end = text.lastIndexOf("}")
   if (start === -1 || end < start) return undefined
   return Option.getOrUndefined(decodeVerdict(text.slice(start, end + 1)))
+}
+
+// Pasted text arrives as an inline `data:` attachment named by the client, such as "Pasted Text". Only inline text is
+// read: a file on the server is left alone, so `/goal` with an attached file and no objective still shows the usage.
+function pastedText(files: PromptInput.Prompt["files"]) {
+  if (!files?.length) return
+  const texts: string[] = []
+  const rest: PromptInput.FileAttachment[] = []
+  for (const file of files) {
+    const text = decodeTextDataURL(file.uri)
+    if (text === undefined || text.trim() === "") rest.push(file)
+    else texts.push(text.trim())
+  }
+  if (!texts.length) return
+  return { text: texts.join("\n\n"), files: rest }
+}
+
+function decodeTextDataURL(uri: string) {
+  if (!uri.startsWith("data:")) return
+  const comma = uri.indexOf(",")
+  if (comma === -1) return
+  const parts = uri
+    .slice(5, comma)
+    .split(";")
+    .map((part) => part.trim().toLowerCase())
+  const mime = parts[0] || "text/plain"
+  if (!mime.startsWith("text/")) return
+  const payload = uri.slice(comma + 1)
+  try {
+    return parts.includes("base64") ? Buffer.from(payload, "base64").toString("utf8") : decodeURIComponent(payload)
+  } catch {
+    return
+  }
 }
 
 // `/goal "Ship the release"` and `/goal Ship the release` set the same objective.
