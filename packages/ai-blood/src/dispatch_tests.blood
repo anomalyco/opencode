@@ -1284,7 +1284,7 @@ test "ProviderConfig.endpoint_url percent-escapes unsafe Google model segments" 
         model: "gemini-2.5-pro?x=1#y",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
     }
-    assert g.build_post(req).url == "${base}gemini-2.5-pro%3Fx%3D1%23y${tail}"
+    assert g.build_post(req)?.url == "${base}gemini-2.5-pro%3Fx%3D1%23y${tail}"
 }
 
 priv fn ait_count_step_events(evs: Vec<StreamEvent>) -> (u64, u64, u64) {
@@ -1500,7 +1500,7 @@ test "encode_request lowers portable reasoning_effort, merges include, preserves
     assert ov_body.contains("\"reasoning\":{\"effort\":\"low\"}")
 
     // Caller-supplied req.headers overrides Auth case-insensitively with no duplicate.
-    let post = oar_cfg.build_post(req)
+    let post = oar_cfg.build_post(req)?
     let auth_count: u64 = 0u64
     let auth_val: str = ""
     for i in 0u64..post.headers.len() {

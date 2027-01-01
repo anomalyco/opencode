@@ -1464,7 +1464,11 @@ pub fn run_step(
     cancel: Option<std.tasks.CancelToken>,
 ) -> Result<ai.StepOutcome, ai.Error>
     needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
-    let post = provider.build_post(req)
+    let post_res: Result<ai.HttpPost, ai.Error> = try provider.build_post(req)
+    let post = match move post_res {
+        .Ok(p) => p,
+        .Err(err) => return .Err(err),
+    }
     let step_cfg = AdapterConfig {
         max_retries: config.max_retries,
         base_delay: config.base_delay,
@@ -1488,7 +1492,7 @@ pub fn run_step(
     let timeouts: u64 = 0u64
     let total_deadline = compute_total_deadline(step_cfg.total_timeout)
     loop {
-        let codec = ai.CodecState.new(provider.protocol)
+        let codec = ai.CodecState.for_config(provider)
         let events: Vec<ai.StreamEvent> = []
         let feed_err: Option<ai.Error> = .None
         let stop = post_sse_with_budget(post, step_cfg, mut attempt, mut timeouts, total_deadline, cancel, { data =>

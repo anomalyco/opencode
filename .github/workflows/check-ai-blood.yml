@@ -7,16 +7,14 @@ on:
     branches: [dev]
     paths:
       - packages/ai-blood/**
-      - packages/ai/src/providers/catalog/**
-      - packages/ai/test/fixtures/recordings/**
-      - packages/ai/test/fixtures/conformance/**
+      - packages/ai/src/**
+      - packages/ai/test/fixtures/**
       - .github/workflows/check-ai-blood.yml
   pull_request:
     paths:
       - packages/ai-blood/**
-      - packages/ai/src/providers/catalog/**
-      - packages/ai/test/fixtures/recordings/**
-      - packages/ai/test/fixtures/conformance/**
+      - packages/ai/src/**
+      - packages/ai/test/fixtures/**
       - .github/workflows/check-ai-blood.yml
   workflow_dispatch:
 

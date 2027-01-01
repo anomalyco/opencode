@@ -1881,3 +1881,34 @@ test "decide_retry enforces max_timeout_retries and unexecuted_only" {
     assert is_not_sent_error(dns_err)
     assert !is_not_sent_error(tx_err)
 }
+
+test "run_step surfaces ProviderConfig.build_post encoding errors before sending" {
+    if std.perf.steps() != 0u64 { return }
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+        http.TlsNone,
+        http.LiteralLookup,
+    } {
+        let .Some(preset) = ai.provider_preset("mistral") else { assert false; return }
+        let cfg = preset.to_config("sk-m", "mistral-large-latest")
+        let bad_req = ai.Request {
+            model: "mistral-large-latest",
+            messages: [
+                ai.Message {
+                    role: .User,
+                    parts: [.Media { media: ai.MediaPart { media_type: "video/mp4", url: "https://example.com/v.mp4" } }],
+                },
+            ],
+        }
+        let res = run_step(cfg, bad_req, AdapterConfig { max_retries: 0 }, .None)
+        if move res is .Err(err) {
+            assert err.kind == .InvalidRequest
+            assert err.message.contains("video/mp4")
+        } else {
+            assert false
+        }
+    }
+}

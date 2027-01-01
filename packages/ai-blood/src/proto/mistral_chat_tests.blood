@@ -168,6 +168,11 @@ test "mistral_chat_encode_request omits unsigned/invalid thinking, wraps leading
         false
     } catch { Error { kind, .. } => kind == .InvalidRequest }
     assert rejected_dispatch
+    let rejected_post = try {
+        let _ = cfg.build_post(bad_media)?
+        false
+    } catch { Error { kind, message, .. } => kind == .InvalidRequest && message.contains("video/mp4") }
+    assert rejected_post
 
     let bad_sys = Request {
         model: "mistral-large-latest",

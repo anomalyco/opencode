@@ -483,7 +483,7 @@ pub fn ProviderConfig.build_headers(config: ProviderConfig) -> Vec<Header> {
 }
 
 /// Combines `endpoint_url`, request-aware headers (including `anthropic_beta_header` on
-/// `.Anthropic`), and `encode_request` into a ready-to-send `HttpPost`.
+/// `.Anthropic`), and `try_encode_request` into a ready-to-send `HttpPost`.
 /// Applies caller-supplied header overrides ASCII case-insensitively so `req.headers` always beats
 /// `Auth`-generated and default headers (matching upstream `route/auth.ts`).
 priv fn ait_apply_header_overrides(mut hs: Vec<Header>, overrides: Vec<Header>) {
@@ -492,13 +492,14 @@ priv fn ait_apply_header_overrides(mut hs: Vec<Header>, overrides: Vec<Header>) 
     }
 }
 
-pub fn ProviderConfig.build_post(config: ProviderConfig, req: Request) -> HttpPost {
+pub fn ProviderConfig.build_post(config: ProviderConfig, req: Request) -> HttpPost fails { Error } {
+    let body = try_encode_request(req, config)?
     let beta = if config.protocol == .Anthropic { anthropic_beta_header(config, req) } else { "" }
     let headers = config.headers_with_beta(beta)
     ait_apply_header_overrides(mut headers, req.headers)
     HttpPost {
         url: config.endpoint_url(req.model),
         headers,
-        body: encode_request(req, config),
+        body,
     }
 }
