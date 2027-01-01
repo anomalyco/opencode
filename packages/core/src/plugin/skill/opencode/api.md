@@ -83,8 +83,8 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 ## api/mcp.md
 
 - GET /api/mcp: List MCP servers
-- POST /api/experimental/mcp/{server}/connect (experimental): Connect MCP server
-- POST /api/experimental/mcp/{server}/disconnect (experimental): Disconnect MCP server
+- POST /api/mcp/{server}/connect: Connect MCP server
+- POST /api/mcp/{server}/disconnect: Disconnect MCP server
 - GET /api/mcp/resource: List MCP resources
 
 ## api/model.md

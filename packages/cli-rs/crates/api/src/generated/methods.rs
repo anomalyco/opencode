@@ -114,11 +114,11 @@ impl Client {
     endpoint!(" `DELETE /api/integration/:integrationID/connect/command/:attemptID` (`command.cancel`)", integration_command_cancel, integration_command_cancel_call, empty, (), input: IntegrationCommandCancelInput);
     endpoint!(" `POST /api/experimental/integration/wellknown` (`wellknown.add`)", experimental_integration_wellknown_add, experimental_integration_wellknown_add_call, empty, (), input: ExperimentalIntegrationWellknownAddInput);
     endpoint!(" `GET /api/mcp` (`list`)", mcp_list, mcp_list_call, json, McpListOutput, input: McpListInput);
+    endpoint!(" `PUT /api/mcp/:server` (`add`)", mcp_add, mcp_add_call, empty, (), input: McpAddInput);
+    endpoint!(" `DELETE /api/mcp/:server` (`remove`)", mcp_remove, mcp_remove_call, empty, (), input: McpRemoveInput);
+    endpoint!(" `POST /api/mcp/:server/connect` (`connect`)", mcp_connect, mcp_connect_call, empty, (), input: McpConnectInput);
+    endpoint!(" `POST /api/mcp/:server/disconnect` (`disconnect`)", mcp_disconnect, mcp_disconnect_call, empty, (), input: McpDisconnectInput);
     endpoint!(" `GET /api/mcp/resource` (`resource.catalog`)", mcp_resource_catalog, mcp_resource_catalog_call, json, McpResourceCatalogOutput, input: McpResourceCatalogInput);
-    endpoint!(" `PUT /api/experimental/mcp/:server` (`add`)", experimental_mcp_add, experimental_mcp_add_call, empty, (), input: ExperimentalMcpAddInput);
-    endpoint!(" `DELETE /api/experimental/mcp/:server` (`remove`)", experimental_mcp_remove, experimental_mcp_remove_call, empty, (), input: ExperimentalMcpRemoveInput);
-    endpoint!(" `POST /api/experimental/mcp/:server/connect` (`connect`)", experimental_mcp_connect, experimental_mcp_connect_call, empty, (), input: ExperimentalMcpConnectInput);
-    endpoint!(" `POST /api/experimental/mcp/:server/disconnect` (`disconnect`)", experimental_mcp_disconnect, experimental_mcp_disconnect_call, empty, (), input: ExperimentalMcpDisconnectInput);
     endpoint!(" `POST /api/experimental/mcp/:server/app/resource` (`app.resource`)", experimental_mcp_app_resource, experimental_mcp_app_resource_call, json, ExperimentalMcpAppResourceOutput, input: ExperimentalMcpAppResourceInput);
     endpoint!(" `POST /api/experimental/mcp/:server/app/call` (`app.call`)", experimental_mcp_app_call, experimental_mcp_app_call_call, json, ExperimentalMcpAppCallOutput, input: ExperimentalMcpAppCallInput);
     endpoint!(" `POST /api/experimental/client-mcp/token` (`client.token`)", experimental_mcp_client_token, experimental_mcp_client_token_call, json, ExperimentalMcpClientTokenOutput, input: ExperimentalMcpClientTokenInput);

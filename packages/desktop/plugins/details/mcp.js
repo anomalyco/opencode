@@ -103,7 +103,7 @@ function runToggle(env, directory, effect) {
         if (verb) {
             const done = await env.Server.RequestAsync(
                 "POST",
-                `/api/experimental/mcp/${env.Server.EncodeUri(name)}/${verb}${loc}`
+                `/api/mcp/${env.Server.EncodeUri(name)}/${verb}${loc}`
             );
             if (!done.ok) {
                 return failed(done.error);

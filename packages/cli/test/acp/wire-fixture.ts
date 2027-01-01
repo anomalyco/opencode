@@ -907,7 +907,7 @@ function startServer(options: WireOptions, changed: () => void) {
           return noContent()
         }),
       },
-      "/api/experimental/mcp/:name": {
+      "/api/mcp/:name": {
         PUT: body(McpBody, (req, input, query) => {
           fake.mcp.push({ name: req.params.name, directory: query["location[directory]"], config: input.config })
           return noContent()

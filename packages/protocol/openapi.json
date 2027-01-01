@@ -8567,10 +8567,10 @@
         "summary": "List MCP servers"
       }
     },
-    "/api/experimental/mcp/{server}": {
+    "/api/mcp/{server}": {
       "put": {
         "tags": ["mcp"],
-        "operationId": "experimental.mcp.add",
+        "operationId": "mcp.add",
         "parameters": [
           {
             "name": "server",
@@ -8671,7 +8671,7 @@
       },
       "delete": {
         "tags": ["mcp"],
-        "operationId": "experimental.mcp.remove",
+        "operationId": "mcp.remove",
         "parameters": [
           {
             "name": "server",
@@ -8754,10 +8754,10 @@
         "summary": "Remove MCP server"
       }
     },
-    "/api/experimental/mcp/{server}/connect": {
+    "/api/mcp/{server}/connect": {
       "post": {
         "tags": ["mcp"],
-        "operationId": "experimental.mcp.connect",
+        "operationId": "mcp.connect",
         "parameters": [
           {
             "name": "server",
@@ -8840,10 +8840,10 @@
         "summary": "Connect MCP server"
       }
     },
-    "/api/experimental/mcp/{server}/disconnect": {
+    "/api/mcp/{server}/disconnect": {
       "post": {
         "tags": ["mcp"],
-        "operationId": "experimental.mcp.disconnect",
+        "operationId": "mcp.disconnect",
         "parameters": [
           {
             "name": "server",

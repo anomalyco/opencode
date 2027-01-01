@@ -170,16 +170,16 @@ import type {
   ExperimentalIntegrationWellknownAddOutput,
   McpListInput,
   McpListOutput,
+  McpAddInput,
+  McpAddOutput,
+  McpRemoveInput,
+  McpRemoveOutput,
+  McpConnectInput,
+  McpConnectOutput,
+  McpDisconnectInput,
+  McpDisconnectOutput,
   McpResourceCatalogInput,
   McpResourceCatalogOutput,
-  ExperimentalMcpAddInput,
-  ExperimentalMcpAddOutput,
-  ExperimentalMcpRemoveInput,
-  ExperimentalMcpRemoveOutput,
-  ExperimentalMcpConnectInput,
-  ExperimentalMcpConnectOutput,
-  ExperimentalMcpDisconnectInput,
-  ExperimentalMcpDisconnectOutput,
   ExperimentalMcpAppResourceInput,
   ExperimentalMcpAppResourceOutput,
   ExperimentalMcpAppCallInput,
@@ -1080,55 +1080,6 @@ export function make(options: ClientOptions) {
         },
       },
       mcp: {
-        add: (input: ExperimentalMcpAddInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpAddOutput>(
-            {
-              method: "PUT",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}`,
-              query: { location: input["location"] },
-              body: { config: input["config"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        remove: (input: ExperimentalMcpRemoveInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpRemoveOutput>(
-            {
-              method: "DELETE",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        connect: (input: ExperimentalMcpConnectInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpConnectOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/connect`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
-        disconnect: (input: ExperimentalMcpDisconnectInput, requestOptions?: RequestOptions) =>
-          request<ExperimentalMcpDisconnectOutput>(
-            {
-              method: "POST",
-              path: `/api/experimental/mcp/${encodeURIComponent(input.server)}/disconnect`,
-              query: { location: input["location"] },
-              successStatus: 204,
-              declaredStatuses: [400, 401, 404],
-              empty: true,
-            },
-            requestOptions,
-          ),
         app: {
           resource: (input: ExperimentalMcpAppResourceInput, requestOptions?: RequestOptions) =>
             request<ExperimentalMcpAppResourceOutput>(
@@ -2771,6 +2722,55 @@ export function make(options: ClientOptions) {
           },
           requestOptions,
         ),
+      add: (input: McpAddInput, requestOptions?: RequestOptions) =>
+        request<McpAddOutput>(
+          {
+            method: "PUT",
+            path: `/api/mcp/${encodeURIComponent(input.server)}`,
+            query: { location: input["location"] },
+            body: { config: input["config"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      remove: (input: McpRemoveInput, requestOptions?: RequestOptions) =>
+        request<McpRemoveOutput>(
+          {
+            method: "DELETE",
+            path: `/api/mcp/${encodeURIComponent(input.server)}`,
+            query: { location: input["location"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      connect: (input: McpConnectInput, requestOptions?: RequestOptions) =>
+        request<McpConnectOutput>(
+          {
+            method: "POST",
+            path: `/api/mcp/${encodeURIComponent(input.server)}/connect`,
+            query: { location: input["location"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404],
+            empty: true,
+          },
+          requestOptions,
+        ),
+      disconnect: (input: McpDisconnectInput, requestOptions?: RequestOptions) =>
+        request<McpDisconnectOutput>(
+          {
+            method: "POST",
+            path: `/api/mcp/${encodeURIComponent(input.server)}/disconnect`,
+            query: { location: input["location"] },
+            successStatus: 204,
+            declaredStatuses: [400, 401, 404],
+            empty: true,
+          },
+          requestOptions,
+        ),
       resource: {
         catalog: (input?: McpResourceCatalogInput, requestOptions?: RequestOptions) =>
           request<McpResourceCatalogOutput>(
@@ -3545,14 +3545,6 @@ export function make(options: ClientOptions) {
     },
     mcp: {
       ...client.mcp,
-      /** @deprecated Use `client.experimental.mcp.add`. Removed in the next minor. */
-      add: client.experimental.mcp.add,
-      /** @deprecated Use `client.experimental.mcp.remove`. Removed in the next minor. */
-      remove: client.experimental.mcp.remove,
-      /** @deprecated Use `client.experimental.mcp.connect`. Removed in the next minor. */
-      connect: client.experimental.mcp.connect,
-      /** @deprecated Use `client.experimental.mcp.disconnect`. Removed in the next minor. */
-      disconnect: client.experimental.mcp.disconnect,
       /** @deprecated Use `client.experimental.mcp.client`. Removed in the next minor. */
       client: {
         /** @deprecated Use `client.experimental.mcp.client.token`. Removed in the next minor. */

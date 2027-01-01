@@ -98,7 +98,7 @@ it.live("sends Console config and remote MCP requests through the embedder's fet
 
     // A reconnect requested over the API starts the connection in the request's fiber rather than the MCP service's.
     methods.length = 0
-    expect(yield* request("POST", "/api/experimental/mcp/gateway/connect")).toBe(204)
+    expect(yield* request("POST", "/api/mcp/gateway/connect")).toBe(204)
     expect(methods).toContain("server/discover")
   }),
 )

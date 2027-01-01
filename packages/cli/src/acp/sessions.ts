@@ -196,7 +196,7 @@ export const make = Effect.fnUntraced(function* (input: {
               Effect.suspend(() => {
                 if (isDeepStrictEqual(mcp.registered.get(name), config)) return Effect.void
                 mcp.registered.set(name, config)
-                return input.client.experimental.mcp
+                return input.client.mcp
                   .add({ server: name, location: { directory: attached.cwd }, config })
                   .pipe(
                     Effect.catch(ACPClient.classify),
@@ -227,7 +227,7 @@ export const make = Effect.fnUntraced(function* (input: {
                 ),
             ),
             (server) =>
-              input.client.experimental.mcp.remove({ server, location: { directory: cwd } }).pipe(Effect.ignore),
+              input.client.mcp.remove({ server, location: { directory: cwd } }).pipe(Effect.ignore),
             { concurrency: "unbounded", discard: true },
           ),
         ),

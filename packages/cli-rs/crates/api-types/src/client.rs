@@ -1161,19 +1161,10 @@ pub fn mcp_list(input: &McpListInput) -> Call<McpListOutput> {
     call
 }
 
-/// `GET /api/mcp/resource` (`resource.catalog`)
-pub fn mcp_resource_catalog(input: &McpResourceCatalogInput) -> Call<McpResourceCatalogOutput> {
-    let mut call = Call::new("GET", "/api/mcp/resource".to_owned(), Reply::Json, 200, &[400, 401, 404]);
-    if let Some(value) = &input.location {
-        call.query("location", value);
-    }
-    call
-}
-
-/// `PUT /api/experimental/mcp/:server` (`add`)
-pub fn experimental_mcp_add(input: &ExperimentalMcpAddInput) -> Call<()> {
+/// `PUT /api/mcp/:server` (`add`)
+pub fn mcp_add(input: &McpAddInput) -> Call<()> {
     let mut call = Call::new("PUT", String::new(), Reply::Empty, 204, &[400, 401, 404]);
-    call.path = format!("/api/experimental/mcp/{}", call.param(&input.server));
+    call.path = format!("/api/mcp/{}", call.param(&input.server));
     call.object();
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1182,30 +1173,39 @@ pub fn experimental_mcp_add(input: &ExperimentalMcpAddInput) -> Call<()> {
     call
 }
 
-/// `DELETE /api/experimental/mcp/:server` (`remove`)
-pub fn experimental_mcp_remove(input: &ExperimentalMcpRemoveInput) -> Call<()> {
+/// `DELETE /api/mcp/:server` (`remove`)
+pub fn mcp_remove(input: &McpRemoveInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 404]);
-    call.path = format!("/api/experimental/mcp/{}", call.param(&input.server));
+    call.path = format!("/api/mcp/{}", call.param(&input.server));
     if let Some(value) = &input.location {
         call.query("location", value);
     }
     call
 }
 
-/// `POST /api/experimental/mcp/:server/connect` (`connect`)
-pub fn experimental_mcp_connect(input: &ExperimentalMcpConnectInput) -> Call<()> {
+/// `POST /api/mcp/:server/connect` (`connect`)
+pub fn mcp_connect(input: &McpConnectInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
-    call.path = format!("/api/experimental/mcp/{}/connect", call.param(&input.server));
+    call.path = format!("/api/mcp/{}/connect", call.param(&input.server));
     if let Some(value) = &input.location {
         call.query("location", value);
     }
     call
 }
 
-/// `POST /api/experimental/mcp/:server/disconnect` (`disconnect`)
-pub fn experimental_mcp_disconnect(input: &ExperimentalMcpDisconnectInput) -> Call<()> {
+/// `POST /api/mcp/:server/disconnect` (`disconnect`)
+pub fn mcp_disconnect(input: &McpDisconnectInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404]);
-    call.path = format!("/api/experimental/mcp/{}/disconnect", call.param(&input.server));
+    call.path = format!("/api/mcp/{}/disconnect", call.param(&input.server));
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call
+}
+
+/// `GET /api/mcp/resource` (`resource.catalog`)
+pub fn mcp_resource_catalog(input: &McpResourceCatalogInput) -> Call<McpResourceCatalogOutput> {
+    let mut call = Call::new("GET", "/api/mcp/resource".to_owned(), Reply::Json, 200, &[400, 401, 404]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -3260,41 +3260,35 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             .cast())
         })()),
         "mcp.list" => Some((|| Ok(mcp_list(&McpListInput { location: field(input, "location")? }).cast()))()),
-        "mcp.resource.catalog" => {
-            Some(
-                (|| Ok(mcp_resource_catalog(&McpResourceCatalogInput { location: field(input, "location")? }).cast()))(
-                ),
-            )
-        }
-        "experimental.mcp.add" => Some((|| {
-            Ok(experimental_mcp_add(&ExperimentalMcpAddInput {
+        "mcp.add" => Some((|| {
+            Ok(mcp_add(&McpAddInput {
                 server: field(input, "server")?,
                 location: field(input, "location")?,
                 config: field(input, "config")?,
             })
             .cast())
         })()),
-        "experimental.mcp.remove" => Some((|| {
-            Ok(experimental_mcp_remove(&ExperimentalMcpRemoveInput {
+        "mcp.remove" => Some((|| {
+            Ok(mcp_remove(&McpRemoveInput { server: field(input, "server")?, location: field(input, "location")? })
+                .cast())
+        })()),
+        "mcp.connect" => Some((|| {
+            Ok(mcp_connect(&McpConnectInput { server: field(input, "server")?, location: field(input, "location")? })
+                .cast())
+        })()),
+        "mcp.disconnect" => Some((|| {
+            Ok(mcp_disconnect(&McpDisconnectInput {
                 server: field(input, "server")?,
                 location: field(input, "location")?,
             })
             .cast())
         })()),
-        "experimental.mcp.connect" => Some((|| {
-            Ok(experimental_mcp_connect(&ExperimentalMcpConnectInput {
-                server: field(input, "server")?,
-                location: field(input, "location")?,
-            })
-            .cast())
-        })()),
-        "experimental.mcp.disconnect" => Some((|| {
-            Ok(experimental_mcp_disconnect(&ExperimentalMcpDisconnectInput {
-                server: field(input, "server")?,
-                location: field(input, "location")?,
-            })
-            .cast())
-        })()),
+        "mcp.resource.catalog" => {
+            Some(
+                (|| Ok(mcp_resource_catalog(&McpResourceCatalogInput { location: field(input, "location")? }).cast()))(
+                ),
+            )
+        }
         "experimental.mcp.app.resource" => Some((|| {
             Ok(experimental_mcp_app_resource(&ExperimentalMcpAppResourceInput {
                 server: field(input, "server")?,

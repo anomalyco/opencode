@@ -5316,11 +5316,6 @@ declare module "opencode:plugin" {
         }) => Promise<JobInfo[]>
       }
       mcp: {
-        add: (input: {
-          server: string
-          location?: { directory?: string }
-          config: McpLocalConfigEncoded | McpRemoteConfigEncoded
-        }) => Promise<void>
         app: {
           call: (input: {
             server: string
@@ -5352,18 +5347,6 @@ declare module "opencode:plugin" {
             data: PtyTicketConnectToken
           }>
         }
-        connect: (input: {
-          server: string
-          location?: { directory?: string }
-        }) => Promise<void>
-        disconnect: (input: {
-          server: string
-          location?: { directory?: string }
-        }) => Promise<void>
-        remove: (input: {
-          server: string
-          location?: { directory?: string }
-        }) => Promise<void>
       }
       media: {
         get: (input: {
@@ -5766,12 +5749,29 @@ declare module "opencode:plugin" {
       reload: (input?: {}) => Promise<void>
     }
     mcp: {
+      add: (input: {
+        server: string
+        location?: { directory?: string }
+        config: McpLocalConfigEncoded | McpRemoteConfigEncoded
+      }) => Promise<void>
+      connect: (input: {
+        server: string
+        location?: { directory?: string }
+      }) => Promise<void>
+      disconnect: (input: {
+        server: string
+        location?: { directory?: string }
+      }) => Promise<void>
       list: (input?: {
         location?: { directory?: string }
       }) => Promise<{
         location: LocationPublicRef
         data: McpServer[]
       }>
+      remove: (input: {
+        server: string
+        location?: { directory?: string }
+      }) => Promise<void>
       resource: {
         catalog: (input?: {
           location?: { directory?: string }

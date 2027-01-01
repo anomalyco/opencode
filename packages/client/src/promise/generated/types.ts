@@ -5011,11 +5011,7 @@ export type McpListInput = { readonly location?: { readonly directory?: string |
 
 export type McpListOutput = { location: LocationPublicRef; data: Array<McpServer> }
 
-export type McpResourceCatalogInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
-
-export type McpResourceCatalogOutput = { location: LocationPublicRef; data: McpResourceCatalog }
-
-export type ExperimentalMcpAddInput = {
+export type McpAddInput = {
   readonly server: string
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly config:
@@ -5053,28 +5049,32 @@ export type ExperimentalMcpAddInput = {
       }
 }
 
-export type ExperimentalMcpAddOutput = void
+export type McpAddOutput = void
 
-export type ExperimentalMcpRemoveInput = {
+export type McpRemoveInput = {
   readonly server: string
   readonly location?: { readonly directory?: string | undefined } | undefined
 }
 
-export type ExperimentalMcpRemoveOutput = void
+export type McpRemoveOutput = void
 
-export type ExperimentalMcpConnectInput = {
+export type McpConnectInput = {
   readonly server: string
   readonly location?: { readonly directory?: string | undefined } | undefined
 }
 
-export type ExperimentalMcpConnectOutput = void
+export type McpConnectOutput = void
 
-export type ExperimentalMcpDisconnectInput = {
+export type McpDisconnectInput = {
   readonly server: string
   readonly location?: { readonly directory?: string | undefined } | undefined
 }
 
-export type ExperimentalMcpDisconnectOutput = void
+export type McpDisconnectOutput = void
+
+export type McpResourceCatalogInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+
+export type McpResourceCatalogOutput = { location: LocationPublicRef; data: McpResourceCatalog }
 
 export type ExperimentalMcpAppResourceInput = {
   readonly server: string
@@ -6089,30 +6089,6 @@ export type IntegrationWellknownAddInput = ExperimentalIntegrationWellknownAddIn
 
 /** @deprecated Use `ExperimentalIntegrationWellknownAddOutput`. Removed in the next minor. */
 export type IntegrationWellknownAddOutput = ExperimentalIntegrationWellknownAddOutput
-
-/** @deprecated Use `ExperimentalMcpAddInput`. Removed in the next minor. */
-export type McpAddInput = ExperimentalMcpAddInput
-
-/** @deprecated Use `ExperimentalMcpAddOutput`. Removed in the next minor. */
-export type McpAddOutput = ExperimentalMcpAddOutput
-
-/** @deprecated Use `ExperimentalMcpRemoveInput`. Removed in the next minor. */
-export type McpRemoveInput = ExperimentalMcpRemoveInput
-
-/** @deprecated Use `ExperimentalMcpRemoveOutput`. Removed in the next minor. */
-export type McpRemoveOutput = ExperimentalMcpRemoveOutput
-
-/** @deprecated Use `ExperimentalMcpConnectInput`. Removed in the next minor. */
-export type McpConnectInput = ExperimentalMcpConnectInput
-
-/** @deprecated Use `ExperimentalMcpConnectOutput`. Removed in the next minor. */
-export type McpConnectOutput = ExperimentalMcpConnectOutput
-
-/** @deprecated Use `ExperimentalMcpDisconnectInput`. Removed in the next minor. */
-export type McpDisconnectInput = ExperimentalMcpDisconnectInput
-
-/** @deprecated Use `ExperimentalMcpDisconnectOutput`. Removed in the next minor. */
-export type McpDisconnectOutput = ExperimentalMcpDisconnectOutput
 
 /** @deprecated Use `ExperimentalMcpClientTokenInput`. Removed in the next minor. */
 export type McpClientTokenInput = ExperimentalMcpClientTokenInput

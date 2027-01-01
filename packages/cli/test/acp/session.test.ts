@@ -253,7 +253,7 @@ describe("acp session lifecycle over the wire", () => {
     const tools: McpServer = { name: "tools", command: "bun", args: ["server.ts"], env: [] }
     await using acp = await startWire({
       fetch: (request) => {
-        if (request.method === "DELETE" && request.path === "/api/experimental/mcp/tools") {
+        if (request.method === "DELETE" && request.path === "/api/mcp/tools") {
           return new Response("boom", { status: 500 })
         }
       },
@@ -291,11 +291,11 @@ describe("acp session lifecycle over the wire", () => {
           if (creates === 2) secondCreated.resolve()
           return
         }
-        if (request.method === "PUT" && request.path === "/api/experimental/mcp/tools") {
+        if (request.method === "PUT" && request.path === "/api/mcp/tools") {
           order.push("PUT")
           return
         }
-        if (request.method === "DELETE" && request.path === "/api/experimental/mcp/tools") {
+        if (request.method === "DELETE" && request.path === "/api/mcp/tools") {
           deleteStarted.resolve()
           await releaseDelete.promise
           order.push("DELETE")

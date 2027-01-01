@@ -40,7 +40,7 @@ export const makeMcpGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         ),
     )
     .add(
-      HttpApiEndpoint.put("mcp.add", "/api/experimental/mcp/:server", {
+      HttpApiEndpoint.put("mcp.add", "/api/mcp/:server", {
         params: { server: Schema.String },
         query: LocationQuery,
         // Wrapped in a struct because the client codegen flattens payload fields and cannot
@@ -51,14 +51,14 @@ export const makeMcpGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
-            identifier: "experimental.mcp.add",
+            identifier: "mcp.add",
             summary: "Add MCP server",
             description: "Add an MCP server at runtime or replace an existing one, connecting it immediately.",
           }),
         ),
     )
     .add(
-      HttpApiEndpoint.delete("mcp.remove", "/api/experimental/mcp/:server", {
+      HttpApiEndpoint.delete("mcp.remove", "/api/mcp/:server", {
         params: { server: Schema.String },
         query: LocationQuery,
         success: HttpApiSchema.NoContent,
@@ -67,14 +67,14 @@ export const makeMcpGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
-            identifier: "experimental.mcp.remove",
+            identifier: "mcp.remove",
             summary: "Remove MCP server",
             description: "Stop an MCP server and remove it from the runtime set until restart.",
           }),
         ),
     )
     .add(
-      HttpApiEndpoint.post("mcp.connect", "/api/experimental/mcp/:server/connect", {
+      HttpApiEndpoint.post("mcp.connect", "/api/mcp/:server/connect", {
         params: { server: Schema.String },
         query: LocationQuery,
         success: HttpApiSchema.NoContent,
@@ -83,14 +83,14 @@ export const makeMcpGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
-            identifier: "experimental.mcp.connect",
+            identifier: "mcp.connect",
             summary: "Connect MCP server",
             description: "Connect an MCP server at runtime, overriding a disabled configuration until restart.",
           }),
         ),
     )
     .add(
-      HttpApiEndpoint.post("mcp.disconnect", "/api/experimental/mcp/:server/disconnect", {
+      HttpApiEndpoint.post("mcp.disconnect", "/api/mcp/:server/disconnect", {
         params: { server: Schema.String },
         query: LocationQuery,
         success: HttpApiSchema.NoContent,
@@ -99,7 +99,7 @@ export const makeMcpGroup = <LocationId extends HttpApiMiddleware.AnyId, Locatio
         .annotateMerge(locationQueryOpenApi)
         .annotateMerge(
           OpenApi.annotations({
-            identifier: "experimental.mcp.disconnect",
+            identifier: "mcp.disconnect",
             summary: "Disconnect MCP server",
             description: "Disconnect an MCP server at runtime, removing its tools until reconnected.",
           }),

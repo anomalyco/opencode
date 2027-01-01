@@ -174,16 +174,16 @@ import type {
   ExperimentalIntegrationWellknownAddOutput,
   McpListInput,
   McpListOutput,
+  McpAddInput,
+  McpAddOutput,
+  McpRemoveInput,
+  McpRemoveOutput,
+  McpConnectInput,
+  McpConnectOutput,
+  McpDisconnectInput,
+  McpDisconnectOutput,
   McpResourceCatalogInput,
   McpResourceCatalogOutput,
-  ExperimentalMcpAddInput,
-  ExperimentalMcpAddOutput,
-  ExperimentalMcpRemoveInput,
-  ExperimentalMcpRemoveOutput,
-  ExperimentalMcpConnectInput,
-  ExperimentalMcpConnectOutput,
-  ExperimentalMcpDisconnectInput,
-  ExperimentalMcpDisconnectOutput,
   ExperimentalMcpAppResourceInput,
   ExperimentalMcpAppResourceOutput,
   ExperimentalMcpAppCallInput,
@@ -1382,18 +1382,8 @@ const EndpointMcpList = (raw: RawClient["server.mcp"]) => (input?: McpListInput)
     raw["mcp.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
-const EndpointMcpResourceCatalog = (raw: RawClient["server.mcp"]) => (input?: McpResourceCatalogInput) =>
-  preserveEffect<McpResourceCatalogOutput>()(
-    raw["mcp.resource.catalog"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const adaptGroupMcp = (raw: RawClient["server.mcp"]) => ({
-  list: EndpointMcpList(raw),
-  resource: { catalog: EndpointMcpResourceCatalog(raw) },
-})
-
-const EndpointExperimentalMcpAdd = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpAddInput) =>
-  preserveEffect<ExperimentalMcpAddOutput>()(
+const EndpointMcpAdd = (raw: RawClient["server.mcp"]) => (input: McpAddInput) =>
+  preserveEffect<McpAddOutput>()(
     raw["mcp.add"]({
       params: { server: input["server"] },
       query: { location: input["location"] },
@@ -1401,26 +1391,40 @@ const EndpointExperimentalMcpAdd = (raw: RawClient["server.mcp"]) => (input: Exp
     }).pipe(Effect.mapError(mapClientError)),
   )
 
-const EndpointExperimentalMcpRemove = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpRemoveInput) =>
-  preserveEffect<ExperimentalMcpRemoveOutput>()(
+const EndpointMcpRemove = (raw: RawClient["server.mcp"]) => (input: McpRemoveInput) =>
+  preserveEffect<McpRemoveOutput>()(
     raw["mcp.remove"]({ params: { server: input["server"] }, query: { location: input["location"] } }).pipe(
       Effect.mapError(mapClientError),
     ),
   )
 
-const EndpointExperimentalMcpConnect = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpConnectInput) =>
-  preserveEffect<ExperimentalMcpConnectOutput>()(
+const EndpointMcpConnect = (raw: RawClient["server.mcp"]) => (input: McpConnectInput) =>
+  preserveEffect<McpConnectOutput>()(
     raw["mcp.connect"]({ params: { server: input["server"] }, query: { location: input["location"] } }).pipe(
       Effect.mapError(mapClientError),
     ),
   )
 
-const EndpointExperimentalMcpDisconnect = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpDisconnectInput) =>
-  preserveEffect<ExperimentalMcpDisconnectOutput>()(
+const EndpointMcpDisconnect = (raw: RawClient["server.mcp"]) => (input: McpDisconnectInput) =>
+  preserveEffect<McpDisconnectOutput>()(
     raw["mcp.disconnect"]({ params: { server: input["server"] }, query: { location: input["location"] } }).pipe(
       Effect.mapError(mapClientError),
     ),
   )
+
+const EndpointMcpResourceCatalog = (raw: RawClient["server.mcp"]) => (input?: McpResourceCatalogInput) =>
+  preserveEffect<McpResourceCatalogOutput>()(
+    raw["mcp.resource.catalog"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupMcp = (raw: RawClient["server.mcp"]) => ({
+  list: EndpointMcpList(raw),
+  add: EndpointMcpAdd(raw),
+  remove: EndpointMcpRemove(raw),
+  connect: EndpointMcpConnect(raw),
+  disconnect: EndpointMcpDisconnect(raw),
+  resource: { catalog: EndpointMcpResourceCatalog(raw) },
+})
 
 const EndpointExperimentalMcpAppResource = (raw: RawClient["server.mcp"]) => (input: ExperimentalMcpAppResourceInput) =>
   preserveEffect<ExperimentalMcpAppResourceOutput>()(
@@ -1449,10 +1453,6 @@ const EndpointExperimentalMcpClientToken = (raw: RawClient["server.mcp"]) => (in
   )
 
 const adaptGroupExperimentalMcp = (raw: RawClient["server.mcp"]) => ({
-  add: EndpointExperimentalMcpAdd(raw),
-  remove: EndpointExperimentalMcpRemove(raw),
-  connect: EndpointExperimentalMcpConnect(raw),
-  disconnect: EndpointExperimentalMcpDisconnect(raw),
   app: { resource: EndpointExperimentalMcpAppResource(raw), call: EndpointExperimentalMcpAppCall(raw) },
   client: { token: EndpointExperimentalMcpClientToken(raw) },
 })
@@ -2712,14 +2712,6 @@ const adaptClient = (raw: RawClient) => {
     },
     mcp: {
       ...client.mcp,
-      /** @deprecated Use `client.experimental.mcp.add`. Removed in the next minor. */
-      add: client.experimental.mcp.add,
-      /** @deprecated Use `client.experimental.mcp.remove`. Removed in the next minor. */
-      remove: client.experimental.mcp.remove,
-      /** @deprecated Use `client.experimental.mcp.connect`. Removed in the next minor. */
-      connect: client.experimental.mcp.connect,
-      /** @deprecated Use `client.experimental.mcp.disconnect`. Removed in the next minor. */
-      disconnect: client.experimental.mcp.disconnect,
       /** @deprecated Use `client.experimental.mcp.client`. Removed in the next minor. */
       client: {
         /** @deprecated Use `client.experimental.mcp.client.token`. Removed in the next minor. */

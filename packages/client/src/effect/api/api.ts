@@ -1923,6 +1923,35 @@ export type McpListInput = { readonly location?: { readonly directory?: string |
 export type McpListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Mcp.Server> }
 export type McpListOperation<E = never> = (input?: McpListInput) => Effect.Effect<McpListOutput, E>
 
+export type McpAddInput = {
+  readonly server: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly config: Mcp.LocalConfig | Mcp.RemoteConfig
+}
+export type McpAddOutput = void
+export type McpAddOperation<E = never> = (input: McpAddInput) => Effect.Effect<McpAddOutput, E>
+
+export type McpRemoveInput = {
+  readonly server: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type McpRemoveOutput = void
+export type McpRemoveOperation<E = never> = (input: McpRemoveInput) => Effect.Effect<McpRemoveOutput, E>
+
+export type McpConnectInput = {
+  readonly server: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type McpConnectOutput = void
+export type McpConnectOperation<E = never> = (input: McpConnectInput) => Effect.Effect<McpConnectOutput, E>
+
+export type McpDisconnectInput = {
+  readonly server: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type McpDisconnectOutput = void
+export type McpDisconnectOperation<E = never> = (input: McpDisconnectInput) => Effect.Effect<McpDisconnectOutput, E>
+
 export type McpResourceCatalogInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type McpResourceCatalogOutput = { readonly location: Location.PublicRef; readonly data: Mcp.ResourceCatalog }
 export type McpResourceCatalogOperation<E = never> = (
@@ -1931,19 +1960,11 @@ export type McpResourceCatalogOperation<E = never> = (
 
 export interface McpApi<E = never> {
   readonly list: McpListOperation<E>
+  readonly add: McpAddOperation<E>
+  readonly remove: McpRemoveOperation<E>
+  readonly connect: McpConnectOperation<E>
+  readonly disconnect: McpDisconnectOperation<E>
   readonly resource: { readonly catalog: McpResourceCatalogOperation<E> }
-
-  /** @deprecated Use `client.experimental.mcp.add`. Removed in the next minor. */
-  readonly add: ExperimentalMcpAddOperation<E>
-
-  /** @deprecated Use `client.experimental.mcp.remove`. Removed in the next minor. */
-  readonly remove: ExperimentalMcpRemoveOperation<E>
-
-  /** @deprecated Use `client.experimental.mcp.connect`. Removed in the next minor. */
-  readonly connect: ExperimentalMcpConnectOperation<E>
-
-  /** @deprecated Use `client.experimental.mcp.disconnect`. Removed in the next minor. */
-  readonly disconnect: ExperimentalMcpDisconnectOperation<E>
 
   /** @deprecated Use `client.experimental.mcp.client`. Removed in the next minor. */
   readonly client: {
@@ -1951,43 +1972,6 @@ export interface McpApi<E = never> {
     readonly token: ExperimentalMcpClientTokenOperation<E>
   }
 }
-
-export type ExperimentalMcpAddInput = {
-  readonly server: string
-  readonly location?: { readonly directory?: string | undefined } | undefined
-  readonly config: Mcp.LocalConfig | Mcp.RemoteConfig
-}
-export type ExperimentalMcpAddOutput = void
-export type ExperimentalMcpAddOperation<E = never> = (
-  input: ExperimentalMcpAddInput,
-) => Effect.Effect<ExperimentalMcpAddOutput, E>
-
-export type ExperimentalMcpRemoveInput = {
-  readonly server: string
-  readonly location?: { readonly directory?: string | undefined } | undefined
-}
-export type ExperimentalMcpRemoveOutput = void
-export type ExperimentalMcpRemoveOperation<E = never> = (
-  input: ExperimentalMcpRemoveInput,
-) => Effect.Effect<ExperimentalMcpRemoveOutput, E>
-
-export type ExperimentalMcpConnectInput = {
-  readonly server: string
-  readonly location?: { readonly directory?: string | undefined } | undefined
-}
-export type ExperimentalMcpConnectOutput = void
-export type ExperimentalMcpConnectOperation<E = never> = (
-  input: ExperimentalMcpConnectInput,
-) => Effect.Effect<ExperimentalMcpConnectOutput, E>
-
-export type ExperimentalMcpDisconnectInput = {
-  readonly server: string
-  readonly location?: { readonly directory?: string | undefined } | undefined
-}
-export type ExperimentalMcpDisconnectOutput = void
-export type ExperimentalMcpDisconnectOperation<E = never> = (
-  input: ExperimentalMcpDisconnectInput,
-) => Effect.Effect<ExperimentalMcpDisconnectOutput, E>
 
 export type ExperimentalMcpAppResourceInput = {
   readonly server: string
@@ -2029,10 +2013,6 @@ export type ExperimentalMcpClientTokenOperation<E = never> = (
 ) => Effect.Effect<ExperimentalMcpClientTokenOutput, E>
 
 export interface ExperimentalMcpApi<E = never> {
-  readonly add: ExperimentalMcpAddOperation<E>
-  readonly remove: ExperimentalMcpRemoveOperation<E>
-  readonly connect: ExperimentalMcpConnectOperation<E>
-  readonly disconnect: ExperimentalMcpDisconnectOperation<E>
   readonly app: {
     readonly resource: ExperimentalMcpAppResourceOperation<E>
     readonly call: ExperimentalMcpAppCallOperation<E>
@@ -3611,42 +3591,6 @@ export type IntegrationWellknownAddOutput = ExperimentalIntegrationWellknownAddO
 
 /** @deprecated Use `ExperimentalIntegrationWellknownAddOperation`. Removed in the next minor. */
 export type IntegrationWellknownAddOperation<E = never> = ExperimentalIntegrationWellknownAddOperation<E>
-
-/** @deprecated Use `ExperimentalMcpAddInput`. Removed in the next minor. */
-export type McpAddInput = ExperimentalMcpAddInput
-
-/** @deprecated Use `ExperimentalMcpAddOutput`. Removed in the next minor. */
-export type McpAddOutput = ExperimentalMcpAddOutput
-
-/** @deprecated Use `ExperimentalMcpAddOperation`. Removed in the next minor. */
-export type McpAddOperation<E = never> = ExperimentalMcpAddOperation<E>
-
-/** @deprecated Use `ExperimentalMcpRemoveInput`. Removed in the next minor. */
-export type McpRemoveInput = ExperimentalMcpRemoveInput
-
-/** @deprecated Use `ExperimentalMcpRemoveOutput`. Removed in the next minor. */
-export type McpRemoveOutput = ExperimentalMcpRemoveOutput
-
-/** @deprecated Use `ExperimentalMcpRemoveOperation`. Removed in the next minor. */
-export type McpRemoveOperation<E = never> = ExperimentalMcpRemoveOperation<E>
-
-/** @deprecated Use `ExperimentalMcpConnectInput`. Removed in the next minor. */
-export type McpConnectInput = ExperimentalMcpConnectInput
-
-/** @deprecated Use `ExperimentalMcpConnectOutput`. Removed in the next minor. */
-export type McpConnectOutput = ExperimentalMcpConnectOutput
-
-/** @deprecated Use `ExperimentalMcpConnectOperation`. Removed in the next minor. */
-export type McpConnectOperation<E = never> = ExperimentalMcpConnectOperation<E>
-
-/** @deprecated Use `ExperimentalMcpDisconnectInput`. Removed in the next minor. */
-export type McpDisconnectInput = ExperimentalMcpDisconnectInput
-
-/** @deprecated Use `ExperimentalMcpDisconnectOutput`. Removed in the next minor. */
-export type McpDisconnectOutput = ExperimentalMcpDisconnectOutput
-
-/** @deprecated Use `ExperimentalMcpDisconnectOperation`. Removed in the next minor. */
-export type McpDisconnectOperation<E = never> = ExperimentalMcpDisconnectOperation<E>
 
 /** @deprecated Use `ExperimentalMcpClientTokenInput`. Removed in the next minor. */
 export type McpClientTokenInput = ExperimentalMcpClientTokenInput
