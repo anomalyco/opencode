@@ -360,9 +360,8 @@ pub fn parse_headers(value: Option<&str>) -> Vec<(String, String)> {
             }
             let key = decode_component(key)?;
             let value = decode_component(value.trim())?;
-            if key.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
-                return None;
-            }
+            reqwest::header::HeaderName::from_bytes(key.as_bytes()).ok()?;
+            reqwest::header::HeaderValue::from_str(&value).ok()?.to_str().ok()?;
             Some((key, value))
         })
         .collect()
@@ -710,7 +709,7 @@ mod tests {
         assert_eq!(parse_headers(None), []);
         assert_eq!(
             parse_headers(Some(
-                "authorization=Basic a==, Authorization=Bearer%20test-token, x-label=one%2Ctwo, x-b64 = abc%3D%3D , x-key%2denc=ok, flag, =empty,  =blank, x-bad=%ZZ, x-crlf=a%0d%0ab, x-lf%0a=b, "
+                "authorization=Basic a==, Authorization=Bearer%20test-token, x-label=one%2Ctwo, x-b64 = abc%3D%3D , x-key%2denc=ok, flag, =empty,  =blank, x-bad=%ZZ, x-crlf=a%0d%0ab, x-lf%0a=b, x-check=%E2%9C%93, x%20bad=1, x-nul=a%00b, x-ctl=a%01b, "
             )),
             [
                 ("authorization".to_owned(), "Basic a==".to_owned()),

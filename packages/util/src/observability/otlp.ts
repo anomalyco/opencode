@@ -25,7 +25,9 @@ function parseHeaders(value?: string) {
       try {
         const key = decodeURIComponent(rawKey)
         const val = decodeURIComponent(entry.slice(index + 1).trim())
-        if (/[\r\n]/.test(key) || /[\r\n]/.test(val)) return []
+        // Require visible ASCII + HTAB (matching cli-rs); Headers strips edge CR/LF and allows CTLs.
+        if (/[^\t\x20-\x7e]/.test(val)) return []
+        new Headers([[key, val]])
         return [[key, val]]
       } catch {
         return []

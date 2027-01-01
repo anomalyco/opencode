@@ -24,7 +24,7 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
       {
         endpoint: `${server.url.origin}/`,
         headers:
-          "x-otel-test=present, Authorization=Bearer%20test-token, x-label=one%2Ctwo, x-b64 = abc%3D%3D , x-raw=a==, x-key%2denc=ok, flag, =empty, x-bad=%ZZ, x-crlf=a%0d%0ab, x-lf%0a=b",
+          "x-otel-test=present, Authorization=Bearer%20test-token, x-label=one%2Ctwo, x-b64 = abc%3D%3D , x-raw=a==, x-key%2denc=ok, flag, =empty, x-bad=%ZZ, x-crlf=a%0d%0ab, x-lf%0a=b, x-check=%E2%9C%93, x%20bad=1, x-nul=a%00b, x-ctl=a%01b",
       },
       { client: "test", version: "1.0.0", channel: "local" },
     )
@@ -47,6 +47,10 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
     expect(headers[0]?.has("flag")).toBe(false)
     expect(headers[0]?.has("x-bad")).toBe(false)
     expect(headers[0]?.has("x-crlf")).toBe(false)
+    expect(headers[0]?.has("x-check")).toBe(false)
+    expect(headers[0]?.has("x-nul")).toBe(false)
+    expect(headers[0]?.has("x-ctl")).toBe(false)
+    expect([...(headers[0]?.keys() ?? [])]).not.toContain("x bad")
     expect(requests[0]).toMatchObject({
       resourceSpans: [
         {
