@@ -90,13 +90,17 @@ export const Plugin = {
               const modelLabel = `${selected.ref.providerID}/${selected.ref.id}`
               const ref = selected.ref.variant ? `${modelLabel}#${selected.ref.variant}` : modelLabel
               yield* permission
-                .assert({
-                  action: name,
-                  resources: [ref],
-                  save: ["*"],
-                  metadata: { ...input, model: ref },
-                  ...Permission.invocation(toolContext),
-                })
+                .assert(
+                  {
+                    action: name,
+                    resources: [ref],
+                    save: ["*"],
+                    metadata: { ...input, model: ref },
+                    ...Permission.invocation(toolContext),
+                  },
+                  // lowVariant may add a variant, so rules naming only providerID/modelID must still match.
+                  ref === modelLabel ? undefined : { aliases: { [ref]: [modelLabel] } },
+                )
                 .pipe(Effect.mapError(toolFailure("Unable to generate text")))
               const run = Effect.fnUntraced(function* (prompt: string) {
                 const result = yield* Generate.text(ai, selected, {
