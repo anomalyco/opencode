@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
 ### Added
 
 - **Alibaba video:** added the `alibaba-video` async DashScope video-synthesis protocol on `Alibaba::video(...)` (behind `video`) with `AlibabaVideoOptions` registered in `VideoNativeOptions::Alibaba` (covering `happywan*`, `wan3.0-video*`, `happyhorse-*`, `wan2.7-*`, `wan2.6-*` legacy `img_url`/`reference_urls`/`size`, and video-edit shapes), submitting `POST /api/v1/services/aigc/video-generation/video-synthesis` with submit-only `X-DashScope-Async: enable`, polling `GET /api/v1/tasks/{task_id}`, canceling queued tasks via `POST /api/v1/tasks/{task_id}/cancel`, mapping `UNKNOWN` to `GenerationStatus::Expired`, returning 24-hour expiring video URLs, and reporting `input_video_duration` / `output_video_duration` (falling back to `video_duration` / `duration`) in `usage.video`.
