@@ -118,7 +118,8 @@ pub fn any_other_live_window(host: &dyn WindowsHost) -> bool {
 
 /// ⌘W / Ctrl+W and File › Close Tab: closes the open side region's selected closable tab
 /// (or focused bottom dock tab) regardless of keyboard focus, falling through to closing the
-/// active session tab only when no closable panel tab is open.
+/// active session tab — or the window itself in a tabless session list — only when no closable
+/// panel tab is open.
 pub fn close_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
     // Popped-out Settings window: ⌘W closes the window (`shell.tsx` `settings.window.close`, `opencode#67759`).
     if host.window_snapshot().is_settings {
@@ -126,6 +127,10 @@ pub fn close_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
         return;
     }
     if host.try_close_side_tab(tx) {
+        return;
+    }
+    if host.session_list_surface() {
+        close_window_for(host, tx);
         return;
     }
     close_session_tab_key(host, tx);
@@ -137,7 +142,7 @@ pub fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
         tx.close_window();
         return;
     }
-    if host.try_close_session_page(tx) {
+    if host.session_list_surface() {
         return;
     }
     let (current_tab, has_tabs) = host.tab_close_state();

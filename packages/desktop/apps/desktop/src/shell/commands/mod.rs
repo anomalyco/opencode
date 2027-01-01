@@ -368,7 +368,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             s.close_tab_key(tx);
         })
         .bind_id(Bind::TabClose.id())
-        .when(|s| s.side_open() || s.bottom_open() || (!s.session_list_surface() && s.current_tab().is_some()))
+        .when(|s| s.side_open() || s.bottom_open() || s.session_list_surface() || s.current_tab().is_some())
         // `titlebar.tsx:453-458`.
         .hidden(),
     );
