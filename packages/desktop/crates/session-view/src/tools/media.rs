@@ -58,8 +58,14 @@ const SLOT_MAX_W: f32 = 400.0;
 const SLOT_RADIUS: f32 = 6.0;
 
 /// Which media modality a media-generating tool call produces, matching plain or namespaced
-/// (`generate_image`, `generate_video`, `generate_speech`, `generate_audio`) tool names.
+/// (`generate.image`, `generate.video`, `generate_image`, `generate_video`, `generate_speech`,
+/// `generate_audio`) tool names.
 pub fn media_tool(name: &str) -> Option<MediaTag> {
+    match name {
+        "generate.image" => return Some(MediaTag::Image),
+        "generate.video" => return Some(MediaTag::Video),
+        _ => {}
+    }
     let base = crate::turns::codemode::split_tool_namespace(name).map_or(name, |(_, b)| b);
     match base {
         "generate_image" => Some(MediaTag::Image),
