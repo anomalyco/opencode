@@ -754,9 +754,15 @@ priv fn airo_build_mismatch_detail(
     b.to_str() ?? "canonical digest mismatch"
 }
 
+@derive(Copy, Eq)
+priv enum AiroErrorOrigin {
+    Other,
+    Http,
+}
+
 priv fn airo_make_error_report(
     status: u16,
-    is_http_error: bool,
+    origin: AiroErrorOrigin,
     kind: str,
     error_status: u16,
     retryable: bool,
@@ -772,7 +778,7 @@ priv fn airo_make_error_report(
     let formatted = if trunc.len() > 0u64 { "${kind}: ${trunc}" } else { kind.clone() }
     AiroRowReport {
         status,
-        is_http_error,
+        is_http_error: origin == .Http,
         ok: false,
         events: 0u64,
         finish: .None,
@@ -839,7 +845,7 @@ priv fn airo_eval_interaction_target(
                 std.Malformed { .. } => {
                     return airo_make_error_report(
                         status,
-                        is_err_status,
+                        if is_err_status { .Http } else { .Other },
                         "UnsupportedEncoding",
                         status,
                         false,
@@ -859,7 +865,7 @@ priv fn airo_eval_interaction_target(
         let display = "status ${status}: ${classified.message}"
         return airo_make_error_report(
             status,
-            is_err_status,
+            if is_err_status { .Http } else { .Other },
             kind_label,
             classified.status,
             classified.retryable,
@@ -874,7 +880,7 @@ priv fn airo_eval_interaction_target(
         if !(enc_res is .Ok(.Utf8)) {
             return airo_make_error_report(
                 status,
-                false,
+                .Other,
                 "UnsupportedEncoding",
                 status,
                 false,
@@ -890,7 +896,7 @@ priv fn airo_eval_interaction_target(
         let canon_msg = "${shown}\n${resp_body}"
         return airo_make_error_report(
             status,
-            false,
+            .Other,
             "NonSse",
             status,
             false,
@@ -983,15 +989,15 @@ priv fn airo_eval_cached(
     mut tools_buf: std.bytes.Bytes,
 ) -> AiroRowReport {
     match cache {
-        .Empty => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, "cassette cache uninitialized", "cassette cache uninitialized", mut base_buf),
-        .Failed { error, .. } => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf),
+        .Empty => airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, "cassette cache uninitialized", "cassette cache uninitialized", mut base_buf),
+        .Failed { error, .. } => airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, error, error, mut base_buf),
         .Loaded { items, .. } => {
             if interaction >= items.len() {
                 let msg = "interaction index ${interaction} out of range (len=${items.len()})"
-                airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+                airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
             } else {
                 match items[interaction] {
-                    .Invalid { error } => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf),
+                    .Invalid { error } => airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, error, error, mut base_buf),
                     .Ready { status, has_content_type, content_type, body_encoding, headers, resp_body, req_url } => {
                         let target: AirSseTarget = if proto == .OpenAiChat
                             && (req_url.starts_with("https://api.mistral.ai/") || req_url.starts_with("http://api.mistral.ai/"))
