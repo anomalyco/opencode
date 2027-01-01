@@ -231,10 +231,12 @@ const unsupportedMedia = (
   // The model accepts the modality, but the API it is served through cannot carry it.
   if (apis !== undefined && api !== undefined && !apis.has(api))
     return `ERROR: Cannot read ${label} (the ${api} API does not support ${modality} input). Inform the user.`
-  // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
+  // Providers reject incomplete or password-protected PDFs, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
+  if (bytes && Pdf.isTruncated(bytes))
+    return `ERROR: Cannot read ${label} (the PDF is incomplete or missing its %%EOF marker). Inform the user or re-download the file.`
   if (bytes && Pdf.needsPassword(bytes))
-    return `ERROR: Cannot read ${media.name ? `"${media.name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
+    return `ERROR: Cannot read ${label} (the PDF is password protected). Inform the user and ask for a copy without a password.`
   if (mime !== declared) return { mime }
 }
 
