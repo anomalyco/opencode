@@ -109,7 +109,7 @@ type Background = {
   readonly usage: (usage: SessionUsage.Recorded) => void
 }
 
-/** A background summary of everything before `keepID`, held until automatic compaction is due. */
+/** A background summary of everything before `keepID`, held for automatic compaction to swap in. */
 type Precomputed = {
   readonly firstID: SessionMessage.ID | undefined
   readonly keepID: SessionMessage.ID
@@ -331,6 +331,9 @@ export const layer = Layer.effect(
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+      // Undoing this compaction brings back the history the summary covers, so keep it for the resend. Otherwise the
+      // history now starts with this compaction, and the next background summary replaces it.
+      if (held && swapped) precomputed.set(context.session.id, { ...held, failures: 0 })
       const compaction = swapped
         ? Effect.succeed(swapped)
         : native
@@ -350,8 +353,9 @@ export const layer = Layer.effect(
      * Once the context is within `PRECOMPUTE_LEAD` of the ceiling, summarizes everything before the latest response
      * in the background. That is the prefix the provider just processed, so the summary request reads it from the
      * prompt cache. The summary is held, not applied: swapping it in now would rewrite the prefix and throw away the
-     * cache for every step until compaction is actually due. One summary is held per Session until compaction takes
-     * it, or until it fails or falls too far behind, when a newer response replaces it.
+     * cache for every step until compaction is actually due. One summary is held per Session, even after compaction
+     * swaps it in, until it fails, falls too far behind, or no longer matches the history, when a newer response
+     * replaces it.
      *
      * On a small window the lead is at most half the room the cycle started with, so the summary still covers more
      * than the previous one.
