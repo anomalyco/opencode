@@ -76,6 +76,7 @@ const SourceReasoning = ConfigProvider.Reasoning.mapMembers(
 // entry this version doesn't understand is skipped instead of failing the model.
 const SourceApi = Schema.Struct({
   base_url: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
   capabilities: Schema.optional(
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
@@ -230,6 +231,7 @@ type Route = {
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
   readonly baseURL?: string
+  readonly path?: string
   readonly compatibility?: Model.Compatibility
 }
 
@@ -465,6 +467,7 @@ function route(
         protocol: "transcriptions",
         package: opencodeai,
         ...(api.base_url ? { baseURL: api.base_url } : {}),
+        ...(BUILDS_OWN_URL.has(opencodeai) || !api.path ? {} : { path: api.path }),
       }
     const [, chatApi, chatOpencodeai] =
       apis.find(([protocol, , opencodeai]) => protocol === "chat-completions" && opencodeai) ?? []
@@ -474,6 +477,7 @@ function route(
       protocol: "chat-completions",
       package: chatOpencodeai,
       ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.base_url ? {} : { baseURL: chatApi.base_url }),
+      ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.path ? {} : { path: chatApi.path }),
       ...(compatibility ? { compatibility } : {}),
     }
   }
@@ -506,6 +510,7 @@ function route(
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
     ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(BUILDS_OWN_URL.has(packageName) || !api.path ? {} : { path: api.path }),
     ...(compatibility ? { compatibility } : {}),
   }
 }
@@ -853,6 +858,7 @@ function modelInfo(
     ...(source.route.baseURL !== undefined && source.route.baseURL !== provider.baseURL
       ? { baseURL: source.route.baseURL }
       : {}),
+    ...(source.route.path !== undefined ? { path: source.route.path } : {}),
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
     ...input.request?.settings,
   }

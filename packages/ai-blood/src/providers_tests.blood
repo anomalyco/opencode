@@ -598,4 +598,11 @@ test "media_provider_preset covers all 7 non-text-only upstream providers and au
 
     let vm = vertex_messages_config(.AccessToken { token: "tok" }, "proj-1", "")
     assert vm.protocol == .Anthropic && vm.project == "proj-1" && vm.r#region == "global"
+
+    let custom_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1/", path: "/decisions", api_key: "k" }
+    assert custom_path.endpoint_url("m") == "https://api.example.com/v1/decisions"
+    let bare_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1", path: "custom/chat", api_key: "k" }
+    assert bare_path.endpoint_url("m") == "https://api.example.com/v1/custom/chat"
+    let root_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1/", path: "/", api_key: "k" }
+    assert root_path.endpoint_url("m") == "https://api.example.com/v1"
 }

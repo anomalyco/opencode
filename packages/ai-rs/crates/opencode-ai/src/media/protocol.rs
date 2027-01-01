@@ -652,7 +652,12 @@ pub(crate) async fn start_queued<P: QueuedProtocol + ?Sized + 'static>(
         run_options,
     )?);
     let body = protocol.encode_start(&request)?;
-    let path = protocol.start_path(&request);
+    let path = model
+        .api()
+        .overrides
+        .path
+        .clone()
+        .unwrap_or_else(|| protocol.start_path(&request));
     let started = crate::retry::retry_future(
         client.retry_for(run_options),
         crate::retry::RetryKind::Unexecuted,
