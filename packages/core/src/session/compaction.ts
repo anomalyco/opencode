@@ -1226,12 +1226,7 @@ const taskInputMessages = (
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
 ) => {
   const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
-  return SessionModelRequest.unsupportedParts(
-    toLLMMessages(users, model.ref),
-    model.capabilities,
-    model.model.provider,
-    model.model.api.name,
-  )
+  return SessionModelRequest.unsupportedParts(toLLMMessages(users, model.ref), model.capabilities, model.model)
 }
 
 const total = (estimate: Estimate) => estimate.measured + estimate.estimated
@@ -1247,12 +1242,7 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
   // runner's unsupported-media and image-budget passes; here the image budget only sees images since the anchor,
   // so image-heavy sessions can estimate high.
   const sent = SessionModelRequest.boundMedia(
-    SessionModelRequest.unsupportedParts(
-      base.messages,
-      context.model.capabilities,
-      context.model.model.provider,
-      context.model.model.api.name,
-    ),
+    SessionModelRequest.unsupportedParts(base.messages, context.model.capabilities, context.model.model),
   )
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
   const unmeasured = sent.filter((message) => message.role !== "assistant" || message.id !== anchor?.id)
