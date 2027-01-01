@@ -56,12 +56,15 @@ curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
-Add `ai` with `blood pkg add`, or declare `ai` and the optional `ai_http`
-adapter in `package.blood` and run `blood pkg lock`.
+Add the pure `ai` package with `blood pkg add`.
 
 ```sh
 blood pkg add https://github.com/anomalyco/opencode.git --path packages/ai-blood --branch dev
 ```
+
+To use `ai_http` over HTTPS (including `http.HostLookup` and `http.tls.Live` for
+`http.Tls`), also declare `ai_http`, `http`, and `http.tls` with their explicit
+`caps` in `package.blood`, then run `blood pkg lock`.
 
 ```blood
 Package {
@@ -70,6 +73,8 @@ Package {
     deps: [
         Dep { name: "ai", source: .Git { url: "https://github.com/anomalyco/opencode.git", rev: "<commit>", path: "packages/ai-blood" }, caps: [] }
         Dep { name: "ai_http", source: .Git { url: "https://github.com/anomalyco/opencode.git", rev: "<commit>", path: "packages/ai-blood/http_adapter" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
 ```
