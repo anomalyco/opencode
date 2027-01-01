@@ -105,9 +105,62 @@ jobs:
           sparse-checkout: |
             /.gitignore
             /.github/release/
+            /bun.lock
             /packages/desktop/
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Fetch pinned libblood_p2p
+        shell: bash
+        env:
+          OS: ${{ inputs.os }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          case "$OS" in
+            linux) npm_os=linux; lib_name=libblood_p2p.so ;;
+            macos) npm_os=darwin; lib_name=libblood_p2p.dylib ;;
+            windows) npm_os=win32; lib_name=blood_p2p.dll ;;
+            *) echo "::error::Unsupported OS: $OS" >&2; exit 1 ;;
+          esac
+          pkg="@anomaly/p2p-${npm_os}-${ARCH}"
+          line=$(grep -F "\"${pkg}\": [\"${pkg}@" bun.lock | head -n 1 || true)
+          if [ -z "$line" ]; then
+            if [ "$OS-$ARCH" = "windows-arm64" ]; then
+              echo "No ${pkg} package in bun.lock yet; skipping libblood_p2p for windows-arm64"
+              exit 0
+            fi
+            echo "::error::Missing pinned ${pkg} entry in bun.lock" >&2
+            exit 1
+          fi
+          ver=$(sed -nE "s|.*\"${pkg}@([^\"]+)\".*|\1|p" <<< "$line")
+          expected_sri=$(sed -nE 's|.*"(sha512-[^"]+)".*|\1|p' <<< "$line")
+          if [ -z "$ver" ] || [ -z "$expected_sri" ]; then
+            echo "::error::Could not parse version or integrity for ${pkg} from bun.lock" >&2
+            exit 1
+          fi
+          tarball_url="https://registry.npmjs.org/${pkg}/-/p2p-${npm_os}-${ARCH}-${ver}.tgz"
+          stage_dir="$RUNNER_TEMP/p2p"
+          mkdir -p "$stage_dir"
+          tgz="$stage_dir/pkg.tgz"
+          curl -fsSL --retry 3 --retry-delay 2 "$tarball_url" -o "$tgz"
+          actual_sri="sha512-$(openssl dgst -sha512 -binary "$tgz" | openssl base64 -A)"
+          if [ "$actual_sri" != "$expected_sri" ]; then
+            echo "::error::Integrity mismatch for ${pkg}@${ver}: expected ${expected_sri}, got ${actual_sri}" >&2
+            exit 1
+          fi
+          tar -xzf "$tgz" -C "$stage_dir" "package/${lib_name}"
+          p2p_dst="$stage_dir/${lib_name}"
+          mv "$stage_dir/package/${lib_name}" "$p2p_dst"
+          rm -rf "$tgz" "$stage_dir/package"
+          if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+            p2p_env=$(cygpath -w "$p2p_dst")
+          else
+            p2p_env="$p2p_dst"
+          fi
+          echo "OPENCODE_P2P_LIB=${p2p_env}" >> "$GITHUB_ENV"
+          echo "OPENCODE_REQUIRE_P2P_LIB=1" >> "$GITHUB_ENV"
+          echo "Staged ${pkg}@${ver} -> ${p2p_env}"
 
       - name: Download built Linux CLI and same-run engines
         if: inputs.os == 'linux'

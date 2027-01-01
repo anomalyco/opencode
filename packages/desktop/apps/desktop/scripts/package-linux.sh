@@ -151,6 +151,9 @@ done
 if [[ -n $p2p_src ]]; then
   install -Dm755 "$p2p_src" "$root/usr/lib/$slug/libblood_p2p.so"
   p2p_rpm_files="/usr/lib/$slug/libblood_p2p.so"
+elif [[ "${OPENCODE_REQUIRE_P2P_LIB:-0}" == "1" || "${CI:-}" == "true" ]]; then
+  echo "package-linux: libblood_p2p.so not found for linux-$arch" >&2
+  exit 1
 else
   echo "package-linux: libblood_p2p.so not found for linux-$arch; skipping" >&2
 fi

@@ -258,6 +258,8 @@ if ($Payload) {
     $p2pSrc = $p2pCandidates | Select-Object -First 1
     if ($p2pSrc) {
         Copy-Item -LiteralPath $p2pSrc -Destination (Join-Path $stage (Split-Path -Leaf $p2pSrc))
+    } elseif ($env:OPENCODE_REQUIRE_P2P_LIB -eq '1' -or ($env:CI -eq 'true' -and $Arch -eq 'x64')) {
+        throw "package.ps1: blood_p2p.dll not found for win32-$Arch"
     } else {
         Write-Warning "package.ps1: blood_p2p.dll not found for win32-$Arch; skipping"
     }

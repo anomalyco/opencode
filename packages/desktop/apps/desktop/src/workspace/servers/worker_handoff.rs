@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
@@ -191,22 +191,28 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
     .map_err(|e| format!("POST /api/experimental/device/self/worker failed: {e}"))?;
 
     let data = resp.get("data").unwrap_or(&resp);
-    let worker_id = data
+    let resolved_pub = decode_server_pub_hex(data.get("serverPub").and_then(Value::as_str))
+        .or_else(|| server_pub_hex.as_deref().and_then(|s| decode_server_pub_hex(Some(s))))
+        .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)));
+    let Some(worker_id) = data
         .get("workerId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "server response missing data.workerId".to_owned())?;
+    else {
+        rollback_enable(&server, &worker_bin, None);
+        return Err("server response missing data.workerId".to_owned());
+    };
     let assigned_name = data
         .get("assignedName")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(worker_id);
-    let resolved_pub = decode_server_pub_hex(data.get("serverPub").and_then(Value::as_str))
-        .or_else(|| server_pub_hex.as_deref().and_then(|s| decode_server_pub_hex(Some(s))))
-        .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)))
-        .ok_or_else(|| "could not determine 64-hex server public key".to_owned())?;
+    let Some(resolved_pub) = resolved_pub else {
+        rollback_enable(&server, &worker_bin, None);
+        return Err("could not determine 64-hex server public key".to_owned());
+    };
 
     let first_relay = data
         .get("relayUrls")
@@ -218,7 +224,7 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         .unwrap_or_else(|| opencode_p2p::DEFAULT_RELAY_URL.to_owned());
 
     // 3. Hand off server coordinates to opencode-worker and reload running daemon.
-    let add_out = Command::new(&worker_bin)
+    let add_out = match Command::new(&worker_bin)
         .args([
             "add-server",
             "--pub",
@@ -233,9 +239,16 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
             "--json",
         ])
         .output()
-        .map_err(|e| format!("failed to run opencode-worker add-server: {e}"))?;
+    {
+        Ok(out) => out,
+        Err(e) => {
+            rollback_enable(&server, &worker_bin, Some(&resolved_pub));
+            return Err(format!("failed to run opencode-worker add-server: {e}"));
+        }
+    };
     if !add_out.status.success() {
         let stderr = String::from_utf8_lossy(&add_out.stderr);
+        rollback_enable(&server, &worker_bin, Some(&resolved_pub));
         return Err(format!("opencode-worker add-server failed ({}): {}", add_out.status, stderr.trim()));
     }
 
@@ -245,16 +258,33 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
 
     // 4. Start background worker daemon immediately if no running daemon picked up the reload.
     if !reloaded {
-        let start_out = Command::new(&worker_bin)
-            .arg("start")
-            .output()
-            .map_err(|e| format!("failed to run opencode-worker start: {e}"))?;
+        let start_out = match Command::new(&worker_bin).arg("start").output() {
+            Ok(out) => out,
+            Err(e) => {
+                rollback_enable(&server, &worker_bin, Some(&resolved_pub));
+                return Err(format!("failed to run opencode-worker start: {e}"));
+            }
+        };
         if !start_out.status.success() {
             let stderr = String::from_utf8_lossy(&start_out.stderr);
+            rollback_enable(&server, &worker_bin, Some(&resolved_pub));
             return Err(format!("opencode-worker start failed ({}): {}", start_out.status, stderr.trim()));
         }
     }
     Ok(resolved_pub)
+}
+
+fn rollback_enable(server: &Server, worker_bin: &Path, server_pub_hex: Option<&str>) {
+    if let Some(hex) = server_pub_hex {
+        let _ = Command::new(worker_bin)
+            .args(["remove-server", "--pub", hex, "--reload", "--json"])
+            .output();
+    }
+    let _ = opencode_kit::async_task::block_on_fast(server.write(
+        "DELETE",
+        "/api/experimental/device/self/worker",
+        None,
+    ));
 }
 
 fn run_disable(server: Server, server_pub_hex: Option<String>) {

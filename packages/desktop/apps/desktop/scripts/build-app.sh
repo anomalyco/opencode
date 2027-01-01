@@ -731,6 +731,9 @@ if [ -n "$p2p_src" ]; then
     }
   fi
   codesign --force --sign - "$p2p_dst"
+elif [ "${OPENCODE_REQUIRE_P2P_LIB:-0}" = "1" ] || [ "${CI:-}" = "true" ]; then
+  echo "build-app: libblood_p2p.dylib not found for darwin-$p2p_arch" >&2
+  exit 1
 else
   echo "build-app: libblood_p2p.dylib not found for darwin-$p2p_arch; skipping" >&2
 fi
