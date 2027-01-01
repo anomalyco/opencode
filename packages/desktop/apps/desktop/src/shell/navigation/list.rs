@@ -16,7 +16,7 @@ use rune::{Color, El, Key, KeyEvent, Mods, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row::{Design, LINE_GAP, ROW_GAP, Shown, TWO_LINE_H, render_row, render_section_rows};
-use super::view_model::{HiddenMark, ListView, NavLine, Row, Section, SectionHeading, SectionKind};
+use super::view_model::{HiddenMark, ListView, More, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::DeferredFocus;
 use crate::view::{UI, UI_MED, UI_SMALL};
 use crate::view::sidebar::{GAP_ROOM, INSET_END, INSET_START, section_head};
@@ -221,7 +221,7 @@ fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::End => stops.iter().rposition(|st| st.is_row),
         Key::Up | Key::Down => {
             let pending = match &*super::state(s).deferred_focus.borrow() {
-                DeferredFocus::Row(k) => Some(k.clone()),
+                DeferredFocus::Row(k, _) => Some(k.clone()),
                 DeferredFocus::Idle => None,
             };
             let cur = pending.as_deref().or_else(|| tx.focused());
@@ -253,7 +253,7 @@ fn handle_panes_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let elem_key = st.elem_key.clone();
     tx.read_layout(elem_key.clone(), move |s: &mut App, rect, tx| {
         if rect.is_none() {
-            *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Row(elem_key);
+            *super::state(s).deferred_focus.borrow_mut() = DeferredFocus::Row(elem_key, true);
             tx.wake_after(Duration::ZERO);
         }
     });
@@ -367,7 +367,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         let menu_on = menus.and_then(|m| m.on.as_ref());
         let renaming = menus.and_then(|m| m.renaming());
         let deferred_focus = band.and_then(|_| match &*super::state(s).deferred_focus.borrow() {
-            DeferredFocus::Row(k) => Some(k.clone()),
+            DeferredFocus::Row(k, _) => Some(k.clone()),
             DeferredFocus::Idle => None,
         });
         let last_block_line = band.and_then(|_| {
@@ -658,7 +658,7 @@ fn row_gap(first_row: bool, has_header: bool, under_project: bool) -> f32 {
 
 /// Matches `render_row`'s vertical height: `Design::height()` (or `TWO_LINE_H` /
 /// `TWO_LINE_H + LINE_GAP + 16.0` when `sr.hidden_until_reply` adds a 16 pt `SUB_META` line),
-/// plus `ROW_GAP + 28.0` for each `sr.more` subagent-toggle button.
+/// plus `ROW_GAP + 28.0` for each `sr.more` toggle button.
 #[inline]
 fn row_height(r: &Row, design: Design) -> f32 {
     match r {
@@ -674,8 +674,8 @@ fn row_height(r: &Row, design: Design) -> f32 {
     }
 }
 
-/// List-local `(section_id, [top, height])` spans for every project group in rendered order,
-/// including band-culled sections. Called by `group_drag` only when lifting a drag so culled
+/// List-local `(section_id, [top, height])` spans for every project group that drags, in rendered
+/// order, including band-culled sections. Called by `group_drag` only when lifting a drag so culled
 /// groups stay in the saved order and previously visited offscreen rects cannot go stale.
 fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
     let (input, list_view) = super::cached_view(s);
@@ -716,7 +716,7 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
                 }
             }
         }
-        if under_project {
+        if group_drag::drags(section) {
             out.push((section.id.clone(), [sec_top, sec_h]));
         }
         y = sec_top + sec_h;
@@ -737,7 +737,7 @@ fn row_matches_deferred(r: &Row, key: &str) -> bool {
     match r {
         Row::Session(sr) => {
             key.strip_prefix("nav-row-") == Some(sr.uid())
-                || (key.starts_with("nav-sub-more-") && sr.more.iter().any(|m| m.element_key() == key))
+                || (More::names(key) && sr.more.iter().any(|m| m.element_key() == key))
         }
         Row::Draft(d) => key.strip_prefix("nav-draft-") == Some(d.draft.id.as_ref()),
     }

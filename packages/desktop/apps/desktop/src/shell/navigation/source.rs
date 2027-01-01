@@ -64,7 +64,11 @@ pub(super) fn nav_projects_rc_bytes(list: Option<&Rc<[NavProject]>>, seen_bytes:
         return 0;
     }
     rc.iter().fold(rc.len().saturating_mul(std::mem::size_of::<NavProject>()), |acc, p| {
-        acc.saturating_add(rc_str_bytes(&p.id, seen_bytes)).saturating_add(rc_str_bytes(&p.name, seen_bytes))
+        let group_bytes = if seen_bytes.insert(Rc::as_ptr(&p.group).addr()) {
+            std::mem::size_of_val(p.group.as_ref()) + 2 * std::mem::size_of::<usize>()
+                + rc_str_bytes(&p.group.id, seen_bytes) + rc_str_bytes(&p.group.name, seen_bytes)
+        } else { 0 };
+        acc.saturating_add(rc_str_bytes(&p.id, seen_bytes) + group_bytes)
     })
 }
 
@@ -232,13 +236,7 @@ fn collect_server<'a>(
 ) {
     let projects_fresh = sc.projects.is_some() && sc.projects_stamp == snap.projects_stamp;
     if !projects_fresh {
-        let built: Rc<[NavProject]> = snap
-            .projects
-            .iter()
-            .map(|p| NavProject { server: snap.server.clone(), id: Rc::from(p.id.as_str()), name: Rc::from(p.name.as_str()) })
-            .collect::<Vec<_>>()
-            .into();
-        sc.projects = Some(built);
+        sc.projects = Some(NavProject::for_server(snap.server, snap.projects));
     }
     let sc_projects = sc.projects.clone();
 
@@ -487,7 +485,8 @@ fn collect_server<'a>(
             continue;
         }
         let project_name: Rc<str> = nav_proj
-            .map(|np| Rc::clone(&np.name))
+            .filter(|np| np.id == np.group.id)
+            .map(|np| Rc::clone(&np.group.name))
             .or_else(|| project.map(|p| Rc::from(p.name.as_str())))
             .unwrap_or_else(|| Rc::from(if projectless {
                 opencode_i18n::t!("navigation.section.noProject")

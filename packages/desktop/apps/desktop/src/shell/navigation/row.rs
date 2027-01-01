@@ -11,7 +11,7 @@ use rune::{Color, El, GrowthSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, STATUS_OVERHANG, actions_clear, inline_actions, open_session_menu, visible_action_count};
-use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
+use super::view_model::{DraftRow, More, MoreOf, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentView, listed_in_full_id};
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::sidebar::row_motion::{self, GLIDE};
@@ -59,7 +59,7 @@ pub(super) fn render_row(
                 // push_node appends these as it returns from each subtree, deepest first.
                 for (i, more) in sr.more.iter().enumerate() {
                     let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
-                    stack = stack.child(render_subagent_more(p, nesting, more, next));
+                    stack = stack.child(render_more(p, nesting, more, next));
                 }
                 stack
             }
@@ -214,9 +214,13 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
             .mirror_in_rtl())
 }
 
-fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
+fn render_more(p: &Pal, nesting: Nesting, more: &More, next_depth: usize) -> El {
     let mut depth_buf = [0u8; 20];
     let depth = format_u64(more.depth as u64, &mut depth_buf);
+    let wrap = match &more.of {
+        MoreOf::Subagents { parent_uid, .. } => ["nav-sub-more-wrap-", parent_uid.as_str(), "-", depth],
+        MoreOf::Project { section } => ["nav-sec-more-wrap-", section.as_str(), "", ""],
+    };
     let ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -224,31 +228,58 @@ fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_dep
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (nesting as u8, more.parent_key.as_str(), more.parent_uid.as_str(), more.count, more.depth, more.expanded, next_depth),
+            (nesting as u8, &more.of, more.count, more.depth, more.expanded, next_depth),
         )
             .hash(&mut h);
         h.finish()
     };
-    with_stack_key_parts(&["nav-sub-more-wrap-", more.parent_uid.as_str(), "-", depth], |wrap_key| {
+    with_stack_key_parts(&wrap, |wrap_key| {
         rune::memo(wrap_key, ver, || {
             let start = row_start(nesting, more.depth);
             let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
             let btn_key = more.element_key();
-            let parent_key = more.parent_key.clone();
+            let (of, toggle_key) = (more.of.clone(), btn_key.clone());
             let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
             el().key(wrap_key).w_full()
                 .child(
                     row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
                         .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
-                        .on_press(move |s: &mut App, tx: &mut Tx| {
-                            tx.instant();
-                            super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
+                        .on_press(move |s: &mut App, tx: &mut Tx| match &of {
+                            MoreOf::Subagents { parent_key, .. } => {
+                                tx.instant();
+                                super::subagents::set(s, parent_key, view.step(SubagentAction::ToggleLimit));
+                            }
+                            MoreOf::Project { section } => toggle_project_rows(s, section, &toggle_key, tx),
                         })
                         .child(fade(text(label).font(UI_MED).color(p.faint), UI_MED)),
                 )
                 .children(guides(p, nesting, more.depth, next_depth, 6.0))
         })
     })
+}
+
+/// Lists all of a project's sessions, or its first few again (`limit::cut_project`), on the
+/// list's growth springs, as folding the project does. Focus and the view go on from the press:
+/// to the first session that came in, or with the row up to the last session kept. Either can be
+/// far above the press, the first with sessions that must list after it, where a long list
+/// builds no rows: so it is held as the arrow keys' target is (`DeferredFocus`), with their ring
+/// for a key press only.
+fn toggle_project_rows(s: &mut App, section: &str, toggle_key: &str, tx: &mut Tx) {
+    let listed = |s: &App| super::cached_view(s).1.sections.iter().find(|sec| sec.id == section).cloned();
+    let before = listed(s);
+    let (c, id) = (&mut super::state_mut(s).collapsed, listed_in_full_id(section));
+    let all = !c.remove(&id);
+    if all {
+        c.insert(id);
+    }
+    let (Some(before), Some(after)) = (before, listed(s)) else { return };
+    let next = if all { after.rows.iter().find(|r| !before.rows.iter().any(|b| b.uid() == r.uid())) } else { after.rows.last() };
+    let Some(next) = next else { return };
+    tx.scroll_into_view_in(super::list::SCROLL_KEY, next.vkey(&after.id));
+    let focus = if all { next.element_key() } else { toggle_key.to_owned() };
+    tx.focus_when_shown(focus.clone(), tx.by_keys());
+    *super::state(s).deferred_focus.borrow_mut() = super::DeferredFocus::Row(focus, tx.by_keys());
+    tx.wake_after(std::time::Duration::ZERO);
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -457,6 +457,8 @@
   "rune.navigation.hide.verb.reply": "Hide until reply",
   "rune.navigation.manualGroupBy.none": "Don't group",
   "rune.navigation.mode.sidebar": "Sidebar",
+  "rune.navigation.needsFirst.attention": "Needs attention first",
+  "rune.navigation.needsFirst.unread": "Unread first",
   "rune.navigation.row.count": "Session count",
   "rune.navigation.row.project": "Project",
   "rune.navigation.rowAction.hide": "Hide",

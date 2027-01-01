@@ -118,6 +118,10 @@ pub struct NavigationSettings {
     /// questions and approvals in the top section (`Needs attention`) and keep unread/failed
     /// sessions in `Recent` in recency order.
     pub needs_attention_only: bool,
+    /// Group by Project lists a project first, and the session at its top, while that session
+    /// needs the person: one Group by Status has in its first section, `needs_attention_only`
+    /// included. Off: projects keep their order, and their sessions list newest first.
+    pub needs_first: bool,
     pub row_details: RowDetails,
     pub row_layout: Option<RowLayout>,
     /// Each row's second line names its project.
@@ -146,6 +150,7 @@ impl Default for NavigationSettings {
             group_by: GroupBy::None,
             manual_group_by: ManualGroupBy::None,
             needs_attention_only: false,
+            needs_first: true,
             row_details: RowDetails::Compact,
             row_layout: None,
             show_project: false,
@@ -218,6 +223,7 @@ impl NavigationSettings {
             "groupBy": self.group_by.name(),
             "manualGroupBy": self.manual_group_by.name(),
             "needsAttentionOnly": self.needs_attention_only,
+            "needsFirst": self.needs_first,
             "rowDetails": self.row_details.name(),
             "showProject": self.show_project,
             "showServer": self.show_server,
@@ -252,6 +258,7 @@ impl NavigationSettings {
             group_by: GroupBy::parse(v["groupBy"].as_str()),
             manual_group_by: ManualGroupBy::parse(v["manualGroupBy"].as_str()),
             needs_attention_only: v["needsAttentionOnly"].as_bool().unwrap_or(d.needs_attention_only),
+            needs_first: v["needsFirst"].as_bool().unwrap_or(d.needs_first),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
             show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),

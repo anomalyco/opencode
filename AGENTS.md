@@ -5,6 +5,12 @@
 - This repository does not use Changesets. Do not add `.changeset` files; follow the existing release workflow instead.
 - The default branch is `dev`. Base branches and worktrees on `origin/dev`, target PRs at `dev`, and diff against `origin/dev` unless told otherwise.
 
+## Plugin or built-in features
+
+- For each new feature request, check the supported plugin hooks and APIs for the affected part of OpenCode.
+- Prefer a plugin when those hooks and APIs can deliver the requested behavior. Choose a built-in implementation when OpenCode itself must own the behavior or the plugin API cannot meet a requirement.
+- Before editing, tell the user which approach you recommend and why. If a plugin cannot meet a requirement, name the missing hook or capability.
+
 ## Live TUI Testing
 
 - Run `bun run dev:live` from a development worktree to test its TUI against the currently elected `opencode` background server and live sessions.

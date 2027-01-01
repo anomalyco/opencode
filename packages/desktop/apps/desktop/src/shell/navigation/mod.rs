@@ -134,12 +134,12 @@ pub(super) struct NavCached {
     pub(super) list: Rc<view_model::ListView>,
 }
 
-/// Post-scroll focus target queued by `Home` / `End` on an unbuilt virtual row.
+/// Post-scroll focus target queued on an unbuilt virtual row (`Home` / `End`), ring shown or not.
 #[derive(Default)]
 pub(crate) enum DeferredFocus {
     #[default]
     Idle,
-    Row(String),
+    Row(String, bool),
 }
 
 #[derive(Default)]
@@ -316,9 +316,9 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::Row::Session(sr) => {
                 total = total
                     .saturating_add(source::nav_session_rc_bytes(&sr.session, seen_bytes))
-                    .saturating_add(sr.more.capacity().saturating_mul(size_of::<model::SubagentMore>()));
+                    .saturating_add(sr.more.capacity().saturating_mul(size_of::<model::More>()));
                 for m in &sr.more {
-                    total = total.saturating_add(m.parent_key.capacity()).saturating_add(m.parent_uid.capacity());
+                    total = total.saturating_add(m.of.heap_bytes());
                 }
             }
         }
@@ -342,7 +342,7 @@ impl NavState {
             total = total.saturating_add(k.capacity());
         }
         if let Ok(focus) = self.deferred_focus.try_borrow()
-            && let DeferredFocus::Row(r) = &*focus
+            && let DeferredFocus::Row(r, _) = &*focus
         {
             total = total.saturating_add(r.capacity());
         }
@@ -412,7 +412,7 @@ fn focus_in_panes(tx: &rune::Tx) -> bool {
             || f.starts_with("nav-row-")
             || f.starts_with("nav-draft-")
             || f.starts_with("nav-sec-hdr-")
-            || f.starts_with("nav-sub-more-")
+            || model::More::names(f)
             || f.starts_with("nav-sub-toggle-")
     })
 }
@@ -451,14 +451,14 @@ impl Feature<App> for NewNavigationFeature {
         builder.schedule(crate::tick::stage::REACT_SHELL, "new_navigation.poll", |s, now, tx| {
             let mut changed = false;
             if !tx.input_waiting()
-                && let DeferredFocus::Row(key) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut())
+                && let DeferredFocus::Row(key, ring) = std::mem::take(&mut *state(s).deferred_focus.borrow_mut())
             {
                 if focus_in_panes(tx)
                     && !s.composer.focused
                     && !s.settings_open()
                     && !s.popup.is_open()
                 {
-                    tx.focus(key, true);
+                    tx.focus(key, ring);
                     changed = true;
                 }
             }

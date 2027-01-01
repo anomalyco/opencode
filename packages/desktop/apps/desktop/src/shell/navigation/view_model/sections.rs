@@ -34,7 +34,7 @@ pub(super) fn finish(
             let mut unread: Vec<(ServerKey, SharedStr)> = Vec::new();
             let mut read: Vec<(ServerKey, SharedStr)> = Vec::new();
             let mut running = 0usize;
-            for e in &entries {
+            for e in entries.iter().chain(&item.cut) {
                 let s = &input.sessions[e.idx];
                 match status_of(e.idx, s) {
                     Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
@@ -44,18 +44,20 @@ pub(super) fn finish(
                 }
             }
             // A collapsed section keeps only the selected row, except the Running tray, which folds
-            // away entirely.
+            // away entirely. The header carries the mark of what isn't listed.
             let keep_selected = item.kind != super::SectionKind::Working;
             let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
             let mut hidden_mark = None;
             let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
-            for mut e in entries {
+            let listed = entries.len();
+            for (at, mut e) in entries.into_iter().chain(item.cut).enumerate() {
                 let ses = &input.sessions[e.idx];
-                if !collapsed {
+                if !collapsed && at < listed {
                     rows.push(make_session_row(e));
                     continue;
                 }
-                if keep_selected && selected_key == Some(ses.key.as_ref()) {
+                // Left out: the section is collapsed, or this is past a project's limit.
+                if collapsed && keep_selected && selected_key == Some(ses.key.as_ref()) {
                     e.subagents = None;
                     e.more.clear();
                     rows.push(make_session_row(e));

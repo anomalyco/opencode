@@ -475,6 +475,7 @@ mod imp {
                 "groupBy": st.new_navigation.group_by.name(),
                 "manualGroupBy": st.new_navigation.manual_group_by.name(),
                 "needsAttentionOnly": st.new_navigation.needs_attention_only,
+                "needsFirst": st.new_navigation.needs_first,
                 "rowDetails": st.new_navigation.row_details.name(),
                 "subagents": st.new_navigation.subagents,
                 "archived": st.new_navigation.archived,

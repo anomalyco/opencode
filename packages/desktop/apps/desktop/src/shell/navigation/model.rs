@@ -8,6 +8,9 @@ use std::rc::Rc;
 use opencode_kit::model::{InternedDir, OptParentId, SharedStr};
 use opencode_kit::servers::ServerKey;
 
+mod projects;
+pub use projects::NavProject;
+
 /// Copy-on-write `Rc`-backed container for `NavState` tables shared with [`ViewInput`].
 ///
 /// Reads deref directly; mutations copy-on-write via [`Rc::make_mut`] only when a cached
@@ -192,16 +195,6 @@ pub struct NavServer {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NavProject {
-    pub server: ServerKey,
-    pub id: Rc<str>,
-    pub name: Rc<str>,
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<NavProject>() <= 48);
-
 /// A person's own section (`tabs::sections`): its sessions by uid (`NavSession::uid`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserSection {
@@ -304,7 +297,10 @@ impl DateSection {
 pub enum SectionHeading {
     Status(StatusBucket),
     Date(DateSection),
-    Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
+    /// `leads`: a session in it needs the person, so it lists above the projects with none
+    /// (`NavigationSettings::needs_first`). It holds the place the project has among them all
+    /// otherwise, which a drag of another keeps (`group_drag`).
+    Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink>, leads: Option<usize> },
     Server { name: String },
     /// A person's own section (`tabs::sections`), drawn with side tabs' header.
     User { id: String, name: String },
@@ -365,20 +361,56 @@ impl SubagentView {
 /// inline (and toggles back via `Show less`).
 pub const SUBAGENT_LIMIT: usize = 3;
 
-/// A `View all N` / `Show less` toggle rendered below the last shown subagent of a parent whose
-/// children would otherwise be capped or filtered (`SessionRow.more`, `opencode#68891`).
+/// Most sessions Group by Project lists under a project. Ones that need you or are selected
+/// still show past the limit, and `View all` lists every one, as a parent's subagents do.
+pub const PROJECT_LIMIT: usize = 3;
+
+/// The id a project's section is under in `ViewInput::collapsed` while it lists every session.
+/// The set holds each section that isn't as it starts: folded, Hidden opened, or listed in full.
+pub fn listed_in_full_id(section: &str) -> String {
+    format!("all:{section}")
+}
+
+/// The list a [`More`] row opens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MoreOf {
+    /// A parent's subagents, capped or filtered (`opencode#68891`).
+    Subagents { parent_key: String, parent_uid: String },
+    /// A project's sessions past `PROJECT_LIMIT`, by its section's id.
+    Project { section: String },
+}
+
+impl MoreOf {
+    #[cfg(feature = "perf-monitor")]
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Subagents { parent_key, parent_uid } => parent_key.capacity().saturating_add(parent_uid.capacity()),
+            Self::Project { section } => section.capacity(),
+        }
+    }
+}
+
+/// A `View all N` / `Show less` toggle rendered below the last shown row of a list cut short
+/// (`SessionRow.more`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SubagentMore {
-    pub parent_key: String,
-    pub parent_uid: String,
+pub struct More {
+    pub of: MoreOf,
     pub count: usize,
     pub depth: usize,
     pub expanded: bool,
 }
 
-impl SubagentMore {
+impl More {
     pub fn element_key(&self) -> String {
-        format!("nav-sub-more-{}-{}", self.parent_uid, self.depth)
+        match &self.of {
+            MoreOf::Subagents { parent_uid, .. } => format!("nav-sub-more-{parent_uid}-{}", self.depth),
+            MoreOf::Project { section } => format!("nav-sec-more-{section}"),
+        }
+    }
+
+    /// Whether `key` can be a toggle's [`Self::element_key`].
+    pub fn names(key: &str) -> bool {
+        key.starts_with("nav-sub-more-") || key.starts_with("nav-sec-more-")
     }
 }
 
@@ -392,7 +424,7 @@ pub struct SessionRow {
     /// Listed in the Hidden section.
     pub archived: bool,
     pub hidden_until_reply: bool,
-    pub more: Vec<SubagentMore>,
+    pub more: Vec<More>,
     /// How many times the row jumped within its section while shown (`view_model::carry_epochs`):
     /// each jump mounts it under a new key, so it fades out of its old slot and into its new one.
     pub epoch: u32,
@@ -513,13 +545,25 @@ pub struct Section {
     pub collapsed: bool,
     pub rows: Vec<Row>,
     pub hidden_mark: Option<HiddenMark>,
-    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
+    /// The sessions it holds without listing them (any status: Idle/Unread/Failed/Working/Approval/Question):
+    /// all but the selected one while collapsed, and a project's past `PROJECT_LIMIT`.
     pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,
     pub read: Rc<[(ServerKey, SharedStr)]>,
     /// Running sessions the section holds; a collapsed Running tray says how many.
     pub running: usize,
+}
+
+impl Section {
+    /// Whether it is a project with more sessions than `PROJECT_LIMIT`. The selected one always
+    /// lists, so a selection change in it can list one row and drop another, or add and remove its
+    /// `View all` row: with every row forced there is none, though the limit still applies.
+    pub fn over_limit(&self) -> bool {
+        let toggled = matches!(self.rows.last(), Some(Row::Session(sr)) if sr.more.iter().any(|m| matches!(m.of, MoreOf::Project { .. })));
+        matches!(self.heading, Some(SectionHeading::Project { .. }))
+            && (toggled || self.rows.iter().filter(|r| matches!(r, Row::Session(sr) if sr.depth == 0)).nth(PROJECT_LIMIT).is_some())
+    }
 }
 
 pub struct ListView {

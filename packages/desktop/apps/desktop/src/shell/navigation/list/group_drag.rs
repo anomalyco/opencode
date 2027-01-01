@@ -5,6 +5,11 @@
 //! so the groups list alike in both sorts. A project not in it yet goes after the dragged ones,
 //! by name.
 //!
+//! A project leading the list because a session in it needs the person (`SectionHeading::Project`
+//! `leads`) is out of that order while it does: it doesn't drag, the others drag below it, and it
+//! keeps its place among them for when it returns. A drag goes by the projects that led as it
+//! lifted, whichever lead when it drops.
+//!
 //! Follows the pinned rows' drag (`pin_drag.rs`): a press on a project's header lifts its group,
 //! header and rows together, after 4 pt (8 pt on touch). It follows the pointer among the groups,
 //! the groups it passes step aside, and letting go writes the new order. Escape or a lost gesture
@@ -17,7 +22,7 @@ use opencode_kernel::{KernelBuilder, Slot};
 use rune::{Drag, El, Live, Phase, ScrollPos, Tx};
 use rustc_hash::FxHashMap;
 
-use super::super::view_model::{NO_PROJECT, SectionHeading};
+use super::super::view_model::{NO_PROJECT, Section, SectionHeading};
 use crate::App;
 use crate::view::sidebar::row_motion::GLIDE;
 
@@ -73,10 +78,12 @@ pub(crate) enum GroupDrag {
     Pressed { id: String, touch: bool, start_scroll: f32 },
     /// Group `id` follows the pointer: it started at `from` of `ids` (top and height of each in
     /// `slots`) with the list at `start_scroll`, is over slot `to`, `dy` from where it started
-    /// (`pointer_dy` plus the scroll delta, clamped to the groups' span).
+    /// (`pointer_dy` plus the scroll delta, clamped to the groups' span). `leading` are the
+    /// groups that led the list then, out of `ids`: each with its place among them all, lowest first.
     Lifted {
         id: String,
         ids: Vec<String>,
+        leading: Vec<(usize, String)>,
         slots: Vec<[f32; 2]>,
         from: usize,
         to: usize,
@@ -92,8 +99,9 @@ pub(crate) enum GroupDrag {
 pub(crate) enum Event<'a> {
     Down { id: &'a str, touch: bool, start_scroll: f32 },
     /// The pointer, `dx`/`dy` from the press, with the list's vertical scroll offset; `groups` is
-    /// the list's groups now, each with its block's top and height.
-    Move { dx: f32, dy: f32, scroll_y: f32, groups: &'a [(String, [f32; 2])] },
+    /// the list's groups that drag now, each with its block's top and height, and `leading` the
+    /// ones that lead it, each with its place among them all, lowest first.
+    Move { dx: f32, dy: f32, scroll_y: f32, groups: &'a [(String, [f32; 2])], leading: &'a [(usize, String)] },
     /// The list scrolled to `scroll_y` while the pointer stayed put.
     Scroll { scroll_y: f32 },
     /// The pointer let go, or the gesture was taken away (`cancelled`, Escape included).
@@ -108,7 +116,7 @@ pub(crate) enum Event<'a> {
 pub(crate) enum Effect {
     None,
     Redraw,
-    /// The groups in their new order.
+    /// The groups in their new order, the ones that led the list back at their places.
     Reorder { ids: Vec<String> },
     /// Drop the press: it ends a drag.
     Swallow,
@@ -144,7 +152,7 @@ impl GroupDrag {
                 *self = Self::Pressed { id: id.to_owned(), touch, start_scroll };
                 Effect::None
             }
-            (Self::Pressed { id, touch, start_scroll }, Event::Move { dx, dy, scroll_y, groups }) => {
+            (Self::Pressed { id, touch, start_scroll }, Event::Move { dx, dy, scroll_y, groups, leading }) => {
                 let from = groups.iter().position(|(g, _)| *g == id);
                 let slop = if touch { TOUCH_SLOP } else { MOUSE_SLOP };
                 let Some(from) = from.filter(|_| groups.len() > 1 && dx.is_finite() && dy.is_finite() && dx.hypot(dy) >= slop) else {
@@ -152,22 +160,22 @@ impl GroupDrag {
                     return Effect::None;
                 };
                 let (ids, slots) = groups.iter().cloned().unzip();
-                *self = Self::Lifted { id, ids, slots, from, to: from, start_scroll, pointer_dy: dy, dy: 0.0 };
-                self.step(Event::Move { dx, dy, scroll_y, groups })
+                *self = Self::Lifted { id, ids, leading: leading.to_vec(), slots, from, to: from, start_scroll, pointer_dy: dy, dy: 0.0 };
+                self.step(Event::Move { dx, dy, scroll_y, groups, leading })
             }
-            (Self::Lifted { id, ids, slots, from, start_scroll, .. }, Event::Move { dy: pointer_dy, scroll_y, .. }) => {
+            (Self::Lifted { id, ids, leading, slots, from, start_scroll, .. }, Event::Move { dy: pointer_dy, scroll_y, .. }) => {
                 let scroll_delta = if scroll_y.is_finite() { scroll_y - start_scroll } else { 0.0 };
                 let (to, dy) = place(&slots, from, pointer_dy + scroll_delta);
-                *self = Self::Lifted { id, ids, slots, from, to, start_scroll, pointer_dy, dy };
+                *self = Self::Lifted { id, ids, leading, slots, from, to, start_scroll, pointer_dy, dy };
                 Effect::Redraw
             }
-            (Self::Lifted { id, ids, slots, from, to: prev_to, start_scroll, pointer_dy, dy: prev_dy }, Event::Scroll { scroll_y }) => {
+            (Self::Lifted { id, ids, leading, slots, from, to: prev_to, start_scroll, pointer_dy, dy: prev_dy }, Event::Scroll { scroll_y }) => {
                 let scroll_delta = if scroll_y.is_finite() { scroll_y - start_scroll } else { 0.0 };
                 let (to, dy) = place(&slots, from, pointer_dy + scroll_delta);
-                *self = Self::Lifted { id, ids, slots, from, to, start_scroll, pointer_dy, dy };
+                *self = Self::Lifted { id, ids, leading, slots, from, to, start_scroll, pointer_dy, dy };
                 if to != prev_to || (dy - prev_dy).abs() > f32::EPSILON { Effect::Redraw } else { Effect::None }
             }
-            (Self::Lifted { id, mut ids, from, to, .. }, Event::Up { cancelled }) => {
+            (Self::Lifted { id, mut ids, leading, from, to, .. }, Event::Up { cancelled }) => {
                 if cancelled {
                     *self = Self::Idle;
                     return Effect::Redraw;
@@ -178,6 +186,9 @@ impl GroupDrag {
                 }
                 let moved = ids.remove(from);
                 ids.insert(to, moved);
+                for (at, id) in leading {
+                    ids.insert(at.min(ids.len()), id);
+                }
                 Effect::Reorder { ids }
             }
             (Self::Pressed { .. }, Event::Up { .. }) => Effect::None,
@@ -198,10 +209,31 @@ pub(crate) fn register(builder: &mut KernelBuilder<App>) {
     builder.register_slot(&GROUP_LIVE);
 }
 
-/// The list's project groups, in order, by section id.
+/// Whether `sec` is a project group in its dragged place: one leading the list isn't.
+pub(super) fn drags(sec: &Section) -> bool {
+    matches!(sec.heading, Some(SectionHeading::Project { leads: None, .. }))
+}
+
+/// The list's project groups that drag, in order, by section id.
 fn group_ids(s: &App) -> Vec<String> {
     let (_, view) = super::super::cached_view(s);
-    view.sections.iter().filter(|sec| matches!(sec.heading, Some(SectionHeading::Project { .. }))).map(|sec| sec.id.clone()).collect()
+    view.sections.iter().filter(|sec| drags(sec)).map(|sec| sec.id.clone()).collect()
+}
+
+/// The list's project groups that lead it, each with the place it has among them all, lowest
+/// first: a drop puts them back in that order, so each lands where it was.
+fn leading_groups(s: &App) -> Vec<(usize, String)> {
+    let (_, view) = super::super::cached_view(s);
+    let mut leading: Vec<(usize, String)> = view
+        .sections
+        .iter()
+        .filter_map(|sec| match sec.heading {
+            Some(SectionHeading::Project { leads: Some(at), .. }) => Some((at, sec.id.clone())),
+            _ => None,
+        })
+        .collect();
+    leading.sort_unstable();
+    leading
 }
 
 /// Saves `ids`' order as Manual's, whose no-project group is `GROUP` alone.
@@ -369,8 +401,10 @@ pub(crate) fn on_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
                 auto_scroll(s, d, tx);
             }
             let groups = lift_groups(s);
+            // Read as the group lifts: once lifted, the drag keeps the ones it took then.
+            let leading = if was_lifted { Vec::new() } else { leading_groups(s) };
             let scroll_y = scroll_offset(s);
-            let effect = s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, scroll_y, groups: &groups });
+            let effect = s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Move { dx: d.dx, dy: d.dy, scroll_y, groups: &groups, leading: &leading });
             if !was_lifted && matches!(s.kernel.slots.untracked(&GROUP_DRAG), GroupDrag::Lifted { .. }) && auto_scroll(s, d, tx) {
                 let scroll_y = scroll_offset(s);
                 let _ = s.kernel.slots.get_mut(&GROUP_DRAG).step(Event::Scroll { scroll_y });

@@ -3,6 +3,8 @@
 
 pub(crate) mod dates;
 mod family;
+mod limit;
+mod needs;
 mod sections;
 
 use std::cmp::Ordering;
@@ -33,7 +35,7 @@ struct SessionEntry {
     idx: usize,
     depth: usize,
     subagents: Option<SubagentView>,
-    more: Vec<SubagentMore>,
+    more: Vec<More>,
 }
 
 enum SpecEntries {
@@ -52,11 +54,13 @@ struct Spec {
     kind: SectionKind,
     heading: Option<SectionHeading>,
     entries: SpecEntries,
+    /// Sessions it holds past its limit (`limit::cut_project`): counted, not listed.
+    cut: Vec<SessionEntry>,
 }
 
 impl Spec {
     fn sessions(id: impl Into<String>, kind: SectionKind, heading: Option<SectionHeading>, entries: Vec<SessionEntry>) -> Self {
-        Self { id: id.into(), kind, heading, entries: SpecEntries::Sessions(entries) }
+        Self { id: id.into(), kind, heading, entries: SpecEntries::Sessions(entries), cut: Vec::new() }
     }
 }
 
@@ -98,7 +102,7 @@ impl FlattenCtx<'_> {
         all.sort_unstable_by(self.cmp_recent);
         let expanded = view == SubagentView::All;
         let filtered: Vec<usize> = all.iter().copied().filter(|&c| (self.listed_below)(c)).collect();
-        let preview = cap_children(&filtered, |c| self.must_show[c]);
+        let preview = limit::cap(&filtered, SUBAGENT_LIMIT, |c| self.must_show[c]);
         let kept = if expanded { &all } else { &preview };
         if kept.is_empty() {
             // Finished children leave the preview, but remain reachable from their parent.
@@ -110,9 +114,8 @@ impl FlattenCtx<'_> {
             self.push_node(child, depth + 1, false, out);
         }
         if !preview.is_empty() && preview.len() < all.len() && let Some(last) = out.last_mut() {
-            last.more.push(SubagentMore {
-                parent_key: parent.key.to_string(),
-                parent_uid: parent.uid.to_string(),
+            last.more.push(More {
+                of: MoreOf::Subagents { parent_key: parent.key.to_string(), parent_uid: parent.uid.to_string() },
                 count: all.len(),
                 depth: depth + 1,
                 expanded,
@@ -307,7 +310,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
     let shelf_entries = build_entries(shelf_list, &cmp_started);
 
     let mut specs = vec![
-        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
+        Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows), cut: Vec::new() },
         Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
     ];
 
@@ -338,70 +341,64 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
             build_entries(body_sessions, &cmp_recent),
         )),
         GroupBy::Status => {
-            // Unread: waiting on an approval or answer, and (unless `needs_attention_only` is on)
-            // failed or finished and not looked at yet.
-            let (mut needs, mut run, mut idle) = (Vec::new(), Vec::new(), Vec::new());
-            for idx in body_sessions {
-                match status_of(idx, &input.sessions[idx]) {
-                    Status::Approval | Status::Question => needs.push(idx),
-                    Status::Failed | Status::Unread if !settings.needs_attention_only => needs.push(idx),
-                    Status::Working => run.push(idx),
-                    Status::Failed | Status::Unread | Status::Idle => idle.push(idx),
-                }
-            }
-            // Questions, then approvals, then failed and unread, each newest first.
-            let tier = |k: Status| if k == Status::Question { 0 } else { 1 };
-            needs.sort_unstable_by(|&a, &b| match (requests.get(&a), requests.get(&b)) {
-                (Some(ra), Some(rb)) => tier(ra.kind)
-                    .cmp(&tier(rb.kind))
-                    .then(rb.since.cmp(&ra.since))
-                    .then_with(|| input.sessions[a].key.cmp(&input.sessions[b].key)),
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => cmp_recent(&a, &b),
-            });
-            let needs_bucket = if settings.needs_attention_only {
-                StatusBucket::NeedsAttention
-            } else {
-                StatusBucket::NeedsYou
-            };
-            specs.push(Spec::sessions("status:needs-you", SectionKind::Group, Some(SectionHeading::Status(needs_bucket)), flatten.flatten_roots(needs)));
+            let needs = needs::take(&mut body_sessions, &flatten, &requests, &status_of, settings.needs_attention_only);
+            let (run, idle): (Vec<_>, Vec<_>) =
+                body_sessions.into_iter().partition(|&idx| status_of(idx, &input.sessions[idx]) == Status::Working);
+            specs.push(needs::spec(flatten.flatten_roots(needs), settings.needs_attention_only));
             specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
             specs.push(Spec::sessions("status:idle", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Idle)), build_entries(idle, &cmp_recent)));
         }
         GroupBy::Project => {
+            // Where a project's session shows: under the project, at its top because it needs the
+            // person (with its place among all that do), or in the running tray.
+            #[derive(Clone, Copy)]
+            enum Place { List, Needs(usize), Shelf }
+            #[derive(Default)]
             struct ProjectBucket {
                 rank: usize,
                 server: Option<opencode_kit::servers::ServerKey>,
                 project_id: Option<String>,
                 name: String,
                 list: Vec<usize>,
+                /// Its sessions that need the person, in `needs::take`'s order, and the first's
+                /// place among all that do.
+                needs: Vec<usize>,
+                lead: Option<usize>,
                 shelf: Option<RunningLink>,
             }
-            // Buckets borrow `(server, project)`: the section id, server key, owned project id and
-            // name are built once per bucket (its first session) instead of once per session.
+            let needs = if settings.needs_first {
+                needs::take(&mut body_sessions, &flatten, &requests, &status_of, settings.needs_attention_only)
+            } else {
+                Vec::new()
+            };
+            let projects: FxHashMap<_, _> = input.projects.iter().map(|p| ((p.server.as_str(), &*p.id), &*p.group)).collect();
             let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
-            // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
-            // loses the project (and its menu) as soon as its last visible session starts.
-            // Count shelved roots in tray order, but keep each row in just one place.
+            // Keep the project and its menu visible when all its sessions are in the running tray.
             let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some());
-            for (idx, on_shelf) in body_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
+            let places = (needs.iter().enumerate().map(|(at, &idx)| (idx, Place::Needs(at))))
+                .chain(body_sessions.into_iter().map(|idx| (idx, Place::List)))
+                .chain(shelved.map(|e| (e.idx, Place::Shelf)));
+            for (idx, place) in places {
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
+                let group = pid.and_then(|id| projects.get(&(s.server.as_str(), id)));
+                let pid = group.map(|p| &*p.id).or(pid);
                 let bucket = buckets
                     .entry(pid.map(|pid| (s.server.as_str(), pid)))
                     .or_insert_with(|| match pid {
                         Some(pid) => {
-                            let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
-                                .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
+                            let name = group.map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
+                            ProjectBucket { server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, ..Default::default() }
                         }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
+                        None => ProjectBucket { rank: 1, ..Default::default() },
                     });
-                if on_shelf {
-                    bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
-                } else {
-                    bucket.list.push(idx);
+                match place {
+                    Place::List => bucket.list.push(idx),
+                    Place::Needs(at) => {
+                        bucket.lead.get_or_insert(at);
+                        bucket.needs.push(idx);
+                    }
+                    Place::Shelf => bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1,
                 }
             }
             let mut ordered: Vec<(String, ProjectBucket)> = buckets
@@ -429,9 +426,22 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings, prev: Option<&L
                     .then_with(|| rune::text::compare_names(&a.1.name, &b.1.name))
                     .then_with(|| a.0.cmp(&b.0))
             });
-            for (id, b) in ordered {
-                let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+            // A project with a session that needs the person leads, in `needs::take`'s order of
+            // those sessions. The rest keep the order above, and each keeps its place in it for
+            // `group_drag`.
+            let mut ordered: Vec<(usize, (String, ProjectBucket))> = ordered.into_iter().enumerate().collect();
+            ordered.sort_by_key(|(_, (_, b))| b.lead.unwrap_or(usize::MAX));
+            let must_list = |idx: usize| {
+                let s = &input.sessions[idx];
+                must_show[idx] || selected_key == Some(s.key.as_ref()) || needs::needed(status_of(idx, s), settings.needs_attention_only)
+            };
+            for (place, (id, mut b)) in ordered {
+                let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf, leads: b.lead.map(|_| place) };
+                b.list.sort_unstable_by(&cmp_recent);
+                b.needs.append(&mut b.list);
+                let mut entries = flatten.flatten_roots(b.needs);
+                let cut = limit::cut_project(&mut entries, &id, input, must_list);
+                specs.push(Spec { cut, ..Spec::sessions(id, SectionKind::Group, Some(heading), entries) });
             }
         }
         GroupBy::Server => {
@@ -622,6 +632,7 @@ pub(super) fn try_patch_selection(
                         Row::Draft(d) if &*d.draft.key == key => return !sec.collapsed,
                         Row::Session(sr) if &*sr.session.key == key => {
                             return !(sec.collapsed
+                                || sec.over_limit()
                                 || sr.archived
                                 || sr.session.archived
                                 || sr.session.hidden
@@ -734,24 +745,4 @@ pub(super) fn try_patch_drafts(prev_list: &ListView, next_drafts: &[NavDraft]) -
         shelf_idx: prev_list.shelf_idx,
         hidden_pins: Rc::clone(&prev_list.hidden_pins),
     })
-}
-
-/// The newest `SUBAGENT_LIMIT` children, plus any that must show, preserving order
-/// (`capChildren`, `packages/app/src/shell/navigation/view.ts`, `opencode#68891`).
-fn cap_children(children: &[usize], must: impl Fn(usize) -> bool) -> Vec<usize> {
-    if children.len() <= SUBAGENT_LIMIT {
-        return children.to_vec();
-    }
-    let forced_count = children.iter().copied().filter(|&c| must(c)).count();
-    let mut rest_budget = SUBAGENT_LIMIT.saturating_sub(forced_count);
-    let mut out = Vec::with_capacity(children.len().min(SUBAGENT_LIMIT.max(forced_count)));
-    for &c in children {
-        if must(c) {
-            out.push(c);
-        } else if rest_budget > 0 {
-            rest_budget -= 1;
-            out.push(c);
-        }
-    }
-    out
 }

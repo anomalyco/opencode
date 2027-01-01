@@ -51,6 +51,12 @@ fn closed_projects(s: &App, targets: &mut Vec<(ServerKey, String)>) -> Menu {
 }
 
 fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
+    let section = {
+        let (input, _) = super::cached_view(s);
+        let group = input.projects.iter().find(|p| p.server == *server && &*p.id == id);
+        let group_id = group.map_or(id, |p| &*p.group.id);
+        format!("project:{}\0{group_id}", server.as_str())
+    };
     // Use the same persisted, directory-aware path as opening one of its sessions
     // (packages/app/src/runtime/server/registry.tsx), without changing the active session.
     crate::servers::runtime::with_server(s, server, |s| {
@@ -58,7 +64,6 @@ fn reopen(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
             s.touch_project(id);
         }
     });
-    let section = format!("project:{}\0{id}", server.as_str());
     super::state_mut(s).collapsed.remove(&section);
     tx.scroll_into_view_in(super::list::SCROLL_KEY, format!("nav-vhdr-{section}"));
 }
@@ -135,6 +140,14 @@ fn build_menu(s: &App) -> Menu {
         Menu::new(t!("navigation.setting.groupBy.title")).min_width(160.0),
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
+    // Group by Project's own choice: the projects with a session in Group by Status's first
+    // section list first, so it carries that section's name.
+    let group_by = if eff_group == GroupBy::Project {
+        let needs = if nav.needs_attention_only { t!("rune.navigation.needsFirst.attention") } else { t!("rune.navigation.needsFirst.unread") };
+        group_by.separator().item(Item::new("navv:toggle:needs", needs).checked(nav.needs_first).keep_open())
+    } else {
+        group_by
+    };
 
     sort_menu(s)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
@@ -184,6 +197,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
         "toggle:count" => s.change_settings(|x| x.new_navigation.show_count = !x.new_navigation.show_count),
+        "toggle:needs" => s.change_settings(|x| x.new_navigation.needs_first = !x.new_navigation.needs_first),
         _ => {}
     }
 }

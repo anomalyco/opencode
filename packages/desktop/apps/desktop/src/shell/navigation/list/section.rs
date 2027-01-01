@@ -100,7 +100,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         }
         match heading {
             SectionHeading::Status(b) => (1u8, *b as u8).hash(&mut h),
-            SectionHeading::Project { server, project_id, name, shelf } => (
+            SectionHeading::Project { server, project_id, name, shelf, .. } => (
                 2u8,
                 server.as_ref().map(ServerKey::as_str),
                 project_id.as_deref(),
