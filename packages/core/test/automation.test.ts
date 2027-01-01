@@ -6,6 +6,7 @@ import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Automation } from "@opencode/core/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -474,7 +475,7 @@ const deliver = Effect.gen(function* () {
   const { db } = yield* Database.Service
   yield* SessionInbox.promote(db, yield* Bus.Service, sessionID, "steer")
 })
-const messageID = (automation: Automation.Info, run: number) =>
+const messageID = (automation: AutomationLegacy.Info, run: number) =>
   SessionMessage.ID.make(`msg_${automation.id}_${run}${automation.action.type === "code" ? "_send" : ""}`)
 const iso = (time: DateTime.Utc | undefined) => time && DateTime.formatIso(time)
 const prompt = (text: string) => ({ type: "prompt" as const, prompt: text })
@@ -1397,7 +1398,7 @@ describe("Automation", () => {
       yield* setTime("2026-10-26T12:00:00Z")
       const automations = yield* setup()
       // The update's subagent check waits here, as it would on a permission ask, until the test lets it go on.
-      const blocked = Effect.fnUntraced(function* (update: Automation.UpdateInput) {
+      const blocked = Effect.fnUntraced(function* (update: AutomationLegacy.UpdateInput) {
         const waiting = yield* Deferred.make<void>()
         const approved = yield* Deferred.make<void>()
         activationGate = Effect.suspend(() => {

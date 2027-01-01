@@ -1,6 +1,6 @@
 export * as AutomationShell from "./shell.js"
 
-import type { Automation } from "@opencode/schema/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { Effect } from "effect"
 import { Agent } from "../agent.js"
 import { Environment } from "../environment/index.js"
@@ -16,8 +16,8 @@ import { type Invocation, matchesAuthor } from "./author.js"
 export const authorize = Effect.fnUntraced(function* (
   owner: SessionSchema.Info,
   name: string,
-  trigger: Automation.Trigger,
-  action: Automation.ShellAction,
+  trigger: AutomationLegacy.Trigger,
+  action: AutomationLegacy.ShellAction,
   invocation?: Invocation,
 ) {
   if (invocation) yield* Plugin.awaitActivation
@@ -60,7 +60,7 @@ export const authorize = Effect.fnUntraced(function* (
 // Approved once at creation (see authorize); runs intentionally don't recheck permissions. Pause or delete to stop future runs.
 export const start = Effect.fnUntraced(function* (
   owner: SessionSchema.Info,
-  action: Automation.ShellAction,
+  action: AutomationLegacy.ShellAction,
   directory: string,
 ) {
   yield* Plugin.awaitActivation

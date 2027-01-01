@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { Cron, Option, Result, Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Automation } from "@opencode/schema/automation"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import type { ProjectID } from "@opencode/schema/project-id"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
@@ -19,7 +20,7 @@ export const LATE_AFTER = MINUTE
 /** A watch's resume point. Null means from now, with no replay. */
 const Cursor = Schema.NullOr(Schema.String)
 
-export const TimerTrigger = Schema.Union([Automation.At, Automation.Every, Automation.Cron])
+export const TimerTrigger = Schema.Union([AutomationLegacy.At, AutomationLegacy.Every, AutomationLegacy.Cron])
 export type TimerTrigger = typeof TimerTrigger.Type
 
 /** Running is not a lifecycle state: a run can still be in flight after its automation is paused. */
@@ -43,7 +44,7 @@ const WatchLifecycle = Schema.Union([WatchActive, WatchPaused, WatchDone])
 
 const Timer = Schema.TaggedStruct("Timer", { trigger: TimerTrigger, lifecycle: TimerLifecycle })
 const Watch = Schema.TaggedStruct("Watch", {
-  trigger: Automation.Event,
+  trigger: AutomationLegacy.Event,
   /** The agent that authorized the watch, checked again before each stream and event. */
   agent: Agent.ID,
   lifecycle: WatchLifecycle,
@@ -80,7 +81,7 @@ export type Record = {
   readonly directory: string
   readonly name: string
   readonly tz: string
-  readonly action: Automation.Action
+  readonly action: AutomationLegacy.Action
   readonly timeout?: string
   readonly expiresAt?: number
   readonly state: Schema.Json | null
@@ -111,7 +112,7 @@ export type Run = {
    * The trigger it started under. If an edit replaced it since, the run is still recorded but leaves the new schedule
    * alone. Compared by value rather than a stored counter, so an older build sharing the database edits it safely.
    */
-  readonly trigger: Automation.Trigger
+  readonly trigger: AutomationLegacy.Trigger
   /** If an edit set new state since, the run's state is dropped. */
   readonly state: Schema.Json | null
   /** The slot a scheduled run consumes. */
@@ -123,7 +124,7 @@ export const TimerPlan = Schema.TaggedStruct("Timer", {
   trigger: TimerTrigger,
   firstDue: Schema.optionalKey(Schema.Number),
 })
-export const WatchPlan = Schema.TaggedStruct("Watch", { trigger: Automation.Event, agent: Agent.ID })
+export const WatchPlan = Schema.TaggedStruct("Watch", { trigger: AutomationLegacy.Event, agent: Agent.ID })
 export const Plan = Schema.Union([TimerPlan, WatchPlan])
 export type Plan = typeof Plan.Type
 
@@ -132,7 +133,7 @@ export type Definition = {
   readonly sessionID?: SessionSchema.ID
   readonly name: string
   readonly tz: string
-  readonly action: Automation.Action
+  readonly action: AutomationLegacy.Action
   readonly timeout?: string
   readonly expiresAt?: number
   readonly plan: Plan
@@ -189,8 +190,8 @@ const pastExpiry = (expiresAt: number | undefined, now: number) => expiresAt !==
 // The JSON columns are only typed by Drizzle, so they are checked here.
 const decodeColumns = Schema.decodeUnknownResult(
   Schema.Struct({
-    trigger: Automation.Trigger,
-    action: Automation.Action,
+    trigger: AutomationLegacy.Trigger,
+    action: AutomationLegacy.Action,
     state: Schema.NullOr(Schema.Json),
     event_position: Schema.NullOr(Schema.Struct({ agent: Agent.ID, cursor: Schema.optionalKey(Cursor) })),
     status: Automation.Status,
@@ -233,7 +234,7 @@ export const decode = (row: Row): Result.Result<Record, string> => {
 
 const decodeSchedule = (
   row: Row,
-  trigger: Automation.Trigger,
+  trigger: AutomationLegacy.Trigger,
   position: { readonly agent: Agent.ID; readonly cursor?: string | null } | null,
 ): Schedule | string => {
   const retry = row.retry_at === null ? {} : { retryAt: row.retry_at }

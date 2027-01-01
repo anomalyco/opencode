@@ -2,6 +2,7 @@ export * as AutomationTools from "./automation.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { optional } from "@opencode/schema/schema"
 import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
@@ -17,8 +18,8 @@ import type { SessionSchema } from "../../session/schema.js"
 export const View = Schema.Struct({
   id: Automation.ID,
   name: Schema.String,
-  sessionID: Automation.Info.fields.sessionID.annotate({ description: "The Session that created it, if any." }),
-  trigger: Automation.Trigger,
+  sessionID: AutomationLegacy.Info.fields.sessionID.annotate({ description: "The Session that created it, if any." }),
+  trigger: AutomationLegacy.Trigger,
   tz: Schema.String,
   status: Automation.Status,
   nextDueAt: Schema.String.pipe(optional),
@@ -27,7 +28,7 @@ export const View = Schema.Struct({
   runCount: Schema.Number,
   lastRunAt: Schema.String.pipe(optional),
   lastOutcome: Automation.Outcome.pipe(optional),
-  action: Automation.Action,
+  action: AutomationLegacy.Action,
   lastOutput: Schema.String.pipe(optional),
   state: Schema.Json.pipe(optional),
 })
@@ -42,7 +43,7 @@ export const IDInput = Schema.Struct({
   id: Automation.ID.annotate({ description: "Automation id from automation.list." }),
 })
 
-const UpdateInput = Schema.Struct({ ...IDInput.fields, ...Automation.Update.fields })
+const UpdateInput = Schema.Struct({ ...IDInput.fields, ...AutomationLegacy.Update.fields })
 
 const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean })
 
@@ -97,7 +98,7 @@ export const Plugin = {
           name: "create",
           description:
             "Create an automation that runs a prompt, a Code Mode script, or a shell command once at a set time, on an interval, on a cron, or when an MCP server sends an event.",
-          input: Automation.Request,
+          input: AutomationLegacy.Request,
           output: View,
           options: { namespace: "automation", codemode: true },
           execute: (input, context) =>
@@ -119,7 +120,7 @@ export const Plugin = {
                   ? automations.update({ id, ...changes }, Permission.invocation(context))
                   : Effect.fail(
                       new Automation.InvalidError({
-                        reason: `No changes given. Pass at least one of ${Object.keys(Automation.Update.fields).join(", ")}; a prompt goes under action, like { type: "prompt", prompt }.`,
+                        reason: `No changes given. Pass at least one of ${Object.keys(AutomationLegacy.Update.fields).join(", ")}; a prompt goes under action, like { type: "prompt", prompt }.`,
                       }),
                     ),
               ),
@@ -208,7 +209,7 @@ export const Plugin = {
 
 /** What a tool returns for the automation it created, paused or resumed. */
 function changed(verb: string) {
-  return (info: Automation.Info) => {
+  return (info: AutomationLegacy.Info) => {
     const view = toView(info)
     return { output: view, content: `${verb}: ${summary(view)}` }
   }
@@ -232,7 +233,7 @@ function summary(view: View) {
     .join(", ")
 }
 
-function triggerSummary(trigger: Automation.Trigger) {
+function triggerSummary(trigger: AutomationLegacy.Trigger) {
   switch (trigger.type) {
     case "at":
       return `at ${trigger.at}`
@@ -247,7 +248,7 @@ function triggerSummary(trigger: Automation.Trigger) {
   }
 }
 
-function actionSummary(action: Automation.Action) {
+function actionSummary(action: AutomationLegacy.Action) {
   switch (action.type) {
     case "prompt": {
       const target =
@@ -275,7 +276,7 @@ function clip(text: string) {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text
 }
 
-function toView(info: Automation.Info): View {
+function toView(info: AutomationLegacy.Info): View {
   const local = (time: DateTime.Utc | undefined) => {
     if (time === undefined) return undefined
     return Option.match(DateTime.zoneMakeNamed(info.tz), {

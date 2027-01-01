@@ -7,6 +7,7 @@ import { Worktree } from "@opencode/schema/worktree"
 import { Workspace } from "@opencode/schema/workspace"
 import { asc } from "drizzle-orm"
 import { Automation } from "@opencode/schema/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -702,7 +703,7 @@ describe("Session.move", () => {
           const source = AbsolutePath.make(path.join(tmp.path, "source"))
           const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
           const other = yield* session.create({ location: Location.Ref.make({ directory: source }) })
-          const automation = (id: string, sessionID: Session.ID, action: Automation.Action) => ({
+          const automation = (id: string, sessionID: Session.ID, action: AutomationLegacy.Action) => ({
             id: Automation.ID.make(id),
             // Automations have no project foreign key, so a stand-in for the session's former project is enough.
             project_id: Project.ID.make("previous"),

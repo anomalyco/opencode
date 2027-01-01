@@ -1,6 +1,6 @@
 export * as AutomationEvent from "./event.js"
 
-import type { Automation } from "@opencode/schema/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { TextBoundary } from "@opencode/util/text-boundary"
 import { Effect, Stream } from "effect"
 import { LocationLifecycle } from "../location-lifecycle.js"
@@ -14,14 +14,14 @@ export const input = (message: Message) => ({
 })
 
 /** Fails unless the server is connected and offers this event type for push or poll with these arguments. */
-export const check = Effect.fnUntraced(function* (trigger: Automation.Event) {
+export const check = Effect.fnUntraced(function* (trigger: AutomationLegacy.Event) {
   const mcp = yield* Mcp.Service
   const events = yield* mcp.events(trigger.server)
   if (!events) return yield* Effect.fail(new Error(`MCP server ${trigger.server} is not connected or offers no events`))
   yield* events.check({ name: trigger.event, arguments: trigger.args })
 })
 
-export const follow = Effect.fnUntraced(function* (trigger: Automation.Event, position?: Mcp.EventPosition) {
+export const follow = Effect.fnUntraced(function* (trigger: AutomationLegacy.Event, position?: Mcp.EventPosition) {
   const mcp = yield* Mcp.Service
   const lifecycle = yield* LocationLifecycle.Service
   return mcp.follow(trigger.server, { name: trigger.event, arguments: trigger.args, position }).pipe(
@@ -32,7 +32,7 @@ export const follow = Effect.fnUntraced(function* (trigger: Automation.Event, po
 })
 
 /** Preview the first nonempty top-level string in server-defined event data: description, summary, then title. */
-export function description(name: string, trigger: Automation.Trigger, data?: Message["event"]["data"]) {
+export function description(name: string, trigger: AutomationLegacy.Trigger, data?: Message["event"]["data"]) {
   const label = `Automation "${line(name, 48) || "Unnamed"}"`
   if (trigger.type !== "event") return label
   const source = `${label} · ${line(trigger.server, 24)}/${line(trigger.event, 32)}`

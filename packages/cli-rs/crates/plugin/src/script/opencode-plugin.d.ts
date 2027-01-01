@@ -1121,118 +1121,14 @@ declare module "opencode:plugin" {
 
   export type ArtifactVisibility = "local" | "private" | "public"
 
-  export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
-
-  export type AutomationActionCode = {
-    type: "code"
-    code: string
-    args?: unknown
-  }
-
-  /** What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command. */
-  export type AutomationActionInput = AutomationPromptActionInput | AutomationCodeActionInput | AutomationShellActionInput
-
-  export type AutomationActionPrompt = {
-    type: "prompt"
-    prompt: string
-    to: AutomationTarget
-  }
-
-  export type AutomationActionShell = {
-    type: "shell"
-    command: string
-  }
-
-  export type AutomationCodeActionInput = {
-    type: "code"
-    code: string
-    args?: unknown
-  }
-
   /** A duration such as "90 seconds", "5 minutes" or "2 hours". */
   export type AutomationDuration = string
 
   export type AutomationID = string
 
-  export type AutomationInfo = {
-    id: AutomationID
-    name: string
-    projectID: ProjectID
-    sessionID?: SessionID
-    directory: string
-    trigger: AutomationTrigger1
-    tz: string
-    action: AutomationAction
-    expires?: number
-    status: AutomationStatus
-    nextDueAt?: number
-    runCount: number
-    lastRunAt?: number
-    lastOutcome?: AutomationOutcome
-    lastOutput?: string
-    timeout?: AutomationDuration
-    running?: boolean
-    state?: unknown
-    time: {
-      created: number
-      updated: number
-    }
-  }
-
   export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
-  export type AutomationPromptActionInput = {
-    type: "prompt"
-    prompt: string
-    to?: AutomationTarget
-  }
-
-  export type AutomationShellActionInput = {
-    type: "shell"
-    command: string
-  }
-
   export type AutomationStatus = "active" | "paused" | "done"
-
-  export type AutomationTarget = {
-    session: SessionID
-    subagent?: unknown
-    model?: unknown
-  } | {
-    subagent: AgentID
-    session?: unknown
-    model?: string
-  }
-
-  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for an event from a connected MCP server. */
-  export type AutomationTrigger = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
-
-  export type AutomationTrigger1 = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
-
-  export type AutomationTriggerAt = {
-    type: "at"
-    at: string
-    tz?: string
-  }
-
-  export type AutomationTriggerCron = {
-    type: "cron"
-    cron: string
-    tz?: string
-  }
-
-  export type AutomationTriggerEvent = {
-    type: "event"
-    server: string
-    event: string
-    args?: Record<string, unknown>
-  }
-
-  export type AutomationTriggerEvery = {
-    type: "every"
-    every: AutomationDuration
-    tz?: string
-  }
 
   export type BlobAudio = {
     type: "audio"
@@ -1851,6 +1747,110 @@ declare module "opencode:plugin" {
   export type EventVersionEncodedC3ea984aceae = 2
 
   export type EventVersionEncodedC77c5abcb68d = 1
+
+  export type ExperimentalAutomationAction = ExperimentalAutomationActionPrompt | ExperimentalAutomationActionCode | ExperimentalAutomationActionShell
+
+  export type ExperimentalAutomationActionCode = {
+    type: "code"
+    code: string
+    args?: unknown
+  }
+
+  /** What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command. */
+  export type ExperimentalAutomationActionInput = ExperimentalAutomationPromptActionInput | ExperimentalAutomationCodeActionInput | ExperimentalAutomationShellActionInput
+
+  export type ExperimentalAutomationActionPrompt = {
+    type: "prompt"
+    prompt: string
+    to: ExperimentalAutomationTarget
+  }
+
+  export type ExperimentalAutomationActionShell = {
+    type: "shell"
+    command: string
+  }
+
+  export type ExperimentalAutomationCodeActionInput = {
+    type: "code"
+    code: string
+    args?: unknown
+  }
+
+  export type ExperimentalAutomationInfo = {
+    id: AutomationID
+    name: string
+    projectID: ProjectID
+    sessionID?: SessionID
+    directory: string
+    trigger: ExperimentalAutomationTrigger1
+    tz: string
+    action: ExperimentalAutomationAction
+    expires?: number
+    status: AutomationStatus
+    nextDueAt?: number
+    runCount: number
+    lastRunAt?: number
+    lastOutcome?: AutomationOutcome
+    lastOutput?: string
+    timeout?: AutomationDuration
+    running?: boolean
+    state?: unknown
+    time: {
+      created: number
+      updated: number
+    }
+  }
+
+  export type ExperimentalAutomationPromptActionInput = {
+    type: "prompt"
+    prompt: string
+    to?: ExperimentalAutomationTarget
+  }
+
+  export type ExperimentalAutomationShellActionInput = {
+    type: "shell"
+    command: string
+  }
+
+  export type ExperimentalAutomationTarget = {
+    session: SessionID
+    subagent?: unknown
+    model?: unknown
+  } | {
+    subagent: AgentID
+    session?: unknown
+    model?: string
+  }
+
+  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for an event from a connected MCP server. */
+  export type ExperimentalAutomationTrigger = ExperimentalAutomationTriggerAt | ExperimentalAutomationTriggerEvery | ExperimentalAutomationTriggerCron | ExperimentalAutomationTriggerEvent
+
+  export type ExperimentalAutomationTrigger1 = ExperimentalAutomationTriggerAt | ExperimentalAutomationTriggerEvery | ExperimentalAutomationTriggerCron | ExperimentalAutomationTriggerEvent
+
+  export type ExperimentalAutomationTriggerAt = {
+    type: "at"
+    at: string
+    tz?: string
+  }
+
+  export type ExperimentalAutomationTriggerCron = {
+    type: "cron"
+    cron: string
+    tz?: string
+  }
+
+  export type ExperimentalAutomationTriggerEvent = {
+    type: "event"
+    server: string
+    event: string
+    args?: Record<string, unknown>
+  }
+
+  export type ExperimentalAutomationTriggerEvery = {
+    type: "every"
+    every: AutomationDuration
+    tz?: string
+  }
 
   export type ExperimentalJobUpdated = _Event1<"experimental.job.updated", {
     info: JobInfo
@@ -5091,40 +5091,40 @@ declare module "opencode:plugin" {
           sessionID?: SessionID
           directory?: string
           name: string
-          trigger: AutomationTrigger
-          action: AutomationActionInput
+          trigger: ExperimentalAutomationTrigger
+          action: ExperimentalAutomationActionInput
           expires?: string
           timeout?: string
           state?: unknown
-        }) => Promise<AutomationInfo>
+        }) => Promise<ExperimentalAutomationInfo>
         delete: (input: {
           automationID: string
         }) => Promise<void>
         get: (input: {
           automationID: string
-        }) => Promise<AutomationInfo>
+        }) => Promise<ExperimentalAutomationInfo>
         list: (input?: {
           sessionID?: string
           directory?: string
-        }) => Promise<AutomationInfo[]>
+        }) => Promise<ExperimentalAutomationInfo[]>
         pause: (input: {
           automationID: string
-        }) => Promise<AutomationInfo>
+        }) => Promise<ExperimentalAutomationInfo>
         resume: (input: {
           automationID: string
-        }) => Promise<AutomationInfo>
+        }) => Promise<ExperimentalAutomationInfo>
         run: (input: {
           automationID: string
-        }) => Promise<AutomationInfo>
+        }) => Promise<ExperimentalAutomationInfo>
         update: (input: {
           automationID: string
           name?: string
-          trigger?: AutomationTrigger
-          action?: AutomationActionInput
+          trigger?: ExperimentalAutomationTrigger
+          action?: ExperimentalAutomationActionInput
           expires?: string | false
           timeout?: string | false
           state?: unknown
-        }) => Promise<AutomationInfo>
+        }) => Promise<ExperimentalAutomationInfo>
       }
       blob: {
         content: (input: {

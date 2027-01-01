@@ -6,9 +6,10 @@ pub mod format;
 use std::collections::HashSet;
 
 use opencode_api::generated::{
-    AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, CommandListInput,
-    ExperimentalAutomationDeleteInput, ExperimentalAutomationListInput, ExperimentalAutomationPauseInput,
-    ExperimentalAutomationResumeInput, ExperimentalAutomationRunInput, LocationQueryInput,
+    AutomationOutcome, AutomationStatus, CommandListInput, ExperimentalAutomationAction,
+    ExperimentalAutomationDeleteInput, ExperimentalAutomationInfo, ExperimentalAutomationListInput,
+    ExperimentalAutomationPauseInput, ExperimentalAutomationResumeInput, ExperimentalAutomationRunInput,
+    ExperimentalAutomationTarget, LocationQueryInput,
 };
 use opencode_tui_ui::dialog::{
     DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view,
@@ -57,7 +58,7 @@ struct Automations {
 #[derive(Default)]
 struct State {
     /// The list, or why the server did not give it; `None` until it answers.
-    rows: Option<Result<Vec<AutomationInfo>, String>>,
+    rows: Option<Result<Vec<ExperimentalAutomationInfo>, String>>,
     /// The rows' order since the dialog opened, so an action never moves its row.
     order: Vec<String>,
     /// The server has the command that creates one.
@@ -108,11 +109,11 @@ impl Automations {
     }
 
     /// Takes a read of the list; rows it has not seen go after the ones it keeps in place.
-    fn arrived(self: &Rc<Self>, rows: Result<Vec<AutomationInfo>, String>) {
+    fn arrived(self: &Rc<Self>, rows: Result<Vec<ExperimentalAutomationInfo>, String>) {
         {
             let mut state = self.state.borrow_mut();
             if let Ok(rows) = &rows {
-                let mut sorted: Vec<&AutomationInfo> = rows.iter().collect();
+                let mut sorted: Vec<&ExperimentalAutomationInfo> = rows.iter().collect();
                 sorted.sort_by(|a, b| format::order(a, b));
                 state.order.retain(|id| rows.iter().any(|row| row.id.as_str() == id));
                 for row in sorted {
@@ -126,7 +127,7 @@ impl Automations {
         self.refresh();
     }
 
-    fn row(&self, id: &str) -> Option<AutomationInfo> {
+    fn row(&self, id: &str) -> Option<ExperimentalAutomationInfo> {
         let state = self.state.borrow();
         state.rows.as_ref()?.as_ref().ok()?.iter().find(|row| row.id.as_str() == id).cloned()
     }
@@ -190,7 +191,7 @@ impl Automations {
 
     /// Takes the server's answer to an action: the row as it now is, none after a delete, or its refusal. The list is
     /// read again after, as another row may have changed meanwhile.
-    fn acted(self: &Rc<Self>, id: &str, result: Result<Option<AutomationInfo>, String>) {
+    fn acted(self: &Rc<Self>, id: &str, result: Result<Option<ExperimentalAutomationInfo>, String>) {
         let closed = {
             let mut state = self.state.borrow_mut();
             state.busy.remove(id);
@@ -218,7 +219,7 @@ impl Automations {
         self.fetch();
     }
 
-    fn row_in<'a>(&self, state: &'a State, id: &str) -> Option<&'a AutomationInfo> {
+    fn row_in<'a>(&self, state: &'a State, id: &str) -> Option<&'a ExperimentalAutomationInfo> {
         state.rows.as_ref()?.as_ref().ok()?.iter().find(|row| row.id.as_str() == id)
     }
 
@@ -467,7 +468,7 @@ impl Automations {
 
     /// One automation in the dialog's frame: its last run, its schedule and next run, what it does, and its last
     /// output, with the keys that apply to it. Escape goes back to the list, on its row.
-    fn opened(self: &Rc<Self>, cx: &Rc<DialogCx>, row: &AutomationInfo) -> View {
+    fn opened(self: &Rc<Self>, cx: &Rc<DialogCx>, row: &ExperimentalAutomationInfo) -> View {
         let (app, theme) = (&cx.app, &cx.theme);
         let (now, zone) = (time::now_ms() as f64, Zone::Local);
         let id = row.id.as_str().to_owned();
@@ -563,9 +564,9 @@ impl Automations {
         let tui = self.tui.upgrade();
         let (label, filetype, body) =
             match &row.action {
-                AutomationAction::Prompt(prompt) => {
+                ExperimentalAutomationAction::Prompt(prompt) => {
                     let to = match &prompt.to {
-                        AutomationTarget::Object(target) => {
+                        ExperimentalAutomationTarget::Object(target) => {
                             let title = tui.as_ref().and_then(|tui| {
                                 tui.data.read(|store| {
                                     store.session(&target.session).map(crate::dialogs::session_list::title)
@@ -576,10 +577,10 @@ impl Automations {
                                 |title| format!("Prompt to “{title}”"),
                             )
                         }
-                        AutomationTarget::Object2(target) => {
+                        ExperimentalAutomationTarget::Object2(target) => {
                             format!("Prompt to a new {} subagent each run", target.subagent.as_str())
                         }
-                        AutomationTarget::Unknown(_) => "Prompt".to_owned(),
+                        ExperimentalAutomationTarget::Unknown(_) => "Prompt".to_owned(),
                     };
                     // Its paragraphs without the blank lines between them, so the lines shown are words.
                     let dense =
@@ -592,7 +593,7 @@ impl Automations {
                     ));
                     ("Prompt", None, prompt.prompt.clone())
                 }
-                AutomationAction::Code(code) => {
+                ExperimentalAutomationAction::Code(code) => {
                     let source: Vec<&str> = code.code.lines().collect();
                     // The arguments take a line of their own only where the code shows more than one.
                     let args = code
@@ -633,7 +634,7 @@ impl Automations {
                     };
                     ("Code", Some("typescript"), body)
                 }
-                AutomationAction::Shell(shell) => {
+                ExperimentalAutomationAction::Shell(shell) => {
                     let (preview, over, _) = collapse_command(&format!("$ {}", shell.command), 2, width);
                     cut |= over;
                     content.add(
@@ -643,7 +644,7 @@ impl Automations {
                     );
                     ("Command", Some("bash"), shell.command.clone())
                 }
-                AutomationAction::Unknown(_) => {
+                ExperimentalAutomationAction::Unknown(_) => {
                     content.add(&Text::new(app, format!("A {} action", row.action.tag())).fg(theme.text.muted));
                     ("Action", None, String::new())
                 }
@@ -651,7 +652,7 @@ impl Automations {
         let failed = row.last_outcome == Some(AutomationOutcome::Failed);
         if let Some(output) = &output {
             // A shell's log ends with what matters, as the transcript shows it; a script's result or error comes first.
-            let shell = matches!(row.action, AutomationAction::Shell(_));
+            let shell = matches!(row.action, ExperimentalAutomationAction::Shell(_));
             let total = output.lines().count();
             let preview = match (shell, lines) {
                 (true, 1) => output.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default().to_owned(),
@@ -822,7 +823,7 @@ struct Cells {
     right: Option<(String, Tone)>,
 }
 
-fn cells(row: &AutomationInfo, text: usize, now: f64, zone: Zone) -> Cells {
+fn cells(row: &ExperimentalAutomationInfo, text: usize, now: f64, zone: Zone) -> Cells {
     let last = format::last_run(row, now, zone);
     let next = format::next_run(row, now, zone);
     let wide = text >= 56 + 20;

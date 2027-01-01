@@ -2,6 +2,7 @@ export * as AutomationCode from "./code.js"
 
 import { CodeMode } from "@opencode/codemode"
 import { Automation } from "@opencode/schema/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
 import { CodeModeTool } from "../codemode/tool.js"
@@ -94,8 +95,8 @@ function scanProgram(code: string): Result.Result<ProgramScan, string> {
 export const authorize = Effect.fnUntraced(function* (
   session: SessionSchema.Info,
   name: string,
-  trigger: Automation.Trigger,
-  action: Automation.CodeAction,
+  trigger: AutomationLegacy.Trigger,
+  action: AutomationLegacy.CodeAction,
   invocation?: Invocation,
 ) {
   const scanned = yield* Effect.fromResult(scan(action.code))
@@ -210,7 +211,7 @@ function extensionActions(scanned: Result.Result.Success<ReturnType<typeof CodeM
  */
 export const run = Effect.fnUntraced(function* (
   session: SessionSchema.Info,
-  action: Automation.CodeAction,
+  action: AutomationLegacy.CodeAction,
   input: RunInput,
 ) {
   yield* Plugin.awaitActivation

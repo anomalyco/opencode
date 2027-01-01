@@ -30,22 +30,8 @@ import {
 import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
-import {
-  Action,
-  ActionInput,
-  CreateInput,
-  durationMillis,
-  ID,
-  Info,
-  Outcome,
-  Request,
-  runSessionID,
-  Status,
-  Target,
-  Trigger,
-  Update,
-  UpdateInput,
-} from "@opencode/schema/automation"
+import { durationMillis, ID, runSessionID } from "@opencode/schema/automation"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import type { ProjectID } from "@opencode/schema/project-id"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Agent } from "./agent.js"
@@ -77,7 +63,25 @@ import { SessionInboxTable, SessionTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
 
-export { Action, ActionInput, CreateInput, ID, Info, Outcome, Request, Status, Target, Trigger, Update, UpdateInput }
+export {
+  Action,
+  ActionInput,
+  ActionUpdate,
+  CreateInput,
+  DoneReason,
+  EventTrigger,
+  ID,
+  Info,
+  LastResult,
+  ListCursor,
+  Outcome,
+  Schedule,
+  Status,
+  Target,
+  TimerTrigger,
+  Trigger,
+  Update,
+} from "@opencode/schema/automation"
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Automation.NotFoundError", {
   automationID: ID,
@@ -110,20 +114,20 @@ export interface ListInput {
 
 export interface Interface {
   readonly create: (
-    input: CreateInput,
+    input: AutomationLegacy.CreateInput,
     invocation?: Invocation,
-  ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
+  ) => Effect.Effect<AutomationLegacy.Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /**
    * Changes an automation in place, keeping its id, owning session, run count and state. Changing its action or
    * trigger authorizes the result as create does; other updates validate without reauthorizing. A run already in
    * progress finishes, and is recorded against the automation as edited.
    */
   readonly update: (
-    input: UpdateInput,
+    input: AutomationLegacy.UpdateInput,
     invocation?: Invocation,
-  ) => Effect.Effect<Info, NotFoundError | InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
+  ) => Effect.Effect<AutomationLegacy.Info, NotFoundError | InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /** Oldest first, leaving out automations whose directory has automations off. */
-  readonly list: (input?: ListInput) => Effect.Effect<Info[], InvalidError | DisabledError | Session.NotFoundError>
+  readonly list: (input?: ListInput) => Effect.Effect<AutomationLegacy.Info[], InvalidError | DisabledError | Session.NotFoundError>
   /**
    * These fail with DisabledError when the automation's directory has automations off. `get` with a `projectID`
    * treats an automation in another project as missing, whatever its directory's config.
@@ -131,11 +135,11 @@ export interface Interface {
   readonly get: (
     id: ID,
     options?: { readonly projectID?: ProjectID },
-  ) => Effect.Effect<Info, NotFoundError | DisabledError>
-  readonly pause: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
-  readonly resume: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
+  ) => Effect.Effect<AutomationLegacy.Info, NotFoundError | DisabledError>
+  readonly pause: (id: ID) => Effect.Effect<AutomationLegacy.Info, NotFoundError | DisabledError>
+  readonly resume: (id: ID) => Effect.Effect<AutomationLegacy.Info, NotFoundError | DisabledError>
   /** Runs an active timer automation once now, leaving its schedule as it was. Event watches can't run now. */
-  readonly runNow: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | InvalidError>
+  readonly runNow: (id: ID) => Effect.Effect<AutomationLegacy.Info, NotFoundError | DisabledError | InvalidError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | DisabledError>
   /** Whether automations are enabled in the config of `directory`. */
   readonly enabled: (directory: string) => Effect.Effect<boolean, FileSystem.DirectoryNotFoundError>
@@ -254,21 +258,21 @@ const limited = <A, E, R, A2, E2, R2>(
 }
 
 /** What create and update validate: create's input, where an update may also pass false to remove an expiry or timeout. */
-type PrepareInput = Omit<CreateInput, "expires" | "timeout"> & {
+type PrepareInput = Omit<AutomationLegacy.CreateInput, "expires" | "timeout"> & {
   readonly expires?: string | false
   readonly timeout?: string | false
 }
 
 const optionalTime = (value: number | undefined) => (value === undefined ? undefined : DateTime.makeUnsafe(value))
 
-const defaultTarget = (to: Target | undefined, owner?: SessionSchema.Info) =>
+const defaultTarget = (to: AutomationLegacy.Target | undefined, owner?: SessionSchema.Info) =>
   to ?? (owner === undefined ? undefined : { session: owner.id })
 
 /**
  * Whether an update supplies the same action as the stored definition, after defaults are applied. Must compare every
  * stored field: when true the stored action is kept, so an ignored field would be silently discarded.
  */
-const sameAction = (next: ActionInput, previous: Action, owner?: SessionSchema.Info) => {
+const sameAction = (next: AutomationLegacy.ActionInput, previous: AutomationLegacy.Action, owner?: SessionSchema.Info) => {
   if (next === previous) return true
   switch (next.type) {
     case "code":
@@ -290,7 +294,7 @@ const sameAction = (next: ActionInput, previous: Action, owner?: SessionSchema.I
  * Whether an update supplies the same trigger as the stored schedule. Must compare every stored field: when true the
  * stored trigger is kept, so an ignored field would be silently discarded.
  */
-const sameTrigger = (next: Trigger, previous: Trigger) => {
+const sameTrigger = (next: AutomationLegacy.Trigger, previous: AutomationLegacy.Trigger) => {
   if (next === previous) return true
   switch (next.type) {
     case "at":
@@ -312,7 +316,7 @@ const sameTrigger = (next: Trigger, previous: Trigger) => {
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
-const toInfo = (record: Record, running: boolean): Info => ({
+const toInfo = (record: Record, running: boolean): AutomationLegacy.Info => ({
   id: record.id,
   name: record.name,
   projectID: record.projectID,
@@ -593,7 +597,7 @@ const layer = Layer.effect(
     const existing = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
 
-    const promptTarget = Effect.fnUntraced(function* (record: Record, run: Run, to: Target) {
+    const promptTarget = Effect.fnUntraced(function* (record: Record, run: Run, to: AutomationLegacy.Target) {
       if (to.session !== undefined) {
         const target = yield* existing(to.session)
         if (!target) return yield* new InvalidError({ reason: `Target session ${to.session} no longer exists` })
@@ -666,7 +670,7 @@ const layer = Layer.effect(
     const runShell = Effect.fnUntraced(function* (
       record: Record,
       run: Run,
-      action: Extract<Action, { type: "shell" }>,
+      action: Extract<AutomationLegacy.Action, { type: "shell" }>,
       now: number,
     ) {
       const number = run.runCount + 1
@@ -1398,7 +1402,7 @@ const layer = Layer.effect(
     /** The timer trigger as stored, with a relative `at` fixed to an instant, and its first due time. */
     const firstDue = Effect.fnUntraced(function* (
       trigger: AutomationLifecycle.TimerTrigger,
-      action: ActionInput,
+      action: AutomationLegacy.ActionInput,
       zone: DateTime.TimeZone,
       now: number,
     ) {
@@ -1442,11 +1446,11 @@ const layer = Layer.effect(
     const resolveAction = Effect.fnUntraced(function* (
       input: PrepareInput,
       owner: SessionSchema.Info | undefined,
-      trigger: Trigger,
+      trigger: AutomationLegacy.Trigger,
       directory: string,
       projectID: ProjectID,
       invocation?: Invocation,
-      retained?: Action,
+      retained?: AutomationLegacy.Action,
     ) {
       const action = retained ?? input.action
       switch (action.type) {
@@ -1487,7 +1491,7 @@ const layer = Layer.effect(
           return code
         }
         default:
-          return absurd<Action>(action)
+          return absurd<AutomationLegacy.Action>(action)
       }
     })
 
@@ -1560,7 +1564,7 @@ const layer = Layer.effect(
       const zone = yield* resolveZone(
         kept ? previous.tz : ((trigger.type === "event" ? undefined : trigger.tz) ?? config.timezone),
       )
-      const authorizeWatch = Effect.fnUntraced(function* (trigger: Extract<Trigger, { type: "event" }>) {
+      const authorizeWatch = Effect.fnUntraced(function* (trigger: Extract<AutomationLegacy.Trigger, { type: "event" }>) {
         if (!owner || !invocation)
           return yield* new InvalidError({
             reason: "Create or update an event automation from a tool call in a local session",

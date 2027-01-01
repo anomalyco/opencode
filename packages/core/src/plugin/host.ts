@@ -11,6 +11,7 @@ import { Clock, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { Automation } from "../automation.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
@@ -342,7 +343,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         // A plugin has no UI listener to answer an interactive ask, so asks settle unattended, as they do over HTTP.
         // A JavaScript plugin can pass any shape, so validate it against the type-side schema before storing it.
         create: (input) =>
-          Schema.decodeUnknownEffect(Schema.toType(Automation.CreateInput))(input).pipe(
+          Schema.decodeUnknownEffect(Schema.toType(AutomationLegacy.CreateInput))(input).pipe(
             Effect.mapError((error) => new Automation.InvalidError({ reason: error.message })),
             Effect.flatMap((decoded) => automations.create(decoded)),
             Effect.provideService(Permission.Unattended, []),
