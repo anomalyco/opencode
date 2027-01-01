@@ -128,6 +128,7 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
           }),
         watch: () => Effect.void,
         handoffPrepared: () => false,
+        recovered: () => true,
       })
 
       return yield* Effect.gen(function* () {

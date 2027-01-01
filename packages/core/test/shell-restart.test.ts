@@ -216,6 +216,147 @@ describe("shell commands across a graceful restart", () => {
         }),
     )
 
+  it.live("retries a background shell job's recovery after a transient daemon listing failure", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      let steps = 0
+      yield* llm.serve((request) =>
+        request.tools.some((tool) => tool.name === "shell") && steps++ === 0
+          ? TestLLM.toolCall("call-recover-job", "shell", { command: idleCommand, persistent: true })
+          : TestLLM.text("Done", "done"),
+      )
+
+      const first = yield* Scope.make()
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+        Effect.provide(Context.get(one, LocationServiceMap.Service).get(session.location)),
+      )
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => steps >= 2)
+      yield* sessions.wait(session.id)
+      const command = daemon.processes[0]!
+      const shellID = String(command.pipe?.metadata.id)
+      expect(yield* Context.get(one, Job.Service).pendingBackground).toMatchObject([
+        { id: shellID, status: "running", recovery: { kind: "shell", shellID } },
+      ])
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+
+      // Keep listings failing until the Location's Shell opens, so output cleanup cannot consume the failure.
+      const lists = () => daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      daemon.failList.times = Number.POSITIVE_INFINITY
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second)
+      const shell2 = yield* Shell.Service.pipe(
+        Effect.provide(Context.get(two, LocationServiceMap.Service).get(session.location)),
+      )
+      expect(shell2.recoveryPending()).toBe(true)
+      const failedLists = lists()
+      expect(failedLists).toBeGreaterThan(before)
+
+      daemon.failList.times = 0
+      const resumed = Context.get(two, Session.Service)
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      expect(shell2.recoveryPending()).toBe(false)
+      expect(lists()).toBeGreaterThan(failedLists)
+      expect(yield* Context.get(two, Job.Service).get(shellID)).toMatchObject({ status: "running" })
+
+      daemon.exit(command.id, 0)
+      yield* until(() => steps >= 3)
+      const notices = Effect.map(resumed.context(session.id), (messages) =>
+        messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "shell"),
+      )
+      while ((yield* notices).length === 0) yield* Effect.sleep(5)
+      expect((yield* notices)[0]).toMatchObject({ metadata: { shellID, state: "completed" } })
+      yield* resumed.wait(session.id)
+    }),
+  )
+
+  it.live("retries a foreground shell call's recovery after a transient daemon listing failure", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      let steps = 0
+      yield* llm.serve((request) =>
+        request.tools.some((tool) => tool.name === "shell") && steps++ === 0
+          ? TestLLM.toolCall("call-recover-retry", "shell", { command: idleCommand })
+          : TestLLM.text("Done", "done"),
+      )
+
+      const first = yield* Scope.make()
+      const one = yield* server(first)
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+        Effect.provide(Context.get(one, LocationServiceMap.Service).get(session.location)),
+      )
+      yield* sessions.prompt({ sessionID: session.id, text: "run it" })
+      yield* until(() => daemon.processes.length === 1 && daemon.waiters(daemon.processes[0]!.id) > 0)
+      const command = daemon.processes[0]!
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+
+      // Keep listings failing until the Location's Shell opens, so output cleanup cannot consume the failure.
+      const lists = () => daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      daemon.failList.times = Number.POSITIVE_INFINITY
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second)
+      const shell2 = yield* Shell.Service.pipe(
+        Effect.provide(Context.get(two, LocationServiceMap.Service).get(session.location)),
+      )
+      expect(shell2.recoveryPending()).toBe(true)
+      const failedLists = lists()
+      expect(failedLists).toBeGreaterThan(before)
+
+      daemon.failList.times = 0
+      const resumed = Context.get(two, Session.Service)
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      expect(shell2.recoveryPending()).toBe(false)
+      expect(lists()).toBeGreaterThan(failedLists)
+      yield* until(() => steps >= 2)
+      const shellID = String(command.pipe?.metadata.id)
+      expect(yield* shellCall(resumed, session.id)).toMatchObject([
+        {
+          id: "call-recover-retry",
+          state: {
+            status: "completed",
+            content: [
+              {
+                type: "text",
+                text: expect.stringContaining(`Command moved to the background (shell ID: ${shellID})`),
+              },
+              { type: "text", text: expect.stringContaining("You will be notified automatically") },
+            ],
+          },
+        },
+      ])
+      expect(yield* Context.get(two, Job.Service).get(shellID)).toMatchObject({ status: "running" })
+
+      yield* resumed.wait(session.id)
+      daemon.exit(command.id, 0)
+      yield* until(() => steps >= 3)
+      const notices = Effect.map(resumed.context(session.id), (messages) =>
+        messages.filter((message) => message.type === "synthetic" && message.metadata?.source === "shell"),
+      )
+      while ((yield* notices).length === 0) yield* Effect.sleep(5)
+      expect((yield* notices)[0]).toMatchObject({ metadata: { shellID, state: "completed" } })
+      yield* resumed.wait(session.id)
+    }),
+  )
+
   // Without a handoff nothing takes the commands over: the shutdown stops them, while the daemon is still reachable.
   for (const starting of [false, true])
     it.live(

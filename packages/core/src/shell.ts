@@ -4,6 +4,7 @@ import { rmdir } from "node:fs/promises"
 import path from "path"
 import {
   Cause,
+  Clock,
   Context,
   Deferred,
   Duration,
@@ -58,6 +59,8 @@ export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
 const SPAN_COMMAND_LIMIT = 200
 const STOP_GRACE = Duration.seconds(3)
+// How long a Location waits before trying to take its daemon commands back after a failed listing.
+export const RECOVERY_COOLDOWN = Duration.seconds(1)
 
 export const StopGrace = Context.Reference<Duration.Input>("@opencode/Shell/StopGrace", {
   defaultValue: () => STOP_GRACE,
@@ -209,6 +212,8 @@ export interface Interface {
   readonly watch: DaemonInterface["watch"]
   /** Whether the server is handing this daemon-run command over to the next one, which takes it over. */
   readonly handoffPrepared: (id: Shell.ID) => boolean
+  /** Whether this Location's daemon commands could not be listed yet and may still be taken back. */
+  readonly recoveryPending: () => boolean
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
@@ -332,6 +337,8 @@ export interface DaemonInterface {
   /** Runs `effect` until it ends or the server stops, outliving the caller's Location (e.g. a job's completion notice). */
   readonly watch: (effect: Effect.Effect<void, unknown>) => Effect.Effect<void>
   readonly handoffPrepared: () => boolean
+  /** Whether this server has listed and taken back the Location's daemon commands. */
+  readonly recovered: (location: Location.Interface) => boolean
 }
 
 /** The process daemon's shell commands, owned by the server and grouped by Location. */
@@ -350,6 +357,13 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
   const runs = new Map<Shell.ID, Run>()
+  const creating = new Set<Shell.ID>()
+  const removing = new Set<Shell.ID>()
+  // Unacknowledged daemon removals (failed or interrupted) before adoption; cleared once adoption completes.
+  const unconfirmed = new Set<Shell.ID>()
+  let adopted = !options.persistent
+  // Tombstones exist only while a daemon listing and its adoption are in flight, so confirmed removals cannot leak IDs.
+  let listing: Set<Shell.ID> | undefined
   const exitOrder: Shell.ID[] = []
   const publishOptions = options.persistent
     ? {
@@ -395,17 +409,39 @@ const makeRunPool = <E, Extra = {}>(options: {
   // Eviction keeps the output file, since the model may still read the path it was given; the age sweep deletes it
   // later. Only an explicit remove deletes it now.
   const forget = Effect.fnUntraced(function* (id: Shell.ID, removeFile = false) {
-    const run = runs.get(id)
-    const index = exitOrder.indexOf(id)
-    if (index !== -1) exitOrder.splice(index, 1)
+    const run = yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const found = runs.get(id)
+        const index = exitOrder.indexOf(id)
+        if (index !== -1) exitOrder.splice(index, 1)
+        if (!found) return undefined
+        runs.delete(id)
+        removing.add(id)
+        listing?.add(id)
+        return found
+      }),
+      (found) =>
+        Effect.gen(function* () {
+          if (!found) return { run: undefined as Run | undefined, removed: true }
+          yield* releaseHold(found)
+          if (found.timeoutFiber) yield* Fiber.interrupt(found.timeoutFiber)
+          if (found.stopping) yield* Fiber.interrupt(found.stopping)
+          // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
+          if (options.persistent && found.wait) yield* Fiber.interrupt(found.wait)
+          const removed = yield* found.process.remove().pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          )
+          return { run: found as Run | undefined, removed }
+        }),
+      (found, exit) =>
+        Effect.sync(() => {
+          if (!found) return
+          removing.delete(id)
+          if (!adopted && !(Exit.isSuccess(exit) && exit.value.removed)) unconfirmed.add(id)
+        }),
+    ).pipe(Effect.map((result) => result.run))
     if (!run) return
-    runs.delete(id)
-    yield* releaseHold(run)
-    if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
-    if (run.stopping) yield* Fiber.interrupt(run.stopping)
-    // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
-    if (options.persistent && run.wait) yield* Fiber.interrupt(run.wait)
-    yield* run.process.remove().pipe(Effect.ignore)
     if (removeFile) yield* run.process.output.removeFile()
     yield* Deferred.fail(run.done, new NotFoundError({ id }))
     if (run.info.status === "running")
@@ -553,6 +589,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     }
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        creating.add(input.info.id)
         const created = yield* restore(
           options.start({
             ...input,
@@ -571,7 +608,7 @@ const makeRunPool = <E, Extra = {}>(options: {
         yield* attach(run, input.timeout > 0 ? input.timeout : undefined)
         yield* options.bus.publish(Shell.Event.Created, { info: run.info }, publishOptions)
         return run.info
-      }),
+      }).pipe(Effect.ensuring(Effect.sync(() => creating.delete(input.info.id)))),
     )
   })
 
@@ -588,7 +625,11 @@ const makeRunPool = <E, Extra = {}>(options: {
         stored.location.directory !== options.location.directory ||
         stored.location.workspaceID !== options.location.workspaceID ||
         path.dirname(pipe.outputPath) !== outputDir ||
-        runs.has(stored.id)
+        runs.has(stored.id) ||
+        creating.has(stored.id) ||
+        removing.has(stored.id) ||
+        unconfirmed.has(stored.id) ||
+        listing?.has(stored.id)
       )
         continue
       const running = pipe.lifecycle.status === "running"
@@ -626,13 +667,27 @@ const makeRunPool = <E, Extra = {}>(options: {
       yield* Deferred.succeed(run.done, run.info)
       finished.push(run)
     }
-    exitOrder.push(
-      ...finished
-        .toSorted((a, b) => (a.info.time.completed ?? 0) - (b.info.time.completed ?? 0))
-        .map((run) => run.info.id),
-    )
+    if (finished.length > 0) {
+      // Prepend before sorting so historical commands lose same-millisecond ties to commands finished during cooldown.
+      exitOrder.unshift(...finished.map((run) => run.info.id))
+      exitOrder.sort((a, b) => (runs.get(a)?.info.time.completed ?? 0) - (runs.get(b)?.info.time.completed ?? 0))
+    }
     yield* evict()
+    adopted = true
+    unconfirmed.clear()
   })
+
+  const withListing = <A, E2, R>(effect: Effect.Effect<A, E2, R>) =>
+    Effect.suspend(() => {
+      listing = new Set(removing)
+      return effect.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            listing = undefined
+          }),
+        ),
+      )
+    })
 
   const teardown = Effect.gen(function* () {
     const pending = Array.from(runs.values())
@@ -655,6 +710,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       release,
     } satisfies Runs<E, Extra>,
     adopt,
+    withListing,
     teardown,
   }
 }
@@ -669,10 +725,26 @@ export const daemonNode = makeGlobalNode({
       const scope = yield* Effect.scope
       const context = yield* Effect.context()
       const global = yield* Global.Service
-      const places = new Map<
-        string,
-        { runs: Runs<PersistentPty.UnavailableError | PersistentPty.RequestError>; recovered: Deferred.Deferred<void> }
-      >()
+      type Place = {
+        readonly runs: Runs<PersistentPty.UnavailableError | PersistentPty.RequestError>
+        recovery:
+          | { readonly state: "pending"; readonly done: Deferred.Deferred<void> }
+          | { readonly state: "adopted" }
+          | { readonly state: "failed"; readonly at: number }
+        readonly recover: () => Effect.Effect<void>
+      }
+      const places = new Map<string, Place>()
+      const placeKey = (location: Location.Interface) => `${location.directory}\0${location.workspaceID ?? ""}`
+      const awaitOrRetry = (place: Place) =>
+        Effect.gen(function* () {
+          while (true) {
+            if (place.recovery.state === "adopted") return
+            if (place.recovery.state === "pending") return yield* Deferred.await(place.recovery.done)
+            const now = yield* Clock.currentTimeMillis
+            if (now - place.recovery.at < Duration.toMillis(RECOVERY_COOLDOWN)) return
+            yield* place.recover()
+          }
+        })
       // Fibers run with the server's context in its scope, so a Location closing never interrupts them.
       const fork = (effect: Effect.Effect<void>) =>
         effect.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.setContext(context))
@@ -706,10 +778,10 @@ export const daemonNode = makeGlobalNode({
       }
 
       const at = Effect.fnUntraced(function* (location: Location.Interface) {
-        const key = `${location.directory}\0${location.workspaceID ?? ""}`
+        const key = placeKey(location)
         const existing = places.get(key)
         if (existing) {
-          yield* Deferred.await(existing.recovered)
+          yield* awaitOrRetry(existing)
           return existing.runs
         }
         const placed = makeRunPool({
@@ -731,23 +803,53 @@ export const daemonNode = makeGlobalNode({
               })
               .pipe(Effect.map(wrapPipe)),
         })
-        const entry = { runs: placed.runs, recovered: Deferred.makeUnsafe<void>() }
-        places.set(key, entry)
         const outputDir = path.join(global.data, DIRECTORY, location.project.id)
-        // Uninterruptible: the entry is shared, so a caller's interrupt must not leave it half recovered.
-        yield* pty.listPipes().pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("failed to list shell commands to recover", { error: error.message }).pipe(Effect.as([])),
-          ),
-          Effect.flatMap((pipes) =>
-            placed.adopt(
-              pipes.map((pipe) => ({ pipe, process: wrapPipe(pipe) })),
-              outputDir,
+        const entry: Place = {
+          runs: placed.runs,
+          recovery: { state: "failed", at: Number.NEGATIVE_INFINITY },
+          // Uninterruptible: the entry is shared, so a caller's interrupt must not leave it half recovered.
+          recover: () =>
+            Effect.uninterruptible(
+              Effect.gen(function* () {
+                if (entry.recovery.state !== "failed") return
+                const done = Deferred.makeUnsafe<void>()
+                entry.recovery = { state: "pending", done }
+                yield* placed
+                  .withListing(
+                    Effect.gen(function* () {
+                      const pipes = yield* pty.listPipes().pipe(
+                        Effect.map(Option.some),
+                        Effect.catch((error) =>
+                          Effect.logWarning("failed to list shell commands to recover", { error: error.message }).pipe(
+                            Effect.as(Option.none<PersistentPty.PipeInfo[]>()),
+                          ),
+                        ),
+                      )
+                      if (Option.isNone(pipes)) {
+                        entry.recovery = { state: "failed", at: yield* Clock.currentTimeMillis }
+                        return
+                      }
+                      yield* placed.adopt(
+                        pipes.value.map((pipe) => ({ pipe, process: wrapPipe(pipe) })),
+                        outputDir,
+                      )
+                      entry.recovery = { state: "adopted" }
+                    }),
+                  )
+                  .pipe(
+                    Effect.onExit(() =>
+                      Effect.gen(function* () {
+                        if (entry.recovery.state === "pending")
+                          entry.recovery = { state: "failed", at: yield* Clock.currentTimeMillis }
+                        yield* Deferred.succeed(done, undefined)
+                      }),
+                    ),
+                  )
+              }),
             ),
-          ),
-          Effect.ensuring(Deferred.succeed(entry.recovered, undefined)),
-          Effect.uninterruptible,
-        )
+        }
+        places.set(key, entry)
+        yield* entry.recover()
         return placed.runs
       })
 
@@ -762,6 +864,7 @@ export const daemonNode = makeGlobalNode({
             ),
           ).pipe(Effect.asVoid),
         handoffPrepared: pty.handoffPrepared,
+        recovered: (location) => places.get(placeKey(location))?.recovery.state === "adopted",
       })
     }),
   ),
@@ -789,6 +892,10 @@ const layer = () =>
       const outputDir = path.join(global.data, DIRECTORY, location.project.id)
       // Take local commands back before returning the service so session restart recovery sees them.
       const daemonRuns = environment.local && PersistentPty.available ? yield* daemon.at(location) : undefined
+      // A failed listing is retried on demand once its cooldown passes, so daemon commands stay observable.
+      const syncDaemon = Effect.suspend(() =>
+        daemonRuns === undefined ? Effect.void : daemon.at(location).pipe(Effect.asVoid),
+      )
 
       // Sweep expired remote output files on spawn, at most hourly per target directory.
       const sweptRemoteDirs = new Map<string, number>()
@@ -828,8 +935,13 @@ const layer = () =>
       > {
         const local = spawned.runs.get(id)
         if (local) return { run: local, pool: spawned.runs }
-        const hosted = daemonRuns?.get(id)
-        if (hosted && daemonRuns) return { run: hosted, pool: daemonRuns }
+        if (daemonRuns) {
+          const known = daemonRuns.get(id)
+          if (known) return { run: known, pool: daemonRuns }
+          yield* syncDaemon
+          const hosted = daemonRuns.get(id)
+          if (hosted) return { run: hosted, pool: daemonRuns }
+        }
         return yield* new NotFoundError({ id })
       })
 
@@ -1088,13 +1200,12 @@ const layer = () =>
 
       return Service.of({
         create,
-        list: Effect.fn("Shell.list")(() =>
-          Effect.sync(() =>
-            [...spawned.runs.list(), ...(daemonRuns?.list() ?? [])]
-              .filter((run) => run.info.status === "running")
-              .map((run) => run.info),
-          ),
-        ),
+        list: Effect.fn("Shell.list")(function* () {
+          yield* syncDaemon
+          return [...spawned.runs.list(), ...(daemonRuns?.list() ?? [])]
+            .filter((run) => run.info.status === "running")
+            .map((run) => run.info)
+        }),
         get,
         wait,
         result,
@@ -1104,24 +1215,23 @@ const layer = () =>
         stop: Effect.fn("Shell.stop")((id: Shell.ID, reason: StopReason) =>
           withRun(id, (run, pool) => pool.stop(run, reason).pipe(Effect.as(run.info))),
         ),
-        byToolCall: Effect.fn("Shell.byToolCall")((call: ToolCall) =>
-          Effect.sync(
-            () =>
-              daemonRuns
-                ?.list()
-                .find(
-                  (run) =>
-                    run.toolCall?.sessionID === call.sessionID &&
-                    run.toolCall.assistantMessageID === call.assistantMessageID &&
-                    run.toolCall.callID === call.callID,
-                )?.info,
-          ),
-        ),
+        byToolCall: Effect.fn("Shell.byToolCall")(function* (call: ToolCall) {
+          yield* syncDaemon
+          return daemonRuns
+            ?.list()
+            .find(
+              (run) =>
+                run.toolCall?.sessionID === call.sessionID &&
+                run.toolCall.assistantMessageID === call.assistantMessageID &&
+                run.toolCall.callID === call.callID,
+            )?.info
+        }),
         output,
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
         release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
         watch: daemon.watch,
         handoffPrepared: (id) => daemonRuns?.get(id) !== undefined && daemon.handoffPrepared(),
+        recoveryPending: () => daemonRuns !== undefined && !daemon.recovered(location),
       })
     }),
   )

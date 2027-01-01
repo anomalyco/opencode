@@ -141,9 +141,13 @@ export const fakeDaemon = Effect.fn(function* () {
   // How long a prepared handoff's ticket stays valid.
   const handoffTTL = { ms: 60_000 }
   // While set, `create_pipe` answers only once it resolves, like a daemon slow to start a command.
-  const holdCreate: { until?: Promise<void> } = {}
+  // When `visible` is true, the process is registered before waiting so concurrent `list` calls see it.
+  const holdCreate: { until?: Promise<void>; visible?: boolean } = {}
   // While set, `list` answers only once it resolves, like a busy daemon.
-  const holdList: { until?: Promise<void> } = {}
+  // When `snapshot` is true, the reply is captured before waiting so removals during the wait stay in it.
+  const holdList: { until?: Promise<void>; snapshot?: boolean } = {}
+  // Rejects this many `list` requests before answering normally, like a transiently failing daemon.
+  const failList = { times: 0 }
   const ops: string[] = []
   const requests: Record<string, unknown>[] = []
   let nextID = 1
@@ -184,8 +188,19 @@ export const fakeDaemon = Effect.fn(function* () {
     requests.push(request)
     if (request.op === "ping") return pong
     if (request.op === "list") {
-      const list = () => ({ type: "processes", processes: processes.filter((item) => item.mode === request.mode) })
-      return holdList.until ? holdList.until.then(list) : list()
+      const list = () => {
+        if (failList.times > 0) {
+          failList.times--
+          return { type: "error", message: "daemon busy" }
+        }
+        return { type: "processes", processes: processes.filter((item) => item.mode === request.mode) }
+      }
+      if (!holdList.until) return list()
+      if (holdList.snapshot) {
+        const reply = structuredClone(list())
+        return holdList.until.then(() => reply)
+      }
+      return holdList.until.then(list)
     }
     if (request.op === "get") {
       const found = find(request.id)
@@ -207,7 +222,12 @@ export const fakeDaemon = Effect.fn(function* () {
         processes.push(created)
         return { type: "created", process: created }
       }
-      return holdCreate.until ? holdCreate.until.then(create) : create()
+      if (!holdCreate.until) return create()
+      if (holdCreate.visible) {
+        const created = create()
+        return holdCreate.until.then(() => created)
+      }
+      return holdCreate.until.then(create)
     }
     if (request.op === "control") return { type: "ok" }
     if (request.op === "input" || request.op === "resize") {
@@ -272,6 +292,7 @@ export const fakeDaemon = Effect.fn(function* () {
   return {
     failTerminate,
     failCreate,
+    failList,
     holdCreate,
     holdList,
     handoffTTL,

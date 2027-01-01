@@ -265,6 +265,24 @@ it.live("starts fresh instead of failing when an inherited registration is gone 
   }),
 )
 
+it.live("distinguishes a missing daemon socket from a connect failure against a registered daemon", () =>
+  Effect.gen(function* () {
+    const { root, directory } = yield* temporaryRuntime()
+    const socketPath = path.join(directory, "daemon.sock")
+    yield* Effect.promise(() => writeRegistration(directory, socketPath))
+    const daemon = yield* makeDaemonTransport(root, "daemon")
+
+    // Registration exists, socket is absent (ENOENT): treated as not running.
+    expect(yield* daemon.requestIfRunning({ op: "list" })).toBeUndefined()
+
+    // Socket path exists but cannot accept a connection: propagated as a retryable connect error.
+    yield* Effect.promise(() => writeFile(socketPath, ""))
+    const error = yield* Effect.flip(daemon.requestIfRunning({ op: "list" }))
+    expect(error.kind).toBe("connect")
+    expect(error.absent).toBeUndefined()
+  }),
+)
+
 it.live("stops a discovered inherited daemon when adoption fails", () =>
   Effect.gen(function* () {
     const { root, directory } = yield* temporaryRuntime()

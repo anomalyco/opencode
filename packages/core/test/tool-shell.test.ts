@@ -4400,6 +4400,7 @@ describe("ShellTool.notify persistent shells", () => {
         Effect.provide(
           Layer.mock(Shell.Service, {
             handoffPrepared: () => false,
+            recoveryPending: () => false,
             get: () => Effect.succeed(info),
             result: () => Effect.succeed({ info, capture: { output: "done", truncated: false } }),
             release: () => Effect.void,

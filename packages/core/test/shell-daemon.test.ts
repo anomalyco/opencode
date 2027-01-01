@@ -29,6 +29,18 @@ const windows = process.platform === "win32"
 
 const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index + 1}\n`).join("")
 
+// A server with its own daemon registry sharing the test's process daemon, as the next server after a restart.
+const daemonServer = (env: Effect.Success<ReturnType<typeof daemonShells>>) =>
+  Effect.gen(function* () {
+    const context = yield* Layer.build(
+      AppNodeBuilder.build(LayerNode.group([Shell.daemonNode, Bus.node]), [
+        Global.node.replace(env.global),
+        PersistentPty.node.replace(Layer.succeed(PersistentPty.Service, env.pty)),
+      ]),
+    )
+    return Context.get(context, Shell.Daemon)
+  })
+
 describe("Shell on the process daemon", () => {
   it.live("runs a command with the server's environment, an absolute cwd and its metadata", () =>
     Effect.gen(function* () {
@@ -528,6 +540,236 @@ describe("Shell on the process daemon", () => {
       const runs = yield* server.at(place)
       expect(runs.list().map((run) => run.info.id)).toEqual([created.id])
       expect(lists()).toBe(before + 1)
+    }),
+  )
+
+  it.effect("retries taking commands back after a failed daemon listing once the cooldown passes", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const created = yield* env.withShell(env.directory, (shell) =>
+        shell.create({ shell: "/bin/sh", command: "running" }),
+      )
+      const server = yield* daemonServer(env)
+      const place = location(Location.Ref.make({ directory: AbsolutePath.make(env.directory) }))
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.failList.times = 1
+
+      const first = yield* server.at(place)
+      expect(first.list()).toEqual([])
+      expect(lists()).toBe(before + 1)
+      // A call within the cooldown reuses the failed attempt without listing again.
+      expect((yield* server.at(place)).list()).toEqual([])
+      expect(lists()).toBe(before + 1)
+
+      yield* TestClock.adjust("1 second")
+      const retried = yield* server.at(place)
+      expect(retried.list().map((run) => run.info.id)).toEqual([created.id])
+      expect(lists()).toBe(before + 2)
+      // Once adopted, later calls never list again.
+      expect((yield* server.at(place)).list().map((run) => run.info.id)).toEqual([created.id])
+      expect(lists()).toBe(before + 2)
+    }),
+  )
+
+  it.effect("keeps a command created while recovery failed when a later listing succeeds", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const old = yield* env.withShell(env.directory, (shell) => shell.create({ shell: "/bin/sh", command: "old" }))
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      // Two lists fail: the Shell's recovery and the output cleanup's listing when the Location builds.
+      env.daemon.failList.times = 2
+      const opened = yield* env.openLocation(env.directory)
+      yield* Effect.addFinalizer(() => opened.close)
+      yield* until(() => lists() === before + 2)
+      const failed = lists()
+
+      // Creating a command does not fail or list again while the cooldown holds.
+      const fresh = yield* opened.shell.create({ shell: "/bin/sh", command: "fresh" })
+      expect(lists()).toBe(failed)
+
+      yield* TestClock.adjust("1 second")
+      // A known command is served without triggering or waiting on the retry listing.
+      expect(yield* opened.shell.get(fresh.id)).toMatchObject({ id: fresh.id, status: "running" })
+      expect(lists()).toBe(failed)
+
+      const running = yield* opened.shell.list()
+      expect(running.map((info) => info.id).toSorted()).toEqual([old.id, fresh.id].toSorted())
+      expect(lists()).toBe(failed + 1)
+      expect(yield* opened.shell.get(old.id)).toMatchObject({ id: old.id, status: "running" })
+      expect(yield* opened.shell.get(fresh.id)).toMatchObject({ id: fresh.id, status: "running" })
+    }),
+  )
+
+  it.effect("does not adopt a command whose create is still in flight during a retry listing", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.failList.times = 2
+      const opened = yield* env.openLocation(env.directory)
+      yield* Effect.addFinalizer(() => opened.close)
+      yield* until(() => lists() === before + 2)
+      expect(opened.shell.recoveryPending()).toBe(true)
+
+      let release = () => {}
+      env.daemon.holdCreate.until = new Promise<void>((resolve) => (release = resolve))
+      env.daemon.holdCreate.visible = true
+      const creating = yield* opened.shell
+        .create({ shell: "/bin/sh", command: "in-flight" })
+        .pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(() => env.daemon.processes.length === 1)
+      const processID = env.daemon.processes[0]!.id
+
+      // Retry recovery while create_pipe is visible in the daemon but has not replied yet.
+      yield* TestClock.adjust("1 second")
+      expect(yield* opened.shell.list()).toEqual([])
+      expect(opened.shell.recoveryPending()).toBe(false)
+
+      env.daemon.holdCreate.until = undefined
+      env.daemon.holdCreate.visible = undefined
+      release()
+      const created = yield* Fiber.join(creating)
+      yield* until(() => env.daemon.waiters(processID) === 1)
+
+      expect((yield* opened.shell.list()).map((info) => info.id)).toEqual([created.id])
+      expect(env.daemon.requests.filter((request) => request.op === "wait" && request.id === processID)).toHaveLength(1)
+    }),
+  )
+
+  it.effect("does not resurrect a command removed while a retry listing is in flight", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.failList.times = 2
+      const opened = yield* env.openLocation(env.directory)
+      yield* Effect.addFinalizer(() => opened.close)
+      yield* until(() => lists() === before + 2)
+      expect(opened.shell.recoveryPending()).toBe(true)
+
+      const created = yield* opened.shell.create({ shell: "/bin/sh", command: "removed" })
+      const processID = env.daemon.processes[0]!.id
+      yield* until(() => env.daemon.waiters(processID) === 1)
+
+      let release = () => {}
+      env.daemon.holdList.until = new Promise<void>((resolve) => (release = resolve))
+      env.daemon.holdList.snapshot = true
+      yield* TestClock.adjust("1 second")
+      const listing = yield* opened.shell.list().pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(() => lists() === before + 3)
+
+      // Remove the command after the daemon captured the list snapshot, before the reply is adopted.
+      yield* opened.shell.remove(created.id)
+      expect(env.daemon.processes).toEqual([])
+
+      env.daemon.holdList.until = undefined
+      env.daemon.holdList.snapshot = undefined
+      release()
+      expect(yield* Fiber.join(listing)).toEqual([])
+      expect(opened.shell.recoveryPending()).toBe(false)
+      expect(yield* opened.shell.get(created.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+      expect(env.daemon.requests.filter((request) => request.op === "wait" && request.id === processID)).toHaveLength(1)
+    }),
+  )
+
+  it.effect("evicts the oldest historical command instead of a newer one finished during cooldown", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const base = Date.now() - 10_000
+      const old = yield* env.withShell(env.directory, (shell) =>
+        Effect.forEach(Array.from({ length: 25 }), (_, index) =>
+          Effect.gen(function* () {
+            const info = yield* shell.create({ shell: "/bin/sh", command: `old ${index}` })
+            const proc = env.daemon.processes.find((item) => item.pipe?.metadata.id === info.id)!
+            env.daemon.exit(proc.id, 0)
+            proc.exited_at = base + index
+            yield* shell.wait(info.id)
+            return info
+          }),
+        ),
+      )
+
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.failList.times = 2
+      const opened = yield* env.openLocation(env.directory)
+      yield* Effect.addFinalizer(() => opened.close)
+      yield* until(() => lists() === before + 2)
+
+      const fresh = yield* opened.shell.create({ shell: "/bin/sh", command: "fresh" })
+      const freshProc = env.daemon.processes.find((item) => item.pipe?.metadata.id === fresh.id)!
+      env.daemon.exit(freshProc.id, 0)
+      yield* opened.shell.wait(fresh.id)
+      // Waiters resolve before `finish` appends to `exitOrder`; let the exit fiber complete.
+      yield* Effect.yieldNow
+
+      yield* TestClock.adjust("1 second")
+      yield* opened.shell.list()
+
+      expect(yield* opened.shell.get(old[0]!.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+      expect(yield* opened.shell.get(old[1]!.id)).toMatchObject({ id: old[1]!.id, status: "exited" })
+      expect(yield* opened.shell.get(fresh.id)).toMatchObject({ id: fresh.id, status: "exited" })
+    }),
+  )
+
+  it.live("coalesces concurrent recoveries and lists the daemon once", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const created = yield* env.withShell(env.directory, (shell) =>
+        shell.create({ shell: "/bin/sh", command: "running" }),
+      )
+      const server = yield* daemonServer(env)
+      const place = location(Location.Ref.make({ directory: AbsolutePath.make(env.directory) }))
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      let release = () => {}
+      env.daemon.holdList.until = new Promise<void>((resolve) => (release = resolve))
+
+      const one = yield* server.at(place).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(() => lists() === before + 1)
+      const two = yield* server.at(place).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.sleep(20)
+      env.daemon.holdList.until = undefined
+      release()
+      const [first, second] = yield* Effect.all([Fiber.join(one), Fiber.join(two)])
+      expect(first.list().map((run) => run.info.id)).toEqual([created.id])
+      expect(second.list().map((run) => run.info.id)).toEqual([created.id])
+      expect(lists()).toBe(before + 1)
+
+      yield* server.at(place)
+      expect(lists()).toBe(before + 1)
+    }),
+  )
+
+  it.effect("an interrupted recovery still settles its failure and retries after the cooldown", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      const created = yield* env.withShell(env.directory, (shell) =>
+        shell.create({ shell: "/bin/sh", command: "running" }),
+      )
+      const server = yield* daemonServer(env)
+      const place = location(Location.Ref.make({ directory: AbsolutePath.make(env.directory) }))
+      const lists = () => env.daemon.ops.filter((op) => op === "list").length
+      const before = lists()
+      env.daemon.failList.times = 1
+      let release = () => {}
+      env.daemon.holdList.until = new Promise<void>((resolve) => (release = resolve))
+
+      const first = yield* server.at(place).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* until(() => lists() === before + 1)
+      const interrupting = yield* Fiber.interrupt(first).pipe(Effect.forkChild({ startImmediately: true }))
+      env.daemon.holdList.until = undefined
+      release()
+      yield* Fiber.join(interrupting)
+
+      expect((yield* server.at(place)).list()).toEqual([])
+      expect(lists()).toBe(before + 1)
+      yield* TestClock.adjust("1 second")
+      const retried = yield* server.at(place)
+      expect(retried.list().map((run) => run.info.id)).toEqual([created.id])
+      expect(lists()).toBe(before + 2)
     }),
   )
 
