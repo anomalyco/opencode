@@ -1,9 +1,7 @@
 export * as Plugin from "./plugin.js"
-export { Event, GuiBundle, GuiFile, ID, Info, Source, State } from "@opencode/schema/plugin"
+export { Event, GuiBundle, ID, Info, Source, State } from "@opencode/schema/plugin"
 
 import { Plugin } from "@opencode/schema/plugin"
-import { Hash } from "@opencode/util/hash"
-import { readGuiFiles } from "./plugin/gui.js"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import type { PersistentPty } from "./persistent-pty.js"
@@ -50,24 +48,8 @@ const layer = Layer.effect(
     const list = Effect.fn("Plugin.list")(function* () {
       return inventory
     })
-    const gui = Effect.fn("Plugin.gui")(function* (
-      id: Plugin.ID,
-      options?: { readonly includeFiles?: boolean; readonly revision?: string },
-    ) {
-      const gui = active.get(id)?.plugin.gui
-      if (!gui) return undefined
-      const base = {
-        directory: gui.directory,
-        manifest: gui.manifest,
-        revision: gui.revision,
-        options: gui.options,
-      }
-      if (!options?.includeFiles) return base satisfies Plugin.GuiBundle
-      const read = yield* Effect.promise(() => readGuiFiles(gui.directory))
-      if ("error" in read) return { ...base, filesError: read.error } satisfies Plugin.GuiBundle
-      const revision = Hash.sha256(JSON.stringify([gui.revision, read.files]))
-      if (options.revision && options.revision === revision) return { ...base, revision } satisfies Plugin.GuiBundle
-      return { ...base, revision, files: read.files } satisfies Plugin.GuiBundle
+    const gui = Effect.fn("Plugin.gui")(function* (id: Plugin.ID) {
+      return active.get(id)?.plugin.gui
     })
     const makeHost = yield* PluginHost.makeFactory({ list })
     const load = Effect.fnUntraced(function* (plugin: Generation) {

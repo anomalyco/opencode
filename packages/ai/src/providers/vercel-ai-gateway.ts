@@ -14,7 +14,7 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
 import type { Protocol } from "../route/protocol.js"
-import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
+import { type TextRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
 import catalog from "./catalog/vercel-ai-gateway.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
@@ -107,7 +107,7 @@ const GatewayOptionsSchema = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(GatewayOptionsSchema))
 
 const prepare = (api: "messages" | "responses" | "chat") =>
-  Effect.fnUntraced(function* (request: LLMRequest) {
+  Effect.fnUntraced(function* (request: TextRequest) {
     const options = yield* decodeOptions(request.native ?? {})
     const providerOptions = (() => {
       if (!options.upstream && !options.gateway) return undefined

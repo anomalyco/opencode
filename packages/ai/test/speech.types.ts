@@ -1,5 +1,6 @@
 import type { Stream } from "effect"
-import { Speech, type SpeechModel, type SpeechEvent, type SpeechOptions } from "../src/speech.js"
+import type { Model } from "../src/model.js"
+import { Speech, type SpeechEvent, type SpeechOptions } from "../src/speech.js"
 import { ElevenLabs } from "../src/providers/elevenlabs.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -9,7 +10,7 @@ type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
 
 const elevenlabs = ElevenLabs.elevenlabs({ apiKey: "test" }).speech("eleven_flash_v2_5", { api: "elevenlabs-speech" })
-const widenSpeech = <Options extends SpeechOptions>(model: SpeechModel<Options>): SpeechModel => model
+const widenSpeech = <Options extends SpeechOptions>(model: Model<"speech", Options>): Model<"speech"> => model
 void widenSpeech
 
 Speech.generate({

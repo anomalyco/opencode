@@ -197,7 +197,13 @@ fn chips_unloaded<S: 'static>(p: &Pal, quotes: Vec<El>, has_files: bool) -> El {
     let state = STATE.get().visible();
     let has_quotes = !quotes.is_empty();
     let strip = has_quotes.then(|| {
-        el().key("attachments-scroll").w_full().scroll_x().child(
+        let strip = el().key("attachments-scroll").w_full().scroll_x();
+        let strip = if opencode_ui::glass::is_active() {
+            strip.scroll_fade(rune::ScrollFade::feather(24.0))
+        } else {
+            strip
+        };
+        strip.child(
             row().key("attachments-strip").px(8.0).pt(8.0).pb(4.0).gap(8.0).children(quotes),
         )
     });

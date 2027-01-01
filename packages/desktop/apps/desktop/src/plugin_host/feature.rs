@@ -12,7 +12,7 @@ use crate::App;
 use crate::plugin_host::Overlay;
 use crate::plugin_host::{
     bump, dialog_view_in, dormant, has_running_slot, has_slot, memory, popover_view, requests,
-    runtime, services, trust_dialog, ui, window_overlay_slots,
+    runtime, services, ui, window_overlay_slots,
 };
 
 /// Esc closes the open plugin popover (stepping back from Site settings view 2 to view 1 first).
@@ -174,6 +174,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
             s.kernel.slots.get_or_default_mut_untracked(&runtime::engine::PSYCHOSCRIPT_ENGINE).set_waker(w);
         });
         builder.schedule(crate::tick::stage::INGEST_LOCAL, "plugin_host.engine", |s, _, tx| runtime::engine::poll(s, tx));
+        builder.register_slot(&super::native::thread::THREADS);
         builder.register_slot(&services::notifications::PLUGIN_NOTIFICATIONS);
         builder.register_slot(&ui::tooltip::TOOLTIP);
         builder.register_slot(&ui::titlebar_pill::PILL_ATTENTION);
@@ -314,14 +315,6 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
                 .above("plugin.dialog")
                 .with_key(ui::prompt_dialog::key)
                 .with_dismiss(ui::prompt_dialog::dismiss),
-        );
-        builder.register_overlay(
-            opencode_kernel::OverlayRegistration::<App>::new("plugin.trust")
-                .with_render(crate::overlays::layer::PLUGIN_TOP, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    trust_dialog(s, p, cx)
-                })
-                .above("plugin.tooltip"),
         );
         builder.add_rest("plugin_host.rest", |s, keep| {
             let _ = Self::prune_caches(s, keep, true);

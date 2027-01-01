@@ -11,6 +11,7 @@ import { Bus } from "../bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Model } from "@opencode/schema/model"
 import { SessionCwdStore } from "./cwd-store.js"
+import { SessionSide } from "./side.js"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
 import { SessionMessageUpdater } from "./message-updater.js"
@@ -145,6 +146,9 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   repl: CodeModeRepl.Interface,
   event: typeof SessionEvent.Forked.Type,
 ) {
+  // Kept in publish metadata while side_threads is experimental so session.forked's schema stays unchanged;
+  // EventTable omits metadata, so move this into event data before graduating or replaying persisted logs.
+  const side = event.metadata?.sideThread === true
   const parent = yield* db
     .select()
     .from(SessionTable)
@@ -197,7 +201,7 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
       title: forkTitle(parent.title ?? undefined),
       agent: parent.agent,
       model: parent.model,
-      metadata: parent.metadata,
+      metadata: SessionSide.writeStored(parent.metadata, side),
       permission: parent.permission,
       version: parent.version,
       cost: 0,
@@ -221,7 +225,10 @@ const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
   const forkedID = (seq: number) => SessionMessage.ID.make(`${SessionMessage.ID.fromEvent(event.id)}_${seq}`)
   // The child stores the parent's inline media as blobs; the parent's rows are never rewritten.
   const media = yield* SessionBlob.ForkMedia
-  let cursor = -1
+  // A side thread copies only what the model reads now; older rows stay on the parent.
+  const start =
+    side && copiedSeq !== undefined ? yield* SessionHistory.readStart(db, event.data.parentID, copiedSeq) : undefined
+  let cursor = start === undefined ? -1 : start - 1
   while (copiedSeq !== undefined) {
     const rows = yield* db
       .select()
@@ -1030,7 +1037,7 @@ function projectSession(
             title: event.data.title,
             agent: event.data.agent,
             model: event.data.model,
-            metadata: SessionCwdStore.writeStored(event.data.metadata, undefined),
+            metadata: SessionSide.writeStored(SessionCwdStore.writeStored(event.data.metadata, undefined), false),
             permission: event.data.permissions,
             version: event.data.version,
             time_created: event.created,
@@ -1052,30 +1059,47 @@ function projectSession(
           workspace_id: event.data.location.workspaceID ?? null,
           time_updated: event.created,
         })
-        if (!event.data.projectID) return
-        // Automations that run through the session follow it to the new project, or every run pauses. A prompt sent to
-        // another session depends only on that session's project, so it stays.
+        const directory = event.data.location.workspaceID === undefined ? event.data.location.directory : undefined
+        if (!event.data.projectID && !directory) return
+        // Automations that run through the session follow it to the new project and local directory, or every run
+        // pauses. A prompt sent to another session depends only on that session's project, so it stays. Shell actions
+        // (approved once against their saved directory) and event watches (which close in `checkWatch` when their
+        // authorizing session moves) keep their saved directory.
         const automations = yield* db
-          .select({ id: AutomationTable.id, action: AutomationTable.action })
+          .select({ id: AutomationTable.id, action: AutomationTable.action, trigger: AutomationTable.trigger })
           .from(AutomationTable)
           .where(eq(AutomationTable.session_id, event.data.sessionID))
           .all()
           .pipe(Effect.orDie)
-        const moved = automations
-          .filter(
-            (row) =>
-              row.action.type !== "prompt" ||
-              row.action.to.session === undefined ||
-              row.action.to.session === event.data.sessionID,
-          )
-          .map((row) => row.id)
+        const moved = automations.filter(
+          (row) =>
+            row.action.type !== "prompt" ||
+            row.action.to.session === undefined ||
+            row.action.to.session === event.data.sessionID,
+        )
         if (moved.length === 0) return
-        yield* db
-          .update(AutomationTable)
-          .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
-          .where(inArray(AutomationTable.id, moved))
-          .run()
-          .pipe(Effect.orDie)
+        if (event.data.projectID)
+          yield* db
+            .update(AutomationTable)
+            .set({ project_id: event.data.projectID, time_updated: sql`${AutomationTable.time_updated}` })
+            .where(
+              inArray(
+                AutomationTable.id,
+                moved.map((row) => row.id),
+              ),
+            )
+            .run()
+            .pipe(Effect.orDie)
+        const relocated = directory
+          ? moved.filter((row) => row.action.type !== "shell" && row.trigger.type !== "event").map((row) => row.id)
+          : []
+        if (directory && relocated.length > 0)
+          yield* db
+            .update(AutomationTable)
+            .set({ directory, time_updated: sql`${AutomationTable.time_updated}` })
+            .where(inArray(AutomationTable.id, relocated))
+            .run()
+            .pipe(Effect.orDie)
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
@@ -1102,9 +1126,16 @@ function projectSession(
       return setSession(db, event.data.sessionID, { title: event.data.title, time_updated: event.created })
     case SessionEvent.MetadataUpdated.type:
       return Effect.gen(function* () {
-        const existing = yield* SessionCwdStore.read(db, event.data.sessionID)
+        const row = yield* db
+          .select({ metadata: SessionTable.metadata })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .get()
+          .pipe(Effect.orDie)
+        const cwd = SessionCwdStore.readStored(row?.metadata).cwd
+        const side = SessionSide.readStored(row?.metadata).side
         yield* setSession(db, event.data.sessionID, {
-          metadata: SessionCwdStore.writeStored(event.data.metadata, existing),
+          metadata: SessionSide.writeStored(SessionCwdStore.writeStored(event.data.metadata, cwd), side),
           time_updated: event.created,
         })
       })

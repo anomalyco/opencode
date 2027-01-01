@@ -1,5 +1,5 @@
 use opencode_ai::providers::openai;
-use opencode_ai::{Client, FinishReason, Request, Result};
+use opencode_ai::{Client, FinishReason, Result, TextRequest};
 
 async fn run(
     client: &Client,
@@ -8,7 +8,7 @@ async fn run(
     // #region generate
     let response = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 provider.model("gpt-4.1-mini"),
                 "Say hello in one short sentence.",
             )

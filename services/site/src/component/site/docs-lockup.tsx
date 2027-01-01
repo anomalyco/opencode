@@ -4,6 +4,7 @@ import { useI18n } from "~/context/i18n"
 import type { I18n } from "~/context/i18n-context"
 import { docsProducts } from "~/lib/docs-content"
 import { docsUrl, v1DocsUrl } from "~/lib/docs"
+import { Chevron } from "./icons"
 
 export const docsVersions = [
   { id: "latest", label: "V2", meta: "(latest)" },
@@ -48,6 +49,8 @@ export function DocsSectionLinks(props: {
   current: string
   v1?: boolean
   v1Href?: string
+  /** This page in the latest docs (else their home), for the versions menu. */
+  latestHref?: string
   /** The sections' links in the page's language (the latest docs have prefixed languages). */
   hrefs?: Record<string, string>
 }) {
@@ -65,7 +68,7 @@ export function DocsSectionLinks(props: {
               <li>
                 <a
                   href={props.hrefs?.[product.label] ?? product.href}
-                  aria-current={!props.v1 && props.current === product.label.toLowerCase() ? "page" : undefined}
+                  aria-current={props.current === product.label.toLowerCase() ? "page" : undefined}
                 >
                   {linkLabel(product.label)}
                 </a>
@@ -74,14 +77,37 @@ export function DocsSectionLinks(props: {
           </For>
         </ul>
         <span data-slot="divider" aria-hidden="true" />
-        <a
-          data-slot="v1"
-          href={props.v1Href ?? v1DocsUrl()}
-          aria-label={i18n.t("docs.version.v1Docs")}
-          aria-current={props.v1 ? "page" : undefined}
-        >
-          V1
-        </a>
+        {/* The version being read, as one button (label and chevron) for a menu of the versions, each
+            this page in that version, else its home (src/docs/client.ts opens it). */}
+        <div data-slot="version">
+          <button
+            type="button"
+            data-slot="version-trigger"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="docs-version-menu"
+            aria-label={i18n.t("docs.version.switch", {
+              version: props.v1 ? "V1" : i18n.t("docs.version.latestName"),
+            })}
+          >
+            {props.v1 ? "V1" : i18n.t("docs.version.latestName")}
+            <Chevron />
+          </button>
+          <div
+            data-slot="version-menu"
+            id="docs-version-menu"
+            role="menu"
+            aria-label={i18n.t("docs.version.label")}
+            hidden
+          >
+            <a role="menuitem" href={props.latestHref ?? docsUrl()} aria-current={props.v1 ? undefined : "true"}>
+              {i18n.t("docs.version.latestName")}
+            </a>
+            <a role="menuitem" href={props.v1Href ?? v1DocsUrl()} aria-current={props.v1 ? "true" : undefined}>
+              V1
+            </a>
+          </div>
+        </div>
       </div>
     </nav>
   )

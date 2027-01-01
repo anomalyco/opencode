@@ -1,0 +1,133 @@
+/// Unit tests for `src/proto/open_responses_ws.blood`.
+namespace ai
+
+test "open_responses_ws_message strips stream fields and sets type response.create" {
+    let msg = open_responses_ws_message("{\"model\":\"gpt-5\",\"stream\":true,\"stream_options\":{\"a\":1},\"background\":false,\"input\":[]}")?
+    let v = ais_decode_json_opt(msg) ?? std.json.Value.Null
+    assert ai.internal.json_str(v, "type") == .Some("response.create")
+    assert ai.internal.json_str(v, "model") == .Some("gpt-5")
+    assert !aiorw_has_key(v, "stream")
+    assert !aiorw_has_key(v, "stream_options")
+    assert !aiorw_has_key(v, "background")
+
+    let bad: Result<str, Error> = try open_responses_ws_message("[1,2]")
+    assert bad is .Err(Error { kind: .InvalidRequest, .. })
+}
+
+test "OpenResponsesWsDriver saves checkpoint, keeps output_item.done reasoning, and sends incremental delta" {
+    let req1 = "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"max_output_tokens\":100,\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"hi\"}]}"
+    let d1 = OpenResponsesWsDriver.new("OpenAI", req1)?
+    assert !d1.has_caller_previous()
+    let c1 = d1.create(.None)
+    assert c1.mode == .Full
+
+    // Non-response keepalive may precede response.created.
+    assert d1.observe(c1.mode, "{\"type\":\"keepalive\"}")? is .Frame { .. }
+    assert d1.observe(c1.mode, "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}")? is .Frame { .. }
+    assert d1.observe(c1.mode, "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc_done\"}}")? is .Frame { .. }
+    assert d1.observe(c1.mode, "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1,\\\"b\\\":2}\"}}")? is .Frame { .. }
+    // Completion re-encrypts reasoning; checkpoint must keep enc_done from output_item.done.
+    let done_frame = "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc_re\"},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[{\"x\":1}]}]}]}}"
+    let obs = d1.observe(c1.mode, done_frame)?
+    let cp = match obs {
+        .Completed { checkpoint: .Some(c), .. } => c,
+        _ => fail ais_invalid_out("expected checkpoint"),
+    }
+    assert cp.response_id == "resp_1"
+    // Round-trip encode/decode.
+    let cp2 = WsCheckpoint.decode(cp.encode()) ?? WsCheckpoint { response_id: "", request_json: "", output_json: "" }
+    assert cp2.response_id == "resp_1"
+
+    // Step 2: max_output_tokens value changes (100 -> 200), arguments key order differs, annotations omitted.
+    let req2 = "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"max_output_tokens\":200,\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"hi\"},{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc_done\"},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"b\\\":2,\\\"a\\\":1}\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"42\"}]}"
+    let d2 = OpenResponsesWsDriver.new("OpenAI", req2)?
+    let c2 = d2.create(.Some(cp))
+    assert c2.mode == .Incremental
+    let v2 = ais_decode_json_opt(c2.message) ?? std.json.Value.Null
+    assert ai.internal.json_str(v2, "previous_response_id") == .Some("resp_1")
+    if ai.internal.json_get(v2, "input") is .Some(.List { items }) {
+        assert items.len() == 1u64
+        assert ai.internal.json_str(items.get(0u64), "call_id") == .Some("call_1")
+    } else {
+        assert false
+    }
+
+    // Removing max_output_tokens requires a full request.
+    let req_no_max = "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"hi\"},{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[],\"encrypted_content\":\"enc_done\"},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1,\\\"b\\\":2}\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"42\"}]}"
+    let d3 = OpenResponsesWsDriver.new("OpenAI", req_no_max)?
+    assert d3.create(.Some(cp2)).mode == .Full
+
+    // Incremental unclassified InvalidRequest -> Rejected(RetryFull).
+    let rej = d2.observe(.Incremental, "{\"type\":\"error\",\"status\":400,\"error\":{\"message\":\"bad continuation\"}}")?
+    assert rej is .Rejected { recovery: .RetryFull, err: Error { kind: .Network, retryable: false, .. } }
+}
+
+test "OpenResponsesWsDriver preserves caller previous_response_id, skips checkpoint, and keeps not_found as failure" {
+    let saved = WsCheckpoint {
+        response_id: "resp_saved",
+        request_json: "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"input\":[]}",
+        output_json: "[]",
+    }
+    let req = "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"previous_response_id\":\"resp_caller\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"next\"}]}"
+    let d = OpenResponsesWsDriver.new("OpenAI", req)?
+    assert d.has_caller_previous()
+    let c = d.create(.Some(saved))
+    assert c.mode == .Full
+    let v = ais_decode_json_opt(c.message) ?? std.json.Value.Null
+    assert ai.internal.json_str(v, "previous_response_id") == .Some("resp_caller")
+
+    // previous_response_not_found stays ProviderFailure for caller-supplied previous_response_id.
+    let nf = d.observe(c.mode, "{\"type\":\"error\",\"status\":400,\"error\":{\"code\":\"previous_response_not_found\",\"message\":\"missing\"}}")?
+    assert nf is .ProviderFailure { .. }
+
+    // Completion skips saving a checkpoint.
+    let d_ok = OpenResponsesWsDriver.new("OpenAI", req)?
+    let c_ok = d_ok.create(.None)
+    assert d_ok.observe(c_ok.mode, "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\"}}")? is .Frame { .. }
+    let comp = d_ok.observe(c_ok.mode, "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"output\":[]}}")?
+    assert comp is .Completed { checkpoint: .None, .. }
+
+    // Blank previous_response_id is stripped and treated as non-caller; not_found -> RetryFull.
+    let req_blank = "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"previous_response_id\":\"   \",\"input\":[]}"
+    let db = OpenResponsesWsDriver.new("OpenAI", req_blank)?
+    assert !db.has_caller_previous()
+    let cb = db.create(.None)
+    let vb = ais_decode_json_opt(cb.message) ?? std.json.Value.Null
+    assert !aiorw_has_key(vb, "previous_response_id")
+    let nf2 = db.observe(cb.mode, "{\"type\":\"error\",\"status\":400,\"error\":{\"code\":\"previous_response_not_found\",\"message\":\"missing\"}}")?
+    assert nf2 is .Rejected { recovery: .RetryFull, err: Error { kind: .Network, retryable: false, .. } }
+
+    // websocket_connection_limit_reached -> RotateAndRetryFull even with caller previous_response_id.
+    let dl = OpenResponsesWsDriver.new("OpenAI", req)?
+    let cl = dl.create(.None)
+    let lim = dl.observe(cl.mode, "{\"type\":\"error\",\"error\":{\"code\":\"websocket_connection_limit_reached\",\"message\":\"rotate\"}}")?
+    assert lim is .Rejected { recovery: .RotateAndRetryFull, err: Error { kind: .Network, retryable: false, .. } }
+
+    // compaction_trigger also skips checkpoint.
+    let req_ct = "{\"type\":\"response.create\",\"model\":\"gpt-5\",\"input\":[{\"type\":\"compaction_trigger\"}]}"
+    let dct = OpenResponsesWsDriver.new("OpenAI", req_ct)?
+    let cct = dct.create(.None)
+    assert dct.observe(cct.mode, "{\"type\":\"response.created\",\"response\":{\"id\":\"resp_ct\"}}")? is .Frame { .. }
+    assert dct.observe(cct.mode, "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ct\",\"output\":[]}}")? is .Completed { checkpoint: .None, .. }
+}
+
+test "OpenResponsesWsDriver enforces lifecycle ordering and response ID consistency" {
+    let d = OpenResponsesWsDriver.new("OpenAI", "{\"type\":\"response.create\",\"model\":\"m\",\"input\":[]}")?
+    let c = d.create(.None)
+    let early: Result<WsObservation, Error> = try d.observe(c.mode, "{\"type\":\"response.output_text.delta\"}")
+    assert early is .Err(Error { kind: .InvalidOutput, .. })
+
+    let missing_id: Result<WsObservation, Error> = try d.observe(c.mode, "{\"type\":\"response.created\",\"response\":{}}")
+    assert missing_id is .Err(Error { kind: .InvalidOutput, .. })
+
+    assert d.observe(c.mode, "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}")? is .Frame { .. }
+    let dup: Result<WsObservation, Error> = try d.observe(c.mode, "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}")
+    assert dup is .Err(Error { kind: .InvalidOutput, .. })
+
+    let changed: Result<WsObservation, Error> = try d.observe(c.mode, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\"}}")
+    assert changed is .Err(Error { kind: .InvalidOutput, .. })
+
+    assert d.observe(c.mode, "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r1\"}}")? is .Incomplete { .. }
+    let after: Result<WsObservation, Error> = try d.observe(c.mode, "{\"type\":\"keepalive\"}")
+    assert after is .Err(Error { kind: .InvalidOutput, .. })
+}

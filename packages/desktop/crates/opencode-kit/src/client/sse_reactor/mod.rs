@@ -24,7 +24,7 @@ use self::reads::{SseGzipDecoder, drive_reads, flush_tls};
 use self::schedule::{handle_failure, prune_waiters};
 pub(super) use self::schedule::{start_epoch, start_events, wake_reconnects};
 use self::teardown::{remove_closed, teardown_reactor_on_error};
-use super::polled::{PolledSocket, PolledSseStream};
+use super::polled::{PolledSocket, SseReactorStream, SseTransport};
 use super::sse::{ChunkState, ConnectedSse, ContentEncoding, FrameAccumulator, SseLineBuffer, down};
 use super::streams;
 use super::worker::StreamState;
@@ -51,7 +51,7 @@ struct PendingAttach {
 }
 
 struct ActiveSse {
-    sock: PolledSseStream,
+    sock: SseReactorStream,
     stream: Arc<streams::Stream>,
     epoch: u64,
     stream_state: StreamState,
@@ -268,7 +268,24 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             let key = next_key;
             next_key = next_key.wrapping_add(1);
             let ConnectedSse { transport, leftover, chunk_state, encoding, handshake_deadline } = pending.connected;
-            match PolledSocket::add(Arc::clone(&poller), transport, polling::Event::readable(key)) {
+            let attached = match transport {
+                SseTransport::Tcp(tcp) => {
+                    PolledSocket::add(Arc::clone(&poller), tcp, polling::Event::readable(key))
+                        .map(SseReactorStream::Polled)
+                        .map_err(|(t, e)| {
+                            drop(t);
+                            e
+                        })
+                }
+                SseTransport::P2p(p2p_stream) => {
+                    let notify_poller = Arc::clone(&poller);
+                    p2p_stream.set_readiness_waker(Some(Arc::new(move || {
+                        notify_poller.notify().ok();
+                    })));
+                    Ok(SseReactorStream::P2p(p2p_stream))
+                }
+            };
+            match attached {
                 Ok(sock) => {
                     let gzip = match encoding {
                         ContentEncoding::Identity => None,
@@ -298,8 +315,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                         read_budget: ReadBudget::Continue,
                     });
                 }
-                Err((transport, err)) => {
-                    drop(transport);
+                Err(err) => {
                     handle_failure(pending.stream, pending.epoch, pending.stream_state, down(read_failure(err)), pending.dial_wake_epoch);
                 }
             }
@@ -338,6 +354,9 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 to_remove.push((key, SseExit::Closed));
                 continue;
             }
+            if conn.sock.p2p_has_readable() {
+                conn.read_budget = ReadBudget::Continue;
+            }
             let mut worked = false;
             if conn.read_budget == ReadBudget::Continue {
                 let (did_work, exit) = drive_reads(conn, &mut read_buf, &mut inflate_buf);
@@ -366,6 +385,9 @@ fn run_reactor(poller: Arc<polling::Poller>) {
         }
 
         for (&key, conn) in &mut guard.conns {
+            if conn.sock.is_p2p() {
+                continue;
+            }
             let wanted = match conn.tls_write {
                 TlsWriteState::Idle => ArmedInterest::Readable,
                 TlsWriteState::WantWrite => ArmedInterest::ReadWrite,

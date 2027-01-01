@@ -47,14 +47,14 @@ const retryAfterMs = (headers: Record<string, string>) => {
   const rawMillis = headers["retry-after-ms"]?.trim()
   if (rawMillis) {
     const millis = Number(rawMillis)
-    if (Number.isFinite(millis)) return clampRetryAfterMs(millis)
+    if (Number.isFinite(millis) && millis >= 0) return clampRetryAfterMs(millis)
   }
 
   const value = headers["retry-after"]?.trim()
   if (!value) return undefined
 
   const seconds = Number(value)
-  if (Number.isFinite(seconds)) return clampRetryAfterMs(seconds * 1000)
+  if (Number.isFinite(seconds)) return seconds >= 0 ? clampRetryAfterMs(seconds * 1000) : undefined
 
   const date = Date.parse(value)
   if (!Number.isNaN(date)) return clampRetryAfterMs(date - Date.now())
@@ -294,9 +294,11 @@ export const make = (http: HttpClient.HttpClient): Interface => {
       Effect.gen(function* () {
         const middleware = composeMiddleware(yield* ClientMiddleware, composeMiddleware(yield* CurrentMiddleware, next))
         const timeouts = yield* CurrentTimeout
+        const redacted = yield* Headers.CurrentRedactedNames
         return yield* executeOnce(request, middleware, timeouts).pipe(
           Effect.provideService(CurrentMiddleware, undefined),
           Effect.provideService(CurrentTimeout, CurrentTimeout.defaultValue()),
+          Effect.provideService(Headers.CurrentRedactedNames, [...redacted, "api-key", "x-goog-api-key"]),
         )
       }),
   })

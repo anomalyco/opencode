@@ -48,6 +48,7 @@ pub(crate) use execute::{
     enter_viewable_pass, error as execute_error, flat_output_prefix, has_error as execute_has_error, has_script_output,
     is_output_open as is_execute_output_open, shown_calls,
 };
+pub(crate) use diff::ROW as DIFF_ROW_H;
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
 pub(crate) use log::INLINE as LOG_INLINE;
 
@@ -342,7 +343,7 @@ pub(crate) fn view_in<S: TimelineHost>(
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
     let (cx, is_shell_msg) = ops::normalize_shell_ctx(cx, c);
     cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), || {
-        render_route(s, p, cx, c, ops::classify_tool(s, cx, c, is_shell_msg), (after_changes, inset))
+        render_route(s, p, cx, c, ops::classify_tool(s, c, is_shell_msg), (after_changes, inset))
     })
 }
 

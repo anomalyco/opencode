@@ -1,0 +1,676 @@
+/// Pure Sans-I/O Open Responses WebSocket framing and `previous_response_id` continuation driver
+/// (`namespace ai`, prefix `aiorw_`).
+/// Mirrors upstream `packages/ai/src/protocols/open-responses-continuation.ts` and the `message` /
+/// `observer` framing in `packages/ai/src/protocols/open-responses-channel.ts`.
+namespace ai
+
+/// Checkpoint protocol identifier (`open-responses.websocket.v1`).
+pub const OPEN_RESPONSES_WS_PROTOCOL: str = "open-responses.websocket.v1"
+/// Checkpoint schema version (`1`).
+pub const OPEN_RESPONSES_WS_VERSION: u64 = 1u64
+
+/// Whether an outbound `response.create` frame carries full history or an incremental delta.
+@derive(Copy, Eq, Show)
+pub enum WsCreateMode {
+    Full,
+    Incremental,
+}
+
+/// Recovery action for a rejected WebSocket continuation or socket-limit error.
+@derive(Copy, Eq, Show)
+pub enum WsRecovery {
+    RetryFull,
+    RotateAndRetryFull,
+}
+
+/// Saved full-history continuation baseline emitted on `response.completed`.
+@derive(Eq, Show)
+pub struct WsCheckpoint {
+    pub protocol: str = "open-responses.websocket.v1",
+    pub version: u64 = 1u64,
+    pub response_id: str,
+    pub request_json: str,
+    pub output_json: str,
+}
+
+/// Outbound `response.create` WebSocket message and its mode.
+@derive(Eq, Show)
+pub struct WsCreate {
+    pub message: str,
+    pub mode: WsCreateMode,
+}
+
+/// Result of observing one inbound WebSocket server text frame.
+pub enum WsObservation {
+    Frame { frame: str }
+    Completed { frame: str, checkpoint: Option<WsCheckpoint> }
+    Incomplete { frame: str }
+    ProviderFailure { err: Error }
+    Rejected { recovery: WsRecovery, err: Error }
+}
+
+/// Encodes a `WsCheckpoint` as `{ "protocol", "value": { "version", "responseID", "request", "output" } }`.
+pub fn WsCheckpoint.encode(cp: WsCheckpoint) -> str {
+    let val = std.bytes.Bytes.new()
+    ais_push_kv_u64(mut val, "version", cp.version)
+    ais_push_kv_str(mut val, "responseID", cp.response_id)
+    ais_push_kv(mut val, "request", cp.request_json)
+    ais_push_kv(mut val, "output", cp.output_json)
+    let outer = std.bytes.Bytes.new()
+    ais_push_kv_str(mut outer, "protocol", cp.protocol)
+    ais_push_kv(mut outer, "value", ais_wrap_object(mut val))
+    ais_wrap_object(mut outer)
+}
+
+/// Decodes and validates a `WsCheckpoint` JSON string, returning `.None` for unknown protocols,
+/// wrong versions, blank `responseID`, or invalid `request`/`output` shapes.
+pub fn WsCheckpoint.decode(raw: str) -> Option<WsCheckpoint> {
+    let .Some(root) = ais_decode_json_opt(raw) else { return .None }
+    let .Some(proto) = ai.internal.json_str(root, "protocol") else { return .None }
+    if proto != OPEN_RESPONSES_WS_PROTOCOL { return .None }
+    let .Some(val) = ai.internal.json_get(root, "value") else { return .None }
+    if !val.is_object() { return .None }
+    let .Some(ver) = ai.internal.json_u64(val, "version") else { return .None }
+    if ver != OPEN_RESPONSES_WS_VERSION { return .None }
+    let .Some(rid) = ai.internal.json_str(val, "responseID") else { return .None }
+    if rid.trim().len() == 0u64 { return .None }
+    let .Some(req) = ai.internal.json_get(val, "request") else { return .None }
+    if !req.is_object() { return .None }
+    let .Some(out) = ai.internal.json_get(val, "output") else { return .None }
+    if !out.is_array() { return .None }
+    .Some(WsCheckpoint {
+        protocol: proto,
+        version: ver,
+        response_id: rid,
+        request_json: std.json.encode<std.json.Value>(req),
+        output_json: std.json.encode<std.json.Value>(out),
+    })
+}
+
+/// Converts an HTTP Open Responses JSON request body into a WebSocket `response.create` message,
+/// stripping `stream`, `stream_options`, and `background` and setting `type: "response.create"`.
+pub fn open_responses_ws_message(body_json: str) -> str fails { Error } {
+    let .Some(root) = ais_decode_json_opt(body_json) else {
+        fail ais_invalid_req("Open Responses WebSocket body must be a JSON object")
+    }
+    let b = std.bytes.Bytes.new()
+    match root {
+        .Object { keys, values } => {
+            for i in 0u64..keys.len() {
+                let k = keys.get(i)
+                if k != "stream" && k != "stream_options" && k != "background" && k != "type" {
+                    ais_push_kv(mut b, k, std.json.encode<std.json.Value>(values.get(i)))
+                }
+            }
+        },
+        .Null | .Bool | .Number | .Str | .List => {
+            fail ais_invalid_req("Open Responses WebSocket body must be a JSON object")
+        },
+    }
+    ais_push_kv_str(mut b, "type", "response.create")
+    ais_wrap_object(mut b)
+}
+
+priv fn aiorw_obj_without(obj: std.json.Value, drop_key: str) -> std.json.Value {
+    let b = std.bytes.Bytes.new()
+    if obj is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let k = keys.get(i)
+            if k != drop_key {
+                ais_push_kv(mut b, k, std.json.encode<std.json.Value>(values.get(i)))
+            }
+        }
+    }
+    let raw = ais_wrap_object(mut b)
+    ais_decode_json_opt(raw) ?? std.json.Value.Null
+}
+
+priv fn aiorw_has_key(obj: std.json.Value, key: str) -> bool {
+    obj.get_view(key).is_some()
+}
+
+priv fn aiorw_num_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (.Some(fa), .Some(fb)) => fa == fb,
+        _ => std.json.encode<std.json.Value>(a) == std.json.encode<std.json.Value>(b),
+    }
+}
+
+/// Canonical JSON equality independent of object key order, with `-0 == 0`.
+priv fn aiorw_json_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool { value: ba }, .Bool { value: bb }) => ba == bb,
+        (.Str { value: sa }, .Str { value: sb }) => sa == sb,
+        (.Number { .. }, .Number { .. }) => aiorw_num_eq(a, b),
+        (.List { items: la }, .List { items: lb }) => {
+            if la.len() != lb.len() { return false }
+            for i in 0u64..la.len() {
+                if !aiorw_json_eq(la.get(i), lb.get(i)) { return false }
+            }
+            true
+        },
+        (.Object { keys: ka, values: va }, .Object { keys: kb, values: _ }) => {
+            if ka.len() != kb.len() { return false }
+            for i in 0u64..ka.len() {
+                let k = ka.get(i)
+                match b.get_view(k) {
+                    .Some(bv) => {
+                        if !aiorw_json_eq(va.get(i), bv.to_owned()) { return false }
+                    },
+                    .None => return false,
+                }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn aiorw_opt_json_eq(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    match (a, b) {
+        (.None, .None) => true,
+        (.Some(va), .Some(vb)) => aiorw_json_eq(va, vb),
+        _ => false,
+    }
+}
+
+priv fn aiorw_parse_if_str(v: Option<std.json.Value>) -> Option<std.json.Value> {
+    match v {
+        .Some(.Str { value }) => match ais_decode_json_opt(value) {
+            .Some(parsed) => .Some(parsed),
+            .None => .Some(.Str { value: value.clone() }),
+        },
+        .Some(other) => ais_decode_json_opt(std.json.encode<std.json.Value>(other)),
+        .None => .None,
+    }
+}
+
+priv fn aiorw_is_output_text(v: std.json.Value) -> bool {
+    v.is_object() && ai.internal.json_str(v, "type") == .Some("output_text")
+}
+
+priv fn aiorw_eq_assistant_content(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    match (a, b) {
+        (.Some(.List { items: la }), .Some(.List { items: lb })) => {
+            if la.len() != lb.len() { return false }
+            for i in 0u64..la.len() {
+                let pa = la.get(i)
+                let pb = lb.get(i)
+                let ta = aiorw_is_output_text(pa)
+                let tb = aiorw_is_output_text(pb)
+                if ta && tb {
+                    if !aiorw_opt_json_eq(ai.internal.json_get(pa, "text"), ai.internal.json_get(pb, "text")) {
+                        return false
+                    }
+                } else if ta || tb || !aiorw_json_eq(pa, pb) {
+                    return false
+                }
+            }
+            true
+        },
+        (oa, ob) => aiorw_opt_json_eq(oa, ob),
+    }
+}
+
+priv fn aiorw_eq_item(a: std.json.Value, b: std.json.Value) -> bool {
+    if !a.is_object() || !b.is_object() { return aiorw_json_eq(a, b) }
+    let ta = ai.internal.json_str(a, "type") ?? ""
+    let tb = ai.internal.json_str(b, "type") ?? ""
+    if ta == "function_call" || tb == "function_call" {
+        if ta != "function_call" || tb != "function_call" { return false }
+        if !aiorw_opt_json_eq(ai.internal.json_get(a, "call_id"), ai.internal.json_get(b, "call_id")) { return false }
+        if !aiorw_opt_json_eq(ai.internal.json_get(a, "name"), ai.internal.json_get(b, "name")) { return false }
+        let aa = ai.internal.json_get(a, "arguments")
+        let ab = ai.internal.json_get(b, "arguments")
+        if aiorw_opt_json_eq(aa, ab) { return true }
+        return aiorw_opt_json_eq(aiorw_parse_if_str(aa), aiorw_parse_if_str(ab))
+    }
+    if ta == "custom_tool_call" || tb == "custom_tool_call" {
+        if ta != "custom_tool_call" || tb != "custom_tool_call" { return false }
+        return aiorw_opt_json_eq(ai.internal.json_get(a, "call_id"), ai.internal.json_get(b, "call_id"))
+            && aiorw_opt_json_eq(ai.internal.json_get(a, "name"), ai.internal.json_get(b, "name"))
+            && aiorw_opt_json_eq(ai.internal.json_get(a, "input"), ai.internal.json_get(b, "input"))
+    }
+    if ta == "reasoning" || tb == "reasoning" {
+        if ta != "reasoning" || tb != "reasoning" { return false }
+        return aiorw_opt_json_eq(ai.internal.json_get(a, "summary"), ai.internal.json_get(b, "summary"))
+            && aiorw_opt_json_eq(ai.internal.json_get(a, "encrypted_content"), ai.internal.json_get(b, "encrypted_content"))
+    }
+    if ta == "message" && tb == "message"
+        && ai.internal.json_str(a, "role") == .Some("assistant")
+        && ai.internal.json_str(b, "role") == .Some("assistant") {
+        return aiorw_opt_json_eq(ai.internal.json_get(a, "phase"), ai.internal.json_get(b, "phase"))
+            && aiorw_eq_assistant_content(ai.internal.json_get(a, "content"), ai.internal.json_get(b, "content"))
+    }
+    aiorw_json_eq(a, b)
+}
+
+/// Compares request invariants: ignores `type`, `input`, and `previous_response_id`, and compares
+/// only the *presence* of `max_output_tokens` (its value may change per step, while removing it
+/// requires a full request so the delta does not inherit the checkpoint's budget).
+priv fn aiorw_invariant_eq(a: std.json.Value, b: std.json.Value) -> bool {
+    if aiorw_has_key(a, "max_output_tokens") != aiorw_has_key(b, "max_output_tokens") {
+        return false
+    }
+    let count_a = 0u64
+    if a is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let k = keys.get(i)
+            if k == "type" || k == "input" || k == "previous_response_id" || k == "max_output_tokens" {
+                continue
+            }
+            match b.get_view(k) {
+                .Some(bv) => {
+                    if !aiorw_json_eq(values.get(i), bv.to_owned()) { return false }
+                },
+                .None => return false,
+            }
+            count_a += 1u64
+        }
+    } else {
+        return false
+    }
+    let count_b = 0u64
+    if b is .Object { keys, .. } {
+        for i in 0u64..keys.len() {
+            let k = keys.get(i)
+            if k != "type" && k != "input" && k != "previous_response_id" && k != "max_output_tokens" {
+                count_b += 1u64
+            }
+        }
+    } else {
+        return false
+    }
+    count_a == count_b
+}
+
+priv fn aiorw_incremental_delta(
+    req: std.json.Value,
+    prev_req: std.json.Value,
+    prev_out: std.json.Value,
+) -> Option<str> {
+    let .Some(.List { items: input }) = ai.internal.json_get(req, "input") else { return .None }
+    let .Some(.List { items: prev_input }) = ai.internal.json_get(prev_req, "input") else { return .None }
+    let .List { items: out_items } = prev_out else { return .None }
+    let baseline = std.u64.saturating_add(prev_input.len(), out_items.len())
+    if input.len() <= baseline { return .None }
+    if !aiorw_invariant_eq(req, prev_req) { return .None }
+    for i in 0u64..prev_input.len() {
+        if !aiorw_eq_item(prev_input.get(i), input.get(i)) { return .None }
+    }
+    for i in 0u64..out_items.len() {
+        if !aiorw_eq_item(out_items.get(i), input.get(prev_input.len() + i)) { return .None }
+    }
+    let buf = std.bytes.Bytes.new()
+    for i in baseline..input.len() {
+        ais_push_json_item(mut buf, std.json.encode<std.json.Value>(input.get(i)))
+    }
+    .Some(ais_wrap_array(mut buf))
+}
+
+priv fn aiorw_encode_incremental(fields: std.json.Value, delta_json: str, prev_id: str) -> str {
+    let b = std.bytes.Bytes.new()
+    if fields is .Object { keys, values } {
+        for i in 0u64..keys.len() {
+            let k = keys.get(i)
+            if k != "input" && k != "previous_response_id" {
+                ais_push_kv(mut b, k, std.json.encode<std.json.Value>(values.get(i)))
+            }
+        }
+    }
+    ais_push_kv(mut b, "input", delta_json)
+    ais_push_kv_str(mut b, "previous_response_id", prev_id)
+    ais_wrap_object(mut b)
+}
+
+priv fn aiorw_as_text(v: Option<std.json.Value>) -> Option<str> {
+    match v {
+        .Some(.Str { value }) => if value.len() > 0u64 { .Some(value.clone()) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn aiorw_error_detail(event: std.json.Value) -> (Option<str>, Option<str>) {
+    let raw_err: Option<std.json.Value> = match ai.internal.json_get(event, "error") {
+        .Some(.Null) | .None => match ai.internal.json_get(event, "response") {
+            .Some(resp) => ai.internal.json_get(resp, "error"),
+            .None => .None,
+        },
+        .Some(ev) => .Some(ev),
+    }
+    let (nested_msg, nested_code): (Option<str>, Option<str>) = match raw_err {
+        .Some(.Str { value }) => (if value.len() > 0u64 { .Some(value) } else { .None }, .None),
+        .Some(obj) => if obj.is_object() {
+            (aiorw_as_text(ai.internal.json_get(obj, "message")), aiorw_as_text(ai.internal.json_get(obj, "code")))
+        } else {
+            (.None, .None)
+        },
+        .None => (.None, .None),
+    }
+    let msg: Option<str> = match aiorw_as_text(ai.internal.json_get(event, "message")) {
+        .Some(m) => .Some(m),
+        .None => nested_msg,
+    }
+    let code: Option<str> = match aiorw_as_text(ai.internal.json_get(event, "code")) {
+        .Some(c) => .Some(c),
+        .None => nested_code,
+    }
+    (msg, code)
+}
+
+priv fn aiorw_provider_failure(event: std.json.Value, typ: str, fallback: str, frame: str) -> (Error, Option<str>) {
+    let (msg_opt, code_opt) = aiorw_error_detail(event)
+    let summary: Option<str> = match (msg_opt, code_opt) {
+        (.Some(m), .Some(c)) => .Some("${c}: ${m}"),
+        (.Some(m), .None) => .Some(m.clone()),
+        (.None, .Some(c)) => .Some(c.clone()),
+        (.None, .None) => .None,
+    }
+    let message: str = match summary {
+        .Some(s) => s.clone(),
+        .None => if frame == "{}" { fallback.clone() } else { frame.clone() },
+    }
+    let status_u64: Option<u64> = match ai.internal.json_u64(event, "status") {
+        .Some(s) => .Some(s),
+        .None => ai.internal.json_u64(event, "status_code"),
+    }
+    let bare_error = typ == "error"
+        && !aiorw_has_key(event, "error")
+        && !aiorw_has_key(event, "response")
+        && summary.is_none()
+        && status_u64.is_none()
+    if bare_error {
+        return (Error { kind: .ProviderInternal, message, retryable: true }, code_opt)
+    }
+    let status: u16 = match status_u64 {
+        .Some(s) => if s <= 65_535u64 { s.to_u16() } else { 0u16 },
+        .None => ais_extract_wire_status(event),
+    }
+    let codes: Vec<str> = []
+    ais_collect_json_codes(event, mut codes)
+    ais_push_gateway_label_code(mut codes, message)
+    let err = ais_classify_error(status, codes, message, frame, .None, .None)
+    (err, code_opt)
+}
+
+priv fn aiorw_has_compaction_trigger(req: std.json.Value) -> bool {
+    let .Some(.List { items }) = ai.internal.json_get(req, "input") else { return false }
+    for i in 0u64..items.len() {
+        let it = items.get(i)
+        if it.is_object() && ai.internal.json_str(it, "type") == .Some("compaction_trigger") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aiorw_find_done_reasoning_json(done: Vec<std.json.Value>, id: str) -> Option<str> {
+    for i in 0u64..done.len() {
+        let it = done[i]
+        if ai.internal.json_str(it, "type") == .Some("reasoning") {
+            if ai.internal.json_str(it, "id") is .Some(got) {
+                if got == id {
+                    return .Some(std.json.encode<std.json.Value>(it))
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn aiorw_build_output_json(resp: std.json.Value, done: Vec<std.json.Value>) -> str {
+    let buf = std.bytes.Bytes.new()
+    if ai.internal.json_get(resp, "output") is .Some(.List { items }) {
+        if items.len() > 0u64 {
+            for i in 0u64..items.len() {
+                let it = items.get(i)
+                // Completion can re-encrypt reasoning; keep the item emitted by output_item.done.
+                let chosen: str = if ai.internal.json_str(it, "type") == .Some("reasoning") {
+                    match ai.internal.json_str(it, "id") {
+                        .Some(id) => aiorw_find_done_reasoning_json(done, id) ?? std.json.encode<std.json.Value>(it),
+                        .None => std.json.encode<std.json.Value>(it),
+                    }
+                } else {
+                    std.json.encode<std.json.Value>(it)
+                }
+                ais_push_json_item(mut buf, chosen)
+            }
+            return ais_wrap_array(mut buf)
+        }
+    }
+    for i in 0u64..done.len() {
+        ais_push_json_item(mut buf, std.json.encode<std.json.Value>(done[i]))
+    }
+    ais_wrap_array(mut buf)
+}
+
+/// Stateful Sans-I/O WebSocket channel driver for one Open Responses request/response exchange.
+///
+/// Preserves a caller-supplied non-empty (after trimming) `previous_response_id`:
+/// - sends the request in `.Full` mode without consulting any saved checkpoint,
+/// - keeps `previous_response_not_found` as `.ProviderFailure` (not `.Rejected`), and
+/// - omits saving a full-history checkpoint on `response.completed`.
+pub struct OpenResponsesWsDriver {
+    priv name: str,
+    priv request: std.json.Value,
+    priv caller_previous: bool,
+    priv output: Vec<std.json.Value>,
+    priv response_id: Option<str>,
+    priv terminal: bool,
+}
+
+/// Creates a driver for a `response.create` JSON object (e.g. from `open_responses_ws_message`).
+pub fn OpenResponsesWsDriver.new(name: str, request_json: str) -> OpenResponsesWsDriver fails { Error } {
+    let .Some(root) = ais_decode_json_opt(request_json) else {
+        fail ais_invalid_req("Open Responses WebSocket body must be a JSON object")
+    }
+    if !root.is_object() {
+        fail ais_invalid_req("Open Responses WebSocket body must be a JSON object")
+    }
+    let caller_previous = match ai.internal.json_str(root, "previous_response_id") {
+        .Some(prev) => prev.trim().len() > 0u64,
+        .None => false,
+    }
+    let request = if caller_previous { root } else { aiorw_obj_without(root, "previous_response_id") }
+    OpenResponsesWsDriver {
+        name: name.clone(),
+        request: move request,
+        caller_previous,
+        output: [],
+        response_id: .None,
+        terminal: false,
+    }
+}
+
+/// Returns `true` when the request carried a non-blank caller-supplied `previous_response_id`.
+pub fn OpenResponsesWsDriver.has_caller_previous(d: OpenResponsesWsDriver) -> bool {
+    d.caller_previous
+}
+
+/// Builds the outbound `response.create` frame, sending an incremental delta against `checkpoint`
+/// when eligible and preserving all request fields.
+pub fn OpenResponsesWsDriver.create(mut d: OpenResponsesWsDriver, checkpoint: Option<WsCheckpoint>) -> WsCreate {
+    let fields_json = std.json.encode<std.json.Value>(d.request)
+    d.create_shaped(checkpoint, .Some(fields_json))
+}
+
+/// Builds the outbound `response.create` frame with an optional route-shaped field object for
+/// incremental steps (mirrors upstream `continuation?: Shape`). Passing `.None` for
+/// `shaped_fields_json` declines incremental continuation and sends the full request.
+pub fn OpenResponsesWsDriver.create_shaped(
+    mut d: OpenResponsesWsDriver,
+    checkpoint: Option<WsCheckpoint>,
+    shaped_fields_json: Option<str>,
+) -> WsCreate {
+    d.output = []
+    d.response_id = .None
+    d.terminal = false
+    if !d.caller_previous {
+        if checkpoint is .Some(cp) {
+            if cp.protocol == OPEN_RESPONSES_WS_PROTOCOL
+                && cp.version == OPEN_RESPONSES_WS_VERSION
+                && cp.response_id.trim().len() > 0u64 {
+                if shaped_fields_json is .Some(sf_raw) {
+                    if ais_decode_json_opt(sf_raw) is .Some(fields) {
+                        if fields.is_object() {
+                            if ais_decode_json_opt(cp.request_json) is .Some(prev_req) {
+                                if ais_decode_json_opt(cp.output_json) is .Some(prev_out) {
+                                    if prev_req.is_object() && prev_out.is_array() {
+                                        if aiorw_incremental_delta(d.request, prev_req, prev_out) is .Some(delta) {
+                                            return WsCreate {
+                                                message: aiorw_encode_incremental(fields, delta, cp.response_id),
+                                                mode: .Incremental,
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    WsCreate {
+        message: std.json.encode<std.json.Value>(d.request),
+        mode: .Full,
+    }
+}
+
+priv fn aiorw_maybe_reject(
+    caller_previous: bool,
+    mode: WsCreateMode,
+    move err: Error,
+    code_opt: Option<str>,
+) -> WsObservation {
+    let code = code_opt ?? ""
+    let recovery: Option<WsRecovery> = if !caller_previous && code == "previous_response_not_found" {
+        .Some(.RetryFull)
+    } else if code == "websocket_connection_limit_reached" {
+        .Some(.RotateAndRetryFull)
+    } else if mode == .Incremental && err.kind == .InvalidRequest {
+        // Only the continuation distinguishes an incremental send from a full one, so an
+        // unclassified invalid request is retried full; classified failures (e.g. context overflow)
+        // keep their own recovery.
+        .Some(.RetryFull)
+    } else {
+        .None
+    }
+    match recovery {
+        .Some(rec) => .Rejected {
+            recovery: rec,
+            err: Error {
+                kind: .Network,
+                status: err.status,
+                message: err.message,
+                retryable: false,
+                retry_after_ms: err.retry_after_ms,
+            },
+        },
+        .None => .ProviderFailure { err },
+    }
+}
+
+/// Observes one inbound WebSocket server text frame, validating lifecycle ordering and computing
+/// continuation rejections or the next `WsCheckpoint`.
+pub fn OpenResponsesWsDriver.observe(
+    mut d: OpenResponsesWsDriver,
+    mode: WsCreateMode,
+    frame: str,
+) -> WsObservation fails { Error } {
+    let .Some(event) = ais_decode_json_opt(frame) else {
+        fail ais_invalid_out("Invalid ${d.name} WebSocket event")
+    }
+    if !event.is_object() {
+        fail ais_invalid_out("Invalid ${d.name} WebSocket event")
+    }
+    let .Some(typ) = ai.internal.json_str(event, "type") else {
+        fail ais_invalid_out("Invalid ${d.name} WebSocket event")
+    }
+    if d.terminal {
+        fail ais_invalid_out("${d.name} emitted ${typ} after a terminal event")
+    }
+    let resp_opt = ai.internal.json_get(event, "response")
+    let resp_id: Option<str> = match resp_opt {
+        .Some(r) => match ai.internal.json_str(r, "id") {
+            .Some(id) => if id.len() > 0u64 { .Some(id) } else { .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+    if typ == "error" {
+        d.terminal = true
+        let (err, code_opt) = aiorw_provider_failure(event, typ, "${d.name} stream error", frame)
+        return aiorw_maybe_reject(d.caller_previous, mode, move err, code_opt)
+    }
+    if typ == "response.failed" {
+        d.terminal = true
+        if d.response_id is .Some(cur) {
+            if resp_id is .Some(got) {
+                if cur != got {
+                    fail ais_invalid_out("${d.name} response ID changed during execution")
+                }
+            }
+        }
+        let (err, code_opt) = aiorw_provider_failure(event, typ, "${d.name} response failed", frame)
+        return aiorw_maybe_reject(d.caller_previous, mode, move err, code_opt)
+    }
+    if typ == "response.created" {
+        if d.response_id.is_some() {
+            fail ais_invalid_out("${d.name} emitted duplicate response.created")
+        }
+        let .Some(created) = resp_id else {
+            fail ais_invalid_out("${d.name} response.created is missing response.id")
+        }
+        d.response_id = .Some(created)
+        return .Frame { frame: frame.clone() }
+    }
+    // Keepalives and provider notifications carry no response state and may precede response.created.
+    if !typ.starts_with("response.") {
+        return .Frame { frame: frame.clone() }
+    }
+    let .Some(cur_id) = d.response_id else {
+        fail ais_invalid_out("${d.name} emitted ${typ} before response.created")
+    }
+    if resp_id is .Some(got) {
+        if got != cur_id {
+            fail ais_invalid_out("${d.name} response ID changed during execution")
+        }
+    }
+    if typ == "response.output_item.done" {
+        if ai.internal.json_get(event, "item") is .Some(item) {
+            if !item.is_null() {
+                d.output.push(item)
+            }
+        }
+        return .Frame { frame: frame.clone() }
+    }
+    if typ == "response.incomplete" {
+        d.terminal = true
+        return .Incomplete { frame: frame.clone() }
+    }
+    if typ == "response.completed" {
+        d.terminal = true
+        if d.caller_previous || aiorw_has_compaction_trigger(d.request) {
+            return .Completed { frame: frame.clone(), checkpoint: .None }
+        }
+        let .Some(r) = resp_opt else {
+            return .Completed { frame: frame.clone(), checkpoint: .None }
+        }
+        let .Some(rid) = resp_id else {
+            return .Completed { frame: frame.clone(), checkpoint: .None }
+        }
+        if rid.trim().len() == 0u64 {
+            return .Completed { frame: frame.clone(), checkpoint: .None }
+        }
+        let output_json = aiorw_build_output_json(r, d.output)
+        let cp = WsCheckpoint {
+            response_id: rid,
+            request_json: std.json.encode<std.json.Value>(d.request),
+            output_json,
+        }
+        return .Completed { frame: frame.clone(), checkpoint: .Some(cp) }
+    }
+    .Frame { frame: frame.clone() }
+}

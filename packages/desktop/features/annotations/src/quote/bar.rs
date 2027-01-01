@@ -179,7 +179,7 @@ fn bar_button_shell(p: &Pal) -> El {
 }
 
 fn bar_frame_shell(p: &Pal, truncated: bool, button: El) -> El {
-    row()
+    let base = row()
         .key("quote-toolbar")
         .role("toolbar")
         .label_static(opencode_i18n::t!("session.quote.actions"))
@@ -187,9 +187,6 @@ fn bar_frame_shell(p: &Pal, truncated: bool, button: El) -> El {
         .gap(2.0)
         .center_y()
         .radius(8.0)
-        .fill(composer_fill(p))
-        // --v2-elevation-raised.
-        .elevate(p.raised)
         // It comes, goes and moves at once.
         .transition(Transition::none())
         .motion(rune::Spring::NONE)
@@ -197,7 +194,13 @@ fn bar_frame_shell(p: &Pal, truncated: bool, button: El) -> El {
         // Pressing it leaves the selection, and the prompt's focus, where they are.
         .keeps_text_selection()
         .children(truncated.then(|| text(opencode_i18n::t!("session.quote.tooLong")).font(TOO_LONG).color(p.muted).px(8.0)))
-        .child(button)
+        .child(button);
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Pill)
+    } else {
+        // --v2-elevation-raised.
+        base.fill(composer_fill(p)).elevate(p.raised)
+    }
 }
 
 /// The Quote toolbar with `on` as its button's press: the timeline's, or a terminal's.

@@ -89,7 +89,7 @@ test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and
   const check = (url: string, headers: Record<string, string> = crossSiteNav) =>
     RequestSite.rejected({ url, headers } as unknown as HttpServerRequest.HttpServerRequest)
 
-  expect(check("//api/experimental/machine/file/read")).toBe(true)
+  expect(check("//api/experimental/device/file/read")).toBe(true)
   expect(check("///api//path")).toBe(true)
   expect(check("/API/path")).toBe(true)
   expect(check("/%61pi/path")).toBe(true)

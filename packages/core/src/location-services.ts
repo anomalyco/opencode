@@ -15,7 +15,13 @@ import {
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import type { Event } from "@opencode/schema/event"
+import { ProjectID } from "@opencode/schema/project-id"
+import { Worktree } from "@opencode/schema/worktree"
+import { Bus } from "./bus.js"
+import { EnvironmentHost } from "./environment/host.js"
 import { Instance } from "./instance/service.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -28,7 +34,14 @@ export type LocationServices = Instance.Services
 
 const HELD_WARNING_AFTER = "30 seconds"
 
+const isWorktreeResolved = (event: Event.Payload): event is Event.Payload<typeof Worktree.Event.Resolved> =>
+  event.type === Worktree.Event.Resolved.type
+
 const loadInstance = lazy(() => import("./instance.js"))
+const loadColdConfig = lazy(async () => {
+  const [{ Config }, { FileSystem }] = await Promise.all([import("./config.js"), import("./filesystem.js")])
+  return { Config, FileSystem }
+})
 
 /** A cached instance: a Location's default one, or a private one a registered builder keyed within the Location. */
 interface Key {
@@ -78,11 +91,21 @@ export function buildLocationServiceMap(
         const build = Effect.gen(function* () {
           buildingFiber = Fiber.getCurrent()
           const { globals } = yield* Effect.promise(loadInstance)
-          return yield* Layer.buildWithMemoMap(
+          const context = yield* Layer.buildWithMemoMap(
             LayerNode.compile(globals(stage1), { replacements: stage1 }),
             memoMap,
             globalScope,
           )
+          const bus = Context.getOrUndefined(context, Bus.Service)
+          if (bus) {
+            // Listen synchronously so callers looking up a Location right after
+            // Project.resolve returns never receive the pre-migration graph.
+            const unsubscribe = yield* bus.listen((event) =>
+              isWorktreeResolved(event) ? refreshResolved(event.data) : Effect.void,
+            )
+            yield* Scope.addFinalizer(globalScope, unsubscribe)
+          }
+          return context
         }).pipe(
           // Like a Location's other boot failures, a global that fails to build is a defect.
           Effect.orDie,
@@ -112,7 +135,10 @@ export function buildLocationServiceMap(
       }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
-      const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void> }>()
+      const builds = MutableHashMap.empty<
+        Key,
+        { close?: Effect.Effect<void>; projectID?: ProjectID; hasVcs?: boolean }
+      >()
       // Every RcMap entry scope until it closes, including ones invalidation detached while a borrower holds them.
       // Tracking RcMap's own scope (not a child) ensures shutdown also cancels held-warning timers and interrupts
       // detached in-flight builds.
@@ -125,7 +151,7 @@ export function buildLocationServiceMap(
       const inner: LayerMap.LayerMap<Key, LocationServices, Instance.Error> = yield* LayerMap.make(
         (key: Key) => {
           for (const listener of listeners) listener(key.ref)
-          const build: { close?: Effect.Effect<void> } = {}
+          const build: { close?: Effect.Effect<void>; projectID?: ProjectID; hasVcs?: boolean } = {}
           MutableHashMap.set(builds, key, build)
           const tracked = entryScope(key)
           return Layer.fromBuild((memoMap, scope) =>
@@ -149,6 +175,9 @@ export function buildLocationServiceMap(
                       if (Option.getOrUndefined(MutableHashMap.get(builds, key)) !== build)
                         return yield* lifecycle.shutdown
                       build.close = lifecycle.shutdown
+                      const location = Context.get(exit.value, Location.Service)
+                      build.projectID = location.project.id
+                      build.hasVcs = location.vcs !== undefined
                     })
                   }
                   // An explicitly invalidated build must not evict its replacement.
@@ -220,6 +249,33 @@ export function buildLocationServiceMap(
         })
       const evictAll = (keys: readonly Key[]) =>
         Effect.forEach(keys, evict, { discard: true, concurrency: "unbounded" }).pipe(Effect.uninterruptible)
+      const refreshResolved = (data: Event.Data<typeof Worktree.Event.Resolved>) => {
+        if (closed || MutableHashMap.isEmpty(builds)) return Effect.void
+        const stale = Array.from(builds).flatMap(([key, build]) => {
+          // Skip remote workspaces, in-flight boots (which resolve the fresh identity),
+          // and Locations already on the resolved project ID.
+          if (key.ref.workspaceID !== undefined || build.close === undefined || build.projectID === undefined) return []
+          // A plain folder and an unborn repo share the same directory-hash ID, so `git init`
+          // without a commit keeps projectID equal while adding vcs.
+          const gainedVcs = build.projectID === data.projectID && !build.hasVcs
+          // Match SessionProjector's candidates so nested sub-repos keep their own cache.
+          const migrated =
+            build.projectID !== data.projectID &&
+            (build.projectID === data.previous ||
+              build.projectID === ProjectID.global ||
+              data.adopted?.includes(build.projectID) === true)
+          if (!gainedVcs && !migrated) return []
+          return FSUtil.contains(data.directory, key.ref.directory) ? [key] : []
+        })
+        if (stale.length === 0) return Effect.void
+        // Fork each eviction into `owner` with `startImmediately` so routing detaches before
+        // `bus.publish` returns, without deadlocking when the publisher lives in the evicted scope.
+        return Effect.forEach(
+          stale,
+          (key) => evict(key).pipe(Effect.uninterruptible, Effect.forkIn(owner, { startImmediately: true })),
+          { discard: true },
+        )
+      }
       const map: LocationServiceMap.Interface = {
         get: (ref) => get(at(ref)),
         contextEffect: (ref) => contextEffect(at(ref)),
@@ -261,6 +317,35 @@ export function buildLocationServiceMap(
               has: (ref, instance) => RcMap.has(inner.rcMap, key(ref, instance)),
             }
           }),
+        configEntries: (ref) => {
+          const target = LocationServiceMap.canonical(ref)
+          return Effect.suspend(() =>
+            reentrant()
+              ? Effect.die(reentrantError())
+              : Effect.scoped(
+                  Effect.gen(function* () {
+                    const cached = yield* inner.contextEffectOption(at(target))
+                    const modules = yield* Effect.promise(loadColdConfig)
+                    if (Option.isSome(cached)) return yield* Context.get(cached.value, modules.Config.Service).entries()
+                    if (target.workspaceID !== undefined)
+                      return yield* Effect.flatMap(inner.contextEffect(at(target)), (ctx) =>
+                        Context.get(ctx, modules.Config.Service).entries(),
+                      )
+                    const resolved = yield* host
+                    const envHost = Context.getOrUndefined(resolved.context, EnvironmentHost.Service)
+                    const fs = Context.getOrUndefined(resolved.context, FSUtil.Service)
+                    if (envHost?.available && fs) yield* modules.FileSystem.verifyDirectory(fs, target.directory)
+                    const layer = LayerNode.compileChild(modules.Config.node, {
+                      host: resolved,
+                      replacements: [Location.node.replace(Location.boundNode(target, { persist: false }))],
+                    })
+                    return yield* Effect.flatMap(Layer.build(layer), (ctx) =>
+                      Context.get(ctx, modules.Config.Service).entries(),
+                    ).pipe(Effect.provideService(modules.Config.Watch, false))
+                  }),
+                ),
+          )
+        },
         onBoot: (listener) => {
           listeners.add(listener)
           return () => {

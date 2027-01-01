@@ -22,7 +22,7 @@ describe("xAI Speech", () => {
 
       expect(response.audio.mediaType).toBe("audio/wav")
       expect(response.audio.info).toMatchObject({ format: "wav", sampleRate: 24000 })
-      expect(yield* ai.bytes(response.audio)).toEqual(Uint8Array.from([82, 73, 70, 70]))
+      expect(yield* ai.media.bytes(response.audio)).toEqual(Uint8Array.from([82, 73, 70, 70]))
     }).pipe(
       Effect.provide(
         AI.layer.pipe(
@@ -87,7 +87,7 @@ describe("xAI Speech", () => {
     Effect.gen(function* () {
       const response = yield* ai.speech.generate({ model, text: "Hi", timestamps: true })
 
-      expect(yield* ai.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.media.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.timestamps).toEqual([
         { text: "H", startSeconds: 0, endSeconds: 0.1 },
         { text: "i", startSeconds: 0.1, endSeconds: 0.2 },

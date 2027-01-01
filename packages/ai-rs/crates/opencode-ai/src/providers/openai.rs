@@ -30,7 +30,7 @@ pub use crate::protocols::openai_responses::{
 pub use crate::protocols::openai_speech::OpenAiSpeechOptions;
 #[cfg(feature = "transcription")]
 pub use crate::protocols::openai_transcription::OpenAiTranscriptionOptions;
-pub use crate::schema::provider_options::OpenAiChatOptions;
+pub use crate::schema::native_options::OpenAiChatOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
@@ -250,6 +250,7 @@ fn image_api_for(base_url: &str) -> crate::api::Api {
 
 /// Options for OpenAI's hosted `image_generation` tool in Responses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImageGenerationOptions {
     /// Action.
     pub action: Option<String>,
@@ -399,7 +400,7 @@ fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {
 #[cfg(all(test, feature = "catalog"))]
 mod tests {
     use super::*;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn skips_default_reasoning_effort_when_catalog_marks_reasoning_unsupported() {
@@ -415,7 +416,7 @@ mod tests {
                 .and_then(|r| r.supported),
             Some(false)
         );
-        let req = Request::prompt(model, "Latest news?");
+        let req = TextRequest::prompt(model, "Latest news?");
         let body = crate::client::compile_request_standalone(&req)
             .expect("compiled")
             .body;
@@ -443,13 +444,13 @@ mod tests {
         let to_chatgpt = OpenAi::from_env()
             .api_key("test")
             .base_url("https://chatgpt.com/backend-api/v1");
-        assert!(matches!(encode(&to_chatgpt), MediaBody::Json(_)));
+        assert!(matches!(encode(&to_chatgpt), MediaBody::Json { .. }));
 
         let back_to_api = OpenAi::builder()
             .api_key("test")
             .base_url("https://chatgpt.com/backend-api/v1")
             .build()
             .base_url("https://api.openai.com/v1");
-        assert!(matches!(encode(&back_to_api), MediaBody::Multipart(_)));
+        assert!(matches!(encode(&back_to_api), MediaBody::Multipart { .. }));
     }
 }

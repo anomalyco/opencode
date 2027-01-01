@@ -53,6 +53,9 @@ pub enum Bind {
     Home,
     Sidebar,
     SideToggle,
+    PanelChatOnly,
+    PanelSplit,
+    PanelFull,
     OpenProject,
     HomeFolder,
     SelectProject,
@@ -270,7 +273,10 @@ fn table() -> Vec<Binding> {
         row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
-        row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
+        row(SideToggle, "review.toggle", key!("rune.panel.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
+        row(PanelChatOnly, "panel.chatOnly", key!("rune.panel.chatOnly"), Session, on("mod+alt+1")),
+        row(PanelSplit, "panel.split", key!("rune.panel.split"), Session, on("mod+alt+2")),
+        row(PanelFull, "panel.full", key!("rune.panel.full"), Session, on("mod+alt+3")),
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where
         // Desktop registers `project.open` while its location dialog is mounted.
         scoped(OpenProject, "project.open", key!("command.project.open"), General, view(base::Bind::OpenProject)),
@@ -461,8 +467,23 @@ pub fn all() -> &'static [Binding] {
 /// window-wide command's chord. Scoped ones stay with the pane: Rename, which Desktop leaves to
 /// plugin panes, Move to background, which acts only while something blocks, and the dock's,
 /// Settings' and the browser pane's own.
+static PANEL_LAYOUT_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Syncs whether `Experimental › Full panel` layout shortcuts (`mod+alt+1/2/3`) are claimed from
+/// focused browser and terminal panes.
+pub fn set_panel_layout_enabled(on: bool) {
+    PANEL_LAYOUT_ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn panel_layout_enabled() -> bool {
+    PANEL_LAYOUT_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn takes_from_pane(ev: &KeyEvent, tx: &Tx) -> bool {
-    hits(ev, tx).any(|b| !b.binding().scoped)
+    hits(ev, tx).any(|b| {
+        !b.binding().scoped
+            && (!matches!(b, Bind::PanelChatOnly | Bind::PanelSplit | Bind::PanelFull) || panel_layout_enabled())
+    })
 }
 
 /// Whether `m` holds the logo key: ⌘ on macOS, where it is the primary key; Win or Super elsewhere.
@@ -542,6 +563,9 @@ impl Bind {
         use KeyScope as S;
         match self {
             Self::SideToggle
+            | Self::PanelChatOnly
+            | Self::PanelSplit
+            | Self::PanelFull
             | Self::AutoAccept
             | Self::JumpToMessage
             | Self::MessagePrev

@@ -534,6 +534,11 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
             }
         }
     }
+    let active = if host.active_route_matches_server() { host.active_session_id().map(str::to_owned) } else { None };
+    let prefetching = active.as_deref().is_some_and(|id| jobs::prefetch_script_owners(host, id));
+    if prefetching {
+        host.shells_mut().work_stamp.borrow_mut().take();
+    }
     let mut work_v = work_stamp_parts(host);
     if !stamp_matches(host, |s| &s.work_stamp, work_v) {
         let current_work = core_ops::work(host);
@@ -547,7 +552,9 @@ fn poll_impl(host: &mut dyn SubagentsHost, tx: &mut Tx) -> PollChange {
             activity_changed |= host.shells().activity != prev;
             work_v = work_stamp_parts(host);
         }
-        store_stamp(host, |s| &s.work_stamp, work_v);
+        if !prefetching {
+            store_stamp(host, |s| &s.work_stamp, work_v);
+        }
     }
     let follow_v = core_ops::follow_stamp_parts(host);
     if !stamp_matches(host, |s| &s.follow_stamp, follow_v) {

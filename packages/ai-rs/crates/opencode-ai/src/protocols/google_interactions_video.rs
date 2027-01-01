@@ -19,7 +19,7 @@ use crate::protocols::interactions_job::{
     self, InteractionDoc, interactions_media_content, is_blocked, job_status, model_outputs,
     reported_errors, to_usage,
 };
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub use crate::protocols::interactions_job::PATH;
@@ -32,6 +32,7 @@ const ROUTE: MediaIdentity = MediaIdentity::new(
 
 /// Typed native options for Google Interactions Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVideoOptions {
     /// Previous interaction ID.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -50,7 +51,44 @@ pub struct GoogleVideoOptions {
     pub webhook_config: Option<Value>,
 }
 
-impl From<GoogleVideoOptions> for NativeOptions {
+impl GoogleVideoOptions {
+    /// Create a new `GoogleVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set previous interaction id.
+    pub fn previous_interaction_id(mut self, previous_interaction_id: impl Into<String>) -> Self {
+        self.previous_interaction_id = Some(previous_interaction_id.into());
+        self
+    }
+
+    /// Set generation config.
+    pub fn generation_config(mut self, generation_config: Value) -> Self {
+        self.generation_config = Some(generation_config);
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: Value) -> Self {
+        self.response_format = Some(response_format);
+        self
+    }
+
+    /// Set service tier.
+    pub fn service_tier(mut self, service_tier: impl Into<String>) -> Self {
+        self.service_tier = Some(service_tier.into());
+        self
+    }
+
+    /// Set webhook config.
+    pub fn webhook_config(mut self, webhook_config: Value) -> Self {
+        self.webhook_config = Some(webhook_config);
+        self
+    }
+}
+
+impl From<GoogleVideoOptions> for NativeMap {
     fn from(options: GoogleVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -156,7 +194,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }

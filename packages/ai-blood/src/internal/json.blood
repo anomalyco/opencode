@@ -1,0 +1,45 @@
+/// Internal JSON-value accessors shared between `ai` and sibling workspace tooling (`ai_replay`).
+///
+/// Not public API and carries no stability promise.
+namespace ai.internal
+
+/// Returns an owned copy of object field `key`, or `.None` when absent or `v` is not an object.
+pub fn json_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .Some(fv) => .Some(fv.to_owned()),
+        .None => .None,
+    }
+}
+
+/// Returns an owned string for object field `key`, or `.None` when absent or not a string.
+pub fn json_str(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+/// Returns an unsigned integer for object field `key`, or `.None` when absent or not a `u64`.
+pub fn json_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_u64(),
+        .None => .None,
+    }
+}
+
+/// Returns a finite floating-point number for object field `key`, or `.None` when absent, not a
+/// number, or overflowing `f64`.
+pub fn json_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_f64(),
+        .None => .None,
+    }
+}
+
+/// Returns a boolean for object field `key`, or `.None` when absent or not a boolean.
+pub fn json_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_bool(),
+        .None => .None,
+    }
+}

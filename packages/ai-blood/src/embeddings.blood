@@ -1,0 +1,633 @@
+/// Pure Sans-I/O embedding request/response codecs and endpoint builders (`namespace ai`,
+/// prefix `aiemb_`). Depends only on `std`, `src/schema.blood`, `src/media_common.blood`, and `src/transport.blood` (`caps: []`).
+///
+/// Protocol notes verified against upstream `@opencode/ai` codecs and recordings:
+/// - `OpenAi`: `POST <base>/embeddings` with `{ model, input: [...], encoding_format: "float",
+///   dimensions? }`. Upstream also routes Cohere through `OpenAi` at
+///   `https://api.cohere.ai/compatibility/v1/embeddings`.
+/// - `Google`: `POST <base>/models/<model>:embedContent` (`batch: false`, single input) and
+///   `POST <base>/models/<model>:batchEmbedContents` (`batch: true`, batch inputs; upstream
+///   `google-embed-content.ts` always posts to `:batchEmbedContents`, even for one input).
+/// - `Cohere`: `POST <base>/embed` (native Cohere v2 default `https://api.cohere.com/v2`) with
+///   `{ model, texts: [...], input_type?, embedding_types: ["float"], output_dimension? }`.
+///   Decoding accepts Cohere v2 `embeddings.float[][]`, flat `embeddings[][]`, and
+///   OpenAI-compatibility `data[].embedding` payloads.
+/// - `Vertex`: `POST <base>/models/<model>:predict` (or `<base>/endpoints/<id>:predict` for
+///   tuned models; `batch` flag ignored) with
+///   `{ instances: [{ content, task_type?, title? }], parameters?: { outputDimensionality?,
+///   autoTruncate? } }`. Decoding reads `predictions[].embeddings.{values,statistics}`, summing
+///   `statistics.token_count` into `usage.input_tokens` only when every prediction reports it
+///   (matching upstream `google-vertex-predict-embeddings.ts`), and recording `statistics.truncated`
+///   per vector and on `EmbeddingResponse.truncated`.
+namespace ai
+
+@derive(Copy, Eq, Show)
+pub enum EmbeddingProtocol {
+    OpenAi,
+    Google,
+    Cohere,
+    Vertex,
+}
+
+pub struct EmbeddingRequest {
+    pub model: str,
+    pub inputs: Vec<str>,
+    pub dimensions: Option<u64> = .None,
+    pub task_type: str = "",
+    pub input_type: str = "",
+    pub title: str = "",
+    pub auto_truncate: Option<bool> = .None,
+    pub batch: bool = false,
+}
+
+/// Returns `true` when this request should use a batch endpoint and envelope (`batch` is set or
+/// `inputs` does not contain exactly one item, including empty `inputs`). Only
+/// `EmbeddingProtocol.Google` branches on this; `OpenAi`, `Cohere`, and `Vertex` ignore `batch`
+/// and use a single request shape.
+pub fn EmbeddingRequest.uses_batch(req: EmbeddingRequest) -> bool {
+    req.batch || req.inputs.len() != 1u64
+}
+
+pub struct EmbeddingVector {
+    pub index: u64,
+    pub values: Vec<f64>,
+    pub truncated: bool = false,
+}
+
+@derive(Copy, Eq, Show)
+pub struct EmbeddingUsage {
+    pub input_tokens: u64 = 0u64,
+    pub total_tokens: u64 = 0u64,
+}
+
+pub struct EmbeddingResponse {
+    pub model: str,
+    pub vectors: Vec<EmbeddingVector>,
+    pub usage: EmbeddingUsage,
+    pub truncated: bool = false,
+}
+
+@derive(std.Json)
+priv struct AiembOpenAiReqJson {
+    model: str,
+    @std.Json(raw: true) input: str,
+    encoding_format: str,
+    @std.Json(omit_empty: true) dimensions: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct AiembGooglePartJson {
+    text: str,
+}
+
+@derive(std.Json)
+priv struct AiembGoogleContentJson {
+    parts: Vec<AiembGooglePartJson>,
+}
+
+@derive(std.Json)
+priv struct AiembGoogleReqJson {
+    model: str,
+    content: AiembGoogleContentJson,
+    @std.Json(rename: "taskType", omit_empty: true) task_type: str,
+    @std.Json(omit_empty: true) title: str,
+    @std.Json(rename: "outputDimensionality", omit_empty: true) output_dimensionality: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct AiembGoogleBatchJson {
+    @std.Json(raw: true) requests: str,
+}
+
+@derive(std.Json)
+priv struct AiembCohereReqJson {
+    model: str,
+    @std.Json(raw: true) texts: str,
+    @std.Json(omit_empty: true) input_type: str,
+    embedding_types: Vec<str>,
+    @std.Json(omit_empty: true) output_dimension: Option<u64>,
+}
+
+@derive(std.Json)
+priv struct AiembVertexInstanceJson {
+    content: str,
+    @std.Json(omit_empty: true) task_type: str,
+    @std.Json(omit_empty: true) title: str,
+}
+
+@derive(std.Json, Copy)
+priv struct AiembVertexParamsJson {
+    @std.Json(rename: "outputDimensionality", omit_empty: true) output_dimensionality: Option<u64>,
+    @std.Json(rename: "autoTruncate", omit_empty: true) auto_truncate: Option<bool>,
+}
+
+@derive(std.Json)
+priv struct AiembVertexReqJson {
+    @std.Json(raw: true) instances: str,
+    @std.Json(omit_empty: true) parameters: Option<AiembVertexParamsJson>,
+}
+
+@derive(Copy, Eq)
+priv struct AiembVertexStats {
+    token_count: Option<u64> = .None,
+    truncated: bool = false,
+}
+
+priv struct AiembVertexItem {
+    vector: EmbeddingVector,
+    token_count: Option<u64>,
+}
+
+priv fn aiemb_google_model_name(model: str) -> str {
+    if model.starts_with("models/") {
+        model.clone()
+    } else {
+        "models/${model}"
+    }
+}
+
+priv fn aiemb_google_task_type(task_type: str, input_type: str) -> str {
+    if task_type.len() > 0u64 {
+        task_type.clone()
+    } else if input_type == "query" {
+        "RETRIEVAL_QUERY"
+    } else if input_type == "document" {
+        "RETRIEVAL_DOCUMENT"
+    } else {
+        ""
+    }
+}
+
+priv fn aiemb_encode_openai(req: EmbeddingRequest) -> str {
+    std.json.encode<AiembOpenAiReqJson>(AiembOpenAiReqJson {
+        model: req.model.clone(),
+        input: std.json.encode<Vec<str>>(req.inputs),
+        encoding_format: "float",
+        dimensions: req.dimensions,
+    })
+}
+
+priv struct GoogleEmbedItem {
+    priv model_name: str,
+    priv task_type: str,
+    priv title: str,
+    priv dimensions: Option<u64>,
+}
+
+priv fn aiemb_encode_google_item(item: GoogleEmbedItem, text: str) -> str {
+    std.json.encode<AiembGoogleReqJson>(AiembGoogleReqJson {
+        model: item.model_name.clone(),
+        content: AiembGoogleContentJson {
+            parts: [AiembGooglePartJson { text: text.clone() }],
+        },
+        task_type: item.task_type.clone(),
+        title: item.title.clone(),
+        output_dimensionality: item.dimensions,
+    })
+}
+
+priv fn aiemb_encode_google(req: EmbeddingRequest) -> str {
+    let item = GoogleEmbedItem {
+        model_name: aiemb_google_model_name(req.model),
+        task_type: aiemb_google_task_type(req.task_type, req.input_type),
+        title: req.title.clone(),
+        dimensions: req.dimensions,
+    }
+    let n = req.inputs.len()
+    if !req.uses_batch() {
+        return aiemb_encode_google_item(item, req.inputs[0u64])
+    }
+    let items_b = std.bytes.Bytes.with_capacity(256u64)
+    for i in 0u64..n {
+        let item_json = aiemb_encode_google_item(item, req.inputs[i])
+        ais_push_json_item(mut items_b, item_json)
+    }
+    std.json.encode<AiembGoogleBatchJson>(AiembGoogleBatchJson {
+        requests: ais_wrap_array(mut items_b),
+    })
+}
+
+priv fn aiemb_encode_cohere(req: EmbeddingRequest) -> str {
+    std.json.encode<AiembCohereReqJson>(AiembCohereReqJson {
+        model: req.model.clone(),
+        texts: std.json.encode<Vec<str>>(req.inputs),
+        input_type: req.input_type.clone(),
+        embedding_types: ["float"],
+        output_dimension: req.dimensions,
+    })
+}
+
+priv fn aiemb_encode_vertex_item(text: str, task_type: str, title: str) -> str {
+    std.json.encode<AiembVertexInstanceJson>(AiembVertexInstanceJson {
+        content: text.clone(),
+        task_type: task_type.clone(),
+        title: title.clone(),
+    })
+}
+
+priv fn aiemb_encode_vertex(req: EmbeddingRequest) -> str {
+    let task_type: str = aiemb_google_task_type(req.task_type, req.input_type)
+    let n: u64 = req.inputs.len()
+    let items_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64)
+    for i: u64 in 0u64..n {
+        let item_json: str = aiemb_encode_vertex_item(req.inputs[i], task_type, req.title)
+        ais_push_json_item(mut items_b, item_json)
+    }
+    let parameters: Option<AiembVertexParamsJson> = if req.dimensions.is_some() || req.auto_truncate.is_some() {
+        .Some(AiembVertexParamsJson {
+            output_dimensionality: req.dimensions,
+            auto_truncate: req.auto_truncate,
+        })
+    } else {
+        .None
+    }
+    std.json.encode<AiembVertexReqJson>(AiembVertexReqJson {
+        instances: ais_wrap_array(mut items_b),
+        parameters,
+    })
+}
+
+/// Encodes an `EmbeddingRequest` as compact RFC 8259 JSON for `proto`.
+///
+/// For `Google`, `!req.uses_batch()` (a single input with `batch: false`) encodes the
+/// `:embedContent` body, while `req.uses_batch()` (including a single input with `batch: true`
+/// or an empty input list) encodes `{ "requests": [...] }` for `:batchEmbedContents`. Non-Google
+/// protocols ignore `req.batch`.
+/// For `Vertex`, every input count encodes `{ "instances": [...] }` for `:predict` with optional
+/// `parameters` (`outputDimensionality`, `autoTruncate`, omitted when neither is set); per-instance
+/// `task_type` and `title` are omitted when empty.
+/// For `Google` and `Vertex`, an explicit `task_type` takes precedence over `input_type`
+/// (`"query"` -> `"RETRIEVAL_QUERY"`, `"document"` -> `"RETRIEVAL_DOCUMENT"`).
+pub fn embedding_encode_request(proto: EmbeddingProtocol, req: EmbeddingRequest) -> str {
+    match proto {
+        .OpenAi => aiemb_encode_openai(req),
+        .Google => aiemb_encode_google(req),
+        .Cohere => aiemb_encode_cohere(req),
+        .Vertex => aiemb_encode_vertex(req),
+    }
+}
+
+/// Resolves the HTTP POST endpoint URL for `proto` and `req`, trimming trailing slashes from
+/// `base_url`. Derives the Google single vs. batch endpoint from `req.uses_batch()` so callers
+/// cannot mismatch the URL and the body produced by `embedding_encode_request`.
+///
+/// - `OpenAi`: `<base>/embeddings` (also used for Cohere's OpenAI-compatibility base URL)
+/// - `Google`: `<base>/models/<model>:batchEmbedContents` when `req.uses_batch()`, else `:embedContent`
+/// - `Cohere`: `<base>/embed` (native v2 endpoint; pass `OpenAi` for `/compatibility/v1`)
+/// - `Vertex`: `<base>/models/<model>:predict`, or `<base>/endpoints/<id>:predict` for tuned
+///   models (`req.batch` is ignored; single and batch requests share `:predict`)
+pub fn embedding_endpoint(proto: EmbeddingProtocol, base_url: str, req: EmbeddingRequest) -> str {
+    let root: str = ais_trim_trailing_slashes(base_url)
+    match proto {
+        .OpenAi => "${root}/embeddings",
+        .Google => {
+            let model_path: str = aim_encode_google_model_path(req.model, .ModelsOnly)
+            if req.uses_batch() {
+                "${root}/${model_path}:batchEmbedContents"
+            } else {
+                "${root}/${model_path}:embedContent"
+            }
+        }
+        .Cohere => "${root}/embed",
+        .Vertex => {
+            let model_path: str = aim_encode_google_model_path(req.model, .ModelsOrEndpoints)
+            "${root}/${model_path}:predict"
+        }
+    }
+}
+
+/// Builds the paired outbound JSON `HttpPost` for `proto` and `req`, with `url` resolved by
+/// `embedding_endpoint`, a `Content-Type: application/json` header (callers attach auth headers),
+/// and `body` encoded by `embedding_encode_request`.
+pub fn build_embedding_request(
+    proto: EmbeddingProtocol,
+    base_url: str,
+    req: EmbeddingRequest,
+) -> HttpPost {
+    HttpPost {
+        url: embedding_endpoint(proto, base_url, req),
+        headers: [Header { name: "Content-Type", value: "application/json" }],
+        body: embedding_encode_request(proto, req),
+    }
+}
+
+priv fn aiemb_parse_f64_value(v: std.json.Value) -> f64 fails { Error } {
+    match v {
+        .Number { value } => {
+            let parsed: Option<f64> = try { .Some(std.num.parse_f64(value.text)?) } catch {
+                Malformed { .. } => .None,
+            }
+            match parsed {
+                .Some(n) => {
+                    if !std.f64.is_finite(n) {
+                        fail Error { kind: .InvalidOutput, message: "embedding vector contains non-finite number" }
+                    }
+                    n
+                }
+                .None => fail Error { kind: .InvalidOutput, message: "embedding vector contains invalid number" },
+            }
+        }
+        .Null | .Bool | .Str | .List | .Object => {
+            fail Error { kind: .InvalidOutput, message: "embedding vector elements must be numbers" }
+        }
+    }
+}
+
+priv fn aiemb_parse_vector(v: std.json.Value) -> Vec<f64> fails { Error } {
+    match v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let out: Vec<f64> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                out.push(aiemb_parse_f64_value(items.get(i))?)
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail Error { kind: .InvalidOutput, message: "embedding vector must be a JSON array" }
+        }
+    }
+}
+
+priv fn aiemb_parse_matrix(v: std.json.Value) -> Vec<EmbeddingVector> fails { Error } {
+    match v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let out: Vec<EmbeddingVector> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                let values: Vec<f64> = aiemb_parse_vector(items.get(i))?
+                out.push(EmbeddingVector { index: i, values })
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail Error { kind: .InvalidOutput, message: "embeddings field must be a JSON array" }
+        }
+    }
+}
+
+priv fn aiemb_opt_u64_3(v: std.json.Value, k1: str, k2: str, k3: str) -> Option<u64> {
+    let .Some(inner) = ai.internal.json_get(v, k1) else { return .None }
+    json_nested_u64(inner, k2, k3)
+}
+
+priv fn aiemb_pick_u64(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match a {
+        .Some(v) => .Some(v),
+        .None => b,
+    }
+}
+
+priv fn aiemb_parse_openai_usage(root: std.json.Value) -> EmbeddingUsage {
+    let .Some(uv) = ai.internal.json_get(root, "usage") else { return EmbeddingUsage {} }
+    let inp: u64 = aiemb_pick_u64(ai.internal.json_u64(uv, "prompt_tokens"), ai.internal.json_u64(uv, "input_tokens")) ?? 0u64
+    let tot: u64 = ai.internal.json_u64(uv, "total_tokens") ?? 0u64
+    EmbeddingUsage { input_tokens: inp, total_tokens: tot }
+}
+
+priv fn aiemb_parse_google_usage(root: std.json.Value) -> EmbeddingUsage {
+    let .Some(um) = ai.internal.json_get(root, "usageMetadata") else { return EmbeddingUsage {} }
+    let inp: u64 = ai.internal.json_u64(um, "promptTokenCount") ?? 0u64
+    let tot: u64 = ai.internal.json_u64(um, "totalTokenCount") ?? 0u64
+    EmbeddingUsage { input_tokens: inp, total_tokens: tot }
+}
+
+priv fn aiemb_parse_cohere_usage(root: std.json.Value) -> EmbeddingUsage {
+    let tok_in: Option<u64> = aiemb_opt_u64_3(root, "meta", "tokens", "input_tokens")
+    let billed_in: Option<u64> = aiemb_opt_u64_3(root, "meta", "billed_units", "input_tokens")
+    let usage_in: Option<u64> = aiemb_pick_u64(
+        json_nested_u64(root, "usage", "prompt_tokens"),
+        json_nested_u64(root, "usage", "input_tokens"),
+    )
+    let inp: u64 = aiemb_pick_u64(aiemb_pick_u64(tok_in, billed_in), usage_in) ?? 0u64
+    let tot: u64 = aiemb_pick_u64(
+        json_nested_u64(root, "usage", "total_tokens"),
+        aiemb_opt_u64_3(root, "meta", "tokens", "total_tokens"),
+    ) ?? 0u64
+    EmbeddingUsage { input_tokens: inp, total_tokens: tot }
+}
+
+priv fn aiemb_sort_vectors(mut vectors: Vec<EmbeddingVector>) {
+    vectors.sort_by({ a, b => a.index.cmp(b.index) })
+}
+
+priv fn aiemb_parse_openai_item(item: std.json.Value, fallback_index: u64) -> EmbeddingVector fails { Error } {
+    if !ais_is_object(item) {
+        fail Error { kind: .InvalidOutput, message: "openai embedding item must be a JSON object" }
+    }
+    let idx: u64 = match ai.internal.json_get(item, "index") {
+        .None | .Some(.Null) => fallback_index,
+        .Some(iv) => match iv.as_u64() {
+            .Some(n) => n,
+            .None => fail Error { kind: .InvalidOutput, message: "openai embedding index must be a non-negative integer" },
+        },
+    }
+    let .Some(ev) = ai.internal.json_get(item, "embedding") else {
+        fail Error { kind: .InvalidOutput, message: "openai embedding item missing embedding array" }
+    }
+    let values: Vec<f64> = aiemb_parse_vector(ev)?
+    EmbeddingVector { index: idx, values }
+}
+
+priv fn aiemb_decode_openai(root: std.json.Value) -> EmbeddingResponse fails { Error } {
+    let .Some(data_v) = ai.internal.json_get(root, "data") else {
+        fail Error { kind: .InvalidOutput, message: "openai embedding response missing data array" }
+    }
+    let vectors: Vec<EmbeddingVector> = []
+    match data_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                vectors.push(aiemb_parse_openai_item(items.get(i), i)?)
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail Error { kind: .InvalidOutput, message: "openai embedding data must be a JSON array" }
+        }
+    }
+    aiemb_sort_vectors(mut vectors)
+    let model: str = ai.internal.json_str(root, "model") ?? ""
+    let usage: EmbeddingUsage = aiemb_parse_openai_usage(root)
+    EmbeddingResponse { model, vectors, usage }
+}
+
+priv fn aiemb_parse_google_item(item: std.json.Value, idx: u64) -> EmbeddingVector fails { Error } {
+    if !ais_is_object(item) {
+        fail Error { kind: .InvalidOutput, message: "google embedding item must be a JSON object" }
+    }
+    let .Some(vv) = ai.internal.json_get(item, "values") else {
+        fail Error { kind: .InvalidOutput, message: "google embedding item missing values array" }
+    }
+    let values: Vec<f64> = aiemb_parse_vector(vv)?
+    EmbeddingVector { index: idx, values }
+}
+
+priv fn aiemb_decode_google(root: std.json.Value) -> EmbeddingResponse fails { Error } {
+    let vectors: Vec<EmbeddingVector> = []
+    match ai.internal.json_get(root, "embeddings") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                vectors.push(aiemb_parse_google_item(items.get(i), i)?)
+            }
+        }
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail Error { kind: .InvalidOutput, message: "google embeddings must be a JSON array" }
+        }
+        .None => match ai.internal.json_get(root, "embedding") {
+            .Some(emb_obj) => vectors.push(aiemb_parse_google_item(emb_obj, 0u64)?),
+            .None => fail Error { kind: .InvalidOutput, message: "google embedding response missing embedding or embeddings" },
+        },
+    }
+    let model: str = ai.internal.json_str(root, "model") ?? ""
+    let usage: EmbeddingUsage = aiemb_parse_google_usage(root)
+    EmbeddingResponse { model, vectors, usage }
+}
+
+priv fn aiemb_decode_cohere(root: std.json.Value) -> EmbeddingResponse fails { Error } {
+    match ai.internal.json_get(root, "embeddings") {
+        .Some(embs) => {
+            let vectors: Vec<EmbeddingVector> = match embs {
+                .Object => {
+                    let .Some(fv) = ai.internal.json_get(embs, "float") else {
+                        fail Error { kind: .InvalidOutput, message: "cohere embeddings object missing float array" }
+                    }
+                    aiemb_parse_matrix(fv)?
+                }
+                .List => aiemb_parse_matrix(embs)?,
+                .Null | .Bool | .Number | .Str => {
+                    fail Error { kind: .InvalidOutput, message: "cohere embeddings must be an object or JSON array" }
+                }
+            }
+            let model: str = ai.internal.json_str(root, "model") ?? ""
+            let usage: EmbeddingUsage = aiemb_parse_cohere_usage(root)
+            EmbeddingResponse { model, vectors, usage }
+        }
+        .None => {
+            if ai.internal.json_get(root, "data").is_some() {
+                return aiemb_decode_openai(root)?
+            }
+            fail Error { kind: .InvalidOutput, message: "cohere embedding response missing embeddings" }
+        }
+    }
+}
+
+priv fn aiemb_parse_vertex_stats(emb_obj: std.json.Value) -> AiembVertexStats fails { Error } {
+    let stats_v: std.json.Value = match ai.internal.json_get(emb_obj, "statistics") {
+        .None | .Some(.Null) => return AiembVertexStats {},
+        .Some(.Object { keys, values }) => .Object { keys, values },
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
+            fail Error { kind: .InvalidOutput, message: "vertex embedding statistics must be a JSON object" }
+        }
+    }
+    let token_count: Option<u64> = match ai.internal.json_get(stats_v, "token_count") {
+        .None | .Some(.Null) => .None,
+        .Some(tv) => match tv.as_u64() {
+            .Some(n) => .Some(n),
+            .None => fail Error { kind: .InvalidOutput, message: "vertex embedding token_count must be a non-negative integer" },
+        },
+    }
+    let truncated: bool = match ai.internal.json_get(stats_v, "truncated") {
+        .None | .Some(.Null) => false,
+        .Some(.Bool { value }) => value,
+        .Some(.Number) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
+            fail Error { kind: .InvalidOutput, message: "vertex embedding truncated must be a boolean" }
+        }
+    }
+    AiembVertexStats { token_count, truncated }
+}
+
+priv fn aiemb_parse_vertex_item(item: std.json.Value, idx: u64) -> AiembVertexItem fails { Error } {
+    if !ais_is_object(item) {
+        fail Error { kind: .InvalidOutput, message: "vertex prediction must be a JSON object" }
+    }
+    let emb_obj: std.json.Value = match ai.internal.json_get(item, "embeddings") {
+        .Some(.Object { keys, values }) => .Object { keys, values },
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
+            fail Error { kind: .InvalidOutput, message: "vertex prediction missing embeddings object" }
+        }
+    }
+    let .Some(vv) = ai.internal.json_get(emb_obj, "values") else {
+        fail Error { kind: .InvalidOutput, message: "vertex embedding missing values array" }
+    }
+    let values: Vec<f64> = aiemb_parse_vector(vv)?
+    let stats: AiembVertexStats = aiemb_parse_vertex_stats(emb_obj)?
+    AiembVertexItem {
+        vector: EmbeddingVector { index: idx, values, truncated: stats.truncated },
+        token_count: stats.token_count,
+    }
+}
+
+priv fn aiemb_decode_vertex(root: std.json.Value) -> EmbeddingResponse fails { Error } {
+    let .Some(preds_v) = ai.internal.json_get(root, "predictions") else {
+        fail Error { kind: .InvalidOutput, message: "vertex embedding response missing predictions array" }
+    }
+    let vectors: Vec<EmbeddingVector> = []
+    let all_have_tokens: bool = true
+    let token_sum: u64 = 0u64
+    let any_truncated: bool = false
+    match preds_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let AiembVertexItem { vector, token_count } = aiemb_parse_vertex_item(items.get(i), i)?
+                if vector.truncated {
+                    any_truncated = true
+                }
+                match token_count {
+                    .Some(tc) => {
+                        if all_have_tokens {
+                            token_sum = ais_checked_add(token_sum, tc, "vertex embedding token_count")?
+                        }
+                    }
+                    .None => {
+                        all_have_tokens = false
+                    }
+                }
+                vectors.push(vector)
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => {
+            fail Error { kind: .InvalidOutput, message: "vertex predictions must be a JSON array" }
+        }
+    }
+    let model: str = ai.internal.json_str(root, "model") ?? ""
+    let usage: EmbeddingUsage = if all_have_tokens {
+        EmbeddingUsage { input_tokens: token_sum, total_tokens: 0u64 }
+    } else {
+        EmbeddingUsage {}
+    }
+    EmbeddingResponse { model, vectors, usage, truncated: any_truncated }
+}
+
+/// Decodes an embedding JSON response for `proto` and HTTP `status`.
+///
+/// Accepts HTTP status `200..=299` and rejects `0` and all non-2xx statuses via
+/// `classify_http_error` (matching `decode_video_response`). Then fails with `std.json.Bad` on
+/// malformed JSON (including non-standard bare `NaN`/`Infinity`), and `Error`
+/// (`kind: .InvalidOutput`) on unexpected JSON shapes, missing vector fields, mismatched element
+/// types, invalid indices or statistics, token count overflow, or numbers overflowing to
+/// non-finite `f64`.
+/// OpenAI responses are stably sorted by `index` (defaulting to array position when omitted).
+pub fn embedding_decode_response(proto: EmbeddingProtocol, status: u16, json_text: str) -> EmbeddingResponse fails { std.json.Bad, Error } {
+    if status < 200u16 || status >= 300u16 {
+        fail classify_http_error(status, json_text, .None, .None)
+    }
+    let root: std.json.Value = std.json.decode<std.json.Value>(json_text)?
+    if !ais_is_object(root) {
+        fail Error { kind: .InvalidOutput, message: "embedding response must be a JSON object" }
+    }
+    match proto {
+        .OpenAi => aiemb_decode_openai(root)?,
+        .Google => aiemb_decode_google(root)?,
+        .Cohere => aiemb_decode_cohere(root)?,
+        .Vertex => aiemb_decode_vertex(root)?,
+    }
+}
+
+/// Decodes a Google Vertex `:predict` embedding JSON response body for HTTP `status`.
+///
+/// Delegates to `embedding_decode_response(.Vertex, status, body)`.
+pub fn embedding_decode_vertex_predict(status: u16, body: str) -> EmbeddingResponse fails { std.json.Bad, Error } {
+    embedding_decode_response(.Vertex, status, body)?
+}

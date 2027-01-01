@@ -74,8 +74,12 @@ export const Plugin = define({
               : []),
           ]
         : []
-      for (const file of new Set(candidates)) {
-        const updates = yield* watcher.subscribe({ path: file, type: "file" })
+      for (const [directory, files] of Map.groupBy(candidates, (file) => path.dirname(file))) {
+        const updates = yield* watcher.subscribe({
+          path: directory,
+          type: "entries",
+          names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
+        })
         yield* updates.pipe(Stream.runForEach(publish), Effect.forkScoped({ startImmediately: true }))
       }
 

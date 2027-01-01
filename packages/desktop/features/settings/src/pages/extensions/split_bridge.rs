@@ -41,6 +41,7 @@ pub struct ExtensionsCoreOps {
     as_settings_host: fn(&dyn Any) -> Option<&dyn SettingsHost>,
     as_settings_host_mut: fn(&mut dyn Any) -> Option<&mut dyn SettingsHost>,
     servers_switcher: fn(&dyn Any, &Pal) -> Option<El>,
+    remote_gui_card: fn(&dyn Any, &Pal) -> Option<El>,
     header_with: fn(&Pal, &str, &str, Option<El>) -> El,
     page: fn(&Pal, &str, El, El) -> El,
     catalog_with: fn(&Pal, &str, Vec<El>, bool) -> El,
@@ -101,6 +102,10 @@ pub(crate) fn with_settings_host_mut(host: &mut dyn Any, f: impl FnOnce(&mut dyn
 #[inline]
 pub(super) fn servers_switcher(host: &dyn Any, p: &Pal) -> Option<El> {
     match CORE_OPS.get() { Some(core) => (core.servers_switcher)(host, p), None => None }
+}
+#[inline]
+pub(super) fn remote_gui_card(host: &dyn Any, p: &Pal) -> Option<El> {
+    match CORE_OPS.get() { Some(core) => (core.remote_gui_card)(host, p), None => None }
 }
 #[inline]
 pub(crate) fn header_with_ops(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El {
@@ -234,12 +239,16 @@ mod core_ops {
     fn servers_switcher<H: SettingsHost + PopupHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> {
         match host.downcast_ref::<H>() { Some(s) => servers::switcher(s, p), None => None }
     }
+    fn remote_gui_card<H: SettingsHost + 'static>(host: &dyn Any, p: &Pal) -> Option<El> {
+        match host.downcast_ref::<H>() { Some(s) => extensions::remote_gui_plugins_card(s, p), None => None }
+    }
 
     pub(super) fn build<H: SettingsHost + PopupHost + 'static>() -> ExtensionsCoreOps {
         ExtensionsCoreOps {
             as_settings_host: as_settings_host::<H>,
             as_settings_host_mut: as_settings_host_mut::<H>,
             servers_switcher: servers_switcher::<H>,
+            remote_gui_card: remote_gui_card::<H>,
             header_with: pages::header_with,
             page: pages::page,
             catalog_with: pages::catalog_with,

@@ -394,7 +394,7 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
         })
         .unwrap_or_default();
     host.fork_mut().fixture_cut.insert(forked_id.clone(), copied.len());
-    let cold = SessionCold::pack(None, None, OptTimestamp::NONE, intern_parent(session));
+    let cold = SessionCold::pack(None, None, OptTimestamp::NONE, intern_parent(session), OptParentId::NONE);
     let info = match host.session(session).cloned() {
         Some(parent) => SessionInfo {
             id: SharedStr::from(forked_id.as_str()),
@@ -583,7 +583,7 @@ pub fn settled(host: &mut dyn ForkHost, attempt: u32, result: Result<Option<Sess
     step_fork(host, event, tx);
 }
 
-/// Each frame: a fork past its 30 s bound fails, and one whose session isn't open any more is
+/// Each frame: a fork past its bound (`machine::TIMEOUT_SECS`) fails, and one whose session isn't open any more is
 /// dropped. True when either happened.
 pub fn poll(host: &mut dyn ForkHost, tx: &mut Tx) -> bool {
     let (session, due) = match &host.fork().machine.state {
@@ -681,7 +681,7 @@ fn row_shell(p: &Pal, item: &ForkableMessage, is_active: bool, is_pending: bool,
     let trailing = if is_pending {
         // Past `SLOW` the wait says what it waits for (Desktop's loader says nothing).
         let words = slow.then(|| text(opencode_i18n::t!("rune.fork.slow")).key("slow").font(UI).color(p.muted));
-        Some(row().key("pending").gap(6.0).center_y().children(words).child(rune_kit::Loader::new().size(12.0).build(&opencode_ui::palette::kit(p))))
+        Some(row().key("pending").gap(6.0).center_y().children(words).child(opencode_ui::widgets::loader().size(12.0).build(&opencode_ui::palette::kit(p))))
     } else {
         (!item.time.is_empty()).then(|| text(item.time.clone()).key("time").font(dlg::COMPACT_TIME_STYLE).color(p.muted))
     };

@@ -1,0 +1,1161 @@
+/// Google Gemini `streamGenerateContent` wire codec (`namespace ai`, prefix `ggl_`).
+namespace ai
+
+pub struct GoogleStreamState {
+    priv step_started: bool = false,
+    priv text_open: bool = false,
+    priv text_sig: Option<str> = .None,
+    priv reasoning_open: bool = false,
+    priv reasoning_sig: Option<str> = .None,
+    priv pending_tools: Vec<BufferedToolCall> = [],
+    priv next_call_seq: u64 = 1,
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv finish_message: Option<str> = .None,
+    priv prompt_tokens: Option<u64> = .None,
+    priv tool_use_prompt_tokens: Option<u64> = .None,
+    priv candidates_tokens: Option<u64> = .None,
+    priv thoughts_tokens: Option<u64> = .None,
+    priv explicit_total_tokens: Option<u64> = .None,
+    priv usage: Usage = Usage {},
+    priv failed_error: Option<Error> = .None,
+    priv finished: bool = false,
+}
+
+pub fn GoogleStreamState.new() -> GoogleStreamState { GoogleStreamState {} }
+
+/// Returns the most recent non-empty candidate `finishMessage` observed on this stream, if any.
+pub fn GoogleStreamState.finish_detail(st: GoogleStreamState) -> Option<str> {
+    st.finish_message.clone()
+}
+
+@derive(std.Json)
+priv struct GglTextPartJson {
+    text: str,
+    @std.Json(omit_empty: true) thought: Option<bool>,
+    @std.Json(rename: "thoughtSignature", omit_empty: true) thought_signature: str,
+}
+
+@derive(std.Json)
+priv struct GglFnCallInnerJson {
+    @std.Json(omit_empty: true) id: str,
+    name: str,
+    @std.Json(raw: true) args: str,
+}
+
+@derive(std.Json)
+priv struct GglFnCallPartJson {
+    @std.Json(rename: "functionCall") function_call: GglFnCallInnerJson,
+    @std.Json(rename: "thoughtSignature", omit_empty: true) thought_signature: Option<str>,
+}
+
+priv const GGL_SKIP_THOUGHT_SIG: str = "skip_thought_signature_validator"
+priv const GGL_DEFERRED_MEDIA_LABEL: str = "Attached media from tool result:"
+
+@derive(std.Json)
+priv struct GglInlineDataJson {
+    @std.Json(rename: "mimeType") mime_type: str,
+    data: str,
+}
+
+@derive(std.Json)
+priv struct GglInlineDataPartJson {
+    @std.Json(rename: "inlineData") inline_data: GglInlineDataJson,
+}
+
+@derive(std.Json)
+priv struct GglFileDataJson {
+    @std.Json(rename: "mimeType") mime_type: str,
+    @std.Json(rename: "fileUri") file_uri: str,
+}
+
+@derive(std.Json)
+priv struct GglFileDataPartJson {
+    @std.Json(rename: "fileData") file_data: GglFileDataJson,
+}
+
+@derive(std.Json)
+priv struct GglFnRespBodyJson {
+    name: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct GglFnRespInnerJson {
+    @std.Json(omit_empty: true) id: str,
+    name: str,
+    response: GglFnRespBodyJson,
+    @std.Json(raw: true, omit_empty: true) parts: str,
+}
+
+@derive(std.Json)
+priv struct GglFnRespPartJson {
+    @std.Json(rename: "functionResponse") function_response: GglFnRespInnerJson,
+}
+
+@derive(std.Json)
+priv struct GglContentJson {
+    @std.Json(omit_empty: true) role: str,
+    @std.Json(raw: true) parts: str,
+}
+
+@derive(std.Json)
+priv struct GglFnDeclJson {
+    name: str,
+    description: str,
+    @std.Json(rename: "parametersJsonSchema", raw: true) parameters_json_schema: str,
+}
+
+@derive(std.Json)
+priv struct GglToolsEntryJson {
+    @std.Json(rename: "functionDeclarations") function_declarations: Vec<GglFnDeclJson>,
+}
+
+@derive(std.Json)
+priv struct GglFnCallingCfgJson {
+    mode: str,
+    @std.Json(rename: "allowedFunctionNames", omit_empty: true) allowed_function_names: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct GglToolCfgJson {
+    @std.Json(rename: "functionCallingConfig") function_calling_config: GglFnCallingCfgJson,
+}
+
+@derive(std.Json)
+priv struct GglThinkingCfgJson {
+    @std.Json(rename: "includeThoughts", omit_empty: true) include_thoughts: Option<bool>,
+    @std.Json(rename: "thinkingBudget", raw: true, omit_empty: true) thinking_budget: str,
+    @std.Json(rename: "thinkingLevel", omit_empty: true) thinking_level: str,
+}
+
+@derive(std.Json)
+priv struct GglGenCfgJson {
+    @std.Json(rename: "maxOutputTokens", omit_empty: true) max_output_tokens: Option<u64>,
+    @std.Json(raw: true, omit_empty: true) temperature: str,
+    @std.Json(rename: "topP", raw: true, omit_empty: true) top_p: str,
+    @std.Json(rename: "topK", omit_empty: true) top_k: Option<u64>,
+    @std.Json(rename: "frequencyPenalty", raw: true, omit_empty: true) frequency_penalty: str,
+    @std.Json(rename: "presencePenalty", raw: true, omit_empty: true) presence_penalty: str,
+    @std.Json(omit_empty: true) seed: Option<u64>,
+    @std.Json(rename: "stopSequences", omit_empty: true) stop_sequences: Vec<str>,
+    @std.Json(rename: "thinkingConfig", omit_empty: true) thinking_config: Option<GglThinkingCfgJson>,
+}
+
+@derive(std.Json)
+priv struct GglCacheControlJson {
+    mode: str,
+}
+
+@derive(std.Json)
+priv struct GglRequestJson {
+    @std.Json(rename: "cachedContent", omit_empty: true) cached_content: str,
+    @std.Json(rename: "cacheControl", omit_empty: true) cache_control: Option<GglCacheControlJson>,
+    @std.Json(rename: "systemInstruction", omit_empty: true) system_instruction: Option<GglContentJson>,
+    @std.Json(raw: true) contents: str,
+    @std.Json(omit_empty: true) tools: Vec<GglToolsEntryJson>,
+    @std.Json(rename: "toolConfig", omit_empty: true) tool_config: Option<GglToolCfgJson>,
+    @std.Json(rename: "generationConfig", omit_empty: true) generation_config: Option<GglGenCfgJson>,
+}
+
+priv fn ggl_is_legacy_tool_media(model: str) -> bool {
+    let id: str = std.text.ascii_lower_str(model)
+    if id.ends_with("gemini-2.5") || id.ends_with("gemini-2-5") { return true }
+    if id.contains("gemini-2.5-") || id.contains("gemini-2.5.") { return true }
+    id.contains("gemini-2-5-") || id.contains("gemini-2-5.")
+}
+
+// Only Gemini 1/2 (including live models) reject explicit call IDs. Proxy
+// aliases, Gemma, and newer models retain the provider's IDs on both sides.
+priv fn ggl_omit_call_ids(model: str) -> bool {
+    let id: str = std.text.ascii_lower_str(model)
+    if !id.starts_with("gemini-") { return false }
+    let i: u64 = if id.starts_with("gemini-live-") { 12u64 } else { 7u64 }
+    if i >= id.len() || !std.text.is_ascii_digit(id.byte(i)) { return false }
+    while i < id.len() && id.byte(i) == '0' { i += 1u64 }
+    if i >= id.len() || !std.text.is_ascii_digit(id.byte(i)) { return true }
+    id.byte(i) < '3' && (i + 1u64 == id.len() || !std.text.is_ascii_digit(id.byte(i + 1u64)))
+}
+
+// Gemini 4 and later reject `thinkingBudget` with HTTP 400 INVALID_ARGUMENT; use `thinkingLevel` instead.
+// Matches upstream `/^gemini(?:-live)?-(\d+)(?:[.-]|$)/i` on the segment after the last `/`.
+priv fn ggl_rejects_thinking_budget(model: str) -> bool {
+    let start: u64 = 0u64
+    for k: u64 in 0u64..model.len() {
+        if model.byte(k) == '/' { start = k + 1u64 }
+    }
+    let name: str = std.text.ascii_lower_str(model[start..model.len()].clone())
+    if !name.starts_with("gemini-") { return false }
+    let i: u64 = if name.starts_with("gemini-live-") { 12u64 } else { 7u64 }
+    if i >= name.len() || !std.text.is_ascii_digit(name.byte(i)) { return false }
+    let major: u64 = 0u64
+    while i < name.len() && std.text.is_ascii_digit(name.byte(i)) {
+        let d: u64 = (name.byte(i) - '0').to_u64()
+        if major <= 1_000_000u64 { major = major * 10u64 + d }
+        i += 1u64
+    }
+    if i < name.len() {
+        let sep: u8 = name.byte(i)
+        if sep != '.' && sep != '-' { return false }
+    }
+    major >= 4u64
+}
+
+priv struct GglEncodedMedia {
+    json: str,
+    is_file_data: bool,
+}
+
+priv fn ggl_encode_media_part(media: MediaPart) -> Option<GglEncodedMedia> {
+    let inline_src: AisInlineMedia = ais_media_inline(media)
+    match inline_src {
+        .Inline { media_type, data_base64, .. } => {
+            let item = GglInlineDataPartJson {
+                inline_data: GglInlineDataJson {
+                    mime_type: media_type,
+                    data: data_base64,
+                },
+            }
+            return .Some(GglEncodedMedia {
+                json: std.json.encode<GglInlineDataPartJson>(item),
+                is_file_data: false,
+            })
+        }
+        .Invalid => return .None,
+        .Absent => (),
+    }
+    let uri: str = ais_media_ref_uri(media)
+    if uri.len() > 0u64 {
+        if !ais_is_valid_mime_type(media.media_type) { return .None }
+        let item = GglFileDataPartJson {
+            file_data: GglFileDataJson {
+                // Matches upstream gemini-generate-content.ts: fileData keeps declared mediaType casing (only inline() lowercases).
+                mime_type: media.media_type.clone(),
+                file_uri: uri,
+            },
+        }
+        return .Some(GglEncodedMedia {
+            json: std.json.encode<GglFileDataPartJson>(item),
+            is_file_data: true,
+        })
+    }
+    .None
+}
+
+priv fn ggl_push_media_part(mut parts_b: std.bytes.Bytes, media: MediaPart) {
+    if ggl_encode_media_part(media) is .Some(enc) {
+        ais_push_json_item(mut parts_b, enc.json)
+    }
+}
+
+priv fn ggl_push_deferred_media(mut deferred_b: std.bytes.Bytes, raw: str) {
+    if deferred_b.len() == 0 {
+        let hdr = GglTextPartJson { text: GGL_DEFERRED_MEDIA_LABEL, thought: .None, thought_signature: "" }
+        ais_push_json_item(mut deferred_b, std.json.encode<GglTextPartJson>(hdr))
+    }
+    ais_push_json_item(mut deferred_b, raw)
+}
+
+priv fn ggl_push_system_parts(mut sys_parts: Vec<GglTextPartJson>, parts: Vec<Part>) {
+    for pi in 0..parts.len() {
+        match parts[pi] {
+            .Text { text, .. } => {
+                if text.len() > 0 {
+                    sys_parts.push(GglTextPartJson { text: text.clone(), thought: .None, thought_signature: "" })
+                }
+            }
+            .Reasoning | .ToolCall | .ToolResult | .Media => (),
+        }
+    }
+}
+
+priv fn ggl_push_update_turn(mut contents_b: std.bytes.Bytes, updates: Vec<str>) {
+    if updates.len() > 0u64 {
+        let upd_b = std.bytes.Bytes.with_capacity(64)
+        for ui: u64 in 0u64..updates.len() {
+            let item = GglTextPartJson { text: updates[ui].clone(), thought: .None, thought_signature: "" }
+            ais_push_json_item(mut upd_b, std.json.encode<GglTextPartJson>(item))
+        }
+        let entry = GglContentJson { role: "user", parts: ais_wrap_array(mut upd_b) }
+        ais_push_json_item(mut contents_b, std.json.encode<GglContentJson>(entry))
+    }
+}
+
+pub fn google_encode_request(req: Request, config: ProviderConfig) -> str {
+    ggl_encode_request_inner(req, config, false)
+}
+
+priv fn ggl_encode_request_inner(req: Request, config: ProviderConfig, dynamic_thinking: bool) -> str {
+    let legacy_media: bool = config.legacy_media || ggl_is_legacy_tool_media(req.model)
+    let omit_ids: bool = ggl_omit_call_ids(req.model)
+    let sys_parts: Vec<GglTextPartJson> = if req.system.len() > 0 {
+        [GglTextPartJson { text: req.system.clone(), thought: .None, thought_signature: "" }]
+    } else {
+        []
+    }
+    let contents_b = std.bytes.Bytes.with_capacity(256)
+    let seen_non_system: bool = false
+    let after_tool_call: bool = false
+    let held_updates: Vec<str> = []
+    let mi: u64 = 0
+    while mi < req.messages.len() {
+        match req.messages[mi].role {
+            .Tool => {
+                seen_non_system = true
+                let parts_b = std.bytes.Bytes.with_capacity(128)
+                let deferred_b = std.bytes.Bytes.new()
+                let mj: u64 = mi
+                // Hold intervening System updates until all contiguous functionResponse parts
+                // and any deferred media turn finish, then emit them as escaped user content
+                // instead of hoisting them into privileged systemInstruction.
+                while mj < req.messages.len() && (req.messages[mj].role == .Tool || req.messages[mj].role == .System) {
+                    if req.messages[mj].role == .System {
+                        let upd: str = ais_wrap_system_update(req.messages[mj].parts)
+                        if upd.len() > 0u64 { held_updates.push(upd) }
+                    } else {
+                        for pi in 0..req.messages[mj].parts.len() {
+                            match req.messages[mj].parts[pi] {
+                                .ToolResult { call_id, tool_name, content, parts, .. } => {
+                                    let resp_text: str = ais_tool_result_text_joined(content, parts, "\n")
+                                    let nested_b = std.bytes.Bytes.new()
+                                    for rpi in 0..parts.len() {
+                                        if parts[rpi] is .Media { media } {
+                                            if ggl_encode_media_part(media) is .Some(enc) {
+                                                if legacy_media || enc.is_file_data {
+                                                    ggl_push_deferred_media(mut deferred_b, enc.json)
+                                                } else {
+                                                    ais_push_json_item(mut nested_b, enc.json)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let nested_json: str = if nested_b.len() > 0 { ais_wrap_array(mut nested_b) } else { "" }
+                                    let wire_id: str = if omit_ids { "" } else { call_id.clone() }
+                                    let item = GglFnRespPartJson {
+                                        function_response: GglFnRespInnerJson {
+                                            id: wire_id,
+                                            name: tool_name.clone(),
+                                            response: GglFnRespBodyJson { name: tool_name.clone(), content: resp_text },
+                                            parts: nested_json,
+                                        },
+                                    }
+                                    ais_push_json_item(mut parts_b, std.json.encode<GglFnRespPartJson>(item))
+                                }
+                                .Text | .Reasoning | .ToolCall | .Media => (),
+                            }
+                        }
+                    }
+                    mj += 1
+                }
+                if parts_b.len() > 0 {
+                    let entry = GglContentJson { role: "user", parts: ais_wrap_array(mut parts_b) }
+                    ais_push_json_item(mut contents_b, std.json.encode<GglContentJson>(entry))
+                }
+                if deferred_b.len() > 0 {
+                    let entry = GglContentJson { role: "user", parts: ais_wrap_array(mut deferred_b) }
+                    ais_push_json_item(mut contents_b, std.json.encode<GglContentJson>(entry))
+                }
+                ggl_push_update_turn(mut contents_b, held_updates)
+                held_updates.clear()
+                after_tool_call = false
+                mi = mj
+            }
+            .Assistant => {
+                seen_non_system = true
+                let parts_b = std.bytes.Bytes.with_capacity(128)
+                let has_signed_call: bool = false
+                let has_tool_call: bool = false
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .Reasoning { text, signature, protocol, .. } => {
+                            let sig_s: str = if protocol.len() == 0 || protocol == "google" {
+                                ais_opt_str_or_empty(signature)
+                            } else {
+                                ""
+                            }
+                            let item = GglTextPartJson { text: text.clone(), thought: .Some(true), thought_signature: sig_s }
+                            ais_push_json_item(mut parts_b, std.json.encode<GglTextPartJson>(item))
+                        }
+                        .Text { text, thought_signature } => {
+                            let item = GglTextPartJson { text: text.clone(), thought: .None, thought_signature: ais_opt_str_or_empty(thought_signature) }
+                            ais_push_json_item(mut parts_b, std.json.encode<GglTextPartJson>(item))
+                        }
+                        .ToolCall { id, name, arguments_json, thought_signature } => {
+                            has_tool_call = true
+                            let raw_sig: str = ais_opt_str_or_empty(thought_signature)
+                            let sig_out: Option<str> = if raw_sig.len() > 0 {
+                                has_signed_call = true
+                                .Some(raw_sig)
+                            } else if !has_signed_call {
+                                .Some(GGL_SKIP_THOUGHT_SIG)
+                            } else {
+                                .None
+                            }
+                            let wire_id: str = if omit_ids { "" } else { id.clone() }
+                            let item = GglFnCallPartJson {
+                                function_call: GglFnCallInnerJson { id: wire_id, name: name.clone(), args: ais_raw_json_object(arguments_json) },
+                                thought_signature: sig_out,
+                            }
+                            ais_push_json_item(mut parts_b, std.json.encode<GglFnCallPartJson>(item))
+                        }
+                        .Media { media } => ggl_push_media_part(mut parts_b, media),
+                        .ToolResult => (),
+                    }
+                }
+                if parts_b.len() > 0 {
+                    let entry = GglContentJson { role: "model", parts: ais_wrap_array(mut parts_b) }
+                    ais_push_json_item(mut contents_b, std.json.encode<GglContentJson>(entry))
+                    after_tool_call = has_tool_call
+                }
+                mi += 1
+            }
+            .System => {
+                if !seen_non_system {
+                    ggl_push_system_parts(mut sys_parts, req.messages[mi].parts)
+                    mi += 1
+                } else {
+                    let mj: u64 = mi
+                    while mj < req.messages.len() && req.messages[mj].role == .System {
+                        let upd: str = ais_wrap_system_update(req.messages[mj].parts)
+                        if upd.len() > 0u64 { held_updates.push(upd) }
+                        mj += 1
+                    }
+                    // Hold updates between model functionCall and its first functionResponse so
+                    // the function-response turn stays immediately after the function-call turn.
+                    let hold_for_tool: bool = after_tool_call && mj < req.messages.len() && req.messages[mj].role == .Tool
+                    if !hold_for_tool && held_updates.len() > 0u64 {
+                        ggl_push_update_turn(mut contents_b, held_updates)
+                        held_updates.clear()
+                        after_tool_call = false
+                    }
+                    mi = mj
+                }
+            }
+            .User => {
+                seen_non_system = true
+                let has_media = for pi in 0..req.messages[mi].parts.len() {
+                    if req.messages[mi].parts[pi] is .Media { break true }
+                } else {
+                    false
+                }
+                let parts_b = std.bytes.Bytes.with_capacity(128)
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            if text.len() > 0 || !has_media {
+                                let item = GglTextPartJson { text: text.clone(), thought: .None, thought_signature: "" }
+                                ais_push_json_item(mut parts_b, std.json.encode<GglTextPartJson>(item))
+                            }
+                        }
+                        .Media { media } => ggl_push_media_part(mut parts_b, media),
+                        .Reasoning | .ToolCall | .ToolResult => (),
+                    }
+                }
+                if parts_b.len() > 0 {
+                    let entry = GglContentJson { role: "user", parts: ais_wrap_array(mut parts_b) }
+                    ais_push_json_item(mut contents_b, std.json.encode<GglContentJson>(entry))
+                    after_tool_call = false
+                }
+                mi += 1
+            }
+        }
+    }
+    // Gemini and Vertex reject systemInstruction, tools, and toolConfig alongside cachedContent.
+    let cached: bool = req.cached_content.len() > 0u64
+    let system_instruction: Option<GglContentJson> = if !cached && sys_parts.len() > 0 {
+        let sp: str = std.json.encode<Vec<GglTextPartJson>>(sys_parts)
+        .Some(GglContentJson { role: "", parts: sp })
+    } else {
+        .None
+    }
+    let tools: Vec<GglToolsEntryJson> = []
+    let tool_config: Option<GglToolCfgJson> = .None
+    if !cached && req.tools.len() > 0 {
+        let decls: Vec<GglFnDeclJson> = []
+        for ti in 0..req.tools.len() {
+            decls.push(GglFnDeclJson {
+                name: req.tools[ti].name.clone(),
+                description: req.tools[ti].description.clone(),
+                parameters_json_schema: ais_raw_json_object(req.tools[ti].parameters_json),
+            })
+        }
+        tools.push(GglToolsEntryJson { function_declarations: decls })
+        let tc_opt: Option<ToolChoice> = req.tool_choice.clone()
+        tool_config = match tc_opt {
+            .Some(.Auto) => .Some(GglToolCfgJson { function_calling_config: GglFnCallingCfgJson { mode: "AUTO", allowed_function_names: [] } }),
+            .Some(.Disabled) => .Some(GglToolCfgJson { function_calling_config: GglFnCallingCfgJson { mode: "NONE", allowed_function_names: [] } }),
+            .Some(.Required) => .Some(GglToolCfgJson { function_calling_config: GglFnCallingCfgJson { mode: "ANY", allowed_function_names: [] } }),
+            .Some(.Named { name }) => .Some(GglToolCfgJson { function_calling_config: GglFnCallingCfgJson { mode: "ANY", allowed_function_names: [name] } }),
+            .None => .None,
+        }
+    }
+    let temp_s: str = ais_opt_raw_num(req.temperature_raw)
+    let top_p_s: str = ais_opt_raw_num(req.top_p_raw)
+    let freq_s: str = ais_opt_raw_num(req.frequency_penalty_raw)
+    let pres_s: str = ais_opt_raw_num(req.presence_penalty_raw)
+    let thinking_config: Option<GglThinkingCfgJson> = match req.reasoning {
+        .Some(r) => {
+            let budget: str = if r.level.len() > 0u64 || ggl_rejects_thinking_budget(req.model) {
+                ""
+            } else {
+                match r.budget_tokens {
+                    .Some(b) => "${b}",
+                    .None => "",
+                }
+            }
+            if r.include_thoughts.is_some() || budget.len() > 0u64 || r.level.len() > 0u64 {
+                .Some(GglThinkingCfgJson {
+                    include_thoughts: r.include_thoughts,
+                    thinking_budget: budget,
+                    thinking_level: r.level.clone(),
+                })
+            } else {
+                .None
+            }
+        }
+        .None => if dynamic_thinking && !ggl_rejects_thinking_budget(req.model) {
+            .Some(GglThinkingCfgJson {
+                include_thoughts: .None,
+                thinking_budget: "-1",
+                thinking_level: "",
+            })
+        } else {
+            .None
+        },
+    }
+    let has_gen_cfg: bool = req.max_tokens.is_some()
+        || temp_s.len() > 0u64
+        || top_p_s.len() > 0u64
+        || req.top_k.is_some()
+        || freq_s.len() > 0u64
+        || pres_s.len() > 0u64
+        || req.seed.is_some()
+        || req.stop_sequences.len() > 0u64
+        || thinking_config.is_some()
+    let generation_config: Option<GglGenCfgJson> = if has_gen_cfg {
+        .Some(GglGenCfgJson {
+            max_output_tokens: req.max_tokens,
+            temperature: temp_s,
+            top_p: top_p_s,
+            top_k: req.top_k,
+            frequency_penalty: freq_s,
+            presence_penalty: pres_s,
+            seed: req.seed,
+            stop_sequences: req.stop_sequences.clone(),
+            thinking_config,
+        })
+    } else {
+        .None
+    }
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cacheControl.
+    let cache_control: Option<GglCacheControlJson> =
+        if config.id == "google" && (req.cache_policy is .Some(.Disabled)) {
+            .Some(GglCacheControlJson { mode: "OFF" })
+        } else {
+            .None
+        }
+    std.json.encode<GglRequestJson>(GglRequestJson {
+        cached_content: req.cached_content.clone(),
+        cache_control,
+        system_instruction,
+        contents: ais_wrap_array(mut contents_b),
+        tools,
+        tool_config,
+        generation_config,
+    })
+}
+
+priv fn ggl_apply_cost_opt(mut st: GoogleStreamState, cost_opt: Option<f64>) {
+    if cost_opt is .Some(c) {
+        st.usage.cost_usd = c
+        st.usage.has_cost = true
+    }
+}
+
+priv fn ggl_apply_usage(mut st: GoogleStreamState, um: std.json.DocNode, frame_cost: Option<f64>) {
+    let counts_changed: bool = false
+    if ais_doc_opt_u64(um, "promptTokenCount") is .Some(v) {
+        st.prompt_tokens = .Some(v)
+        counts_changed = true
+    }
+    if ais_doc_opt_u64(um, "toolUsePromptTokenCount") is .Some(v) {
+        st.tool_use_prompt_tokens = .Some(v)
+        counts_changed = true
+    }
+    if st.prompt_tokens.is_some() || st.tool_use_prompt_tokens.is_some() {
+        st.usage.input_tokens = std.u64.saturating_add(st.prompt_tokens ?? 0, st.tool_use_prompt_tokens ?? 0)
+    }
+    if ais_doc_opt_u64(um, "cachedContentTokenCount") is .Some(v) {
+        st.usage.cache_read_tokens = v
+    }
+    if ais_doc_opt_u64(um, "thoughtsTokenCount") is .Some(v) {
+        st.thoughts_tokens = .Some(v)
+        st.usage.reasoning_tokens = v
+        counts_changed = true
+    }
+    if ais_doc_opt_u64(um, "candidatesTokenCount") is .Some(v) {
+        st.candidates_tokens = .Some(v)
+        counts_changed = true
+    }
+    if st.candidates_tokens.is_some() || st.thoughts_tokens.is_some() {
+        st.usage.output_tokens = std.u64.saturating_add(st.candidates_tokens ?? 0, st.thoughts_tokens ?? 0)
+    }
+    if ais_doc_opt_u64(um, "totalTokenCount") is .Some(v) {
+        st.explicit_total_tokens = .Some(v)
+        st.usage.total_tokens = v
+    } else if counts_changed || st.explicit_total_tokens.is_none() {
+        st.explicit_total_tokens = .None
+        st.usage.total_tokens = std.u64.saturating_add(st.usage.input_tokens, st.usage.output_tokens)
+    }
+    if ais_doc_opt_cost_f64(um, "cost") is .Some(c) {
+        ggl_apply_cost_opt(mut st, .Some(c))
+    } else {
+        ggl_apply_cost_opt(mut st, frame_cost)
+    }
+}
+
+priv fn ggl_parse_cand0(cands: std.json.DocNode) -> Option<u64> fails { Error } {
+    match cands.kind() {
+        .Null => .None,
+        .Array => {
+            let explicit_zero: Option<u64> = .None
+            let implicit_zero: Option<u64> = .None
+            let it: std.json.DocElems = cands.elems()
+            let next_ci: u64 = 0u64
+            while it.next(cands) is .Some(cand) {
+                let ci: u64 = next_ci
+                next_ci += 1u64
+                if !cand.is_object() {
+                    fail ais_invalid_out("candidate must be an object")
+                }
+                match ais_doc_opt_u64_strict(cand, "index", "candidate index")? {
+                    .Some(idx) => {
+                        if idx == 0 && explicit_zero.is_none() {
+                            explicit_zero = .Some(ci)
+                        }
+                    }
+                    .None => {
+                        if ci == 0 && implicit_zero.is_none() {
+                            implicit_zero = .Some(ci)
+                        }
+                    }
+                }
+            }
+            if explicit_zero.is_some() { explicit_zero } else { implicit_zero }
+        }
+        .Bool | .Number | .Str | .Object => {
+            fail ais_invalid_out("candidates must be an array")
+        }
+    }
+}
+
+priv fn ggl_parse_finish_reason(cand: std.json.DocNode) -> Option<str> fails { Error } {
+    match cand.get("finishReason") {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => match ais_doc_trim_str(fv) {
+                .Some(rt) => if rt != "FINISH_REASON_UNSPECIFIED" { .Some(rt) } else { .None },
+                .None => .None,
+            },
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid finishReason type")
+            }
+        },
+    }
+}
+
+priv fn ggl_parse_finish_message(cand: std.json.DocNode) -> Option<str> fails { Error } {
+    match cand.get("finishMessage") {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => if fv.len() > 0u64 { fv.as_str() } else { .None },
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid finishMessage type")
+            }
+        },
+    }
+}
+
+priv fn ggl_parts_nonempty(parts_opt: Option<std.json.DocNode>) -> bool {
+    match parts_opt {
+        .Some(pv) => pv.is_array() && pv.len() > 0,
+        .None => false,
+    }
+}
+
+priv fn ggl_flush_standalone_text_sig(mut st: GoogleStreamState, mut out: Vec<StreamEvent>) {
+    if st.text_open { return }
+    let trailing_sig: Option<str> = st.text_sig.clone()
+    if trailing_sig is .Some(sig) {
+        st.text_sig = .None
+        if sig.len() > 0 {
+            out.push(StreamEvent.TextStart { id: "t_0" })
+            out.push(StreamEvent.TextEnd { id: "t_0", thought_signature: .Some(sig) })
+        }
+    }
+}
+
+priv fn ggl_close_text(mut st: GoogleStreamState, mut out: Vec<StreamEvent>) {
+    if st.text_open {
+        st.text_open = false
+        let ts: Option<str> = st.text_sig.clone()
+        st.text_sig = .None
+        out.push(StreamEvent.TextEnd { id: "t_0", thought_signature: ts })
+    } else {
+        ggl_flush_standalone_text_sig(mut st, mut out)
+    }
+}
+
+priv fn ggl_close_reasoning(mut st: GoogleStreamState, mut out: Vec<StreamEvent>) {
+    if st.reasoning_open {
+        st.reasoning_open = false
+        let sig: Option<str> = st.reasoning_sig.clone()
+        st.reasoning_sig = .None
+        out.push(StreamEvent.ReasoningEnd { id: "r_0", signature: sig })
+    }
+}
+
+priv fn ggl_opt_thought_sig(part: std.json.DocNode) -> Option<str> fails { Error } {
+    match part.get("thoughtSignature") {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => if fv.len() > 0u64 && !ais_doc_str_eq(fv, GGL_SKIP_THOUGHT_SIG) { fv.as_str() } else { .None },
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid thoughtSignature type")
+            }
+        },
+    }
+}
+
+priv fn ggl_encode_args_from_value(lr: std.json.Value, cand_idx: u64, part_idx: u64) -> Option<str> {
+    let .Some(cands) = lr.get_view("candidates") else { return .None }
+    let .Some(cand) = cands.at_view(cand_idx) else { return .None }
+    let .Some(content) = cand.get_view("content") else { return .None }
+    let .Some(parts) = content.get_view("parts") else { return .None }
+    let .Some(part) = parts.at_view(part_idx) else { return .None }
+    let .Some(fc) = part.get_view("functionCall") else { return .None }
+    let .Some(av) = fc.get_view("args") else { return .None }
+    .Some(av.encode())
+}
+
+priv fn ggl_encode_lossless_args(
+    trimmed: str,
+    cand_idx: u64,
+    part_idx: u64,
+    mut lossless_root: Option<std.json.Value>,
+) -> str fails { Error } {
+    if lossless_root.is_none() {
+        lossless_root = ais_decode_lossless_frame(trimmed)
+    }
+    let encoded: Option<str> = match lossless_root {
+        .Some(lr) => ggl_encode_args_from_value(lr, cand_idx, part_idx),
+        .None => .None,
+    }
+    let .Some(s) = encoded else {
+        fail ais_invalid_out("invalid SSE JSON")
+    }
+    s
+}
+
+priv fn ggl_decode_function_call(
+    part: std.json.DocNode,
+    fc: std.json.DocNode,
+    trimmed: str,
+    cand_idx: u64,
+    part_idx: u64,
+    mut lossless_root: Option<std.json.Value>,
+) -> BufferedToolCall fails { Error } {
+    let name_opt: Option<str> = ais_doc_opt_str_strict(fc, "name", "functionCall name")?
+    let .Some(name) = name_opt else {
+        fail ais_invalid_out("missing functionCall name")
+    }
+    if name.trim_view().len() == 0 {
+        fail ais_invalid_out("blank functionCall name")
+    }
+    let id_raw_opt: Option<str> = ais_doc_opt_str_strict(fc, "id", "functionCall id")?
+    let supplied_id: str = match id_raw_opt {
+        .Some(s) => if s.trim_view().len() > 0 { s } else { "" },
+        .None => "",
+    }
+    let args_node: Option<std.json.DocNode> = fc.get("args")
+    let args_absent: bool = args_node is .None
+    match fc.get("partialArgs") {
+        .None => (),
+        .Some(pv) => match pv.kind() {
+            .Null => (),
+            .Array => if pv.len() > 0 || args_absent {
+                fail ais_invalid_out("unsupported partial functionCall")
+            },
+            .Bool | .Number | .Str | .Object => {
+                fail ais_invalid_out("invalid functionCall partialArgs type")
+            }
+        },
+    }
+    match fc.get("willContinue") {
+        .None => (),
+        .Some(wv) => match wv.kind() {
+            .Null => (),
+            .Bool => if (wv.as_bool() ?? false) || args_absent {
+                fail ais_invalid_out("unsupported partial functionCall")
+            },
+            .Number | .Str | .Array | .Object => {
+                fail ais_invalid_out("invalid functionCall willContinue type")
+            }
+        },
+    }
+    let args_json: str = match args_node {
+        .None => "{}",
+        .Some(av) => if av.is_object() {
+            if av.len() == 0u64 {
+                "{}"
+            } else if !ais_doc_may_have_float(av) {
+                av.encode()
+            } else {
+                ggl_encode_lossless_args(trimmed, cand_idx, part_idx, mut lossless_root)?
+            }
+        } else {
+            fail ais_invalid_out("functionCall args must be a JSON object")
+        },
+    }
+    let ts_opt: Option<str> = ggl_opt_thought_sig(part)?
+    BufferedToolCall { id: supplied_id, name, arguments_json: args_json, thought_signature: ts_opt }
+}
+
+priv fn ggl_commit_function_call(mut st: GoogleStreamState, move call: BufferedToolCall, mut out: Vec<StreamEvent>) {
+    let BufferedToolCall { id, name, arguments_json, thought_signature, .. } = call
+    let effective_id: str = id
+    if effective_id.len() > 0 {
+        for pi in 0..st.pending_tools.len() {
+            if st.pending_tools[pi].id == effective_id {
+                effective_id = ""
+                break
+            }
+        }
+    }
+    ggl_close_reasoning(mut st, mut out)
+    ggl_close_text(mut st, mut out)
+    st.pending_tools.push(BufferedToolCall { id: effective_id, name, arguments_json, thought_signature })
+}
+
+priv enum GglDecodedPart {
+    FunctionCall { call: BufferedToolCall },
+    Text { thought: bool, text: str, signature: Option<str> },
+}
+
+priv fn ggl_decode_parts(
+    pv: std.json.DocNode,
+    trimmed: str,
+    cand_idx: u64,
+) -> Vec<GglDecodedPart> fails { Error } {
+    let decoded: Vec<GglDecodedPart> = []
+    let lossless_root: Option<std.json.Value> = .None
+    let pit: std.json.DocElems = pv.elems()
+    let next_pi: u64 = 0u64
+    while pit.next(pv) is .Some(part) {
+        let pi: u64 = next_pi
+        next_pi += 1u64
+        if !part.is_object() {
+            fail ais_invalid_out("invalid candidate part")
+        }
+        match part.get("functionCall") {
+            .None => (),
+            .Some(fc) => match fc.kind() {
+                .Null => (),
+                .Object => {
+                    let call = ggl_decode_function_call(part, fc, trimmed, cand_idx, pi, mut lossless_root)?
+                    decoded.push(.FunctionCall { call })
+                    continue
+                }
+                .Bool | .Number | .Str | .Array => {
+                    fail ais_invalid_out("functionCall must be a JSON object")
+                }
+            },
+        }
+        let thought: bool = match part.get("thought") {
+            .None => false,
+            .Some(tv) => match tv.kind() {
+                .Null => false,
+                .Bool => tv.as_bool() ?? false,
+                .Number | .Str | .Array | .Object => {
+                    fail ais_invalid_out("invalid thought field type")
+                }
+            },
+        }
+        let signature: Option<str> = ggl_opt_thought_sig(part)?
+        let text_opt: Option<str> = ais_doc_opt_str_strict(part, "text", "text part")?
+        decoded.push(.Text { thought, text: text_opt ?? "", signature })
+    }
+    decoded
+}
+
+priv fn ggl_emit_part(
+    mut st: GoogleStreamState,
+    move part: GglDecodedPart,
+    mut out: Vec<StreamEvent>,
+) {
+    match part {
+        .FunctionCall { call } => {
+            ggl_commit_function_call(mut st, move call, mut out)
+        }
+        .Text { thought, text, signature } => {
+            if thought {
+                if st.text_open || st.text_sig.is_some() {
+                    if !st.text_open && st.reasoning_open {
+                        ggl_close_reasoning(mut st, mut out)
+                    }
+                    ggl_close_text(mut st, mut out)
+                }
+                if st.reasoning_sig.is_some() && (signature.is_some() || text.len() > 0) {
+                    ggl_close_reasoning(mut st, mut out)
+                }
+                if !st.reasoning_open {
+                    st.reasoning_open = true
+                    st.reasoning_sig = .None
+                    out.push(StreamEvent.ReasoningStart { id: "r_0" })
+                }
+                if signature is .Some(sig) {
+                    st.reasoning_sig = .Some(sig)
+                }
+                if text.len() > 0 {
+                    out.push(StreamEvent.ReasoningDelta { id: "r_0", text, field: "reasoning_content" })
+                }
+            } else {
+                if st.text_sig.is_some() && (signature.is_some() || text.len() > 0) {
+                    ggl_close_reasoning(mut st, mut out)
+                    ggl_close_text(mut st, mut out)
+                }
+                if signature is .Some(sig) {
+                    st.text_sig = .Some(sig)
+                }
+                if text.len() > 0 {
+                    ggl_close_reasoning(mut st, mut out)
+                    if !st.text_open {
+                        st.text_open = true
+                        out.push(StreamEvent.TextStart { id: "t_0" })
+                    }
+                    out.push(StreamEvent.TextDelta { id: "t_0", text })
+                }
+            }
+        }
+    }
+}
+
+priv fn ggl_finish_frame(
+    mut st: GoogleStreamState,
+    root: std.json.DocNode,
+    finish_raw: Option<str>,
+    finish_msg: Option<str>,
+    cand_idx: u64,
+    parts_opt: Option<std.json.DocNode>,
+    trimmed: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    if finish_raw is .Some(raw) {
+        if raw == "MALFORMED_FUNCTION_CALL" || raw == "UNEXPECTED_TOOL_CALL" || raw == "MALFORMED_RESPONSE" {
+            fail Error { kind: .IncompleteStream, message: raw.clone(), retryable: true }
+        }
+        if raw == "NO_IMAGE" || raw == "TOO_MANY_TOOL_CALLS" || raw == "MISSING_THOUGHT_SIGNATURE" {
+            fail ais_invalid_out(raw)
+        }
+    }
+    let already_terminal: bool = st.finish_reason.is_some()
+    if already_terminal {
+        if finish_raw is .Some(raw) {
+            if raw != st.raw_finish {
+                fail ais_invalid_out("conflicting terminal finishReason")
+            }
+        }
+        if ggl_parts_nonempty(parts_opt) {
+            fail ais_invalid_out("content after terminal finishReason")
+        }
+    }
+    let decoded_parts: Vec<GglDecodedPart> = []
+    if !already_terminal {
+        if parts_opt is .Some(pv) {
+            decoded_parts = ggl_decode_parts(pv, trimmed, cand_idx)?
+        }
+    }
+    let um_opt: Option<std.json.DocNode> = ais_doc_opt_obj(root, "usageMetadata", "usageMetadata")?
+    stream_ensure_step(mut st.step_started, mut out)
+    let frame_cost: Option<f64> = ais_doc_opt_copilot_cost(root)
+    if um_opt is .Some(um) {
+        ggl_apply_usage(mut st, um, frame_cost)
+    } else {
+        ggl_apply_cost_opt(mut st, frame_cost)
+    }
+    if already_terminal { return }
+    for part in move decoded_parts {
+        ggl_emit_part(mut st, move part, mut out)
+    }
+    if finish_msg is .Some(msg) {
+        st.finish_message = .Some(msg.clone())
+    }
+    if finish_raw is .Some(raw) {
+        let mapped: FinishReason = match raw {
+            "STOP" => if st.pending_tools.len() > 0 { .ToolCalls } else { .Stop },
+            "MAX_TOKENS" => .Length,
+            _ => if ais_is_google_finish_filter_code(raw) { .ContentFilter } else { .Unknown },
+        }
+        st.raw_finish = raw.clone()
+        st.finish_reason = .Some(mapped)
+    }
+}
+
+priv fn GoogleStreamState.feed_frame(mut st: GoogleStreamState, trimmed: str, mut out: Vec<StreamEvent>) fails { Error } {
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => fail ais_invalid_out("invalid SSE JSON"),
+    }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        fail ais_invalid_out("SSE frame must be a JSON object")
+    }
+    let err_msg_opt: Option<str> = match root.get("error") {
+        .None => .None,
+        .Some(ev) => if ev.is_null() {
+            .None
+        } else {
+            let msg: str = match ais_doc_opt_str(ev, "message") {
+                .Some(s) => if s.len() > 0u64 { s } else { "provider error" },
+                .None => "provider error",
+            }
+            .Some(msg)
+        },
+    }
+    if err_msg_opt is .Some(emsg) {
+        fail ais_classify_sse_error(root.to_value(), trimmed, emsg)
+    }
+    if root.get("promptFeedback") is .Some(pf) {
+        if pf.get("blockReason") is .Some(br) {
+            if ais_doc_trim_str(br) is .Some(bt) {
+                fail ais_content_filter(bt)
+            }
+        }
+    }
+    let finish_raw: Option<str> = .None
+    let finish_msg: Option<str> = .None
+    let cand_idx: u64 = 0u64
+    if root.get("candidates") is .Some(cands) {
+        if ggl_parse_cand0(cands)? is .Some(ci) {
+            cand_idx = ci
+            if cands.at(ci) is .Some(cand) {
+                finish_raw = ggl_parse_finish_reason(cand)?
+                finish_msg = ggl_parse_finish_message(cand)?
+                if cand.get("content") is .Some(content) {
+                    match content.kind() {
+                        .Null => (),
+                        .Object => {
+                            if content.get("parts") is .Some(parts) {
+                                match parts.kind() {
+                                    .Null => (),
+                                    .Array => {
+                                        ggl_finish_frame(mut st, root, finish_raw, finish_msg, cand_idx, .Some(parts), trimmed, mut out)?
+                                        return
+                                    }
+                                    .Bool | .Number | .Str | .Object => {
+                                        fail ais_invalid_out("candidate content.parts must be an array")
+                                    }
+                                }
+                            }
+                        }
+                        .Bool | .Number | .Str | .Array => {
+                            fail ais_invalid_out("candidate content must be an object")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ggl_finish_frame(mut st, root, finish_raw, finish_msg, cand_idx, .None, trimmed, mut out)?
+}
+
+pub fn google_feed_data(mut st: GoogleStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    let trimmed: view str = data.trim_view()
+    if trimmed.len() == 0 { return }
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    if st.finished {
+        fail ais_invalid_out("stream already finished")
+    }
+    let err_opt: Option<Error> = try {
+        st.feed_frame(trimmed, mut out)?
+        .None
+    } catch { e => .Some(e) }
+    if err_opt is .Some(err) {
+        st.failed_error = .Some(ais_copy_error(err))
+        st.pending_tools.clear()
+        fail err
+    }
+}
+
+pub fn google_finish(mut st: GoogleStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    if st.finished { return }
+    let require_reason: bool = mode is .RequireReason
+    if require_reason {
+        if st.failed_error is .Some(prev) {
+            fail ais_copy_error(prev)
+        }
+        if st.finish_reason.is_none() {
+            fail Error { kind: .IncompleteStream, message: "missing finish_reason", retryable: true }
+        }
+    }
+    let failed: bool = st.failed_error.is_some()
+    st.finished = true
+    ggl_close_reasoning(mut st, mut out)
+    ggl_close_text(mut st, mut out)
+    let allow_tools: bool = !failed && require_reason && ais_reason_allows_tools(st.finish_reason)
+    let has_tools: bool = st.pending_tools.len() > 0
+    if allow_tools && has_tools {
+        let used_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+        for ti in 0..st.pending_tools.len() {
+            if st.pending_tools[ti].id.len() > 0 {
+                let _ = used_ids.insert(st.pending_tools[ti].id.clone())
+            }
+        }
+        for ti in 0..st.pending_tools.len() {
+            let had_id: bool = st.pending_tools[ti].id.len() > 0
+            let cid: str = if had_id {
+                st.pending_tools[ti].id.clone()
+            } else {
+                let cand: u64 = st.next_call_seq
+                let gen_id: str = "tool_${cand}"
+                while used_ids.contains(gen_id) {
+                    cand = cand.wrapping_add(1)
+                    gen_id = "tool_${cand}"
+                }
+                st.next_call_seq = cand.wrapping_add(1)
+                let _ = used_ids.insert(gen_id.clone())
+                gen_id
+            }
+            let cname: str = st.pending_tools[ti].name.clone()
+            let cargs: str = st.pending_tools[ti].arguments_json.clone()
+            let csig: Option<str> = st.pending_tools[ti].thought_signature.clone()
+            out.push(StreamEvent.ToolCall { id: cid, name: cname, arguments_json: cargs, thought_signature: csig })
+        }
+        st.pending_tools.clear()
+    } else {
+        st.pending_tools.clear()
+    }
+    let base_reason: FinishReason = if failed {
+        .Error
+    } else {
+        st.finish_reason ?? .Stop
+    }
+    let reason: FinishReason = if allow_tools && has_tools && base_reason == .Stop {
+        .ToolCalls
+    } else {
+        base_reason
+    }
+    if !failed && st.finish_reason.is_some() {
+        st.finish_reason = .Some(reason)
+    }
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0, reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+}

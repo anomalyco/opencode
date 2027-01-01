@@ -111,27 +111,32 @@ fn surface<S: 'static>(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
 
 #[inline(never)]
 fn surface_shell(p: &Pal, key: &str, menu: &Menu, hair: f32) -> El {
-    let shadow = |y, blur, spread, light, dark| Shadow {
-        y,
-        blur,
-        spread,
-        color: rune::Color::BLACK.alpha(if p.dark { dark } else { light }),
-        ..Shadow::default()
-    };
-    col()
+    let base = col()
         .key(key)
         .role("menu")
         .label(menu.label.as_str())
         .padding(PAD + hair)
-        .radius(RADIUS)
-        .border(hair, p.border_muted)
-        // Desktop clips its background to the padding box. The translucent stroke sees
-        // the surface under the menu, not another layer of the menu's own opaque fill.
-        .child(el().pin(Some(hair), Some(hair), Some(hair), Some(hair)).radius(RADIUS - hair).fill(p.standard.surface))
-        // `shadow-md`.
-        .box_shadow(shadow(6.0, 12.0, -2.0, 0.075, 0.1))
-        .box_shadow(shadow(4.0, 8.0, -2.0, 0.075, 0.15))
-        .box_shadow(shadow(1.0, 2.0, 0.0, 0.1, 0.15))
+        .radius(RADIUS);
+    let shell = if crate::glass::is_active() {
+        crate::glass::apply(base, crate::glass::GlassTier::Menu)
+    } else {
+        let shadow = |y, blur, spread, light, dark| Shadow {
+            y,
+            blur,
+            spread,
+            color: rune::Color::BLACK.alpha(if p.dark { dark } else { light }),
+            ..Shadow::default()
+        };
+        base.border(hair, p.border_muted)
+            // Desktop clips its background to the padding box. The translucent stroke sees
+            // the surface under the menu, not another layer of the menu's own opaque fill.
+            .child(el().pin(Some(hair), Some(hair), Some(hair), Some(hair)).radius(RADIUS - hair).fill(p.standard.surface))
+            // `shadow-md`.
+            .box_shadow(shadow(6.0, 12.0, -2.0, 0.075, 0.1))
+            .box_shadow(shadow(4.0, 8.0, -2.0, 0.075, 0.15))
+            .box_shadow(shadow(1.0, 2.0, 0.0, 0.1, 0.15))
+    };
+    shell
         .transition(rune::Transition::none())
         .motion(rune::Spring::NONE)
         .instant_changes()

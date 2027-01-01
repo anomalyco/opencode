@@ -4,10 +4,10 @@ import {
   ai,
   type AssistantMessage,
   type FinishReason,
-  type LanguageModel,
-  type LLMRequestInput,
+  type Model,
+  type TextRequestInput,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Media,
   Message,
   ToolDefinition,
@@ -63,7 +63,7 @@ export const weatherRuntimeTool = tool({
 })
 
 export const weatherToolLoopRequest = (input: {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly system?: string
   readonly maxTokens?: number
   readonly temperature?: number | false
@@ -78,7 +78,7 @@ export const weatherToolLoopRequest = (input: {
   })
 
 export const goldenWeatherToolLoopRequest = (input: {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly maxTokens?: number
   readonly temperature?: number | false
 }) =>
@@ -93,7 +93,7 @@ const restroomImage = () =>
     Effect.map((bytes) => Buffer.from(bytes).toString("base64")),
   )
 
-export const runWeatherToolLoop = (request: LLMRequest) =>
+export const runWeatherToolLoop = (request: TextRequest) =>
   ai.loop({ ...request, tools: [weatherRuntimeTool] }).pipe(Stream.runCollect)
 
 export const expectFinish = (events: ReadonlyArray<StreamEvent>, reason: FinishReason) =>
@@ -130,13 +130,13 @@ export const expectGoldenWeatherToolLoop = (events: ReadonlyArray<StreamEvent>) 
 }
 
 export interface GoldenScenarioContext {
-  readonly model: LanguageModel
+  readonly model: Model
   readonly prompt?: string
   readonly maxTokens?: number
   readonly temperature?: number | false
 }
 
-const generate = (request: LLMRequest) => generateResponse(request)
+const generate = (request: TextRequest) => generateResponse(request)
 
 const generation = (context: GoldenScenarioContext, maxTokens: number) =>
   context.temperature === false ? { maxTokens } : { maxTokens, temperature: context.temperature ?? 0 }
@@ -166,9 +166,9 @@ type AssistantStep = {
   readonly system?: string
   readonly maxTokens?: number
   readonly finish?: FinishReason
-  readonly tools?: LLMRequestInput["tools"]
-  readonly toolChoice?: LLMRequestInput["toolChoice"]
-  readonly native?: LLMRequest["native"]
+  readonly tools?: TextRequestInput["tools"]
+  readonly toolChoice?: TextRequestInput["toolChoice"]
+  readonly native?: TextRequest["native"]
   readonly assert?: (response: TestResponse) => void
 }
 type ConversationStep = UserStep | AssistantStep
@@ -246,7 +246,7 @@ const runGeneratedConversation = (context: GoldenScenarioContext, steps: Readonl
         ai.request({
           model: context.model,
           system: step.system,
-          cache: "none",
+          cache: context.model.provider === "google" ? undefined : "none",
           messages,
           tools: step.tools,
           toolChoice: step.toolChoice,

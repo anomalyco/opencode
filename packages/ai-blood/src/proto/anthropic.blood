@@ -1,0 +1,1595 @@
+/// Anthropic Messages streaming wire codec (`namespace ai`, prefix `ant_`).
+namespace ai
+
+@derive(Copy, Eq)
+priv enum AntBlockKind {
+    Text,
+    Thinking,
+    RedactedThinking,
+    ToolUse,
+    ServerToolUse,
+    Ignored,
+    Closed,
+}
+
+@derive(Copy, Eq)
+priv enum AntCloseMode {
+    Complete,
+    Incomplete,
+    StreamEnd,
+}
+
+priv fn AntBlockKind.parse_bytes(s: [u8]) -> Option<AntBlockKind> {
+    if std.bytes.eq(s, "text") { .Some(.Text) }
+    else if std.bytes.eq(s, "thinking") { .Some(.Thinking) }
+    else if std.bytes.eq(s, "redacted_thinking") { .Some(.RedactedThinking) }
+    else if std.bytes.eq(s, "tool_use") { .Some(.ToolUse) }
+    else if std.bytes.eq(s, "server_tool_use") { .Some(.ServerToolUse) }
+    else { .None }
+}
+
+priv struct AntBlock {
+    priv index: u64,
+    priv kind: AntBlockKind,
+    priv id: str,
+    priv name: str,
+    priv buf: std.bytes.Bytes,
+    priv sig: std.bytes.Bytes,
+    priv sig_from_delta: bool = false,
+}
+
+pub struct AnthropicStreamState {
+    priv step_started: bool = false,
+    priv blocks: Vec<AntBlock> = [],
+    priv pending_tool_call: Option<BufferedToolCall> = .None,
+    priv seen_tool_ids: Vec<str> = [],
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv raw_input: u64 = 0,
+    priv explicit_total_tokens: Option<u64> = .None,
+    priv usage: Usage = Usage {},
+    priv failed_error: Option<Error> = .None,
+    priv finished: bool = false,
+}
+
+pub fn AnthropicStreamState.new() -> AnthropicStreamState { AnthropicStreamState {} }
+
+@derive(std.Json)
+priv struct AntCacheControlJson {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty: true) ttl: str,
+}
+
+@derive(std.Json)
+priv struct AntTextBlockJson {
+    @std.Json(rename: "type") kind: str,
+    text: str,
+    @std.Json(omit_empty: true) cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntToolResultJson {
+    @std.Json(rename: "type") kind: str,
+    tool_use_id: str,
+    content: str,
+    @std.Json(omit_empty: true) is_error: Option<bool>,
+    @std.Json(omit_empty: true) priv cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntToolResultBlocksJson {
+    @std.Json(rename: "type") kind: str,
+    tool_use_id: str,
+    @std.Json(raw: true) content: str,
+    @std.Json(omit_empty: true) is_error: Option<bool>,
+    @std.Json(omit_empty: true) priv cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntBase64SourceJson {
+    @std.Json(rename: "type") kind: str,
+    media_type: str,
+    data: str,
+}
+
+@derive(std.Json)
+priv struct AntUrlSourceJson {
+    @std.Json(rename: "type") kind: str,
+    url: str,
+}
+
+@derive(std.Json)
+priv struct AntBase64MediaBlockJson {
+    @std.Json(rename: "type") kind: str,
+    source: AntBase64SourceJson,
+    @std.Json(omit_empty: true) title: str,
+    @std.Json(omit_empty: true) priv cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntUrlMediaBlockJson {
+    @std.Json(rename: "type") kind: str,
+    source: AntUrlSourceJson,
+    @std.Json(omit_empty: true) title: str,
+    @std.Json(omit_empty: true) priv cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntRedactedThinkingJson {
+    @std.Json(rename: "type") kind: str,
+    data: str,
+}
+
+@derive(std.Json)
+priv struct AntThinkingJson {
+    @std.Json(rename: "type") kind: str,
+    thinking: str,
+    signature: str,
+}
+
+@derive(std.Json)
+priv struct AntToolUseJson {
+    @std.Json(rename: "type") kind: str,
+    id: str,
+    name: str,
+    @std.Json(raw: true) input: str,
+    @std.Json(omit_empty: true) priv cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntMsgJson {
+    role: str,
+    @std.Json(raw: true) content: str,
+}
+
+@derive(std.Json)
+priv struct AntToolDefJson {
+    name: str,
+    description: str,
+    @std.Json(raw: true) input_schema: str,
+    @std.Json(omit_empty: true) priv cache_control: Option<AntCacheControlJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntToolChoiceJson {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty: true) name: str,
+    @std.Json(omit_empty: true) disable_parallel_tool_use: Option<bool> = .None,
+}
+
+@derive(std.Json)
+priv struct AnthropicThinkingBindingJson {
+    priv prefix_mismatch_behavior: str,
+}
+
+@derive(std.Json)
+priv struct AntThinkingCfgJson {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty: true) priv budget_tokens: Option<u64> = .None,
+    @std.Json(omit_empty: true) priv display: str = "",
+    @std.Json(omit_empty: true) priv block_binding: Option<AnthropicThinkingBindingJson> = .None,
+}
+
+@derive(std.Json)
+priv struct AntOutputCfgJson {
+    effort: str,
+}
+
+@derive(std.Json)
+priv struct AntMetadataJson {
+    user_id: str,
+}
+
+@derive(std.Json)
+priv struct AntRequestJson {
+    model: str,
+    @std.Json(omit_empty: true) system: Vec<AntTextBlockJson>,
+    @std.Json(raw: true) messages: str,
+    @std.Json(omit_empty: true) tools: Vec<AntToolDefJson>,
+    @std.Json(omit_empty: true) tool_choice: Option<AntToolChoiceJson>,
+    stream: bool,
+    max_tokens: u64,
+    @std.Json(raw: true, omit_empty: true) temperature: str,
+    @std.Json(raw: true, omit_empty: true) top_p: str,
+    @std.Json(omit_empty: true) top_k: Option<u64>,
+    @std.Json(omit_empty: true) stop_sequences: Vec<str>,
+    @std.Json(omit_empty: true) thinking: Option<AntThinkingCfgJson>,
+    @std.Json(omit_empty: true) output_config: Option<AntOutputCfgJson>,
+    @std.Json(omit_empty: true) cache_control: Option<AntCacheControlJson>,
+    @std.Json(omit_empty: true) service_tier: str,
+    @std.Json(omit_empty: true) speed: str,
+    @std.Json(omit_empty: true) metadata: Option<AntMetadataJson>,
+    @std.Json(omit_empty: true) inference_geo: str,
+}
+
+@derive(Copy)
+priv enum AntIdPass {
+    ReserveValid,
+    AssignScrubbed,
+}
+
+priv fn ant_is_id_byte(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '_' || c == '-'
+}
+
+priv fn ant_is_valid_id(s: str) -> bool {
+    for i in 0..s.len() {
+        if !ant_is_id_byte(s.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn ant_scrub_id(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        out.push_byte(if ant_is_id_byte(c) { c } else { '_' })
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ant_record_id(pass: AntIdPass, mut id_map: std.BTreeMap<str, str>, mut used: std.BTreeSet<str>, raw: str) {
+    match pass {
+        .ReserveValid => {
+            if ant_is_valid_id(raw) && !used.contains(raw) {
+                let _ = used.insert(raw.clone())
+            }
+        }
+        .AssignScrubbed => {
+            if ant_is_valid_id(raw) || id_map.contains(raw) { return }
+            let base: str = ant_scrub_id(raw)
+            let wire: str = if !used.contains(base) {
+                base
+            } else {
+                loop (suffix: u64 = 2u64) {
+                    let cand: str = "${base}_${suffix}"
+                    if !used.contains(cand) { break cand }
+                    continue(std.u64.wrapping_add(suffix, 1u64))
+                }
+            }
+            let _ = used.insert(wire.clone())
+            id_map.insert(raw.clone(), wire)
+        }
+    }
+}
+
+priv fn ant_scan_ids(messages: Vec<Message>, pass: AntIdPass, mut id_map: std.BTreeMap<str, str>, mut used: std.BTreeSet<str>) {
+    for mi in 0..messages.len() {
+        match messages[mi].role {
+            .Assistant => {
+                for pi in 0..messages[mi].parts.len() {
+                    if messages[mi].parts[pi] is .ToolCall { id, .. } {
+                        ant_record_id(pass, mut id_map, mut used, id)
+                    }
+                }
+            }
+            .Tool => {
+                for pi in 0..messages[mi].parts.len() {
+                    if messages[mi].parts[pi] is .ToolResult { call_id, .. } {
+                        ant_record_id(pass, mut id_map, mut used, call_id)
+                    }
+                }
+            }
+            .System | .User => (),
+        }
+    }
+}
+
+priv fn ant_build_id_map(messages: Vec<Message>) -> std.BTreeMap<str, str> {
+    let id_map: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    let used: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    ant_scan_ids(messages, .ReserveValid, mut id_map, mut used)
+    ant_scan_ids(messages, .AssignScrubbed, mut id_map, mut used)
+    id_map
+}
+
+priv fn ant_err_message(ev: std.json.DocNode) -> str {
+    if ais_doc_opt_str(ev, "message") is .Some(s) {
+        if s.len() > 0u64 { return s }
+    }
+    if ais_doc_opt_str(ev, "type") is .Some(s) {
+        if s.len() > 0u64 { return s }
+    }
+    ev.as_str() ?? "provider error"
+}
+
+priv fn ant_decode_latin1(bytes: [u8]) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i: u64 in 0u64..bytes.len() {
+        let b: u8 = bytes[i]
+        if b < 128u8 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(192u8 | (b >> 6u8))
+            out.push_byte(128u8 | (b & 63u8))
+        }
+    }
+    let res: Option<str> = try { .Some(out.to_str()?) } catch { std.Malformed { .. } => .None }
+    res
+}
+
+priv fn ant_decode_text_base64(b64: str, charset: str) -> Option<str> {
+    let raw: Vec<u8> = std.bytes.of_str(b64)
+    let out: buf<u8> = std.buf.new<u8>()
+    let ok: bool = try {
+        let _: u64 = std.enc.base64_decode(raw.view_of(), std.enc.Base64.Standard, mut out)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+    if !ok { return .None }
+    let bytes: [u8] = out.view_of()
+    if charset.len() == 0u64 || charset == "utf-8" || charset == "utf8" {
+        let res: Option<str> = try { .Some(std.bytes.to_str(bytes)?) } catch { std.Malformed { .. } => .None }
+        return res
+    }
+    if charset == "us-ascii" || charset == "ascii" {
+        let res: Option<str> = try { .Some(std.bytes.to_str_ascii(bytes)?) } catch { std.Malformed { .. } => .None }
+        return res
+    }
+    if charset == "iso-8859-1" || charset == "iso_8859-1" || charset == "latin1" || charset == "latin-1" || charset == "l1" {
+        return ant_decode_latin1(bytes)
+    }
+    .None
+}
+
+priv fn ant_encode_media_block(media: MediaPart, cache_hint: Option<CacheHint>) -> Option<str> {
+    let inline_mt: str = ""
+    let inline_b64: str = ""
+    let inline_cs: str = ""
+    let inline_src: AisInlineMedia = ais_media_inline(media)
+    match inline_src {
+        .Inline { media_type, data_base64, charset } => {
+            inline_mt = media_type
+            inline_b64 = data_base64
+            inline_cs = charset
+        }
+        .Invalid => return .None,
+        .Absent => (),
+    }
+    let eff_mt: str = if inline_b64.len() > 0u64 { inline_mt } else { media.media_type.clone() }
+    let base: str = ais_media_base_type(eff_mt)
+    let is_text: bool = base.starts_with("text/")
+    let is_doc: bool = base == "application/pdf" || is_text
+    if !base.starts_with("image/") && !is_doc { return .None }
+    let kind: str = if is_doc { "document" } else { "image" }
+    let title: str = if is_doc { ais_opt_str_or_empty(media.filename) } else { "" }
+    if inline_b64.len() > 0u64 {
+        if is_text {
+            // Anthropic base64 document sources accept only application/pdf; text/* uses PlainTextSource.
+            let .Some(decoded) = ant_decode_text_base64(inline_b64, inline_cs) else { return .None }
+            let item = AntBase64MediaBlockJson {
+                kind,
+                source: AntBase64SourceJson {
+                    kind: "text",
+                    media_type: "text/plain",
+                    data: decoded,
+                },
+                title,
+                cache_control: AntCacheControlJson.from_hint(cache_hint),
+            }
+            return .Some(std.json.encode<AntBase64MediaBlockJson>(item))
+        }
+        let item = AntBase64MediaBlockJson {
+            kind,
+            source: AntBase64SourceJson {
+                kind: "base64",
+                media_type: base,
+                data: inline_b64,
+            },
+            title,
+            cache_control: AntCacheControlJson.from_hint(cache_hint),
+        }
+        return .Some(std.json.encode<AntBase64MediaBlockJson>(item))
+    }
+    if is_text { return .None }
+    let ref_url: str = ais_media_http_url(media)
+    if ref_url.len() > 0u64 {
+        let item = AntUrlMediaBlockJson {
+            kind,
+            source: AntUrlSourceJson { kind: "url", url: ref_url },
+            title,
+            cache_control: AntCacheControlJson.from_hint(cache_hint),
+        }
+        return .Some(std.json.encode<AntUrlMediaBlockJson>(item))
+    }
+    .None
+}
+
+priv const ANT_EMPTY_ERROR_CONTENT: str = "Tool call failed"
+
+priv fn ant_deferred_error_label(wire_id: str, tool_name: str) -> str {
+    if tool_name.len() > 0u64 {
+        return "Attached media from failed tool call ${tool_name} (${wire_id}):"
+    }
+    "Attached media from failed tool call (${wire_id}):"
+}
+
+priv struct HeldSystemUpdate {
+    priv text: str,
+    priv cache_hint: Option<CacheHint> = .None,
+}
+
+priv fn HeldSystemUpdate.from_message(
+    parts: Vec<Part>,
+    cache_layout: CacheLayout,
+    mi: u64,
+) -> Option<HeldSystemUpdate> {
+    let text = ais_wrap_system_update(parts)
+    if text.len() == 0u64 { return .None }
+    let cache_hint: Option<CacheHint> = .None
+    for pi in 0u64..parts.len() {
+        if parts[pi] is .Text {
+            if cache_layout.part_hint(mi, pi) is .Some(hint) {
+                cache_hint = .Some(hint)
+            }
+        }
+    }
+    .Some(HeldSystemUpdate { text, cache_hint })
+}
+
+priv fn ant_push_update_turn(
+    mut msgs_b: std.bytes.Bytes,
+    updates: Vec<HeldSystemUpdate>,
+    mut remaining_cache: u64,
+) {
+    if updates.len() > 0u64 {
+        let upd_b = std.bytes.Bytes.with_capacity(64)
+        for ui in 0u64..updates.len() {
+            let cc = AntCacheControlJson.take(updates[ui].cache_hint, mut remaining_cache)
+            let blk = AntTextBlockJson {
+                kind: "text",
+                text: updates[ui].text.clone(),
+                cache_control: cc,
+            }
+            ais_push_json_item(mut upd_b, std.json.encode<AntTextBlockJson>(blk))
+        }
+        let msg = AntMsgJson { role: "user", content: ais_wrap_array(mut upd_b) }
+        ais_push_json_item(mut msgs_b, std.json.encode<AntMsgJson>(msg))
+    }
+}
+
+priv fn ant_encode_tool_result(
+    wire_id: str,
+    tool_name: str,
+    content: str,
+    is_error: bool,
+    parts: Vec<ToolResultPart>,
+    cache_hint: Option<CacheHint>,
+    mut deferred: Vec<str>,
+) -> str {
+    let err_opt: Option<bool> = if is_error { .Some(true) } else { .None }
+    if parts.len() > 0u64 && ais_tool_result_has_media(parts) {
+        if is_error {
+            // Anthropic Messages API returns HTTP 400 when a tool_result with is_error: true
+            // contains non-text blocks (all content blocks must be type `text`, so `image` and
+            // `document` blocks are rejected). Emit encoded media as labeled sibling blocks
+            // after all tool_result blocks in the enclosing user turn to preserve attribution.
+            let labeled: bool = false
+            for rpi: u64 in 0u64..parts.len() {
+                if parts[rpi] is .Media { media } {
+                    if ant_encode_media_block(media, .None) is .Some(raw) {
+                        if !labeled {
+                            let label: str = ant_deferred_error_label(wire_id, tool_name)
+                            deferred.push(std.json.encode<AntTextBlockJson>(AntTextBlockJson { kind: "text", text: label }))
+                            labeled = true
+                        }
+                        deferred.push(raw)
+                    }
+                }
+            }
+        } else {
+            let blocks_b = std.bytes.Bytes.with_capacity(128)
+            let encoded_media: bool = false
+            if content.len() > 0u64 {
+                ais_push_json_item(mut blocks_b, std.json.encode<AntTextBlockJson>(AntTextBlockJson { kind: "text", text: content.clone() }))
+            }
+            for rpi: u64 in 0u64..parts.len() {
+                match parts[rpi] {
+                    .Text { text } => {
+                        if text.len() > 0u64 {
+                            ais_push_json_item(mut blocks_b, std.json.encode<AntTextBlockJson>(AntTextBlockJson { kind: "text", text: text.clone() }))
+                        }
+                    }
+                    .Media { media } => {
+                        if ant_encode_media_block(media, .None) is .Some(raw) {
+                            ais_push_json_item(mut blocks_b, raw)
+                            encoded_media = true
+                        }
+                    }
+                }
+            }
+            if encoded_media {
+                let item = AntToolResultBlocksJson {
+                    kind: "tool_result",
+                    tool_use_id: wire_id.clone(),
+                    content: ais_wrap_array(mut blocks_b),
+                    is_error: err_opt,
+                    cache_control: AntCacheControlJson.from_hint(cache_hint),
+                }
+                return std.json.encode<AntToolResultBlocksJson>(item)
+            }
+        }
+    }
+    let content_s: str = ais_tool_result_text(content, parts)
+    if is_error && parts.len() > 0u64 && content_s.trim().len() == 0u64 {
+        // Anthropic rejects empty content when is_error is true; preserve verbatim
+        // pre-patch wire bytes when `parts` is empty.
+        content_s = ANT_EMPTY_ERROR_CONTENT
+    }
+    let item = AntToolResultJson {
+        kind: "tool_result",
+        tool_use_id: wire_id.clone(),
+        content: content_s,
+        is_error: err_opt,
+        cache_control: AntCacheControlJson.from_hint(cache_hint),
+    }
+    std.json.encode<AntToolResultJson>(item)
+}
+
+priv fn ant_ephemeral_cache(ttl: Option<CacheTtl>) -> AntCacheControlJson {
+    let ttl_s: str = match ttl {
+        .Some(t) => t.wire(),
+        .None => "",
+    }
+    AntCacheControlJson { kind: "ephemeral", ttl: ttl_s }
+}
+
+priv fn AntCacheControlJson.from_hint(hint: Option<CacheHint>) -> Option<AntCacheControlJson> {
+    match hint {
+        .Some(h) => .Some(ant_ephemeral_cache(h.ttl)),
+        .None => .None,
+    }
+}
+
+priv fn AntCacheControlJson.take_hint(
+    hint: Option<CacheHint>,
+    mut remaining: u64,
+) -> Option<CacheHint> {
+    let .Some(h) = hint else { return .None }
+    if remaining == 0u64 { return .None }
+    remaining -= 1u64
+    .Some(h)
+}
+
+priv fn AntCacheControlJson.take(
+    hint: Option<CacheHint>,
+    mut remaining: u64,
+) -> Option<AntCacheControlJson> {
+    AntCacheControlJson.from_hint(AntCacheControlJson.take_hint(hint, mut remaining))
+}
+
+priv fn ant_push_text_block(
+    mut content_b: std.bytes.Bytes,
+    text: str,
+    hint: Option<CacheHint>,
+    mut remaining_cache: u64,
+) {
+    if text.trim_view().len() == 0 { return }
+    let cc = AntCacheControlJson.take(hint, mut remaining_cache)
+    let blk = AntTextBlockJson {
+        kind: "text",
+        text: text.clone(),
+        cache_control: cc,
+    }
+    ais_push_json_item(mut content_b, std.json.encode<AntTextBlockJson>(blk))
+}
+
+priv fn AntThinkingCfgJson.from_request(req: Request) -> Option<AntThinkingCfgJson> {
+    let .Some(cfg) = resolve_anthropic_thinking(req) else { return .None }
+    let binding: Option<AnthropicThinkingBindingJson> = if cfg.block_binding {
+        .Some(AnthropicThinkingBindingJson {
+            prefix_mismatch_behavior: "drop_block",
+        })
+    } else {
+        .None
+    }
+    match cfg.mode {
+        .Adaptive => .Some(AntThinkingCfgJson {
+            kind: "adaptive",
+            display: cfg.display.clone(),
+            block_binding: binding,
+        }),
+        .Enabled { budget_tokens } => .Some(AntThinkingCfgJson {
+            kind: "enabled",
+            budget_tokens: .Some(budget_tokens),
+            display: cfg.display.clone(),
+            block_binding: binding,
+        }),
+    }
+}
+
+pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
+    let _ = config
+    let id_map: std.BTreeMap<str, str> = ant_build_id_map(req.messages)
+    // Allocate inline cache breakpoints in invalidation order: tools -> system -> messages.
+    let cache_layout = resolve_request_cache(req, ExplicitCache.all())
+    let remaining_cache = effective_cache_budget(req)
+    let tools: Vec<AntToolDefJson> = []
+    let tool_choice: Option<AntToolChoiceJson> = .None
+    if req.tools.len() > 0 {
+        for ti in 0..req.tools.len() {
+            let cc = AntCacheControlJson.take(cache_layout.tool_hint(ti), mut remaining_cache)
+            tools.push(AntToolDefJson {
+                name: req.tools[ti].name.clone(),
+                description: req.tools[ti].description.clone(),
+                input_schema: ais_raw_json_object(req.tools[ti].parameters_json),
+                cache_control: cc,
+            })
+        }
+        let disable_parallel: Option<bool> = if req.disable_parallel_tool_use {
+            .Some(true)
+        } else {
+            .None
+        }
+        let tc_opt = req.tool_choice.clone()
+        tool_choice = match tc_opt {
+            .Some(.Auto) => .Some(AntToolChoiceJson {
+                kind: "auto",
+                name: "",
+                disable_parallel_tool_use: disable_parallel,
+            }),
+            // Anthropic omits `disable_parallel_tool_use` on `type: "none"`.
+            .Some(.Disabled) => .Some(AntToolChoiceJson { kind: "none", name: "" }),
+            .Some(.Required) => .Some(AntToolChoiceJson {
+                kind: "any",
+                name: "",
+                disable_parallel_tool_use: disable_parallel,
+            }),
+            .Some(.Named { name }) => .Some(AntToolChoiceJson {
+                kind: "tool",
+                name,
+                disable_parallel_tool_use: disable_parallel,
+            }),
+            .None => if req.disable_parallel_tool_use {
+                .Some(AntToolChoiceJson {
+                    kind: "auto",
+                    name: "",
+                    disable_parallel_tool_use: .Some(true),
+                })
+            } else {
+                .None
+            },
+        }
+    }
+    let system: Vec<AntTextBlockJson> = []
+    let system_hints: Vec<Option<CacheHint>> = []
+    if req.system.len() > 0 {
+        system.push(AntTextBlockJson { kind: "text", text: req.system.clone() })
+        system_hints.push(cache_layout.system_hint(0u64))
+    }
+    let mi = 0u64
+    while mi < req.messages.len() && req.messages[mi].role == .System {
+        for pi in 0..req.messages[mi].parts.len() {
+            let part = req.messages[mi].parts[pi].clone()
+            match part {
+                .Text { text, .. } => {
+                    if text.len() > 0 {
+                        system.push(AntTextBlockJson { kind: "text", text })
+                        system_hints.push(cache_layout.part_hint(mi, pi))
+                    }
+                },
+                .Reasoning | .ToolCall | .ToolResult | .Media => (),
+            }
+        }
+        mi += 1u64
+    }
+    for si in 0u64..system.len() {
+        system[si].cache_control = AntCacheControlJson.take(system_hints[si], mut remaining_cache)
+    }
+    let msgs_b = std.bytes.Bytes.with_capacity(256)
+    let after_tool_call: bool = false
+    let held_updates: Vec<HeldSystemUpdate> = []
+    while mi < req.messages.len() {
+        match req.messages[mi].role {
+            .Tool => {
+                let tool_b = std.bytes.Bytes.with_capacity(128)
+                let deferred: Vec<str> = []
+                let mj: u64 = mi
+                // Hold intervening System updates until all contiguous tool_result blocks
+                // finish, then emit them as escaped user content after the tool-result turn.
+                while mj < req.messages.len() && (req.messages[mj].role == .Tool || req.messages[mj].role == .System) {
+                    if req.messages[mj].role == .System {
+                        if HeldSystemUpdate.from_message(req.messages[mj].parts, cache_layout, mj) is .Some(upd) {
+                            held_updates.push(upd)
+                        }
+                    } else {
+                        for pi in 0..req.messages[mj].parts.len() {
+                            match req.messages[mj].parts[pi] {
+                                .ToolResult { call_id, tool_name, content, is_error, parts } => {
+                                    let wire_id = id_map.get_cloned(call_id) ?? call_id.clone()
+                                    let hint = AntCacheControlJson.take_hint(
+                                        cache_layout.part_hint(mj, pi),
+                                        mut remaining_cache,
+                                    )
+                                    let raw = ant_encode_tool_result(
+                                        wire_id,
+                                        tool_name,
+                                        content,
+                                        is_error,
+                                        parts,
+                                        hint,
+                                        mut deferred,
+                                    )
+                                    ais_push_json_item(mut tool_b, raw)
+                                },
+                                .Text | .Reasoning | .ToolCall | .Media => (),
+                            }
+                        }
+                    }
+                    mj += 1
+                }
+                for di: u64 in 0u64..deferred.len() {
+                    ais_push_json_item(mut tool_b, deferred[di])
+                }
+                if tool_b.len() > 0 {
+                    let msg = AntMsgJson { role: "user", content: ais_wrap_array(mut tool_b) }
+                    ais_push_json_item(mut msgs_b, std.json.encode<AntMsgJson>(msg))
+                }
+                ant_push_update_turn(mut msgs_b, held_updates, mut remaining_cache)
+                held_updates.clear()
+                after_tool_call = false
+                mi = mj
+            },
+            .Assistant => {
+                let content_b = std.bytes.Bytes.with_capacity(128)
+                let has_tool_call: bool = false
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            ant_push_text_block(
+                                mut content_b,
+                                text,
+                                cache_layout.part_hint(mi, pi),
+                                mut remaining_cache,
+                            )
+                        },
+                        .Reasoning { text, field, signature, protocol } => {
+                            if protocol.len() == 0 || protocol == "anthropic" {
+                                let sig: str = ais_opt_str_or_empty(signature)
+                                if sig.len() > 0 {
+                                    if field == "redacted_thinking" {
+                                        ais_push_json_item(mut content_b, std.json.encode<AntRedactedThinkingJson>(AntRedactedThinkingJson { kind: "redacted_thinking", data: sig }))
+                                    } else {
+                                        ais_push_json_item(mut content_b, std.json.encode<AntThinkingJson>(AntThinkingJson { kind: "thinking", thinking: text.clone(), signature: sig }))
+                                    }
+                                }
+                            }
+                        },
+                        .ToolCall { id, name, arguments_json, .. } => {
+                            has_tool_call = true
+                            let cc = AntCacheControlJson.take(
+                                cache_layout.part_hint(mi, pi),
+                                mut remaining_cache,
+                            )
+                            let item = AntToolUseJson {
+                                kind: "tool_use",
+                                id: id_map.get_cloned(id) ?? id.clone(),
+                                name: name.clone(),
+                                input: ais_raw_json_object(arguments_json),
+                                cache_control: cc,
+                            }
+                            ais_push_json_item(mut content_b, std.json.encode<AntToolUseJson>(item))
+                        },
+                        .ToolResult | .Media => (),
+                    }
+                }
+                if content_b.len() > 0 {
+                    let msg = AntMsgJson { role: "assistant", content: ais_wrap_array(mut content_b) }
+                    ais_push_json_item(mut msgs_b, std.json.encode<AntMsgJson>(msg))
+                    after_tool_call = has_tool_call
+                }
+                mi += 1
+            },
+            .System => {
+                let mj = mi
+                while mj < req.messages.len() && req.messages[mj].role == .System {
+                    if HeldSystemUpdate.from_message(req.messages[mj].parts, cache_layout, mj) is .Some(upd) {
+                        held_updates.push(upd)
+                    }
+                    mj += 1u64
+                }
+                // Hold updates between assistant tool_use and its first tool_result so
+                // tool_result stays immediately adjacent after the assistant turn.
+                let hold_for_tool = after_tool_call
+                    && mj < req.messages.len()
+                    && req.messages[mj].role == .Tool
+                if !hold_for_tool && held_updates.len() > 0u64 {
+                    ant_push_update_turn(mut msgs_b, held_updates, mut remaining_cache)
+                    held_updates.clear()
+                    after_tool_call = false
+                }
+                mi = mj
+            },
+            .User => {
+                let content_b = std.bytes.Bytes.with_capacity(128)
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            ant_push_text_block(
+                                mut content_b,
+                                text,
+                                cache_layout.part_hint(mi, pi),
+                                mut remaining_cache,
+                            )
+                        },
+                        .Media { media } => {
+                            let next_remaining = remaining_cache
+                            let hint = AntCacheControlJson.take_hint(
+                                cache_layout.part_hint(mi, pi),
+                                mut next_remaining,
+                            )
+                            if ant_encode_media_block(media, hint) is .Some(raw) {
+                                remaining_cache = next_remaining
+                                ais_push_json_item(mut content_b, raw)
+                            }
+                        },
+                        .Reasoning | .ToolCall | .ToolResult => (),
+                    }
+                }
+                if content_b.len() > 0 {
+                    let msg = AntMsgJson { role: "user", content: ais_wrap_array(mut content_b) }
+                    ais_push_json_item(mut msgs_b, std.json.encode<AntMsgJson>(msg))
+                    after_tool_call = false
+                }
+                mi += 1
+            },
+        }
+    }
+    let temperature: str = ais_opt_raw_num(req.temperature_raw)
+    let thinking = AntThinkingCfgJson.from_request(req)
+    let output_config: Option<AntOutputCfgJson> = .None
+    if req.reasoning is .Some(r) {
+        if r.effort.len() > 0u64 {
+            output_config = .Some(AntOutputCfgJson { effort: r.effort.clone() })
+        }
+    }
+    let cache_control: Option<AntCacheControlJson> = match req.cache {
+        .Some(c) => if c.top_level_ephemeral { .Some(ant_ephemeral_cache(c.ttl)) } else { .None },
+        .None => .None,
+    }
+    let metadata: Option<AntMetadataJson> = if req.metadata_user_id.len() > 0u64 {
+        .Some(AntMetadataJson { user_id: req.metadata_user_id.clone() })
+    } else {
+        .None
+    }
+    std.json.encode<AntRequestJson>(AntRequestJson {
+        model: req.model.clone(),
+        system,
+        messages: ais_wrap_array(mut msgs_b),
+        tools,
+        tool_choice,
+        stream: true,
+        max_tokens: req.max_tokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS,
+        temperature,
+        top_p: ais_opt_raw_num(req.top_p_raw),
+        top_k: req.top_k,
+        stop_sequences: req.stop_sequences.clone(),
+        thinking,
+        output_config,
+        cache_control,
+        service_tier: req.service_tier.clone(),
+        speed: req.anthropic.speed.clone(),
+        metadata,
+        inference_geo: req.anthropic.inference_geo.clone(),
+    })
+}
+
+priv fn AnthropicStreamState.allows_tool_release(st: AnthropicStreamState) -> bool {
+    match st.finish_reason {
+        .Some(r) => can_finalize_tools(r) && st.raw_finish != "pause_turn",
+        .None => false,
+    }
+}
+
+priv fn AnthropicStreamState.release_pending_tool(
+    mut st: AnthropicStreamState,
+    mut out: Vec<StreamEvent>,
+) {
+    if st.pending_tool_call is .Some(tc) {
+        out.push(.ToolCall {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+            arguments_json: tc.arguments_json.clone(),
+            thought_signature: tc.thought_signature.clone(),
+            provider_executed: tc.provider_executed,
+        })
+    }
+    st.pending_tool_call = .None
+}
+
+priv fn ant_has_str(list: Vec<str>, target: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == target { return true }
+    }
+    false
+}
+
+priv fn ant_req_index(root: std.json.DocNode, err_msg: str) -> u64 fails { Error } {
+    match ais_doc_opt_u64(root, "index") {
+        .Some(idx) => idx,
+        .None => fail ais_invalid_out(err_msg),
+    }
+}
+
+priv fn ant_find_block(st: AnthropicStreamState, idx: u64) -> Option<u64> {
+    for bi in 0..st.blocks.len() {
+        if st.blocks[bi].index == idx && st.blocks[bi].kind != .Closed {
+            return .Some(bi)
+        }
+    }
+    .None
+}
+
+priv fn ant_apply_cost_opt(mut st: AnthropicStreamState, cost_opt: Option<f64>) {
+    if cost_opt is .Some(c) {
+        st.usage.cost_usd = c
+        st.usage.has_cost = true
+    }
+}
+
+priv fn ant_opt_sat_add(acc: Option<u64>, next: Option<u64>) -> Option<u64> {
+    match acc {
+        .Some(a) => match next {
+            .Some(b) => .Some(std.u64.saturating_add(a, b)),
+            .None => .Some(a),
+        },
+        .None => next,
+    }
+}
+
+priv fn ant_opt_thinking(u: std.json.DocNode) -> Option<u64> {
+    let .Some(det) = u.get("output_tokens_details") else { return .None }
+    ais_doc_opt_u64(det, "thinking_tokens")
+}
+
+priv fn ant_apply_usage(mut st: AnthropicStreamState, u: std.json.DocNode, frame_cost: Option<f64>) {
+    let raw_in_opt: Option<u64> = .None
+    let out_opt: Option<u64> = .None
+    let cr_opt: Option<u64> = .None
+    let cw_opt: Option<u64> = .None
+    let th_opt: Option<u64> = .None
+    let used_iterations: bool = false
+    if u.get("iterations") is .Some(iters) {
+        if iters.is_array() && iters.len() > 0 {
+            used_iterations = true
+            let iit: std.json.DocElems = iters.elems()
+            while iit.next(iters) is .Some(item) {
+                raw_in_opt = ant_opt_sat_add(raw_in_opt, ais_doc_opt_u64(item, "input_tokens"))
+                out_opt = ant_opt_sat_add(out_opt, ais_doc_opt_u64(item, "output_tokens"))
+                cr_opt = ant_opt_sat_add(cr_opt, ais_doc_opt_u64(item, "cache_read_input_tokens"))
+                cw_opt = ant_opt_sat_add(cw_opt, ais_doc_opt_u64(item, "cache_creation_input_tokens"))
+                th_opt = ant_opt_sat_add(th_opt, ant_opt_thinking(item))
+            }
+        }
+    }
+    if !used_iterations {
+        raw_in_opt = ais_doc_opt_u64(u, "input_tokens")
+        out_opt = ais_doc_opt_u64(u, "output_tokens")
+        cr_opt = ais_doc_opt_u64(u, "cache_read_input_tokens")
+        cw_opt = ais_doc_opt_u64(u, "cache_creation_input_tokens")
+        th_opt = ant_opt_thinking(u)
+    }
+    let counts_changed: bool = false
+    if raw_in_opt is .Some(v) { st.raw_input = v; counts_changed = true }
+    if out_opt is .Some(v) { st.usage.output_tokens = v; counts_changed = true }
+    if cr_opt is .Some(v) { st.usage.cache_read_tokens = v; counts_changed = true }
+    if cw_opt is .Some(v) { st.usage.cache_write_tokens = v; counts_changed = true }
+    if th_opt is .Some(v) { st.usage.reasoning_tokens = v }
+    let cached: u64 = std.u64.saturating_add(st.usage.cache_read_tokens, st.usage.cache_write_tokens)
+    st.usage.input_tokens = std.u64.saturating_add(st.raw_input, cached)
+    let total_opt: Option<u64> = if used_iterations { .None } else { ais_doc_opt_u64(u, "total_tokens") }
+    if total_opt is .Some(tv) {
+        st.explicit_total_tokens = .Some(tv)
+        st.usage.total_tokens = tv
+    } else if counts_changed || st.explicit_total_tokens.is_none() {
+        st.explicit_total_tokens = .None
+        st.usage.total_tokens = std.u64.saturating_add(st.usage.input_tokens, st.usage.output_tokens)
+    }
+    if ais_doc_opt_cost_f64(u, "cost") is .Some(c) {
+        ant_apply_cost_opt(mut st, .Some(c))
+    } else {
+        ant_apply_cost_opt(mut st, frame_cost)
+    }
+}
+
+priv fn ant_close_block(
+    mut st: AnthropicStreamState,
+    bi: u64,
+    mut out: Vec<StreamEvent>,
+    mode: AntCloseMode,
+) {
+    let kind = st.blocks[bi].kind
+    if kind == .Closed { return }
+    let id = st.blocks[bi].id.clone()
+    let name = st.blocks[bi].name.clone()
+    st.blocks[bi].kind = .Closed
+    match kind {
+        .Closed | .Ignored => (),
+        .Text => out.push(StreamEvent.TextEnd { id }),
+        .Thinking | .RedactedThinking => {
+            let sig_opt: Option<str> = if mode == .Incomplete {
+                .None
+            } else {
+                let sig_s = st.blocks[bi].sig.to_str() ?? ""
+                if sig_s.len() > 0 { .Some(sig_s) } else { .None }
+            }
+            out.push(.ReasoningEnd { id, signature: sig_opt })
+        },
+        .ToolUse | .ServerToolUse => {
+            let is_server = kind == .ServerToolUse
+            if mode == .Complete {
+                let raw_s = st.blocks[bi].buf.to_str() ?? ""
+                let is_ws = ais_is_ascii_ws_only(st.blocks[bi].buf.view_of())
+                let is_valid = !is_ws && ais_is_valid_json_bytes(st.blocks[bi].buf.view_of())
+                if is_ws || is_valid {
+                    let final_args = if is_ws { "{}" } else { raw_s }
+                    // Release any previously held completed call before holding this one.
+                    st.release_pending_tool(mut out)
+                    out.push(.ToolInputEnd {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: .Some(final_args.clone()),
+                    })
+                    st.pending_tool_call = .Some(BufferedToolCall {
+                        id,
+                        name,
+                        arguments_json: final_args,
+                        thought_signature: .None,
+                        provider_executed: is_server,
+                    })
+                } else {
+                    out.push(.ToolInputEnd {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: .None,
+                    })
+                    out.push(.ToolInputError {
+                        id,
+                        name,
+                        raw_input: raw_s,
+                        error: "invalid tool_use input JSON",
+                    })
+                }
+            }
+        },
+    }
+}
+
+priv fn ant_encode_lossless_input(iv: std.json.DocNode, trimmed: str) -> str fails { Error } {
+    if !ais_doc_may_have_float(iv) {
+        return iv.encode()
+    }
+    let .Some(lr) = ais_decode_lossless_frame(trimmed) else {
+        fail ais_invalid_out("invalid SSE JSON")
+    }
+    let .Some(cb_v) = lr.get_view("content_block") else {
+        fail ais_invalid_out("missing content_block")
+    }
+    let .Some(iv_v) = cb_v.get_view("input") else {
+        fail ais_invalid_out("invalid SSE JSON")
+    }
+    iv_v.encode()
+}
+
+priv fn ant_handle_block_start(mut st: AnthropicStreamState, root: std.json.DocNode, trimmed: str, mut out: Vec<StreamEvent>) fails { Error } {
+    if st.finish_reason.is_some() {
+        fail ais_invalid_out("content_block_start after terminal event")
+    }
+    let idx: u64 = ant_req_index(root, "missing content_block_start index")?
+    if ant_find_block(st, idx).is_some() {
+        fail ais_invalid_out("duplicate active content block index")
+    }
+    let .Some(cb) = root.get("content_block") else {
+        fail ais_invalid_out("missing content_block")
+    }
+    if !cb.is_object() {
+        fail ais_invalid_out("invalid content_block")
+    }
+    let .Some(type_node) = cb.get("type") else {
+        fail ais_invalid_out("missing content_block type")
+    }
+    let .Some(kind_s) = type_node.as_str_bytes() else {
+        fail ais_invalid_out("invalid content_block type")
+    }
+    let is_fallback = std.bytes.eq(kind_s, "fallback")
+    if std.bytes.eq(kind_s, "compaction") {
+        let .Some(content_node) = cb.get("content") else {
+            fail ais_invalid_out("missing compaction content")
+        }
+        match content_node.kind() {
+            .Str | .Null => (),
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid compaction content")
+            },
+        }
+    }
+    let bkind = AntBlockKind.parse_bytes(kind_s) ?? .Ignored
+    let bid: str = match bkind {
+        .Text => "t_${idx}",
+        .Thinking | .RedactedThinking => "r_${idx}",
+        .ToolUse => {
+            let raw_id: str = ais_doc_opt_str(cb, "id") ?? ""
+            if raw_id.trim_view().len() == 0 {
+                fail ais_invalid_out("missing or blank tool_use id")
+            }
+            if ant_has_str(st.seen_tool_ids, raw_id) {
+                fail ais_invalid_out("duplicate tool_use id")
+            }
+            raw_id
+        }
+        .ServerToolUse => {
+            let raw_id = ais_doc_opt_str(cb, "id") ?? ""
+            if raw_id.len() == 0 {
+                fail ais_invalid_out("missing or empty server_tool_use id")
+            }
+            raw_id
+        },
+        .Ignored | .Closed => "",
+    }
+    let bname: str = match bkind {
+        .ToolUse => {
+            let raw_name: str = ais_doc_opt_str(cb, "name") ?? ""
+            if raw_name.trim_view().len() == 0 {
+                fail ais_invalid_out("missing or blank tool_use name")
+            }
+            raw_name
+        }
+        .ServerToolUse => match cb.get("name") {
+            .None => "",
+            .Some(nv) => {
+                let .Some(raw_name) = nv.as_str() else {
+                    fail ais_invalid_out("invalid server_tool_use name")
+                }
+                raw_name
+            },
+        },
+        .Text | .Thinking | .RedactedThinking | .Ignored | .Closed => "",
+    }
+    let init_text: Option<std.json.DocNode> = if bkind == .Text {
+        ais_doc_opt_str_node(cb, "text", "text")?
+    } else {
+        .None
+    }
+    let init_sig: Option<std.json.DocNode> = if bkind == .Thinking {
+        ais_doc_opt_str_node(cb, "signature", "signature")?
+    } else {
+        .None
+    }
+    let init_thinking: Option<std.json.DocNode> = if bkind == .Thinking {
+        ais_doc_opt_str_node(cb, "thinking", "thinking")?
+    } else {
+        .None
+    }
+    let init_redacted_data: Option<std.json.DocNode> = if bkind == .RedactedThinking {
+        ais_doc_opt_str_node(cb, "data", "data")?
+    } else {
+        .None
+    }
+    let init_tool_input = if bkind == .ToolUse || bkind == .ServerToolUse {
+        match cb.get("input") {
+            .Some(iv) => match iv.kind() {
+                .Object => if iv.len() > 0 { ant_encode_lossless_input(iv, trimmed)? } else { "" },
+                .Null => "",
+                .Bool | .Number | .Str | .Array => ant_encode_lossless_input(iv, trimmed)?,
+            },
+            .None => "",
+        }
+    } else {
+        ""
+    }
+    if is_fallback {
+        st.pending_tool_call = .None
+    } else {
+        stream_ensure_step(mut st.step_started, mut out)
+        st.release_pending_tool(mut out)
+    }
+    if bkind == .ToolUse {
+        st.seen_tool_ids.push(bid.clone())
+    }
+    st.blocks.push(AntBlock {
+        index: idx,
+        kind: bkind,
+        id: bid.clone(),
+        name: bname.clone(),
+        buf: std.bytes.Bytes.new(),
+        sig: std.bytes.Bytes.new(),
+    })
+    let bi: u64 = st.blocks.len() - 1
+    match bkind {
+        .Text => {
+            out.push(StreamEvent.TextStart { id: bid.clone() })
+            if init_text is .Some(txt) {
+                if txt.len() > 0 {
+                    if txt.as_str() is .Some(text) {
+                        out.push(StreamEvent.TextDelta { id: bid, text })
+                    }
+                }
+            }
+        }
+        .Thinking => {
+            if init_sig is .Some(sn) {
+                if sn.as_str_bytes() is .Some(sig_init) {
+                    if sig_init.len() > 0 { st.blocks[bi].sig.push_bytes(sig_init) }
+                }
+            }
+            st.blocks[bi].sig_from_delta = false
+            out.push(StreamEvent.ReasoningStart { id: bid.clone() })
+            if init_thinking is .Some(th) {
+                if th.len() > 0 {
+                    if th.as_str() is .Some(text) {
+                        out.push(StreamEvent.ReasoningDelta { id: bid, text, field: "reasoning_content" })
+                    }
+                }
+            }
+        }
+        .RedactedThinking => {
+            if init_redacted_data is .Some(dn) {
+                if dn.as_str_bytes() is .Some(d) {
+                    st.blocks[bi].sig.push_bytes(d)
+                }
+            }
+            out.push(StreamEvent.ReasoningStart { id: bid, field: "redacted_thinking" })
+        }
+        .ToolUse => {
+            out.push(.ToolInputStart { id: bid.clone(), name: bname.clone() })
+            if init_tool_input.len() > 0 {
+                st.blocks[bi].buf.push_str(init_tool_input)
+                out.push(.ToolInputDelta { id: bid, name: bname, text: init_tool_input })
+            }
+        },
+        .ServerToolUse => {
+            if init_tool_input.len() > 0 {
+                st.blocks[bi].buf.push_str(init_tool_input)
+            }
+            out.push(.ToolInputStart { id: bid, name: bname, provider_executed: true })
+        },
+        .Ignored => {
+            let srv_name: Option<str> = if std.bytes.eq(kind_s, "web_search_tool_result") {
+                .Some("web_search")
+            } else if std.bytes.eq(kind_s, "code_execution_tool_result") {
+                .Some("code_execution")
+            } else if std.bytes.eq(kind_s, "web_fetch_tool_result") {
+                .Some("web_fetch")
+            } else {
+                .None
+            }
+            if srv_name is .Some(rname) {
+                let rid = ais_doc_opt_str(cb, "tool_use_id") ?? ""
+                let (cjson, is_err) = match cb.get("content") {
+                    .Some(cv) => {
+                        let err_type = if cv.is_object() { ais_doc_opt_str(cv, "type") ?? "" } else { "" }
+                        (cv.encode(), err_type.ends_with("_tool_result_error"))
+                    },
+                    .None => ("null", false),
+                }
+                let rtag = if is_err { "error" } else { "json" }
+                out.push(.ToolResult {
+                    id: rid,
+                    name: rname,
+                    result_json: "{\"type\":\"${rtag}\",\"value\":${cjson}}",
+                    is_error: is_err,
+                    provider_executed: true,
+                })
+            }
+        },
+        .Closed => (),
+    }
+}
+
+priv fn ant_handle_block_delta_typed(mut st: AnthropicStreamState, bi: u64, delta: std.json.DocNode, dtype: [u8], mut out: Vec<StreamEvent>) fails { Error } {
+    let bkind: AntBlockKind = st.blocks[bi].kind
+    if std.bytes.eq(dtype, "text_delta") {
+        match bkind {
+            .Text => {
+                let txt_opt: Option<std.json.DocNode> = ais_doc_opt_str_node(delta, "text", "text")?
+                stream_ensure_step(mut st.step_started, mut out)
+                if txt_opt is .Some(txt) {
+                    if txt.len() > 0 {
+                        if txt.as_str() is .Some(text) {
+                            out.push(StreamEvent.TextDelta { id: st.blocks[bi].id.clone(), text })
+                        }
+                    }
+                }
+            }
+            .Ignored => (),
+            .Thinking | .RedactedThinking | .ToolUse | .ServerToolUse | .Closed => {
+                fail ais_invalid_out("text_delta for non-text block")
+            }
+        }
+    } else if std.bytes.eq(dtype, "thinking_delta") {
+        match bkind {
+            .Thinking => {
+                let th_opt: Option<std.json.DocNode> = ais_doc_opt_str_node(delta, "thinking", "thinking")?
+                stream_ensure_step(mut st.step_started, mut out)
+                if th_opt is .Some(th) {
+                    if th.len() > 0 {
+                        if th.as_str() is .Some(text) {
+                            out.push(StreamEvent.ReasoningDelta { id: st.blocks[bi].id.clone(), text, field: "reasoning_content" })
+                        }
+                    }
+                }
+            }
+            .Ignored => (),
+            .Text | .RedactedThinking | .ToolUse | .ServerToolUse | .Closed => {
+                fail ais_invalid_out("thinking_delta for non-thinking block")
+            }
+        }
+    } else if std.bytes.eq(dtype, "input_json_delta") {
+        match bkind {
+            .ToolUse | .ServerToolUse => {
+                let pj_opt: Option<std.json.DocNode> = ais_doc_opt_str_node(delta, "partial_json", "partial_json")?
+                stream_ensure_step(mut st.step_started, mut out)
+                if pj_opt is .Some(pj) {
+                    if pj.len() > 0 {
+                        if pj.as_str() is .Some(pjs) {
+                            st.blocks[bi].buf.push_str(pjs)
+                            out.push(StreamEvent.ToolInputDelta { id: st.blocks[bi].id.clone(), name: st.blocks[bi].name.clone(), text: pjs })
+                        }
+                    }
+                }
+            }
+            .Ignored => (),
+            .Text | .Thinking | .RedactedThinking | .Closed => {
+                fail ais_invalid_out("input_json_delta for non-tool block")
+            }
+        }
+    } else if std.bytes.eq(dtype, "signature_delta") {
+        match bkind {
+            .Thinking => {
+                let sig_opt: Option<std.json.DocNode> = ais_doc_opt_str_node(delta, "signature", "signature")?
+                if sig_opt is .Some(sig) {
+                    stream_ensure_step(mut st.step_started, mut out)
+                    if !st.blocks[bi].sig_from_delta {
+                        st.blocks[bi].sig.clear()
+                        st.blocks[bi].sig_from_delta = true
+                    }
+                    if sig.as_str_bytes() is .Some(sb) {
+                        st.blocks[bi].sig.push_bytes(sb)
+                    }
+                }
+            }
+            .Ignored => (),
+            .Text | .RedactedThinking | .ToolUse | .ServerToolUse | .Closed => {
+                fail ais_invalid_out("signature_delta for non-thinking block")
+            }
+        }
+    }
+}
+
+priv fn ant_handle_block_delta(mut st: AnthropicStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    if st.finish_reason.is_some() {
+        fail ais_invalid_out("content_block_delta after terminal event")
+    }
+    let idx: u64 = ant_req_index(root, "missing content_block_delta index")?
+    let .Some(delta) = root.get("delta") else {
+        fail ais_invalid_out("missing content_block_delta delta")
+    }
+    if !delta.is_object() {
+        fail ais_invalid_out("invalid content_block_delta delta")
+    }
+    let .Some(bi) = ant_find_block(st, idx) else {
+        fail ais_invalid_out("content_block_delta for unknown or closed index")
+    }
+    match delta.get("type") {
+        .Some(tn) => match tn.as_str_bytes() {
+            .Some(dtype) => ant_handle_block_delta_typed(mut st, bi, delta, dtype, mut out)?,
+            .None => ant_handle_block_delta_typed(mut st, bi, delta, "", mut out)?,
+        },
+        .None => ant_handle_block_delta_typed(mut st, bi, delta, "", mut out)?,
+    }
+}
+
+priv fn ant_handle_message_delta(mut st: AnthropicStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let .Some(delta) = root.get("delta") else {
+        fail ais_invalid_out("missing message_delta delta")
+    }
+    if !delta.is_object() {
+        fail ais_invalid_out("invalid message_delta delta")
+    }
+    let stop_opt: Option<str> = match delta.get("stop_reason") {
+        .None => .None,
+        .Some(sv) => match sv.kind() {
+            .Null => .None,
+            .Str => ais_doc_trim_str(sv),
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid stop_reason type")
+            }
+        },
+    }
+    let has_stop_reason = false
+    if stop_opt is .Some(raw) {
+        if st.finish_reason.is_some() {
+            if raw != st.raw_finish {
+                fail ais_invalid_out("conflicting terminal stop_reason")
+            }
+        } else {
+            let mapped: FinishReason = match raw {
+                "end_turn" | "stop_sequence" | "pause_turn" => .Stop,
+                "max_tokens" | "model_context_window_exceeded" => .Length,
+                "tool_use" => .ToolCalls,
+                "refusal" => .ContentFilter,
+                "schema_enforcement_failed" => .Error,
+                _ => .Unknown,
+            }
+            st.raw_finish = raw.clone()
+            st.finish_reason = .Some(mapped)
+            if raw == "schema_enforcement_failed" {
+                fail Error {
+                    kind: .IncompleteStream,
+                    message: "Anthropic Messages stopped with schema_enforcement_failed",
+                    retryable: true,
+                }
+            }
+            has_stop_reason = true
+        }
+    }
+    stream_ensure_step(mut st.step_started, mut out)
+    if has_stop_reason {
+        if st.allows_tool_release() {
+            st.release_pending_tool(mut out)
+        } else {
+            st.pending_tool_call = .None
+        }
+    }
+    let frame_cost: Option<f64> = ais_doc_opt_copilot_cost(root)
+    if root.get("usage") is .Some(uv) {
+        if uv.is_object() {
+            ant_apply_usage(mut st, uv, frame_cost)
+        } else {
+            ant_apply_cost_opt(mut st, frame_cost)
+        }
+    } else {
+        ant_apply_cost_opt(mut st, frame_cost)
+    }
+}
+
+priv fn ant_feed_typed(mut st: AnthropicStreamState, root: std.json.DocNode, trimmed: str, typ: [u8], mut out: Vec<StreamEvent>) fails { Error } {
+    let err_msg_opt: Option<str> = match root.get("error") {
+        .None => .None,
+        .Some(ev) => if ev.is_null() { .None } else { .Some(ant_err_message(ev)) },
+    }
+    if std.bytes.eq(typ, "error") || err_msg_opt.is_some() {
+        let fallback: str = err_msg_opt ?? "provider error"
+        let emsg: str = match ais_doc_opt_str(root, "message") {
+            .Some(s) => if s.len() > 0u64 { s } else { fallback },
+            .None => fallback,
+        }
+        fail ais_classify_sse_error(root.to_value(), trimmed, emsg)
+    }
+    if std.bytes.eq(typ, "ping") { return }
+    if std.bytes.eq(typ, "content_block_delta") {
+        ant_handle_block_delta(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "content_block_start") {
+        ant_handle_block_start(mut st, root, trimmed, mut out)?
+    } else if std.bytes.eq(typ, "content_block_stop") {
+        if st.finish_reason.is_some() {
+            fail ais_invalid_out("content_block_stop after terminal event")
+        }
+        let idx: u64 = ant_req_index(root, "missing content_block_stop index")?
+        let incomplete = match root.get("incomplete") {
+            .None => false,
+            .Some(iv) => match iv.kind() {
+                .Null => false,
+                .Bool => iv.as_bool() ?? false,
+                .Number | .Str | .Array | .Object => {
+                    fail ais_invalid_out("invalid content_block_stop incomplete type")
+                },
+            },
+        }
+        if ant_find_block(st, idx) is .Some(bi) {
+            if st.blocks[bi].kind != .Ignored {
+                stream_ensure_step(mut st.step_started, mut out)
+            }
+            let mode: AntCloseMode = if incomplete { .Incomplete } else { .Complete }
+            ant_close_block(mut st, bi, mut out, mode)
+        }
+    } else if std.bytes.eq(typ, "message_delta") {
+        ant_handle_message_delta(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "message_start") {
+        if st.finish_reason.is_some() {
+            fail ais_invalid_out("message_start after terminal event")
+        }
+        // Repeated pre-terminal message_start merges usage right-biased without re-emitting StepStart.
+        stream_ensure_step(mut st.step_started, mut out)
+        let frame_cost: Option<f64> = ais_doc_opt_copilot_cost(root)
+        if root.get("message") is .Some(msg) {
+            let msg_cost: Option<f64> = match ais_doc_opt_copilot_cost(msg) {
+                .Some(c) => .Some(c),
+                .None => frame_cost,
+            }
+            if msg.get("usage") is .Some(uv) {
+                if uv.is_object() {
+                    ant_apply_usage(mut st, uv, msg_cost)
+                } else {
+                    ant_apply_cost_opt(mut st, msg_cost)
+                }
+            } else {
+                ant_apply_cost_opt(mut st, msg_cost)
+            }
+        } else {
+            ant_apply_cost_opt(mut st, frame_cost)
+        }
+    } else if std.bytes.eq(typ, "message_stop") {
+        stream_ensure_step(mut st.step_started, mut out)
+        ant_apply_cost_opt(mut st, ais_doc_opt_copilot_cost(root))
+    }
+}
+
+priv fn AnthropicStreamState.feed_frame(mut st: AnthropicStreamState, trimmed: str, mut out: Vec<StreamEvent>) fails { Error } {
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => fail ais_invalid_out("invalid SSE JSON"),
+    }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        fail ais_invalid_out("SSE frame must be a JSON object")
+    }
+    match root.get("type") {
+        .Some(tn) => {
+            let .Some(typ) = tn.as_str_bytes() else {
+                fail ais_invalid_out("invalid event type")
+            }
+            ant_feed_typed(mut st, root, trimmed, typ, mut out)?
+        }
+        .None => ant_feed_typed(mut st, root, trimmed, "", mut out)?,
+    }
+}
+
+pub fn anthropic_feed_data(mut st: AnthropicStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    let trimmed: view str = data.trim_view()
+    if trimmed.len() == 0 { return }
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    if st.finished {
+        fail ais_invalid_out("stream already finished")
+    }
+    let err_opt: Option<Error> = try {
+        st.feed_frame(trimmed, mut out)?
+        .None
+    } catch { e => .Some(e) }
+    if err_opt is .Some(err) {
+        st.failed_error = .Some(ais_copy_error(err))
+        st.pending_tool_call = .None
+        fail err
+    }
+}
+
+pub fn anthropic_finish(mut st: AnthropicStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    if st.finished { return }
+    let require_reason: bool = mode is .RequireReason
+    if require_reason {
+        if st.failed_error is .Some(prev) {
+            fail ais_copy_error(prev)
+        }
+        if st.finish_reason.is_none() {
+            fail Error { kind: .IncompleteStream, message: "missing finish_reason", retryable: true }
+        }
+    }
+    let failed: bool = st.failed_error.is_some()
+    st.finished = true
+    if !failed && require_reason && st.allows_tool_release() {
+        st.release_pending_tool(mut out)
+    } else {
+        st.pending_tool_call = .None
+    }
+    for bi in 0..st.blocks.len() {
+        match st.blocks[bi].kind {
+            .Text | .Thinking | .RedactedThinking => {
+                ant_close_block(mut st, bi, mut out, .StreamEnd)
+            },
+            .ToolUse | .ServerToolUse | .Ignored | .Closed => { st.blocks[bi].kind = .Closed },
+        }
+    }
+    let base_reason: FinishReason = if failed {
+        .Error
+    } else {
+        st.finish_reason ?? .Stop
+    }
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0, reason: base_reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason: base_reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+}

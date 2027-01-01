@@ -168,7 +168,9 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
     if let Some(id) = active_desc {
         field = field.active_descendant(id);
     }
+    let glass = opencode_ui::glass::is_active();
     let field = s.wire_search_field(field);
+    let field = if glass && preedit.is_some() { field.opacity(0.0) } else { field };
     let mut search_slot = row().key("picker-search-slot").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(field);
     if let Some(pre) = preedit {
         let (a, b) = pk.search.range();
@@ -181,7 +183,7 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
                 .key("picker-search-preedit")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .center_y()
-                .fill(p.bg_base)
+                .fill(if glass { rune::Color::TRANSPARENT } else { p.bg_base })
                 .transition(Transition::none())
                 .inert()
                 .a11y_hidden()
@@ -198,19 +200,22 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
         );
     }
     let trailing: Vec<El> = s.model_actions().into_iter().map(|a| s.model_action(p, a)).collect();
+    let dlg = col()
+        .key("picker-model")
+        .role("dialog")
+        .a11y_modal()
+        .label_static(opencode_i18n::t!("dialog.model.select.title"))
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(LIST.radius());
+    let dlg = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(dlg)
+    } else {
+        dlg.fill(p.bg_base).elevate(p.overlay)
+    };
     s.wire_dialog(
-        col()
-            .key("picker-model")
-            .role("dialog")
-            .a11y_modal()
-            .label_static(opencode_i18n::t!("dialog.model.select.title"))
-            .w_full()
-            .shrink()
-            .min_h(0.0)
-            .radius(LIST.radius())
-            .fill(p.bg_base)
-            .elevate(p.overlay)
-            .transition(Transition::none())
+        dlg.transition(Transition::none())
             .motion(Spring::NONE)
             .instant_changes(),
     )
@@ -332,7 +337,7 @@ fn memo_model_row<S: PickerHost>(
     });
     let mark = search_match(&item.label, query);
     let mut h = FxHasher::default();
-    (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::glass::stamp()).hash(&mut h);
     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
     (item.key.as_str(), item.label.as_str(), item.group.as_str(), item.note.as_str(), item.free, item.latest).hash(&mut h);
     (lit, selected, starred, has_flyout).hash(&mut h);

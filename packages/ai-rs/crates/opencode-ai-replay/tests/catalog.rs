@@ -3,13 +3,15 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use opencode_ai::Provider;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba, amazon_bedrock, anthropic, azure, baseten, byteplus, cerebras, cloudflare_ai_gateway,
     cloudflare_workers_ai, cohere, deepinfra, deepseek, digitalocean, elevenlabs, fireworks,
     google, google_vertex, groq, meta, minimax, mistral, moonshot, openai, opencode, openrouter,
     togetherai, typesafe_ai, venice, vercel_ai_gateway, volcengine, xai, zai, zai_coding_plan,
 };
-use opencode_ai::{ModelDefinition, ModelLimits, Provider, ToolUpdateKind};
+use opencode_ai::schema::options::{ModelLimits, ToolUpdateKind};
 use regex::Regex;
 use serde_json::Value;
 
@@ -262,7 +264,7 @@ fn bundled_catalog_apis_are_registered_on_rust_providers() {
         ),
         (
             "typesafe-ai",
-            typesafe_ai::TypeSafeAi::from_env()
+            typesafe_ai::TypesafeAi::from_env()
                 .api_key("test")
                 .into_provider(),
         ),
@@ -363,14 +365,17 @@ fn bundled_providers_expose_expected_catalog_metadata() {
     assert_eq!(luna.api().name(), "responses");
     assert!(luna.capabilities().async_tools());
     assert_eq!(
-        luna.capabilities().tool_updates(),
+        luna.capabilities().effective_tool_updates(),
         &[
             ToolUpdateKind::Add,
             ToolUpdateKind::Remove,
             ToolUpdateKind::Replace
         ]
     );
-    assert_eq!(luna.capabilities().reasoning_updates(), Some(true));
+    assert_eq!(
+        luna.capabilities().effective_reasoning_updates(),
+        Some(true)
+    );
     assert_eq!(luna.capabilities().accepts_affinity(), Some(true));
     assert_eq!(luna.limits().and_then(|l| l.context), Some(1_050_000));
     assert!(luna.cost().is_some());
@@ -411,7 +416,7 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
         bundled
             .capabilities()
             .effective_freeform_tools()
-            .contains(&opencode_ai::FreeformFormat::Regex)
+            .contains(&opencode_ai::schema::options::FreeformFormat::Regex)
     );
 
     // Explicit ModelDefinition replaces bundled catalog entry whole (matching TS opencode.test.ts).
@@ -424,11 +429,7 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
     let custom_limits = provider
         .model_with(
             "gpt-5.4-mini",
-            ModelDefinition::default().limits(ModelLimits {
-                context: Some(200_000),
-                input: None,
-                output: None,
-            }),
+            ModelDefinition::default().limits(ModelLimits::new().context(200_000)),
         )
         .unwrap();
     assert_eq!(custom_limits.api().name(), "responses");

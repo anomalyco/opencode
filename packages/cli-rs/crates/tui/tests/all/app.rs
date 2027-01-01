@@ -332,6 +332,8 @@ fn run(recording: &Recording) -> (bool, String) {
 /// (Q01-quiet-chrome), for the screens that row does not fit.
 fn fit(scenario: &str) -> (bool, usize) {
     match scenario {
+        // Below 44 columns TypeScript hides the home footer and its blank row too (home/footer.tsx).
+        "E.1/home-narrow" => (false, 0),
         // The terminal's PTY gets the whole height; the session's prompt sits a row lower (`footer_masked`).
         "E.13a/terminal" => (false, 0),
         // A plugin's line under the home footer keeps its place, and the footer's row sits a row lower.

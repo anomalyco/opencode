@@ -229,6 +229,29 @@
     "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "insufficient_quota" }
   },
   {
+    "name": "429 anthropic contract_spend_limit_reached is quota",
+    "status": 429,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Your organization has reached its spend limit.\",\"details\":{\"error_code\":\"contract_spend_limit_reached\"}}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "rate_limit_error" }
+  },
+  {
+    "name": "429 anthropic enforced_spend_limit_reached is quota",
+    "status": 429,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Your organization has reached its monthly spend limit.\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "rate_limit_error" }
+  },
+  {
+    "name": "statusless anthropic enforced_spend_limit_reached is quota",
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Your organization has reached its monthly spend limit.\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}",
+    "expected": { "reason": "QuotaExceeded", "retryable": false, "code": "rate_limit_error" }
+  },
+  {
+    "name": "429 anthropic ramp_limit_exceeded stays rate limit",
+    "status": 429,
+    "body": "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limit exceeded.\",\"details\":{\"error_code\":\"ramp_limit_exceeded\"}}}",
+    "expected": { "reason": "RateLimit", "retryable": true, "code": "rate_limit_error" }
+  },
+  {
     "name": "402 payment required",
     "status": 402,
     "body": "{\"error\":{\"message\":\"Payment required\"}}",

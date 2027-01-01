@@ -1,10 +1,13 @@
 //! Home route, prompt and footer.
 
+use opencode_store::{Catalog, Location, Parts};
 use opencode_tui_ui::theme::tint;
 
 use super::RouteView;
 
 use crate::prelude::*;
+
+const TIP_READS: Parts = Parts::catalogs(&[Catalog::Integration, Catalog::Provider, Catalog::Model]);
 
 pub(crate) const LOGO_LEFT: [&str; 4] =
     ["                   ", "█▀▀█ █▀▀█ █▀▀█ █▀▀▄", "█__█ █__█ █^^^ █__█", "▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀~~▀"];
@@ -16,6 +19,7 @@ pub struct Home {
     root: View,
     logo: View,
     prompt: crate::prompt::editor::Prompt,
+    tip: Rc<ConnectTip>,
     /// A global form owns input while visible; the prompt must not take focus.
     forms: crate::features::home_forms::HomeForms,
     slot: Rc<RefCell<Rc<opencode_plugin::SlotMount>>>,
@@ -40,6 +44,8 @@ impl Home {
             .padding_edge(Edge::Top, 1)
             .shrink(0.0)
             .child(prompt.root());
+        let tip = Rc::new(ConnectTip::new(tui, &theme));
+        tip.sync(tui, height, None);
         let spacer = || View::new(app).grow(1.0).min_height(0);
         let center = View::new(app)
             .column()
@@ -53,13 +59,14 @@ impl Home {
             .child(&View::new(app).height(1).shrink(0.0))
             .child(&update)
             .child(&composer)
+            .child(&tip.root)
             .child(&spacer());
         let footer = View::new(app).column().width(Length::percent(100.0)).shrink(0.0);
         let slot = Rc::new(RefCell::new(Rc::new(footer_slot(tui, &footer))));
         let root = View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&center).child(&footer);
         let forms = crate::features::home_forms::mount(tui, &root);
         let size = std::cell::Cell::new((width, height));
-        let (footer_slot, painted) = (slot.clone(), logo.clone());
+        let (footer_slot, painted, resized_tip) = (slot.clone(), logo.clone(), tip.clone());
         root.on_resize(bind!(tui, |tui, cx, _| {
             let (width, height) = cx.app().size();
             if size.replace((width, height)) == (width, height) {
@@ -67,12 +74,91 @@ impl Home {
             }
             center.padding_x(padding(width));
             paint_logo(&tui.app, &painted, &tui.page(), width, height);
+            resized_tip.sync(&tui, height, None);
             let slot = footer_slot.borrow().clone();
             crate::plugins::host::changed(&tui, &Changes::everything(&tui.data), |changed| slot.sync(&*tui, changed));
             tui.app.request_redraw();
         }));
-        Self { root, logo, prompt, forms, slot, footer }
+        Self { root, logo, prompt, tip, forms, slot, footer }
     }
+}
+
+struct ConnectTip {
+    root: View,
+    dot: Text,
+    text: Text,
+    location: RefCell<Option<Location>>,
+}
+
+impl ConnectTip {
+    fn new(tui: &Tui, theme: &Theme) -> Self {
+        let app = &tui.app;
+        let dot = Text::new(app, "● ").shrink(0.0).fg(theme.text.feedback.warning.base);
+        let text = Text::new(app, tip_spans(theme)).shrink(1.0).fg(theme.text.muted).wrap(WrapMode::Word);
+        let row = View::new(app)
+            .row()
+            .max_width(Length::percent(100.0))
+            .mouse_pointer(MousePointer::POINTER)
+            .child(&dot)
+            .child(&text);
+        row.on_mouse(bind!(tui, |tui, _, event| {
+            if event.kind == MouseEventKind::Up(MouseButton::Left) {
+                tui.keymap.dispatch("provider.connect", None);
+            }
+        }));
+        let root = View::new(app)
+            .column()
+            .width(Length::percent(100.0))
+            .max_width(75)
+            .align_items(Align::Center)
+            .shrink(1.0)
+            .min_height(0)
+            .visible(false)
+            .child(&row);
+        Self { root, dot, text, location: RefCell::new(None) }
+    }
+
+    fn sync(&self, tui: &Tui, height: u16, changes: Option<&Changes>) {
+        if height < 18 {
+            self.root.visible(false);
+            return;
+        }
+        let location = crate::features::location::active(tui);
+        let moved = self.location.borrow().as_ref() != Some(&location);
+        if let Some(changes) = changes
+            && !moved
+            && !changes.all()
+            && !changes.location_parts(&location, TIP_READS)
+        {
+            return;
+        }
+        *self.location.borrow_mut() = Some(location.clone());
+        let show = tui.data.read(|state| {
+            let Some(data) = state.location(Some(&location)) else { return false };
+            let (Some(integrations), Some(providers), Some(models)) = (&data.integration, &data.provider, &data.model)
+            else {
+                return false;
+            };
+            !crate::local::has_connected_provider(integrations, providers, models)
+        });
+        self.root.visible(show);
+        if show {
+            self.root.padding_edge(Edge::Top, if height < 24 { 1 } else { 3 });
+        }
+    }
+
+    fn restyle(&self, theme: &Theme) {
+        self.dot.fg(theme.text.feedback.warning.base);
+        self.text.fg(theme.text.muted).set_text(tip_spans(theme));
+    }
+}
+
+fn tip_spans(theme: &Theme) -> Vec<Span<'static>> {
+    vec![
+        Span::styled("Run ", Style::new().fg(theme.text.muted)),
+        Span::styled("/connect", Style::new().fg(theme.text.base)),
+        Span::styled(" to add a provider and start coding", Style::new().fg(theme.text.muted)),
+    ]
 }
 
 fn footer_slot(tui: &Tui, footer: &View) -> opencode_plugin::SlotMount {
@@ -87,6 +173,7 @@ impl RouteView for Home {
     fn sync(&self, tui: &Tui, changes: &Changes) {
         crate::features::location::follow_default(tui);
         self.prompt.sync(tui, changes);
+        self.tip.sync(tui, tui.app.size().1, Some(changes));
         let slot = self.slot.borrow().clone();
         crate::plugins::host::changed(tui, changes, |changed| slot.sync(tui, changed));
         // The last form closed: the prompt takes the keys back, after any open dialog.
@@ -108,7 +195,9 @@ impl RouteView for Home {
 
     fn restyle(&self, tui: &Tui) -> bool {
         let (width, height) = tui.app.size();
-        paint_logo(&tui.app, &self.logo, &tui.page(), width, height);
+        let theme = tui.page();
+        paint_logo(&tui.app, &self.logo, &theme, width, height);
+        self.tip.restyle(&theme);
         crate::features::update_notification::restyle(tui);
         self.prompt.restyle(tui);
         self.forms.restyle();

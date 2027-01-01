@@ -331,7 +331,7 @@ impl App {
                     .get(&crate::permission::PERMISSION_SENT)
                     .for_server(self.checkout.active_untracked())
             });
-            if perm_sent.busy(id) || (self.auto_accepts(session) && !required) {
+            if perm_sent.busy(id) || (self.auto_accepts(session) && !required && !perm_sent.failed(id)) {
                 return None;
             }
         }

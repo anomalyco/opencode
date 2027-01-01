@@ -72,7 +72,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .pr(8.0)
         .center_y()
         .radius(6.0)
-        .fill(p.bg_base)
+        .fill(if opencode_ui::glass::is_active() { p.hover } else { p.bg_base })
         .elevate(p.raised)
         .child(field);
     let searching = !s.pickers().search.text.trim().is_empty();
@@ -194,7 +194,7 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
     let n = items.len();
     let card = open.then(|| {
         items.iter().enumerate().fold(
-            col().key("card").w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+            col().key("card").w_full().radius(8.0).fill(if opencode_ui::glass::is_active() { p.hover } else { p.layer1 }).box_shadow(Pal::ring_in(p.border_muted)),
             |card, (i, item)| {
                 let pick = item.key.clone();
                 let starred = s.pickers().prefs.is_favorite(&item.key);
@@ -215,11 +215,15 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
                 let mut opt = opt
                     .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                         .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
+                        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(ROW).color(p.faint).dir(rune::Direction::Ltr).truncate_middle().shrink().min_w(0.0)))
                         // The drawer leaves Favorites out, so every favorite shows its star here.
                         .children(starred.then(|| super::dialog::favorite_star(p))))
                     .children((item.key == selected).then(|| icon(&ic::CHECK, 14.0).color(p.icon)));
-                if starred {
-                    opt = opt.description_static(opencode_i18n::t!("rune.model.favorited"));
+                let favorited = opencode_i18n::t!("rune.model.favorited");
+                if !item.note.is_empty() {
+                    opt = opt.description(if starred { [favorited, ", ", &item.note].concat() } else { item.note.clone() });
+                } else if starred {
+                    opt = opt.description_static(favorited);
                 }
                 card.child(opt).children((i + 1 < n).then(|| el().h(0.5).mx(12.0).fill(p.border)))
             },
@@ -328,7 +332,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
         .shrink()
         .min_h(0.0)
         .radius(6.0)
-        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .fill(if opencode_ui::glass::is_active() { p.hover } else if p.dark { p.layer1 } else { p.bg_base })
         .elevate(p.raised)
         .child(opencode_ui::scroller::scroller(menu_scroll_key(kind)).hidden(viewport, list))
 }

@@ -35,6 +35,13 @@ fn button_inner(label: String, variant: ButtonVariant) -> Button {
         .label_with(move |font, ink| text(label).key("label").font(font.features("\"tnum\"")).color(ink))
 }
 
+/// Desktop's `Loader` (`rune_kit::Loader`) with `essential(true)` so loading indicators keep
+/// rotating under reduced motion (`opencode#67976`).
+#[inline]
+pub fn loader() -> rune_kit::Loader {
+    rune_kit::Loader::new().essential(true)
+}
+
 /// A disabled control under the pointer: official's `cursor: not-allowed` (`button.css:112-344`,
 /// `submit.css:79`, `icon-button.css:74-126`), which Desktop's cursor reset leaves alone
 /// (`packages/desktop/src/renderer/styles.css:44`, `:not(:disabled)`). A `loading` button is not
@@ -198,15 +205,19 @@ pub fn sized_modal(key: &str, p: &Pal, size: DialogSize, fit: Fit, win: [f32; 2]
 pub enum DialogKind { Form, List }
 
 pub fn dialog_card(p: &Pal, kind: DialogKind) -> El {
+    let base = col().role("dialog").radius(12.0).motion(rune::Spring::NONE);
+    if crate::glass::is_active() {
+        return crate::glass::apply(base, crate::glass::GlassTier::Menu);
+    }
     let fill = match kind { DialogKind::Form => p.layer1, DialogKind::List => p.bg_base };
-    col().role("dialog").radius(12.0).fill(fill).elevate(p.overlay)
-        .motion(rune::Spring::NONE)
+    base.fill(fill).elevate(p.overlay)
 }
 
 /// Keep danger buttons quiet at rest, as in packages/ui/src/actions/button/button.css.
 /// The semantic red label and neutral elevation stay; only hover adds a danger tint.
 pub fn danger_surface(p: &Pal, button: El) -> El {
-    button.fill(p.layer2).hover(crate::palette::flat(p.danger_bg, p.layer1))
+    let hover = if crate::glass::is_active() { p.danger_bg } else { crate::palette::flat(p.danger_bg, p.layer1) };
+    button.fill(p.layer2).hover(hover)
 }
 
 /// Desktop's composer submit (`editor.tsx:1483-1497`): `icon-button-v2` in the `submit`
@@ -222,7 +233,13 @@ pub fn submit_button(p: &Pal, live: bool) -> El {
 /// Foreground ink for [`submit_button`] / [`submit_surface`] against `surface`: blends to 40%
 /// when disabled, matching `.opacity(0.4)` without allocating an isolated GPU layer.
 pub fn submit_ink(p: &Pal, surface: Color, live: bool) -> Color {
-    if live { p.q.submit_text } else { crate::palette::over(surface, p.q.submit_text, 0.4) }
+    if live {
+        p.q.submit_text
+    } else if surface.a < 1.0 {
+        p.q.submit_text.alpha(0.62)
+    } else {
+        crate::palette::over(surface, p.q.submit_text, 0.4)
+    }
 }
 
 /// Button-v2 submit elevation, including the disabled 40% alpha colors, for icon and labelled buttons.
@@ -231,14 +248,17 @@ pub fn submit_surface(base: El, p: &Pal, live: bool) -> El {
     let dim = |c: Color| c.alpha(c.a * a);
     let shadow = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow { y, blur, spread, color: dim(color), inset, ..Shadow::default() };
     let (white, black) = (Color::WHITE, Color::BLACK);
+    // Keep 4 shadows in `[false, false, true, true]` inset order across both modes so light↔dark
+    // crossfades never snap slot 2's `inset` flag.
     let elevation = if p.dark {
-        vec![
+        [
             shadow(1.0, 2.0, 0.0, black.alpha(0.4), false),
             shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
-            shadow(-0.5, 0.0, 0.0, white.alpha(0.3), false),
+            shadow(1.0, 0.0, 0.0, white.alpha(0.3), true),
+            shadow(0.0, 0.0, 0.0, Color::TRANSPARENT, true),
         ]
     } else {
-        vec![
+        [
             shadow(1.0, 1.5, 0.0, black.alpha(0.2), false),
             shadow(0.0, 0.0, 0.5, p.q.submit_ring, false),
             shadow(1.0, 2.0, 0.0, white.alpha(0.14), true),

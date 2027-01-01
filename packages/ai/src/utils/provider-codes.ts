@@ -31,10 +31,12 @@ export function providerCodes(value: unknown) {
     error?.type,
     error?.status,
     error?.error_type,
-    // Google `google.rpc.ErrorInfo` details carry the specific reason.
+    // Google `google.rpc.ErrorInfo` details carry the specific reason; Anthropic carries `details.error_code`.
     ...(Array.isArray(error?.details)
       ? error.details.map((detail) => (isRecord(detail) ? detail.reason : undefined))
-      : []),
+      : isRecord(error?.details)
+        ? [error.details.error_code]
+        : []),
     inner?.code,
     metadata?.error_type,
     responseError?.code,

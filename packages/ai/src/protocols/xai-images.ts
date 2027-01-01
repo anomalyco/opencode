@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
@@ -25,7 +26,7 @@ export type XAIImageOptions = {
   readonly response_format?: OpenString<"url" | "b64_json">
 } & Record<string, unknown>
 
-export type Request = ImageRequest<ImageModel<XAIImageOptions>>
+export type Request = ImageRequest<Model<"image", XAIImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema

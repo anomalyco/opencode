@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use opencode_ai::schema::events::{FinishEvent, TextDeltaEvent};
+use opencode_ai::transport::HttpRequest;
 use opencode_ai::{
-    AiError, Api, AuthSource, Client, EventStream, FinishDetails, FinishReason, HttpRequest,
-    Provider, Request, Result, StreamEvent, Transport,
+    AiError, Api, AuthSource, Client, EventStream, FinishDetails, FinishReason, Provider, Result,
+    StreamEvent, TextRequest, Transport,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +17,7 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
     let key_owned = api_key.map(str::to_owned);
     // #region custom-api
     // A custom language API for a host or protocol the SDK does not speak natively.
-    let completions = Api::custom_language("plain-completions", move |request: Request| {
+    let completions = Api::custom_language("plain-completions", move |request: TextRequest| {
         let transport = transport.clone();
         let stream = futures_util::stream::once(async move {
             let auth = request
@@ -65,17 +66,12 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
                 .unwrap_or_default()
                 .to_owned();
             Ok::<_, AiError>(vec![
-                Ok(StreamEvent::TextDelta(TextDeltaEvent {
-                    id: "text-0".into(),
-                    text: content,
-                    native: None,
-                })),
-                Ok(StreamEvent::Finish(FinishEvent {
-                    finish: FinishDetails::new(FinishReason::Stop),
-                    usage: None,
-                    message: None,
-                    native: None,
-                })),
+                Ok(StreamEvent::TextDelta(TextDeltaEvent::new(
+                    "text-0", content,
+                ))),
+                Ok(StreamEvent::Finish(FinishEvent::new(FinishDetails::new(
+                    FinishReason::Stop,
+                )))),
             ])
         });
         let flat = futures_util::StreamExt::flat_map(stream, |res| match res {
@@ -94,7 +90,7 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
     }
 
     let answer = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             custom.try_model("gpt-4.1-mini")?,
             "Reply with the single word: custom.",
         ))

@@ -5,11 +5,12 @@ import { Link } from "@opencode/core/machine/link"
 import { Mux } from "@opencode/core/machine/mux"
 import { Machines } from "@opencode/core/machine/machines"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
-import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import { DEVICE_LINK_PATH } from "@opencode/protocol/groups/device"
 import { Effect, Option, Schema, Semaphore, Struct } from "effect"
 import { HttpServerRequest } from "effect/http"
 import type { CorsOptions } from "./cors"
-import { CLOSE, MAX_HANDSHAKES, machinesEnabled } from "./handlers/machine"
+import { devicesEnabled } from "./handlers/device"
+import { CLOSE, MAX_HANDSHAKES } from "./handlers/machine"
 import { RequestSite } from "./request-site"
 /** Message too big: the close `ws` gives a message over `MAX_FRAME` on Node. */
 const TOO_BIG = 1009
@@ -140,7 +141,7 @@ declare const WebSocketPair: PairConstructor | undefined
  */
 export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
   Effect.gen(function* () {
-    const enabled = yield* machinesEnabled
+    const enabled = yield* devicesEnabled
     const services = yield* Effect.context<Machines.Service | Identity.Service>()
     const scope = yield* Effect.scope
     const handshakes = Semaphore.makeUnsafe(MAX_HANDSHAKES)
@@ -391,5 +392,5 @@ export const carrier = Effect.fnUntraced(function* (socket: Socket) {
 export const isUpgrade = (request: Request, options?: CorsOptions) =>
   request.method === "GET" &&
   request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
-  URL.parse(request.url, "http://localhost")?.pathname === MACHINE_LINK_PATH &&
+  URL.parse(request.url, "http://localhost")?.pathname === DEVICE_LINK_PATH &&
   !RequestSite.rejected(HttpServerRequest.fromWeb(request), options)

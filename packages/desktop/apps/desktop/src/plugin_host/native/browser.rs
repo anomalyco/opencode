@@ -320,11 +320,6 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
             Some("bottom") => Some(crate::panels::SessionPane::Bottom),
             _ => None,
         };
-        // Opening a page from the browser's own chrome (New tab bar, Recent pages, shortcut)
-        // takes the session's browser back from another window (`model.ts:868`, opencode#66818).
-        if driver.is_none() && scope.is_builtin_browser && let Some(sid) = &sid {
-            crate::surfaces::browser::rpc::person_came(s, sid);
-        }
         // Third-party plugins may never mint preview/artifact grants (`notes/review-rd281.md` §9).
         let id = s.show_pane_tab(tx, |s| {
             let sid_ref = sid.as_deref();
@@ -340,12 +335,7 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
                 }
                 refused
             } else if let Some(driver) = driver {
-                let is_agent = matches!(driver, browser_pane::TabDriver::Agent);
-                let id = s.open_new_controlled_browser_tab_for_session(sid_ref, url, target_pane, steal_focus, driver);
-                if is_agent {
-                    crate::surfaces::browser::rpc::note_agent_opened_tab(s, id);
-                }
-                id
+                s.open_new_controlled_browser_tab_for_session(sid_ref, url, target_pane, steal_focus, driver)
             } else {
                 s.open_new_browser_tab_for_session(sid_ref, url, target_pane, steal_focus)
             }

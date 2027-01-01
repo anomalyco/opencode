@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use crate::protocols::{open_responses, venice_chat};
 use crate::provider::{AuthSource, Provider};
-pub use crate::schema::provider_options::VeniceOptions;
+pub use crate::schema::native_options::VeniceOptions;
 use crate::secret::Secret;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.venice.ai/api/v1";
@@ -147,7 +147,7 @@ mod tests {
     use crate::client::compile_request_standalone;
     use crate::provider::ModelDefinition;
     use crate::schema::options::HttpOptions;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn query_params_apply_to_chat_and_responses_without_duplicates() {
@@ -159,16 +159,19 @@ mod tests {
             .query_param("tier", "gold")
             .build();
 
-        let chat = compile_request_standalone(&Request::prompt(provider.chat("qwen3-6-27b"), "hi"))
-            .unwrap();
+        let chat =
+            compile_request_standalone(&TextRequest::prompt(provider.chat("qwen3-6-27b"), "hi"))
+                .unwrap();
         assert_eq!(
             chat.http_request.url,
             "https://gateway.example/v1/chat/completions?deployment=private&tier=gold"
         );
 
-        let responses =
-            compile_request_standalone(&Request::prompt(provider.responses("qwen3-6-27b"), "hi"))
-                .unwrap();
+        let responses = compile_request_standalone(&TextRequest::prompt(
+            provider.responses("qwen3-6-27b"),
+            "hi",
+        ))
+        .unwrap();
         assert_eq!(
             responses.http_request.url,
             "https://gateway.example/v1/responses?deployment=private&tier=gold"
@@ -185,7 +188,7 @@ mod tests {
                     .http(HttpOptions::default().query_param("tier", "model")),
             )
             .unwrap();
-        let req = Request::prompt(model, "hi")
+        let req = TextRequest::prompt(model, "hi")
             .http(HttpOptions::default().query_param("deployment", "request"));
         let compiled = compile_request_standalone(&req).unwrap();
         assert_eq!(
@@ -199,7 +202,7 @@ mod tests {
             .base_url("https://gateway.example/v1")
             .query_param("deployment", "private");
         let env_compiled =
-            compile_request_standalone(&Request::prompt(from_env.model("qwen3-6-27b"), "hi"))
+            compile_request_standalone(&TextRequest::prompt(from_env.model("qwen3-6-27b"), "hi"))
                 .unwrap();
         assert_eq!(
             env_compiled.http_request.url,

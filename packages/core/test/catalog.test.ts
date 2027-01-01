@@ -664,12 +664,14 @@ describe("Provider and Model", () => {
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
+      const zero = Money.USDPerMillionTokens.zero
       yield* providers.transform((editor) => {
         editor.update(Provider.ID.opencode, () => {})
         ;["muse-spark-1.3-contributor-free", "new-free", "deepseek-v4.1-flash-free", "big-pickle"].forEach(
           (id, index) =>
             editor.models.update(Provider.ID.opencode, Model.ID.make(id), (model) => {
               model.time.released = 4000 - index * 1000
+              model.cost = [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
             }),
         )
       })
@@ -684,22 +686,32 @@ describe("Provider and Model", () => {
     }),
   )
 
-  it.effect("keeps the newest default when a paid model is available", () =>
+  it.effect("keeps the newest default when a paid or unpriced model is available", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
+      const zero = Money.USDPerMillionTokens.zero
       yield* providers.transform((editor) => {
         editor.update(Provider.ID.opencode, () => {})
         editor.models.update(Provider.ID.opencode, Model.ID.make("big-pickle"), (model) => {
           model.time.released = 1000
+          model.cost = [{ input: zero, output: zero, cache: { read: zero, write: zero } }]
         })
-        editor.models.update(Provider.ID.opencode, Model.ID.make("paid"), (model) => {
+        editor.models.update(Provider.ID.opencode, Model.ID.make("unpriced"), (model) => {
           model.time.released = 2000
+        })
+      })
+
+      expect((yield* models.default())?.id).toBe(Model.ID.make("unpriced"))
+
+      yield* providers.transform((editor) => {
+        editor.models.update(Provider.ID.opencode, Model.ID.make("paid"), (model) => {
+          model.time.released = 3000
           model.cost = [
             {
               input: Money.USDPerMillionTokens.make(1),
               output: Money.USDPerMillionTokens.make(1),
-              cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
+              cache: { read: zero, write: zero },
             },
           ]
         })

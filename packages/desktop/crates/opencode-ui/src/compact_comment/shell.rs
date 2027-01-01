@@ -100,7 +100,7 @@ pub fn compact_action_shell(p: &Pal, cfg: CompactAction<'_>) -> (El, bool) {
         cfg.primary_label
     };
     let glyph = if cfg.sending {
-        rune_kit::Loader::new().size(16.0).build(&kit(p))
+        crate::widgets::loader().size(16.0).color(p.q.submit_text).build(&kit(p))
     } else if cfg.alternate {
         icon(&ic::ARROW_UP, 16.0).color(p.q.submit_text)
     } else {
@@ -123,7 +123,7 @@ pub fn compact_action_shell(p: &Pal, cfg: CompactAction<'_>) -> (El, bool) {
         if cfg.empty {
             base
         } else {
-            base.fill(if p.dark && p.theme == 0 {
+            base.fill(if !crate::glass::is_active() && p.dark && p.theme == 0 {
                 Color::WHITE.alpha(0.06)
             } else {
                 p.q.neutral

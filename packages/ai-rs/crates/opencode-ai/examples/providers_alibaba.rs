@@ -3,7 +3,7 @@
 #[cfg(feature = "alibaba")]
 mod example {
     use opencode_ai::providers::alibaba::{self, REGION_AP_SOUTHEAST_1};
-    use opencode_ai::{Client, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region alibaba
@@ -19,7 +19,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     chat,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
@@ -39,7 +39,7 @@ mod example {
 
         let answer = client
             .generate(
-                Request::prompt(
+                TextRequest::prompt(
                     model,
                     "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
                 )

@@ -181,18 +181,30 @@ export const GithubCopilotPlugin = define({
     const login = yield* credentialSettings(ctx, "github-copilot", (value) =>
       value.type === "oauth" ? { baseURL: copilotBaseURL(value.metadata) } : {},
     )
+    yield* ctx.integration.transform((editor) => {
+      editor.method.remove("github-copilot", { type: "key" })
+      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
+      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
+      editor.method.update({
+        integrationID: Provider.ID.githubCopilot,
+        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
+      })
+      editor.method.update(oauth(ctx.app))
+    })
+    const connected = yield* ctx.integration.connection.active("github-copilot")
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
-      initial: {} as {
+      initial: (connected ? { pending: true } : {}) as {
         readonly baseURL?: string
         readonly token?: string
         readonly models?: CopilotModels.Snapshot
         readonly tiers?: readonly string[]
         readonly connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
+        readonly pending?: true
       },
       active: ctx.integration.connection.active("github-copilot"),
       reload: ctx.provider.reload(),
-      load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
+      load: Effect.fn("GithubCopilotPlugin.load")(function* (previous, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
         const token = copilotToken(credential)
         if (!connection || !token) return { connection, value: {}, poll: false }
@@ -276,7 +288,15 @@ export const GithubCopilotPlugin = define({
                   Effect.timeout("5 seconds"),
                 ),
               })
-              .pipe(Effect.orElseSucceed(() => undefined)),
+              // Cap the wait across SharedCache retries so a stalled /meta cannot hold back /models.
+              .pipe(
+                Effect.timeout("5 seconds"),
+                Effect.orElseSucceed(() =>
+                  IntegrationConnection.key(previous.connection) === IntegrationConnection.key(connection)
+                    ? previous.tiers
+                    : undefined,
+                ),
+              ),
           },
           { concurrency: 2 },
         )
@@ -293,16 +313,6 @@ export const GithubCopilotPlugin = define({
       }),
     })
 
-    yield* ctx.integration.transform((editor) => {
-      editor.method.remove("github-copilot", { type: "key" })
-      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
-      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
-      editor.method.update({
-        integrationID: Provider.ID.githubCopilot,
-        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
-      })
-      editor.method.update(oauth(ctx.app))
-    })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)
       if (!item) return
@@ -354,6 +364,11 @@ export const GithubCopilotPlugin = define({
             model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
+      // Most accounts have Auto, so offer it until the first live list settles.
+      if (loaded.pending)
+        evt.models.update(item.provider.id, CopilotModels.auto, (model) =>
+          Object.assign(model, CopilotModels.pendingAuto(url)),
+        )
     })
     yield* ctx.model.transform((models) => {
       if (models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-5-chat-latest"))) {
@@ -386,7 +401,10 @@ export const GithubCopilotPlugin = define({
       previous: SessionRoute | undefined,
     ) {
       const loaded = discovered.current
-      if (!loaded.baseURL || !loaded.token || !loaded.models) return
+      if (!loaded.baseURL || !loaded.token || !loaded.models)
+        return yield* Effect.die(new Error("Copilot Auto is unavailable: could not load the account's model list"))
+      if (!CopilotModels.autoModel(loaded.baseURL, loaded.models))
+        return yield* Effect.die(new Error("Copilot Auto is not available for this account"))
       const user = yield* ctx.session.context({ sessionID }).pipe(
         Effect.map((messages) => messages.findLast((message) => message.type === "user")),
         Effect.orElseSucceed(() => undefined),
@@ -447,8 +465,10 @@ export const GithubCopilotPlugin = define({
       "experimental.model.resolve",
       (evt) =>
         Effect.gen(function* () {
-          // Titles use Copilot's utility model, so they never route.
-          if (evt.model.id !== CopilotModels.auto || evt.kind === "title") return
+          if (evt.model.id !== CopilotModels.auto) return
+          // Titles never route, but the title hook needs the list to find Copilot's utility model.
+          if (!discovered.current.models) yield* discovered.settled.pipe(Effect.timeoutOption("10 seconds"))
+          if (evt.kind === "title") return
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
           // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
           if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
@@ -460,7 +480,6 @@ export const GithubCopilotPlugin = define({
               ? cached
               : undefined
           const current = usable && !usable.reroute ? usable : yield* route(evt.sessionID, tier, usable)
-          if (!current) return
           for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
           routes.set(evt.sessionID, current)
           evt.model = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make(current.model) })
