@@ -167,6 +167,16 @@ describe("Image.Photon", () => {
     }),
   )
 
+  it.effect("rejects invalid or empty base64 as DecodeError", () =>
+    Effect.gen(function* () {
+      const { PhotonNormalize } = yield* Effect.promise(() => import("../src/image/photon-normalize.js"))
+      expect(PhotonNormalize.normalize(photon, { ...content, content: "" }, limits)).toEqual({ _tag: "DecodeError" })
+      expect(PhotonNormalize.normalize(photon, { ...content, content: "not!valid!base64" }, limits)).toEqual({
+        _tag: "DecodeError",
+      })
+    }),
+  )
+
   test("an idle worker does not keep the process alive", async () => {
     expect(await exitLag("resize")).toBeLessThan(3_000)
   }, 30_000)

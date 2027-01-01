@@ -1,0 +1,169 @@
+//! Z.AI Chat Completions dialect (`POST /chat/completions`, HTTP/SSE).
+//!
+//! Port of `packages/ai/src/protocols/zai-chat.ts`.
+
+use serde_json::{Map, Value};
+use std::sync::Arc;
+
+use crate::api::{Api, LanguageProtocol};
+use crate::error::{AiError, Result};
+use crate::protocols::openai_chat;
+use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
+use crate::schema::events::EventStream;
+use crate::schema::native_options::{ZaiChatOptions, deserialize_options};
+use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
+use crate::schema::request::TextRequest;
+use crate::transport::ExecutedResponse;
+
+const ADAPTER: &str = "zai-chat";
+
+/// Tool streaming was introduced in GLM-4.6; later versions inherit support.
+fn supports_tool_streaming(model_id: &str) -> bool {
+    let Some((major, minor)) = parse_glm_version(model_id) else {
+        return false;
+    };
+    major > 4 || (major == 4 && minor >= 6)
+}
+
+fn parse_glm_version(model_id: &str) -> Option<(u64, u64)> {
+    let bytes = model_id.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() {
+        let rest = &model_id[start..];
+        if rest.len() > 4 && rest.as_bytes()[..4].eq_ignore_ascii_case(b"glm-") {
+            let after_glm = &rest[4..];
+            let major_end = after_glm
+                .as_bytes()
+                .iter()
+                .position(|b| !b.is_ascii_digit())
+                .unwrap_or(after_glm.len());
+            if major_end > 0 {
+                let major: u64 = after_glm[..major_end].parse().ok()?;
+                let tail = &after_glm[major_end..];
+                let (minor, after_minor) = if let Some(digits) = tail.strip_prefix('.') {
+                    let minor_end = digits
+                        .as_bytes()
+                        .iter()
+                        .position(|b| !b.is_ascii_digit())
+                        .unwrap_or(digits.len());
+                    if minor_end > 0 {
+                        (digits[..minor_end].parse().ok()?, &digits[minor_end..])
+                    } else {
+                        (0, tail)
+                    }
+                } else {
+                    (0, tail)
+                };
+                if after_minor.is_empty() || after_minor.starts_with('-') {
+                    return Some((major, minor));
+                }
+            }
+        }
+        match rest.find('/') {
+            Some(sep) => start += sep + 1,
+            None => break,
+        }
+    }
+    None
+}
+
+pub fn compatibility() -> Compatibility {
+    Compatibility {
+        max_tokens_field: Some(MaxTokensField::MaxTokens),
+        reasoning_field: Some("reasoning_content".into()),
+        zai_tool_stream: Some(false),
+        ..Compatibility::default()
+    }
+}
+
+pub fn capabilities() -> Capabilities {
+    Capabilities {
+        strict_tools: Some(false),
+        ..Capabilities::default()
+    }
+}
+
+pub struct ZaiChatProtocol;
+
+pub fn api() -> Api {
+    Api::language("chat-completions", Arc::new(ZaiChatProtocol)).with(|o| {
+        o.capabilities = capabilities();
+        o.compatibility = compatibility();
+    })
+}
+
+impl LanguageProtocol for ZaiChatProtocol {
+    fn id(&self) -> &'static str {
+        ADAPTER
+    }
+
+    fn path(&self) -> &'static str {
+        "/chat/completions"
+    }
+
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts: ZaiChatOptions = deserialize_options(&request.native_raw, "Z.AI Chat")?;
+        let thinking = parse_opt_obj(&request.native_raw, "thinking")?
+            .map(|obj| {
+                Ok::<_, AiError>(
+                    [
+                        parse_opt_str(obj, "type")?
+                            .map(|k| ("type".to_owned(), Value::String(k.to_owned()))),
+                        parse_opt_bool(obj, "clear_thinking")?
+                            .map(|c| ("clear_thinking".to_owned(), Value::Bool(c))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                )
+            })
+            .transpose()?;
+        let response_format_type = parse_opt_obj(&request.native_raw, "responseFormat")?
+            .map(|obj| {
+                parse_opt_str(obj, "type")?.ok_or_else(|| {
+                    AiError::invalid_request(
+                        "Invalid option `responseFormat.type`: expected string",
+                    )
+                })
+            })
+            .transpose()?;
+        let mut body = openai_chat::encode_request(request)?;
+
+        if let Some(t) = thinking {
+            body.insert("thinking".into(), Value::Object(t));
+        }
+        let has_tools = body
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if let Some(ts) = opts
+            .tool_stream
+            .or_else(|| (has_tools && supports_tool_streaming(request.model.id())).then_some(true))
+        {
+            body.insert("tool_stream".into(), Value::Bool(ts));
+        }
+        if let Some(v) = opts.do_sample {
+            body.insert("do_sample".into(), Value::Bool(v));
+        }
+        if let Some(ty) = response_format_type {
+            body.insert(
+                "response_format".into(),
+                Value::Object(
+                    std::iter::once(("type".to_owned(), Value::String(ty.to_owned()))).collect(),
+                ),
+            );
+        }
+        if let Some(v) = opts.request_id {
+            body.insert("request_id".into(), Value::String(v));
+        }
+        if let Some(v) = opts.user_id {
+            body.insert("user_id".into(), Value::String(v));
+        }
+
+        Ok(body)
+    }
+
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
+        openai_chat::decode_stream(request, response)
+    }
+}

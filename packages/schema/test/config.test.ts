@@ -180,7 +180,8 @@ describe("Config.Entry", () => {
     expect(encoded.info.agents?.reviewer).not.toHaveProperty("description")
     expect(encoded.info.mcp).not.toHaveProperty("timeout")
     const docs = encoded.info.mcp?.servers?.docs
-    if (docs?.type !== "remote" || docs.oauth === false) throw new Error("Expected a remote MCP server")
+    if (!docs || !("type" in docs) || docs.type !== "remote" || docs.oauth === false)
+      throw new Error("Expected a remote MCP server")
     expect(docs).not.toHaveProperty("headers")
     expect(docs.oauth).not.toHaveProperty("client_id")
     expect(encoded.info.providers?.custom).not.toHaveProperty("headers")
@@ -194,18 +195,43 @@ test("wildcard switches are reserved flag names", () => {
 })
 
 describe("Config.Patch", () => {
-  test("accepts title model updates, clears, and omits undefined keys", () => {
+  test("accepts agent model updates, clears, and omits undefined keys", () => {
     const decode = Schema.decodeUnknownSync(Config.Patch)
     const encode = Schema.encodeSync(Config.Patch)
 
-    const short = decode({ agents: { title: { model: "anthropic/claude-haiku-5-5" } } })
+    const short = decode({
+      agents: {
+        title: { model: "anthropic/claude-haiku-5-5" },
+        explore: { model: "anthropic/claude-haiku-5-5#low" },
+        general: { model: "openai/gpt-5#high" },
+      },
+    })
     expect(short.agents?.title?.model).toBe("anthropic/claude-haiku-5-5")
+    expect(short.agents?.explore?.model).toBe("anthropic/claude-haiku-5-5#low")
+    expect(short.agents?.general?.model).toBe("openai/gpt-5#high")
     expect(encode(short)).not.toHaveProperty("shell")
 
-    const cleared = decode({ agents: { title: { model: null } } })
+    const cleared = decode({ agents: { title: { model: null }, explore: { model: null } } })
     expect(cleared.agents?.title?.model).toBeNull()
-    expect(encode(cleared)).toEqual({ agents: { title: { model: null } } })
+    expect(cleared.agents?.explore?.model).toBeNull()
+    expect(encode(cleared)).toEqual({ agents: { title: { model: null }, explore: { model: null } } })
 
     expect(() => decode({ agents: { title: { model: "not-a-model-ref" } } })).toThrow()
+  })
+
+  test("accepts experimental remote_gui_plugins updates, clears, and omits undefined keys", () => {
+    const decode = Schema.decodeUnknownSync(Config.Patch)
+    const encode = Schema.encodeSync(Config.Patch)
+
+    const on = decode({ experimental: { remote_gui_plugins: true } })
+    expect(on.experimental?.remote_gui_plugins).toBe(true)
+    expect(encode(on)).toEqual({ experimental: { remote_gui_plugins: true } })
+    expect(encode(on).experimental).not.toHaveProperty("mcp_apps")
+
+    expect(decode({ experimental: { remote_gui_plugins: false } }).experimental?.remote_gui_plugins).toBe(false)
+    expect(encode(decode({ experimental: { remote_gui_plugins: null } }))).toEqual({
+      experimental: { remote_gui_plugins: null },
+    })
+    expect(() => decode({ experimental: { remote_gui_plugins: "yes" } })).toThrow()
   })
 })

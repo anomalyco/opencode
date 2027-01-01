@@ -8,13 +8,20 @@ export type IntegrationChoice = {
   category: "MCP" | "Popular" | "Services"
   connected: boolean
   hint?: string
+  keywords?: ReadonlyArray<string>
+}
+
+export function matchesIntegration(search: string, choice: IntegrationChoice) {
+  const query = search.toLowerCase()
+  return [choice.label, choice.value, choice.category, ...(choice.keywords ?? [])].some((value) =>
+    value.toLowerCase().includes(query),
+  )
 }
 
 export async function selectIntegration(choices: IntegrationChoice[], kind = "integration") {
   const result = await new AutocompletePrompt<IntegrationChoice>({
     options: choices,
-    filter: (search, choice) =>
-      [choice.label, choice.value, choice.category].some((value) => value.toLowerCase().includes(search.toLowerCase())),
+    filter: matchesIntegration,
     validate: (value) => (value ? undefined : `Select an ${kind}`),
     render() {
       const title = `${color.gray(S_BAR)}\n${symbol(this.state)}  Select ${kind}`

@@ -1,4 +1,4 @@
-import { Schema } from "effect"
+import { Duration, Schema } from "effect"
 import { Media } from "../media.js"
 import { Secret } from "../secret.js"
 import { isRecord } from "./record.js"
@@ -8,29 +8,56 @@ import { isRecord } from "./record.js"
  * subtrees are returned by reference so requests with large histories are not copied.
  */
 export const sanitizeSurrogates = <T>(value: T): T => {
+  // A generic `T` doesn't narrow on `typeof`, so each branch returns the kind it was given as `T`.
   if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
   if (Array.isArray(value)) {
-    const items = value.map(sanitizeSurrogates)
-    return (
-      Object.getPrototypeOf(value) === Array.prototype && items.every((item, index) => item === value[index])
-        ? value
-        : items
-    ) as T
+    if (Object.getPrototypeOf(value) !== Array.prototype) return value.map(sanitizeSurrogates) as T
+    let items: unknown[] | undefined
+    for (let index = 0; index < value.length; index++) {
+      const current = value[index]
+      const next = sanitizeSurrogates(current)
+      if (next !== current) {
+        items ??= value.slice()
+        items[index] = next
+      }
+    }
+    return (items ?? value) as T
   }
-  // Media assets carry binary or base64 payloads and a lazy byte cache, and a secret hides its value; flattening either
-  // into a record would drop them.
-  if (value instanceof Uint8Array || value instanceof Error || value instanceof Media.Asset || value instanceof Secret)
-    return value
   if (!isRecord(value)) return value
-  const entries = Object.entries(value)
-  const sanitized = entries.map(([key, entry]) => [sanitizeSurrogates(key), sanitizeSurrogates(entry)] as const)
+  // Media assets carry binary or base64 payloads and a lazy byte cache, a secret hides its value, and a `Duration` (an
+  // `http.timeout`) is known by its prototype; flattening any of them into a record would drop that.
+  if (
+    value instanceof Uint8Array ||
+    value instanceof Error ||
+    value instanceof Media.Asset ||
+    value instanceof Secret ||
+    Duration.isDuration(value)
+  )
+    return value
+  let entries: Array<[string, unknown]> | undefined
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue
+    const entry = value[key]
+    const nextKey = key.isWellFormed() ? key : key.toWellFormed()
+    const nextEntry = sanitizeSurrogates(entry)
+    if (entries !== undefined) {
+      entries.push([nextKey, nextEntry])
+      continue
+    }
+    if (nextKey !== key || nextEntry !== entry) {
+      entries = []
+      for (const prev in value) {
+        if (!Object.hasOwn(value, prev)) continue
+        if (prev === key) break
+        entries.push([prev, value[prev]])
+      }
+      entries.push([nextKey, nextEntry])
+    }
+  }
   // Changed nodes and other objects (such as Date) are copied into plain records as before. Unchanged plain
   // records and Schema class instances are kept: a copy would hold the same fields, and Schema constructors
   // decode such a copy back into an equal instance.
-  if (
-    sanitized.every(([key, entry], index) => key === entries[index][0] && entry === entries[index][1]) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Schema.isSchema(value.constructor))
-  )
-    return value
-  return Object.fromEntries(sanitized) as T
+  if (entries !== undefined) return Object.fromEntries(entries) as T
+  if (Object.getPrototypeOf(value) === Object.prototype || Schema.isSchema(value.constructor)) return value
+  return Object.fromEntries(Object.entries(value)) as T
 }

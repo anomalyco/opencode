@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
@@ -13,7 +14,8 @@ import type { ProviderPackage } from "../provider-package.js"
 import { Provider } from "../provider.js"
 import { Framing } from "../route/framing.js"
 import type { Protocol } from "../route/protocol.js"
-import { type LLMRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
+import { type TextRequest, NativeMetadata, ReasoningEffort } from "../schema/index.js"
+import catalog from "./catalog/vercel-ai-gateway.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export interface GatewayOptions {
@@ -105,7 +107,7 @@ const GatewayOptionsSchema = Schema.Struct({
 const decodeOptions = ProviderShared.validateWith(Schema.decodeUnknownEffect(GatewayOptionsSchema))
 
 const prepare = (api: "messages" | "responses" | "chat") =>
-  Effect.fnUntraced(function* (request: LLMRequest) {
+  Effect.fnUntraced(function* (request: TextRequest) {
     const options = yield* decodeOptions(request.native ?? {})
     const providerOptions = (() => {
       if (!options.upstream && !options.gateway) return undefined
@@ -159,7 +161,11 @@ const api = <const Name extends string, Body, Event, State>(input: {
   Api.http({
     name: input.name,
     kind: "language",
-    protocol: gatewayProtocol(input.protocol, { id: input.id, prepare: prepare(input.api) }),
+    protocol: gatewayProtocol(input.protocol, {
+      id: input.id,
+      prepare: prepare(input.api),
+      nativeKeys: Object.keys(GatewayOptionsSchema.fields),
+    }),
     path: input.path,
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>
@@ -178,6 +184,7 @@ export const vercelAIGateway = Provider.make({
   id: "vercel-ai-gateway",
   baseURL: "https://ai-gateway.vercel.sh/v1",
   auth: Provider.apiKey(["AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"]),
+  catalog,
   apis: {
     language: [
       api({
@@ -191,7 +198,7 @@ export const vercelAIGateway = Provider.make({
         options: { http: { headers: { "anthropic-version": "2023-06-01" } } },
         // Recorded Gateway translations for non-Claude models return thinking with empty signatures.
         compatibility: (modelID) => ({ requireSignature: modelID.startsWith("anthropic/") }),
-        cachePolicy: "gateway",
+        capabilities: (modelID) => ({ cache: { explicit: gatewayCache(modelID) } }),
       }),
       api({
         name: "responses",

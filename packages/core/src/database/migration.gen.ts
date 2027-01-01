@@ -64,13 +64,27 @@ import m61 from "./migration/20261116213417_automation_active_index.js"
 import m62 from "./migration/20261119211416_machine.js"
 import m63 from "./migration/20261120004954_machine-key.js"
 import m64 from "./migration/20261123115523_space.js"
-import m65 from "./migration/20261130201611_blob_catalog.js"
-import m66 from "./migration/20261201211559_inbox_wake_on_restart.js"
-import m67 from "./migration/20261202041631_blob_hash.js"
-import m68 from "./migration/20261202051500_blob_hash_cleanup.js"
-import m69 from "./migration/20261203211648_session_parent_time_updated.js"
-import m70 from "./migration/20261206024613_codemode_repl.js"
-import m71 from "./migration/20261206082423_codemode_repl_metadata.js"
+import m65 from "./migration/20261125001949_artifact.js"
+import m66 from "./migration/20261125002931_artifact-provider.js"
+import m67 from "./migration/20261130201611_blob_catalog.js"
+import m68 from "./migration/20261201211559_inbox_wake_on_restart.js"
+import m69 from "./migration/20261202041631_blob_hash.js"
+import m70 from "./migration/20261202051500_blob_hash_cleanup.js"
+import m71 from "./migration/20261203211648_session_parent_time_updated.js"
+import m72 from "./migration/20261206024613_codemode_repl.js"
+import m73 from "./migration/20261206082423_codemode_repl_metadata.js"
+import m74 from "./migration/20261209143635_add_env_secret.js"
+import m75 from "./migration/20261209191917_session_media_blobs.js"
+import m76 from "./migration/20261210063519_automation_timeout.js"
+import m77 from "./migration/20261211112203_session_asset.js"
+import m78 from "./migration/20261218030000_session_doorbell.js"
+import m79 from "./migration/20261220221803_clear_env_secret.js"
+import m80 from "./migration/20261228052453_tool_state.js"
+import m81 from "./migration/20261231175924_stiff_scarecrow.js"
+import m82 from "./migration/20261231235606_rehome_stranded_automations.js"
+import m83 from "./migration/20270101005304_automation_outcome_meta.js"
+import m84 from "./migration/20270101011822_device_linked_worker.js"
+import m85 from "./migration/20270101023548_session_v2_indexes.js"
 
 export const migrations = [
   m00,
@@ -145,4 +159,18 @@ export const migrations = [
   m69,
   m70,
   m71,
+  m72,
+  m73,
+  m74,
+  m75,
+  m76,
+  m77,
+  m78,
+  m79,
+  m80,
+  m81,
+  m82,
+  m83,
+  m84,
+  m85,
 ] satisfies DatabaseMigration.Migration[]

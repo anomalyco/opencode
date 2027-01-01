@@ -1,11 +1,14 @@
+import aiHeroExample from "../../../../packages/ai/examples/tools/bash-agent.ts?raw"
+import { extractRegion } from "~/lib/example-region"
 import { anomalyApps, anomalyProducts } from "~/component/site/links"
-import { extensionPages, type ExtensionSlug } from "~/component/site/extension-data"
+import { extensionLeadParts, extensionPages, type ExtensionSlug } from "~/component/site/extension-data"
 import {
   installs,
   mobileStores,
   productAreas,
   allProductPages,
   productPages,
+  aiDocs,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -20,6 +23,8 @@ import { fourthClips } from "~/component/site/videos"
 import { english } from "~/i18n/english"
 import { blocks, codeFence, link, type MarkdownContext } from "~/lib/markdown"
 
+const aiSnippet = extractRegion(aiHeroExample, "hero")
+
 /** A product page as Markdown: the intro, how to get it, its features and its latest releases. */
 export function productMarkdown(slug: PageSlug) {
   return (context: MarkdownContext) => {
@@ -30,6 +35,8 @@ export function productMarkdown(slug: PageSlug) {
     return blocks(
       `# ${product.name}`,
       productDetails[slug].intro,
+      slug === "ai" && codeFence("ts", aiSnippet),
+      slug === "ai" && `Docs: ${link("@opencode/ai", context.route(aiDocs))}`,
       // The clips the page shows: the first three, and a fourth once its footage exists or when it
       // has no clip at all (a row whose clip is still to come).
       ...productDetails[slug].showcase
@@ -146,11 +153,13 @@ export function extensionMarkdown(slug: ExtensionSlug) {
       extension.features.map((feature) => `- **${feature.title}:** ${feature.body}`).join("\n"),
       "## Install",
       extension.store && `Add to Chrome from the ${link("Chrome Web Store", extension.store)}.`,
-      extension.store
-        ? extension.install.lead.replace(/\[([^\]]+)\]/g, (_, text) => link(text, extension.store!))
-        : extension.install.lead.replace(/\[([^\]]+)\]/g, "$1"),
+      extension.firefoxStore && `Add to Firefox from ${link("Mozilla Add-ons", extension.firefoxStore)}.`,
+      extensionLeadParts(extension.install.lead, [extension.store, extension.firefoxStore])
+        .map((part) => (part.href ? link(part.text, part.href) : part.code ? `\`${part.text}\`` : part.text))
+        .join(""),
       extension.install.command && codeFence("bash", extension.install.command),
       extension.install.commands && codeFence("bash", extension.install.commands.map((item) => item.command).join("\n")),
+      extension.install.note,
       `Source: ${link(extension.source.replace("https://", ""), extension.source)}`,
       "## More from Anomaly",
       anomalyProducts

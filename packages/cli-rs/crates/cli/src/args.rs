@@ -93,6 +93,8 @@ pub enum Check {
     NonEmpty,
     /// `parseServerURL`: an HTTP(S) URL without credentials, query or fragment, without trailing slashes.
     ServerUrl,
+    /// `inferServerURL`: an HTTP(S) URL as typed, or a host, which gets a scheme.
+    ServerHost,
 }
 
 impl Flag {
@@ -173,10 +175,6 @@ impl Kind {
 impl Spec {
     const fn new(name: &'static str, description: &'static str) -> Spec {
         Spec { name, alias: None, description, globals: &[], params: &[], commands: &[], hidden: false, own: false }
-    }
-
-    const fn hidden(self) -> Spec {
-        Spec { hidden: true, ..self }
     }
 
     const fn own(self) -> Spec {
@@ -263,7 +261,7 @@ const SERVER_TEXT: &str = "Connect to a server URL instead of the background ser
 const SESSION_TEXT: &str = "Session ID to continue, or to create if it does not exist";
 
 const STANDALONE: Flag = boolean("standalone", STANDALONE_TEXT);
-const SERVER: Flag = string("server", SERVER_TEXT);
+const SERVER: Flag = string("server", SERVER_TEXT).check(Check::ServerHost);
 const PRINT_LOGS: Flag = boolean("print-logs", "Print logs to stderr (server logs require --standalone)");
 const SERVER_FLAGS: &[Flag] = &[STANDALONE, SERVER];
 
@@ -299,14 +297,14 @@ const CREDENTIAL: Param =
     Param::Arg(optional("credential", "Credential ID or label (opens an account picker when omitted)"));
 /// `Updater.methods`.
 const UPGRADE_METHODS: &[&str] = &["curl", "npm", "pnpm", "bun", "yarn", "vp", "brew", "winget"];
-/// `auth login` and its hidden shortcut `login`.
+/// `auth login` and its shortcut `login`.
 const LOGIN: &[Param] = &[
     Param::Arg(optional("target", "Integration ID, name, or well-known provider URL")),
     Param::Flag(string("method", "Authentication method ID")),
     Param::Flag(string("answer", "Provider form answer (key=value; repeat for multiple fields)").count(AT_MOST_100)),
 ];
 const MCP_NAME: &str = "Name of the MCP server";
-const MACHINE_NAME: &str = "Name of the machine";
+const WORKER_NAME: &str = "Name of the worker device";
 const KEY: &str = "Service setting or env";
 
 pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
@@ -327,6 +325,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         Spec::new("upgrade", "Upgrade OpenCode to the latest or a specific version").alias("update").params(&[
             Param::Arg(optional("target", "Version to upgrade to (with or without a leading v)")),
             Param::Flag(choice("method", "Installation method to use", UPGRADE_METHODS).alias(&["m"])),
+            Param::Flag(boolean("check", "Only report whether a newer release exists").own()),
         ]),
         Spec::new("uninstall", "Uninstall OpenCode, keeping session data, configuration, and state").params(&[
             Param::Flag(boolean("dry-run", "Show what would be removed without removing")),
@@ -359,22 +358,19 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 ..optional("name", "Print only one path: db, home, data, config, cache, state, tmp, bin, log, repos")
             })]),
         ]),
-        Spec::new("auth", "manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
-            Spec::new("list", "list integrations and credentials").params(&[FORMAT]),
-            Spec::new("login", "connect an integration").params(LOGIN),
-            Spec::new("logout", "log out of a saved account").params(&[TARGET, CREDENTIAL]),
-            Spec::new("export", "print stored credentials, including secrets, as JSON").params(&[Param::Arg(optional(
+        Spec::new("auth", "Manage integrations and credentials").globals(SERVER_FLAGS).commands(&[
+            Spec::new("list", "List integrations and credentials").params(&[FORMAT]),
+            Spec::new("login", "Connect an integration").params(LOGIN),
+            Spec::new("logout", "Log out of a saved account").params(&[TARGET, CREDENTIAL]),
+            Spec::new("export", "Print stored credentials, including secrets, as JSON").params(&[Param::Arg(optional(
                 "target",
                 "Integration ID or name (exports every integration when omitted)",
             ))]),
-            Spec::new("import", "import credentials exported by auth export")
+            Spec::new("import", "Import credentials exported by auth export")
                 .params(&[Param::Arg(optional("file", "JSON file to import (reads stdin when omitted)"))]),
-            Spec::new("switch", "switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
+            Spec::new("switch", "Switch the active account for an integration").params(&[TARGET, CREDENTIAL]),
         ]),
-        Spec::new("login", "Connect an integration (alias for auth login)")
-            .hidden()
-            .globals(SERVER_FLAGS)
-            .params(LOGIN),
+        Spec::new("login", "Connect an integration (alias for auth login)").globals(SERVER_FLAGS).params(LOGIN),
         Spec::new("mcp", "Manage MCP (Model Context Protocol) servers").commands(&[
             Spec::new("list", "List configured MCP servers and their status").globals(SERVER_FLAGS),
             Spec::new("add", "Add an MCP server to your configuration").params(&[
@@ -507,26 +503,27 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
                 .params(&[Param::Arg(arg("key", KEY)), Param::Arg(optional("name", "Environment variable name"))]),
         ]),
         Spec::new("reload", "Reload configuration").globals(SERVER_FLAGS),
-        Spec::new("machine", "Manage remote machines").globals(SERVER_FLAGS).commands(&[
-            Spec::new("add", "Add a machine and print a one-time join string").params(&[
-                Param::Arg(arg("name", MACHINE_NAME)),
-                Param::Flag(string("url", "Use an external HTTP(S) server URL in the join string").check(Check::ServerUrl)),
-                Param::Flag(boolean("replace", "Replace the key of an already-paired machine")),
+        Spec::new("device", "Manage paired devices").globals(SERVER_FLAGS).commands(&[
+            Spec::new("add", "Add a worker device and print a four-word pairing code").params(&[
+                Param::Arg(arg("name", WORKER_NAME)),
             ]),
-            Spec::new("list", "List machines"),
-            Spec::new("remove", "Remove a machine").params(&[Param::Arg(arg("name", MACHINE_NAME))]),
-            Spec::new("update", "Update a machine's worker").params(&[
-                Param::Arg(optional("name", MACHINE_NAME)),
-                Param::Flag(boolean("all", "Update every online machine")),
+            Spec::new("list", "List paired devices"),
+            Spec::new("remove", "Remove a paired device").params(&[
+                Param::Arg(arg("id", "ID of the device to remove")),
+                Param::Flag(boolean("yes", "Skip the confirmation prompt").alias(&["y"])),
+            ]),
+            Spec::new("update", "Update a worker device").params(&[
+                Param::Arg(optional("name", WORKER_NAME)),
+                Param::Flag(boolean("all", "Update every online worker device")),
                 Param::Flag(string(
                     "to",
                     "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
                 )),
                 Param::Flag(boolean("force", "Stop running commands and port forwards instead of waiting for them")),
-                Param::Flag(boolean("wait", "Wait until each machine reconnects on the new version")),
+                Param::Flag(boolean("wait", "Wait until each worker reconnects on the new version")),
             ]),
         ]),
-        Spec::new("pair", "Print one-time links to connect a browser or app").params(&[
+        Spec::new("pair", "Print one-time links to pair a device").params(&[
             Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing links").check(Check::ServerUrl)),
             Param::Flag(boolean(
                 "remote",
@@ -671,16 +668,19 @@ pub enum Command {
     Session(SessionArgs),
     Service(ServiceArgs),
     Reload,
-    Machine(MachineArgs),
+    Device(DeviceArgs),
     Pair(PairArgs),
     Serve(ServeArgs),
 }
 
-// `upgrade`, `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses
-// them again.
 #[derive(Debug)]
-pub struct UpgradeArgs;
+pub struct UpgradeArgs {
+    pub target: Option<String>,
+    pub method: Option<String>,
+    pub check: bool,
+}
 
+// `uninstall`, `plugin`, and `serve` run the TypeScript CLI with the process arguments, which parses them again.
 #[derive(Debug)]
 pub struct UninstallArgs;
 
@@ -946,33 +946,32 @@ pub struct ServiceUnsetArgs {
 }
 
 #[derive(Debug)]
-pub struct MachineArgs {
-    pub command: Option<MachineCommand>,
+pub struct DeviceArgs {
+    pub command: Option<DeviceCommand>,
 }
 
 #[derive(Debug)]
-pub enum MachineCommand {
-    Add(MachineAddArgs),
+pub enum DeviceCommand {
+    Add(DeviceAddArgs),
     List,
-    Remove(MachineRemoveArgs),
-    Update(MachineUpdateArgs),
+    Remove(DeviceRemoveArgs),
+    Update(DeviceUpdateArgs),
 }
 
 #[derive(Debug)]
-pub struct MachineAddArgs {
-    pub name: String,
-    pub url: Option<String>,
-    pub replace: bool,
-}
-
-#[derive(Debug)]
-pub struct MachineRemoveArgs {
+pub struct DeviceAddArgs {
     pub name: String,
 }
 
 #[derive(Debug)]
-pub struct MachineUpdateArgs {
-    pub name: Option<String>,
+pub struct DeviceRemoveArgs {
+    pub id: String,
+    pub yes: bool,
+}
+
+#[derive(Debug)]
+pub struct DeviceUpdateArgs {
+    pub id: Option<String>,
     pub all: bool,
     pub to: Option<String>,
     pub force: bool,
@@ -1031,7 +1030,11 @@ fn permissions(values: &mut Values) -> PermissionFlags {
 fn command(path: &[&str], v: &mut Values) -> Option<Command> {
     Some(match path {
         [] => return None,
-        ["upgrade"] => Command::Upgrade(UpgradeArgs),
+        ["upgrade"] => Command::Upgrade(UpgradeArgs {
+            target: v.string("target"),
+            method: v.string("method"),
+            check: v.flag("check"),
+        }),
         ["uninstall"] => Command::Uninstall(UninstallArgs),
         ["acp"] => Command::Acp(AcpArgs { login: v.flag("login") }),
         ["api"] => Command::Api(ApiArgs {
@@ -1169,23 +1172,19 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
             },
         }),
         ["reload"] => Command::Reload,
-        ["machine", rest @ ..] => Command::Machine(MachineArgs {
+        ["device", rest @ ..] => Command::Device(DeviceArgs {
             command: match rest {
                 [] => None,
-                ["add"] => Some(MachineCommand::Add(MachineAddArgs {
-                    name: v.text("name"),
-                    url: v.string("url"),
-                    replace: v.flag("replace"),
-                })),
-                ["list"] => Some(MachineCommand::List),
-                ["update"] => Some(MachineCommand::Update(MachineUpdateArgs {
-                    name: v.string("name"),
+                ["add"] => Some(DeviceCommand::Add(DeviceAddArgs { name: v.text("name") })),
+                ["list"] => Some(DeviceCommand::List),
+                ["update"] => Some(DeviceCommand::Update(DeviceUpdateArgs {
+                    id: v.string("name"),
                     all: v.flag("all"),
                     to: v.string("to"),
                     force: v.flag("force"),
                     wait: v.flag("wait"),
                 })),
-                _ => Some(MachineCommand::Remove(MachineRemoveArgs { name: v.text("name") })),
+                _ => Some(DeviceCommand::Remove(DeviceRemoveArgs { id: v.text("id"), yes: v.flag("yes") })),
             },
         }),
         ["pair"] => Command::Pair(PairArgs { url: v.string("url"), remote: v.flag("remote"), yes: v.flag("yes") }),

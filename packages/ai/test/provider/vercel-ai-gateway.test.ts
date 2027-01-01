@@ -252,6 +252,7 @@ it.effect("Gateway Responses replays encrypted reasoning alongside tool calls", 
       call_id: "call_1",
       name: "lookup",
       arguments: "{}",
+      status: "completed",
     })
   }),
 )

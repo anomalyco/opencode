@@ -18,7 +18,7 @@ import { dismissChartTooltipOnExit } from "../../lib/chart-tooltip"
 import { formatPeriodDate, fromFirstUsage } from "../../lib/format"
 import { providerIconId } from "../../lib/provider-icon"
 import { localizedUrl } from "../../lib/language"
-import { formerModelName, publicModelName } from "../../lib/model-name"
+import { formerModelName, modelNameOverride, publicModelName } from "../../lib/model-name"
 import { loadModelPage, type ModelPageData } from "../../lib/page-data"
 import { modelOgCard, ogImageAlt, ogImageUrl } from "../../og/card-data"
 import { modelSummary } from "../../lib/summaries"
@@ -83,7 +83,11 @@ export default function StatsModel() {
   const [themePreference, setThemePreference] = createSignal<ThemePreference>("system")
   const canonicalModel = createMemo(() => statModel(stats()?.model ?? modelParam(), undefined))
   const modelName = createMemo(
-    () => catalogEntry()?.name ?? publicModelName(canonicalModel()) ?? i18n.t("model.fallback"),
+    () =>
+      modelNameOverride(canonicalModel()) ??
+      catalogEntry()?.name ??
+      publicModelName(canonicalModel()) ??
+      i18n.t("model.fallback"),
   )
   const lab = createMemo(() => catalogEntry()?.lab ?? stats()?.provider ?? labParam())
   const catalogLabs = createMemo(() => page()?.catalog.labs.map((item) => item.id) ?? [])
@@ -314,7 +318,11 @@ function ModelHero(props: {
   const language = useLanguage()
   const labId = () => props.catalog?.lab ?? props.data?.provider
   const hasLab = () => props.labName !== undefined
-  const modelName = () => props.catalog?.name ?? props.data?.model ?? i18n.t("model.fallback")
+  const modelName = () =>
+    modelNameOverride(props.data?.model ?? props.catalog?.slug ?? "") ??
+    props.catalog?.name ??
+    props.data?.model ??
+    i18n.t("model.fallback")
   const weights = () => props.catalog?.weights[0]
   const labs = () => props.catalogData?.labs ?? []
   const labModels = () =>

@@ -145,9 +145,9 @@ const readLayer = (imageLayer: Layer.Layer<Image.Service>) =>
     config,
     imageLayer,
   )
-const noFlagOverrides = Layer.succeed(Flag.Overrides, undefined)
+const noFlagOverrides = Layer.succeed(Flag.Overrides, "-full_codemode")
 const it = testEffect(readLayer(imageLayer).pipe(Layer.provide(noFlagOverrides)))
-const codeModeIt = testEffect(readLayer(imageLayer).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+const directRead = { tools: { direct: new Set(["read"]) } }
 // Real-file tests provide their own layer per temp folder.
 const live = testEffect(noFlagOverrides)
 // Reads through the real filesystem with the location at `directory`.
@@ -203,11 +203,14 @@ describe("ReadTool", () => {
     Effect.gen(function* () {
       const registry = yield* Tool.Service
 
-      const direct = yield* toolDefinitions(registry)
+      const direct = yield* toolDefinitions(registry, undefined, directRead)
       expect(direct.map((tool) => tool.name)).toEqual(["read", "execute"])
       expect(direct[0]?.description).toContain("Each text line is prefixed by its 1-based line number")
+      expect(direct[0]?.inputSchema.properties).toMatchObject({
+        limit: { type: "integer", exclusiveMinimum: 0 },
+      })
       expect(
-        (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }])).map(
+        (yield* toolDefinitions(registry, [{ action: "read", resource: "*", effect: "deny" }], directRead)).map(
           (tool) => tool.name,
         ),
       ).toEqual(["execute"])
@@ -227,19 +230,18 @@ describe("ReadTool", () => {
     }),
   )
 
-  codeModeIt.effect("places read in Code Mode with full_codemode unless demoted to direct", () =>
+  it.effect("places read in Code Mode unless demoted to direct", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
       const inCodeMode = yield* registry.snapshot()
       expect(inCodeMode.definitions.map((tool) => tool.name)).toEqual(["execute"])
-      expect(inCodeMode.codeModeCatalog?.tools[0]).toMatchObject({
-        type: "tool",
-        name: "read",
-        pinned: true,
-        signature: expect.not.stringContaining("lineCount"),
-      })
+      const readCatalog = inCodeMode.codeModeCatalog?.tools[0]
+      expect(readCatalog).toMatchObject({ type: "tool", name: "read", pinned: true })
+      if (readCatalog?.type !== "tool") return
+      expect(readCatalog.signature).not.toContain("lineCount")
+      expect(readCatalog.signature).toContain("@integer @exclusiveMinimum 0")
       expect(inCodeMode.codeModeCatalog?.tools[0]?.description).toBe(
-        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `Bun.file` to read files without these limits.",
+        "Read a file or directory: text, images, and PDFs. An image or PDF is attached to the execute result even if the program doesn't return it. A call returns one page, at most 2000 lines or 50 KB, and `next` is where the following page starts. Use `file(path)` to read files without these limits.",
       )
       const demoted = yield* registry.snapshot(undefined, { tools: { direct: new Set(["read"]) } })
       expect(demoted.definitions.map((tool) => tool.name)).toEqual(["read", "execute"])
@@ -250,14 +252,21 @@ describe("ReadTool", () => {
   it.effect("rejects a zero limit before reading", () =>
     Effect.gen(function* () {
       const registry = yield* Tool.Service
-      const result = yield* executeTool(registry, {
-        sessionID,
-        ...toolIdentity,
-        call: { type: "tool-call", id: "call-zero-limit", name: "read", input: { path: "README.md", limit: 0 } },
-      })
+      const result = yield* executeTool(
+        registry,
+        {
+          sessionID,
+          ...toolIdentity,
+          call: { type: "tool-call", id: "call-zero-limit", name: "read", input: { path: "README.md", limit: 0 } },
+        },
+        directRead,
+      )
       expect(result).toMatchObject({
         status: "error",
-        error: { message: "Limit must be a positive integer" },
+        error: {
+          message:
+            'Invalid arguments for tool "read":\n- limit: Expected a value greater than 0\n\nArguments provided:\n{\n  "path": "README.md",\n  "limit": 0\n}\n\nUpdate the arguments and call the tool again.',
+        },
       })
       expect(assertions).toEqual([])
       expect(readPaths()).toEqual([])
@@ -309,7 +318,7 @@ describe("ReadTool", () => {
         name: "pixel.png",
       })
       expect(execution.content).toEqual([
-        { type: "text", text: "Image read successfully" },
+        { type: "text", text: "Image read successfully: pixel.png [image/png]" },
         { type: "file", uri: `data:image/png;base64,${png}`, mime: "image/png", name: "pixel.png" },
       ])
       expect(readPaths()).toEqual([AbsolutePath.make(path.join(process.cwd(), "pixel.png"))])
@@ -323,7 +332,7 @@ describe("ReadTool", () => {
       if (settled.status !== "completed") return
       expect(settled.metadata).toEqual({ truncated: false })
       expect(settled.content).toMatchObject([
-        { type: "text", text: "Image read successfully" },
+        { type: "text", text: "Image read successfully: pixel.png [image/png]" },
         { type: "file", mime: "image/png", uri: `data:image/png;base64,${png}` },
       ])
     }),
@@ -355,7 +364,7 @@ describe("ReadTool", () => {
         mime: "image/png",
       })
       expect(settled.content).toEqual([
-        { type: "text", text: "Image read successfully" },
+        { type: "text", text: "Image read successfully: large.png [image/png]" },
         { type: "file", uri: `data:image/png;base64,${png}`, mime: "image/png", name: "large.png" },
       ])
     }),
@@ -394,7 +403,7 @@ describe("ReadTool", () => {
       ).toMatchObject({
         status: "completed",
         content: [
-          { type: "text", text: "Image read successfully" },
+          { type: "text", text: "Image read successfully: truncated.png [image/png]" },
           { type: "text", text: "[1 image omitted: could not be decoded.]" },
         ],
       })
@@ -421,7 +430,7 @@ describe("ReadTool", () => {
       ).toMatchObject({
         status: "completed",
         content: [
-          { type: "text", text: "Image read successfully" },
+          { type: "text", text: "Image read successfully: wide.png [image/png]" },
           { type: "text", text: "[1 image omitted: could not be resized below the image size limit.]" },
         ],
       })
@@ -581,7 +590,7 @@ describe("ReadTool", () => {
       ).toMatchObject({
         status: "completed",
         content: [
-          { type: "text", text: "Image read successfully" },
+          { type: "text", text: "Image read successfully: pixel.png [image/png]" },
           { type: "text", text: "[1 image omitted: could not be resized below the image size limit.]" },
         ],
       })
@@ -602,7 +611,10 @@ describe("ReadTool", () => {
         }),
       ).toMatchObject({
         status: "completed",
-        content: [{ type: "text" }, { type: "file", mime: "image/png", name: "pixel.bin" }],
+        content: [
+          { type: "text", text: "Image read successfully: pixel.bin [image/png]" },
+          { type: "file", mime: "image/png", name: "pixel.bin" },
+        ],
       })
     }),
   )
@@ -628,7 +640,7 @@ describe("ReadTool", () => {
           name: "document.pdf",
         },
         content: [
-          { type: "text", text: "PDF read successfully" },
+          { type: "text", text: "PDF read successfully: document.pdf [application/pdf]" },
           { type: "file", uri: `data:application/pdf;base64,${pdf}`, mime: "application/pdf", name: "document.pdf" },
         ],
       })
@@ -652,7 +664,7 @@ describe("ReadTool", () => {
       }
       expect(result).toMatchObject({
         status: "completed",
-        content: [{ type: "text", text: "Audio read successfully" }, file],
+        content: [{ type: "text", text: "Audio read successfully: clip.m4a [audio/mp4]" }, file],
       })
       if (result.status !== "completed") return
 
@@ -674,7 +686,7 @@ describe("ReadTool", () => {
       expect(sent(["text", "image", "pdf"])).toMatchObject({
         result: {
           value: [
-            { type: "text", text: "Audio read successfully" },
+            { type: "text", text: "Audio read successfully: clip.m4a [audio/mp4]" },
             {
               type: "text",
               text: 'ERROR: Cannot read "clip.m4a" (this model does not support audio input). Inform the user.',
@@ -692,7 +704,7 @@ describe("ReadTool", () => {
           {
             name: "pixel.png",
             mime: "image/png",
-            text: "Image read successfully",
+            text: "Image read successfully: pixel.png [image/png]",
             bytes: Buffer.from(
               "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
               "base64",
@@ -701,7 +713,7 @@ describe("ReadTool", () => {
           {
             name: "document.pdf",
             mime: "application/pdf",
-            text: "PDF read successfully",
+            text: "PDF read successfully: document.pdf [application/pdf]",
             bytes: Buffer.from("%PDF-1.7\ncontent"),
           },
         ]
@@ -1360,7 +1372,7 @@ describe("ReadTool", () => {
           expect(pdf).toMatchObject({
             status: "completed",
             content: [
-              { type: "text", text: "PDF read successfully" },
+              { type: "text", text: "PDF read successfully: skill://guide/references/guide.pdf [application/pdf]" },
               {
                 type: "file",
                 uri: `data:application/pdf;base64,${Buffer.from("%PDF-1.7\nguide").toString("base64")}`,

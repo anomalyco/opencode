@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import type { SessionInfo } from "@opencode/client"
-import { useRoute, useRouteData } from "../../../context/route"
+import { useRoute } from "../../../context/route"
 import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
 import { useTheme } from "../../../context/theme"
@@ -25,9 +25,10 @@ interface SubagentEntry {
   prefix: string
 }
 
+const subagentTabMoney = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+
 export function SubagentsTab(props: { sessionID: string }) {
   const renderer = useRenderer()
-  const route = useRouteData("session")
   const data = useData()
   const client = useClient()
   const theme = useTheme()
@@ -60,7 +61,7 @@ export function SubagentsTab(props: { sessionID: string }) {
           title: agentMatch ? title.replace(agentMatch[0], "").trim() || title : title,
           status: data.session.status(session.id),
           jobs: ownedJobs(jobs, session.id, (id) => data.session.get(id)?.parentID).map((job) => job.id),
-          current: session.id === route.sessionID,
+          current: session.id === props.sessionID,
           prefix,
         }
       },
@@ -86,10 +87,10 @@ export function SubagentsTab(props: { sessionID: string }) {
       return
     }
     const list = entries()
-    if (selectedSessionID !== route.sessionID && list.length > 0) {
+    if (selectedSessionID !== props.sessionID && list.length > 0) {
       const currentIdx = list.findIndex((e) => e.current)
       const next = currentIdx >= 0 ? currentIdx : 0
-      selectedSessionID = route.sessionID
+      selectedSessionID = props.sessionID
       setStore("selected", next)
       const scrollCurrentIntoView = () => scrollToIndex(next, true)
       scrollCurrentIntoView()
@@ -211,9 +212,12 @@ export function SubagentsTab(props: { sessionID: string }) {
           <For each={entries()}>
             {(entry, index) => {
               const active = createMemo(() => index() === store.selected)
+              const cost = createMemo(() => data.session.cost(entry.sessionID))
               const status = createMemo(() => {
-                if (entry.status === "running") return "Running"
-                return ""
+                const parts: string[] = []
+                if (cost() > 0) parts.push(subagentTabMoney.format(cost()))
+                if (entry.status === "running") parts.push("Running")
+                return parts.join(" · ")
               })
               return (
                 <box

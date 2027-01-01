@@ -215,6 +215,8 @@ const location = Effect.fnUntraced(function* () {
   const replays = new Array<Synthetic>()
   // Sessions the plugin reads as mid-run, which the test can't start without a model.
   const running = new Set<string>()
+  // Wakes left to die, as a locked database would make them.
+  const dying = { wakes: 0 }
   // Admitted for real, but never resumed: the test has no model to run. A message ID used before fails as the session
   // API does when that message already exists.
   const host: PluginContext.Context = {
@@ -232,6 +234,10 @@ const location = Effect.fnUntraced(function* () {
             ),
           ),
       synthetic: (input) => {
+        if (dying.wakes > 0) {
+          dying.wakes--
+          return Effect.die(new Error("database is locked"))
+        }
         if (input.id !== undefined && wakes.some((wake) => wake.id === input.id)) {
           replays.push(input)
           return Effect.fail(new SyntheticConflictError({ sessionID: input.sessionID, inputID: input.id }))
@@ -242,7 +248,7 @@ const location = Effect.fnUntraced(function* () {
     },
   }
   yield* OpencodePlugin.effect(host)
-  return { host, wakes, replays, running }
+  return { host, wakes, replays, running, dying }
 })
 
 /** Pushes `event` and waits until the plugin acknowledges it. */
@@ -553,9 +559,14 @@ describe("OpencodePlugin event watches", () => {
   it.effect("reconnects at once when Console ends the socket's lease, and replays what it missed", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
-        const { host, wakes } = yield* start(console)
+        const { host, wakes, dying } = yield* start(console)
         const session = yield* host.session.create({})
         yield* waitUntil(Effect.sync(() => console.state.opens === 1))
+        // A wake that dies leaves its event for the next connection, and later events still wake.
+        dying.wakes = 1
+        console.push(watchEvent(session.id, "evt_died", { body: "" }))
+        yield* deliver(console, watchEvent(session.id, "evt_after", { body: "" }))
+        expect(console.state.inbox.has("evt_died")).toBe(true)
         console.state.sockets.forEach((socket) => socket.close(OpencodeWatches.LEASE_CLOSE_CODE, "lease"))
         yield* waitUntil(Effect.sync(() => console.state.sockets.size === 0))
         // Arrives while no socket is open; the next connection's snapshot carries it. The test clock never moves, so
@@ -564,11 +575,12 @@ describe("OpencodePlugin event watches", () => {
         Array.from({ length: PAGE + 1 }, (_, index) =>
           console.state.inbox.set(`evt_missed_${index}`, watchEvent(session.id, `evt_missed_${index}`, { body: "" })),
         )
-        yield* waitUntil(Effect.sync(() => console.state.acks.flat().length === PAGE + 1))
+        yield* waitUntil(Effect.sync(() => console.state.acks.flat().length === PAGE + 3))
 
         expect(console.state.opens).toBe(2)
-        expect(console.state.acks.map((ids) => ids.length)).toEqual([PAGE, 1])
-        expect(wakes.map((wake) => wake.sessionID)).toEqual([session.id, session.id])
+        expect(console.state.acks.map((ids) => ids.length)).toEqual([1, PAGE, 2])
+        expect(console.state.acks[1]).toContain("evt_died")
+        expect(wakes.map((wake) => wake.sessionID)).toEqual([session.id, session.id, session.id])
       }),
     ),
   )
@@ -1255,6 +1267,77 @@ describe("OpencodeWatches.shellTarget", () => {
       ).toBeUndefined()
       expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: "Everything up-to-date\n" })).toBeUndefined()
       expect(OpencodeWatches.shellTarget("echo git status", { exitCode: 0, output: push })).toBeUndefined()
+    }),
+  )
+
+  it.effect("uses GitHub's moved repository location for a push target, and skips ambiguous notices", () =>
+    Effect.sync(() => {
+      // Captured sideband lines end in padding spaces, or a terminal clear sequence on a TTY.
+      const movedHttps = [
+        "remote: This repository moved. Please use the new location:        ",
+        "remote:   https://github.com/new-owner/new-repo.git        ",
+        "To https://github.com/old-owner/old-repo.git",
+        "   1111111..2222222  main -> main",
+        "",
+      ].join("\n")
+      expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: movedHttps })).toEqual({
+        _tag: "GitHubBranch",
+        repo: "new-owner/new-repo",
+        branch: "main",
+      })
+
+      const movedSsh = [
+        "remote: This repository moved. Please use the new location:\x1b[K",
+        "remote:   git@github.com:new-owner/new-repo.git\x1b[K",
+        "To github.com:old-owner/old-repo.git",
+        " * [new branch]      feature -> feature",
+        "",
+      ].join("\n")
+      expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: movedSsh })).toEqual({
+        _tag: "GitHubBranch",
+        repo: "new-owner/new-repo",
+        branch: "feature",
+      })
+
+      // Without a transfer notice, the legacy To line still determines the repository.
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: "To https://github.com/Acme/App.git\n   1111111..2222222  main -> main\n",
+        }),
+      ).toEqual({ _tag: "GitHubBranch", repo: "acme/app", branch: "main" })
+
+      // Repeated notices for the same repository (ignoring case) are not ambiguous.
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: [
+            "remote: This repository moved. Please use the new location:        ",
+            "remote:   https://github.com/New-Owner/New-Repo.git        ",
+            "remote: This repository moved. Please use the new location:        ",
+            "remote:   https://github.com/new-owner/new-repo.git        ",
+            "To https://github.com/old-owner/old-repo.git",
+            "   1111111..2222222  main -> main",
+            "",
+          ].join("\n"),
+        }),
+      ).toEqual({ _tag: "GitHubBranch", repo: "new-owner/new-repo", branch: "main" })
+
+      // Conflicting transfer notices are ambiguous, so no watch target is inferred.
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: [
+            "remote: This repository moved. Please use the new location:",
+            "remote:   https://github.com/new-owner/new-repo.git",
+            "remote: This repository moved. Please use the new location:",
+            "remote:   https://github.com/other-owner/other-repo.git",
+            "To https://github.com/old-owner/old-repo.git",
+            "   1111111..2222222  main -> main",
+            "",
+          ].join("\n"),
+        }),
+      ).toBeUndefined()
     }),
   )
 

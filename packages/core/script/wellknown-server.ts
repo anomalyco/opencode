@@ -4,24 +4,19 @@ const config = {
   $schema: "https://opencode.ai/config.json",
   share: "manual",
   model: "example-primary/example-chat",
-  enabled_providers: ["example-primary", "example-secondary"],
-  disabled_providers: ["opencode", "anthropic", "openai", "google", "xai", "amazon-bedrock", "azure"],
-  provider: {
+  providers: {
     "example-primary": {
       name: "Example Primary",
-      npm: "@ai-sdk/openai-compatible",
-      whitelist: ["example-chat", "example-code"],
-      options: {
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: {
         baseURL: "https://models.example.com/v1",
         apiKey: "{env:TOKEN}",
       },
       models: {
         "example-chat": {
           name: "Example Chat",
-          reasoning: true,
-          tool_call: true,
-          attachment: true,
-          modalities: {
+          capabilities: {
+            tools: true,
             input: ["text", "image"],
             output: ["text"],
           },
@@ -32,8 +27,7 @@ const config = {
         },
         "example-code": {
           name: "Example Code",
-          reasoning: true,
-          tool_call: true,
+          capabilities: { tools: true },
           limit: {
             context: 200000,
             output: 32000,
@@ -43,16 +37,15 @@ const config = {
     },
     "example-secondary": {
       name: "Example Secondary",
-      npm: "@ai-sdk/openai-compatible",
-      whitelist: ["example-fast"],
-      options: {
+      package: "@opencode/ai/providers/openai-compatible",
+      settings: {
         baseURL: "https://inference.example.org/v1",
         apiKey: "{env:TOKEN}",
       },
       models: {
         "example-fast": {
           name: "Example Fast",
-          tool_call: true,
+          capabilities: { tools: true },
           limit: {
             context: 64000,
             output: 8000,
@@ -62,23 +55,28 @@ const config = {
     },
   },
   mcp: {
-    "example-tools": {
-      type: "remote",
-      url: "https://tools.example.net/mcp",
-      enabled: false,
+    servers: {
+      "example-tools": {
+        type: "remote",
+        url: "https://tools.example.net/mcp",
+        disabled: true,
+      },
     },
   },
-  permission: {
-    bash: "ask",
-    edit: "ask",
-    webfetch: "ask",
-    read: {
-      "*": "allow",
-      "*.env": "deny",
-      "*.env.*": "deny",
-      "*.env.example": "allow",
-    },
-  },
+  permissions: [
+    { action: "shell", resource: "*", effect: "ask" },
+    { action: "edit", resource: "*", effect: "ask" },
+    { action: "webfetch", resource: "*", effect: "ask" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "read", resource: "*.env", effect: "deny" },
+    { action: "read", resource: "*.env.*", effect: "deny" },
+    { action: "read", resource: "*.env.example", effect: "allow" },
+  ],
+  policies: [
+    { action: "provider.use", resource: "*", effect: "deny" },
+    { action: "provider.use", resource: "example-primary", effect: "allow" },
+    { action: "provider.use", resource: "example-secondary", effect: "allow" },
+  ],
 }
 
 const server = Bun.serve({

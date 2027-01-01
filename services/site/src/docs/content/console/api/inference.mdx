@@ -3,8 +3,10 @@ title: "Inference API"
 description: "Call OpenAI, Anthropic, and Gemini-compatible models through Console inference with one authentication header."
 ---
 
-Console inference serves OpenAI, Anthropic, and Gemini-compatible APIs from `https://opencode.ai/inference`. Send a
-JSON `POST` request to the endpoint that matches the model's API family.
+Console inference serves OpenAI, Anthropic, and Gemini-compatible APIs from `https://opencode.ai/inference`. For text
+models, send a JSON `POST` request to the endpoint that matches the model's API family, or use the
+[AI SDK](/console/api/ai-sdk) provider. Use [Responses WebSocket](/console/api/responses-websocket) for a persistent
+connection, and the [Images](/console/api/images) and [Videos](/console/api/videos) APIs for media.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,18 +30,24 @@ Authorization: Bearer <token>
 
 ## Endpoints
 
-| API                     | Path                                                      |
-| ----------------------- | --------------------------------------------------------- |
-| OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
-| OpenAI Responses        | `/inference/openai/v1/responses`                          |
-| Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
-| Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
-| System One (decisions)  | `/inference/systemone/v1/systemone`                       |
-| OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
-| OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| API                           | Endpoints                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| OpenAI Chat Completions       | `/inference/openai/v1/chat/completions`                                                                                        |
+| OpenAI Responses              | `/inference/openai/v1/responses`                                                                                               |
+| Responses WebSocket           | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| Anthropic Messages            | `/inference/anthropic/v1/messages`                                                                                             |
+| Gemini                        | `/inference/google/v1beta/models/<model>:generateContent`                                                                      |
+| System One (decisions)        | `/inference/systemone/v1/systemone`                                                                                            |
+| OpenAI Decisions              | `/inference/openai/v1/decisions`                                                                                               |
+| OpenAI Embeddings             | `/inference/openai/v1/embeddings`                                                                                              |
+| [Images](/console/api/images) | Provider-specific native APIs                                                                                                  |
+| [Videos](/console/api/videos) | Provider-specific native APIs                                                                                                  |
+| OpenAI Transcriptions         | `/inference/openai/v1/audio/transcriptions`                                                                                    |
+| OpenAI Speech                 | `/inference/openai/v1/audio/speech`                                                                                            |
 
-Each model is served by one API family. See the [model endpoints](/console/models#endpoints) table, or fetch the live
-list:
+Each text model is served by one API family. Images and videos use their provider's native APIs, and audio models use
+OpenAI's transcription and speech endpoints. See the
+[model endpoints](/console/models#endpoints) table, or fetch the live list:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -75,6 +83,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+To keep one connection open across turns, use [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -138,11 +148,180 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
   }'
 ```
 
+### Speech to text
+
+Speech-to-text models such as `gpt-transcribe` and `gemini-transcribe-1` use OpenAI's transcription endpoint. See
+[transcription models](/console/models#transcription-models) for every model and its price.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/transcriptions" \
+  -H "Authorization: Bearer <token>" \
+  -F model=gpt-transcribe \
+  -F file=@meeting.m4a
+```
+
+Post a multipart form with the audio as `file` and the model. Console bills the audio the provider reports, so the
+request takes only JSON answers. `response_format` accepts `json`, the default, or `verbose_json`. Other formats are
+refused before the upload is sent.
+
+| Field                     | Required | Value                                                                                                                              |
+| ------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `file`                    | Yes      | One audio file. The whole multipart request must be at most 25 MiB.                                                                |
+| `model`                   | Yes      | A transcription model ID from the catalog.                                                                                         |
+| `response_format`         | No       | `json` (default) or `verbose_json`. `verbose_json` adds timings where the model reports them, such as `segments` and `words`.      |
+| `stream`                  | No       | `true` to stream transcript events. Only `gpt-transcribe` streams; other models refuse it before calling the provider.             |
+| `language`, `languages[]` | No       | The spoken language. Repeat `languages[]` for more than one. Non-OpenAI models use `language`, else the first `languages[]` value. |
+| `prompt`                  | No       | Text that primes the transcript. Reaches OpenAI and Whisper hosts; other providers ignore it.                                      |
+| `keywords[]`              | No       | Words to recognize, repeated. xAI gets them as `keyterm` and Gemini as `customVocabulary`; Whisper and Mistral hosts ignore it.    |
+| `temperature`             | No       | A sampling temperature where the model supports it.                                                                                |
+
+Accepted audio formats vary by model. The common types are MP3, WAV, M4A, MP4, FLAC, OGG, WebM, and AAC, and each
+model takes a subset of them. `gpt-transcribe` also takes raw PCM, and `gemini-transcribe-1` also takes AIFF. Check
+`modalities.input` in the [live model list](/console/api/models#inference-model-lists) for each model's types.
+
+```json
+{
+  "text": "OpenCode Console now serves transcription models.",
+  "usage": {
+    "type": "duration",
+    "seconds": 3.2,
+    "cost": 0.00024,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.00024,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Duration-priced models report `usage` with `type: "duration"` and the `seconds` they billed. Gemini's report
+`type: "tokens"` with `input_tokens`, `output_tokens`, and `total_tokens` instead. The `cost` and `opencode` fields are
+the billing fields described under [Cost](#cost).
+
+- `gpt-transcribe` streams transcripts and passes OpenAI's options through, including `prompt`, `languages[]`,
+  `keywords[]`, and `timestamp_granularities[]`.
+- `grok-voice-transcribe-2.0` sends `keywords[]` as xAI's `keyterm` and drops `prompt`.
+- `gemini-transcribe-1` sends the audio inline and `keywords[]` as `customVocabulary`. It drops `prompt`.
+- The Voxtral models forward `language` and `temperature`; their provider drops `prompt` and `keywords[]`.
+- The Whisper hosts answer with `verbose_json`, projected to `text`, `language`, `duration`, `segments`, `words`, and
+  `usage`. They forward `prompt`, `language`, and `temperature`, and drop `keywords[]`.
+
+#### Stream a transcript
+
+Set `stream: true` on `gpt-transcribe` to receive OpenAI's `transcript.text.*` Server-Sent Events. Each
+`transcript.text.delta` carries a piece of text in `delta`, and the final `transcript.text.done` carries the full
+`text` and `usage` with billing.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/transcriptions" \
+  -H "Authorization: Bearer <token>" \
+  -F model=gpt-transcribe \
+  -F stream=true \
+  -F file=@meeting.m4a
+```
+
+```text
+data: {"type":"transcript.text.delta","delta":"OpenCode Console "}
+
+data: {"type":"transcript.text.delta","delta":"now serves transcription models."}
+
+data: {"type":"transcript.text.done","text":"OpenCode Console now serves transcription models.","usage":{"type":"duration","seconds":3.2,"cost":0.00024,"opencode":{"billing_source":"balance","list_cost":0.00024,"tokens":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+### Text to speech
+
+Speech models such as `grok-voice-tts-1.0` and `gemini-3.8-flash-tts` use OpenAI's speech endpoint. See
+[speech models](/console/models#speech-models) for every model and its price.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/speech" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-voice-tts-1.0",
+    "input": "Hello from Console",
+    "voice": "eve",
+    "response_format": "mp3"
+  }' \
+  --output speech.mp3
+```
+
+Post JSON with the text to speak, a model, and a voice. Console returns the provider's audio with the content type of
+the requested format.
+
+| Field             | Required | Value                                                                                                                                                             |
+| ----------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`           | Yes      | A speech model ID from the catalog.                                                                                                                               |
+| `input`           | Yes      | The text to speak, from 1 to 60,000 characters.                                                                                                                   |
+| `voice`           | No       | The provider's voice name or ID, or `{ "id": "..." }`. Some models use a default when it is absent; others require it.                                            |
+| `response_format` | No       | `mp3` (default), `opus`, `aac`, `flac`, `wav`, or `pcm`. Each model makes a subset, listed in the table below.                                                    |
+| `stream_format`   | No       | `audio` (default) returns the audio bytes; `sse` returns `speech.audio.*` events.                                                                                 |
+| `speed`           | No       | A positive speed multiplier. Gemini, Mistral, and Together models refuse values other than `1`.                                                                   |
+| `instructions`    | No       | Delivery guidance. OpenAI-compatible models receive it as sent, and Gemini gets it prepended to the text as `<instructions>: <input>`. Other providers ignore it. |
+| `language`        | No       | The spoken language. Reaches xAI, Gemini, and Together; other models ignore it. xAI defaults it to `auto`.                                                        |
+
+Each model takes its provider's voices and makes a subset of the output formats.
+
+| Model                                               | Voice                                        | Formats                                    | Notes                                               |
+| --------------------------------------------------- | -------------------------------------------- | ------------------------------------------ | --------------------------------------------------- |
+| `grok-voice-tts-1.0`                                | xAI voice name, such as `eve`                | `mp3`, `wav`, `pcm`                        | `eve` is the default; `speed` supported.            |
+| `sonic-3`                                           | Cartesia voice name, such as `helpful woman` | `mp3`, `wav`, `pcm`                        | A voice is required.                                |
+| `kokoro-82m`                                        | A voice name the model supports              | `mp3`, `opus`, `aac`, `flac`, `wav`, `pcm` | OpenAI-compatible.                                  |
+| `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts` | Gemini voice name, such as `Kore`            | `pcm`, `wav`                               | Billed by token; `instructions` goes into the text. |
+| `voxtral-tts-3`                                     | Mistral voice ID, such as `en_paul_neutral`  | `mp3`, `wav`, `pcm`, `flac`, `opus`        | `speed` must be `1` or omitted.                     |
+
+With the default `stream_format: "audio"`, the response body is the audio itself and `content-type` matches the
+format, such as `audio/mpeg` for MP3. A raw audio response has no JSON body, so it carries no usage or billing fields.
+
+#### Stream speech events
+
+Set `stream_format: "sse"` to receive OpenAI's `speech.audio.*` Server-Sent Events instead of raw bytes. Each
+`speech.audio.delta` carries base64 audio in `audio`, and the final `speech.audio.done` carries `usage` and the
+request's billing. Character-billed models report `characters`; Gemini's report `input_tokens`, `output_tokens`, and
+`total_tokens`.
+
+```bash
+curl -N -X POST "https://opencode.ai/inference/openai/v1/audio/speech" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-voice-tts-1.0",
+    "input": "Hello from Console",
+    "voice": "eve",
+    "stream_format": "sse"
+  }'
+```
+
+```text
+data: {"type":"speech.audio.delta","audio":"SUQzBAAAA..."}
+
+data: {"type":"speech.audio.done","usage":{"characters":18,"cost":0.00027,"opencode":{"billing_source":"balance","list_cost":0.00027,"tokens":{"input":0,"output":0,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+Audio errors use OpenAI's envelope.
+
+```json
+{ "error": { "type": "invalid_request_error", "message": "Only response_format json and verbose_json are supported" } }
+```
+
+A `400` means an option, voice, format, speed, or stream is invalid. `401` is a missing or expired key, `402` is an
+insufficient balance, `403` is model access or content policy, `404` is an unknown provider resource such as a voice
+ID, `410` is a deprecated model, `413` is a transcription upload over 25 MiB, `429` is a rate limit that passes the
+provider's `Retry-After`, and `502`, `503`, or `504` is a provider failure, outage, or timeout.
+
 [Go](/console/go#endpoints) serves the decision and embedding models it includes at the same paths under
 `/inference/go`.
 
-To send many Messages, Chat Completions, Responses, or Embeddings requests at a discount and read the results later,
-use the [Batch API](/console/api/batches).
+To send many Messages, Chat Completions, Responses, Embeddings, or image generation requests at a discount and read
+the results later, use the [Batch API](/console/api/batches).
 
 ## Cost
 
@@ -173,6 +352,19 @@ usage chunk for Chat Completions with `stream_options.include_usage`, `response.
 | `opencode.allowance`      | Go only: how much the request counted toward your [usage limits](/console/go#usage-limits), in dollars of the plan's monthly limit. |
 | `opencode.tokens`         | The tokens you were billed for. `input` excludes cache reads and writes; `output` includes `reasoning`.                      |
 
-Image generation reports the same fields on the response, and on each completed image of a stream with the cost so far.
+[Images API](/console/api/images) reports the same fields on the response, and on each completed image of a
+stream with the cost so far. Speech-to-text responses report them in `usage`, with `type: "duration"` and `seconds`, or
+`type: "tokens"` for Gemini's. SSE speech streams report them in the final `speech.audio.done` event. A raw audio
+response has no JSON body to carry usage.
+
+Transcription models bill per minute of audio from the seconds the provider reports, and `gemini-transcribe-1` bills
+input tokens and transcript output tokens instead. Speech models bill the characters of `input` counted as Unicode code
+points at a per-character price, and Gemini's speech models bill input text tokens and audio output tokens instead. A
+character-billed speech request settles its characters once the provider answers, so it stays billed if you disconnect
+from an audio stream mid-response. A request the provider refuses, a speech stream that ends before sending any audio,
+and a transcription that reports no billable usage all bill nothing. See
+[transcription pricing](/console/models#transcription-pricing) and [speech pricing](/console/models#speech-pricing) for
+every price.
+
 The cost is known when the response ends, before your balance or Go usage is updated. If your balance or Go limits run
 out during a request, you may be charged less than reported, never more.

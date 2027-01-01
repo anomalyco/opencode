@@ -1,0 +1,593 @@
+/// Non-core streaming and structured non-SSE JSONL emission for `ai_replay --recordings-dir --index`
+/// (`namespace ai_replay`), consumed by `tools/diff_cassettes.ts`.
+namespace ai_replay
+
+@derive(Copy, Eq)
+priv enum AiroNoncoreProto {
+    BedrockConverse,
+    CohereChat,
+    GoogleInteractions,
+    WebSocket,
+    Embeddings,
+    Decisions,
+    Compact,
+    Extraction,
+}
+
+priv struct AiroNoncoreRow {
+    priv path: str,
+    priv protocol: AiroNoncoreProto,
+    priv interaction: u64,
+}
+
+priv enum AiroNoncoreIndexOutcome {
+    Rows { rows: Vec<AiroNoncoreRow> },
+    Error { message: str },
+}
+
+priv fn airo_parse_noncore_proto(name: str) -> Option<AiroNoncoreProto> {
+    match name {
+        "unsupported:bedrock-converse" => .Some(.BedrockConverse),
+        "unsupported:cohere-chat" => .Some(.CohereChat),
+        "unsupported:google-interactions" => .Some(.GoogleInteractions),
+        "unsupported:transport-websocket" => .Some(.WebSocket),
+        "unsupported:embeddings" => .Some(.Embeddings),
+        "unsupported:decisions" => .Some(.Decisions),
+        "unsupported:responses-compact" => .Some(.Compact),
+        "unsupported:extraction" => .Some(.Extraction),
+        _ => .None,
+    }
+}
+
+priv fn airo_noncore_label(p: AiroNoncoreProto) -> str {
+    match p {
+        .BedrockConverse => "unsupported:bedrock-converse",
+        .CohereChat => "unsupported:cohere-chat",
+        .GoogleInteractions => "unsupported:google-interactions",
+        .WebSocket => "unsupported:transport-websocket",
+        .Embeddings => "unsupported:embeddings",
+        .Decisions => "unsupported:decisions",
+        .Compact => "unsupported:responses-compact",
+        .Extraction => "unsupported:extraction",
+    }
+}
+
+priv fn airo_parse_noncore_index(text: str) -> AiroNoncoreIndexOutcome {
+    let lines = std.text.lines(text)
+    let rows: Vec<AiroNoncoreRow> = []
+    for i in 0u64..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed.len() == 0u64 { continue }
+        let lineno = i + 1u64
+        let val = try {
+            std.json.decode<std.json.Value>(trimmed)?
+        } catch {
+            std.json.Bad { at, .. } => {
+                return .Error { message: "index line ${lineno}: invalid json at byte ${at}" }
+            },
+        }
+        let .Some(proto_str) = ai.internal.json_str(val, "protocol") else { continue }
+        let .Some(proto) = airo_parse_noncore_proto(proto_str) else { continue }
+        let .Some(rel_path) = ai.internal.json_str(val, "path") else {
+            return .Error { message: "index line ${lineno}: missing or non-string path" }
+        }
+        let .Some(interaction) = ai.internal.json_u64(val, "interaction") else {
+            return .Error { message: "index line ${lineno}: missing or invalid interaction" }
+        }
+        rows.push(AiroNoncoreRow { path: rel_path, protocol: proto, interaction })
+    }
+    .Rows { rows }
+}
+
+priv fn airo_push_f64_opt(mut b: std.bytes.Bytes, opt: Option<f64>) {
+    match opt {
+        .Some(v) => airo_push_opt_f64(mut b, true, v),
+        .None => b.push_str("null"),
+    }
+}
+
+priv fn airo_push_f64_val(mut b: std.bytes.Bytes, v: f64) {
+    airo_push_opt_f64(mut b, true, v)
+}
+
+priv fn airo_detect_embed_proto(row: AiroNoncoreRow, url: str) -> ai.EmbeddingProtocol {
+    let low_path = std.text.ascii_lower_str(row.path)
+    let low_url = std.text.ascii_lower_str(url)
+    if low_url.contains(":predict") || low_url.contains("aiplatform.googleapis.com") || low_path.contains("google-vertex") {
+        return .Vertex
+    }
+    if low_url.contains("/compatibility/v1/embeddings") {
+        return .OpenAi
+    }
+    if low_path.contains("cohere") || low_url.contains("api.cohere.ai") || low_url.contains("api.cohere.com") {
+        return .Cohere
+    }
+    if low_path.contains("google") || low_path.contains("gemini") || low_url.contains("generativelanguage.googleapis.com") {
+        return .Google
+    }
+    .OpenAi
+}
+
+priv fn airo_eval_bedrock_row(
+    status: u16,
+    body_encoding: str,
+    headers: Vec<ai.Header>,
+    resp_body: str,
+    mut acc: std.bytes.Bytes,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRowReport {
+    if status < 200u16 || status >= 300u16 {
+        return airo_eval_interaction_target(
+            .Anthropic,
+            .Core { proto: .Anthropic },
+            status,
+            false,
+            "",
+            body_encoding,
+            headers,
+            resp_body,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        )
+    }
+    let enc = std.text.ascii_lower_str(body_encoding)
+    if enc.len() > 0u64 && enc != "base64" {
+        return airo_make_error_report(status, false, "UnsupportedEncoding", status, false, .None, body_encoding, body_encoding, mut base_buf)
+    }
+    let raw = try {
+        air_decode_base64(resp_body)?
+    } catch {
+        std.Malformed { at } => {
+            let msg = "invalid base64 response body at byte ${at}"
+            return airo_make_error_report(status, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+        },
+    }
+    let base_run = airo_run_bedrock_once(raw, 0u64, .Collect, mut acc, mut base_buf, mut tools_buf)
+    let base_digest = std.enc.hex_32(std.crypto.sha256(base_buf.view_of()))
+    let mismatch: Option<AiroMismatch> = .None
+    for ci in 0u64..4u64 {
+        let step = AIRO_CHUNK_SIZES[ci]
+        let cur_run = airo_run_bedrock_once(raw, step, .Skip, mut acc, mut cur_buf, mut tools_buf)
+        if airo_first_diff(base_buf.view_of(), cur_buf.view_of()) is .Some(diff_at) {
+            let cur_digest = std.enc.hex_32(std.crypto.sha256(cur_buf.view_of()))
+            let detail = airo_build_mismatch_detail(
+                base_buf.view_of(),
+                cur_buf.view_of(),
+                diff_at,
+                base_run.meta,
+                cur_run.meta,
+                base_digest,
+                cur_digest,
+            )
+            mismatch = .Some(AiroMismatch { chunk: step, detail })
+            break
+        }
+        if base_run.frames != cur_run.frames {
+            let detail = "frame count mismatch base_frames=${base_run.frames} got_frames=${cur_run.frames}"
+            mismatch = .Some(AiroMismatch { chunk: step, detail })
+            break
+        }
+    }
+    let AiroBedrockRun { meta, .. } = base_run
+    airo_report_from_meta(status, move meta, base_digest, move mismatch)
+}
+
+priv fn airo_encode_payload_head(key: AiroRowKey, status: u16, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_str("{\"path\":")
+    std.json.push_str(mut out, key.path)
+    out.push_str(",\"protocol\":")
+    std.json.push_str(mut out, key.label)
+    out.push_str(",\"interaction\":")
+    out.push_u64(key.interaction)
+    out.push_str(",\"status\":")
+    out.push_u64(status.to_u64())
+    out.push_str(",\"chunk_invariant\":true")
+}
+
+priv fn airo_encode_payload_err(key: AiroRowKey, status: u16, kind: str, message: str, mut out: std.bytes.Bytes) {
+    airo_encode_payload_head(key, status, mut out)
+    out.push_str(",\"ok\":false,\"error_kind\":")
+    std.json.push_str(mut out, kind)
+    out.push_str(",\"error\":")
+    std.json.push_str(mut out, airo_truncate_utf8(message, AIRO_ERR_MAX_BYTES))
+    out.push_str("}\n")
+}
+
+priv fn airo_encode_embed_line(
+    key: AiroRowKey,
+    row: AiroNoncoreRow,
+    status: u16,
+    url: str,
+    body: str,
+    mut out: std.bytes.Bytes,
+) {
+    let proto = airo_detect_embed_proto(row, url)
+    try {
+        let resp = ai.embedding_decode_response(proto, status, body)?
+        airo_encode_payload_head(key, status, mut out)
+        out.push_str(",\"ok\":true,\"payload\":{\"model\":")
+        std.json.push_str(mut out, resp.model)
+        out.push_str(",\"truncated\":")
+        air_push_bool(mut out, resp.truncated)
+        out.push_str(",\"usage\":{\"input\":")
+        out.push_u64(resp.usage.input_tokens)
+        out.push_str(",\"total\":")
+        out.push_u64(resp.usage.total_tokens)
+        out.push_str("},\"vectors\":[")
+        for i in 0u64..resp.vectors.len() {
+            if i > 0u64 { out.push_byte(',') }
+            out.push_byte('[')
+            let vals = resp.vectors[i].values
+            for j in 0u64..vals.len() {
+                if j > 0u64 { out.push_byte(',') }
+                airo_push_f64_val(mut out, vals[j])
+            }
+            out.push_byte(']')
+        }
+        out.push_str("]}}\n")
+    } catch {
+        std.json.Bad { at, .. } => airo_encode_payload_err(key, status, "InvalidOutput", "invalid json at byte ${at}", mut out),
+        ai.Error { kind, message, .. } => airo_encode_payload_err(key, status, airo_error_kind_name(kind), message, mut out),
+    }
+}
+
+priv fn airo_decision_kind_name(k: ai.DecisionKind) -> str {
+    match k {
+        .Choice => "choice",
+        .Score => "score",
+        .Predicate => "predicate",
+        .Error => "error",
+    }
+}
+
+priv fn airo_encode_decision_line(
+    key: AiroRowKey,
+    status: u16,
+    req_url: str,
+    req_body: str,
+    resp_body: str,
+    mut out: std.bytes.Bytes,
+) {
+    try {
+        let resp = ai.decode_decision_auto(req_url, req_body, resp_body)?
+        airo_encode_payload_head(key, status, mut out)
+        out.push_str(",\"ok\":true,\"payload\":{\"usage\":")
+        match resp.usage {
+            .Some(u) => airo_push_usage_obj(mut out, u),
+            .None => out.push_str("null"),
+        }
+        out.push_str(",\"answers\":[")
+        for i in 0u64..resp.answers.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let a = resp.answers[i]
+            out.push_str("{\"id\":")
+            std.json.push_str(mut out, a.id)
+            out.push_str(",\"kind\":")
+            std.json.push_str(mut out, airo_decision_kind_name(a.kind))
+            out.push_str(",\"label\":")
+            std.json.push_str(mut out, a.label)
+            out.push_str(",\"value\":")
+            airo_push_f64_val(mut out, a.value)
+            out.push_str(",\"probability\":")
+            airo_push_f64_val(mut out, a.probability)
+            out.push_str(",\"confidence\":")
+            airo_push_f64_opt(mut out, a.confidence)
+            out.push_str(",\"verdict\":")
+            airo_push_opt_bool(mut out, a.verdict)
+            out.push_str(",\"choice_bool\":")
+            airo_push_opt_bool(mut out, a.choice_bool)
+            out.push_str(",\"distribution\":[")
+            for j in 0u64..a.distribution.len() {
+                if j > 0u64 { out.push_byte(',') }
+                let d = a.distribution[j]
+                out.push_str("{\"label\":")
+                std.json.push_str(mut out, d.label)
+                out.push_str(",\"prob\":")
+                airo_push_f64_val(mut out, d.prob)
+                out.push_str(",\"level\":")
+                match d.level {
+                    .Some(lv) => out.push_str(std.json.encode<i64>(lv)),
+                    .None => out.push_str("null"),
+                }
+                out.push_str(",\"bool_value\":")
+                airo_push_opt_bool(mut out, d.bool_value)
+                out.push_byte('}')
+            }
+            out.push_str("]}")
+        }
+        out.push_str("]}}\n")
+    } catch {
+        ai.Error { kind, message, .. } => airo_encode_payload_err(key, status, airo_error_kind_name(kind), message, mut out),
+    }
+}
+
+priv fn airo_encode_compact_line(key: AiroRowKey, status: u16, body: str, mut out: std.bytes.Bytes) {
+    try {
+        let resp = ai.decode_compact_response(status, body)?
+        airo_encode_payload_head(key, status, mut out)
+        out.push_str(",\"ok\":true,\"payload\":{\"id\":")
+        std.json.push_str(mut out, resp.id)
+        out.push_str(",\"object_kind\":")
+        std.json.push_str(mut out, resp.object_kind)
+        out.push_str(",\"usage\":")
+        airo_push_usage_obj(mut out, resp.usage)
+        out.push_str(",\"output\":[")
+        for i in 0u64..resp.output.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let it = resp.output[i]
+            out.push_str("{\"id\":")
+            std.json.push_str(mut out, it.id)
+            out.push_str(",\"item_type\":")
+            std.json.push_str(mut out, it.item_type)
+            out.push_str(",\"role\":")
+            std.json.push_str(mut out, it.role)
+            out.push_str(",\"status\":")
+            std.json.push_str(mut out, it.status)
+            out.push_str(",\"encrypted_content\":")
+            std.json.push_str(mut out, it.encrypted_content)
+            out.push_byte('}')
+        }
+        out.push_str("]}}\n")
+    } catch {
+        ai.Error { kind, message, .. } => airo_encode_payload_err(key, status, airo_error_kind_name(kind), message, mut out),
+    }
+}
+
+priv fn airo_encode_extraction_line(key: AiroRowKey, status: u16, body: str, mut out: std.bytes.Bytes) {
+    try {
+        let resp = ai.decode_extraction_response(status, body)?
+        airo_encode_payload_head(key, status, mut out)
+        out.push_str(",\"ok\":true,\"payload\":{\"model\":")
+        std.json.push_str(mut out, resp.model)
+        out.push_str(",\"answers\":[")
+        for i in 0u64..resp.answers.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let a = resp.answers[i]
+            out.push_str("{\"name\":")
+            std.json.push_str(mut out, a.name)
+            out.push_str(",\"kind\":")
+            std.json.push_str(mut out, a.kind)
+            out.push_str(",\"value_json\":")
+            std.json.push_str(mut out, a.value_json)
+            out.push_str(",\"guess_json\":")
+            std.json.push_str(mut out, a.guess_json)
+            out.push_str(",\"confidence\":")
+            airo_push_f64_opt(mut out, a.confidence)
+            out.push_str(",\"p_null\":")
+            airo_push_f64_opt(mut out, a.p_null)
+            out.push_str(",\"span_start\":")
+            airo_push_opt_u64(mut out, a.span_start)
+            out.push_str(",\"span_end\":")
+            airo_push_opt_u64(mut out, a.span_end)
+            out.push_str(",\"is_null\":")
+            air_push_bool(mut out, a.is_null)
+            out.push_byte('}')
+        }
+        out.push_str("]}}\n")
+    } catch {
+        ai.Error { kind, message, .. } => airo_encode_payload_err(key, status, airo_error_kind_name(kind), message, mut out),
+    }
+}
+
+priv fn airo_read_raw_interactions(recordings_dir: str, rel_path: str) -> AiroInteractionsLoad needs { std.sys.Fs } {
+    if !airo_is_safe_rel_path(rel_path) {
+        return .Err { message: "invalid relative cassette path" }
+    }
+    let full_path = air_join_rel_path(recordings_dir, rel_path)
+    let text = try {
+        std.sys.Fs.read_text(full_path)?
+    } catch {
+        std.sys.IoError { kind, path: err_path } => {
+            return .Err { message: "read ${err_path}: ${kind.message()}" }
+        },
+        std.Malformed { at } => {
+            return .Err { message: "invalid utf-8 at byte ${at}" }
+        },
+    }
+    airo_load_interactions(text)
+}
+
+priv fn airo_ws_turn_has_text(ix: WsInteraction) -> bool {
+    for i in 0u64..ix.events.len() {
+        if ix.events[i].dir == .Recv && (ix.events[i].kind == "text" || ix.events[i].kind.len() == 0u64) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn airo_stream_ws_row(
+    row: AiroNoncoreRow,
+    it: std.json.Value,
+    mut out_buf: std.io.StdoutWriter,
+    mut line_buf: std.bytes.Bytes,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+    mut counts: AiroRunCounts,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let label = airo_noncore_label(row.protocol)
+    let ws_ix = try {
+        airws_parse_interaction(it)?
+    } catch {
+        std.Malformed { at } => {
+            let msg = "malformed websocket interaction at byte ${at}"
+            let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+            airo_record_row(mut counts, rep)
+            let key = AiroRowKey { path: row.path.clone(), label, interaction: row.interaction }
+            airo_encode_row_line_key(key, rep, mut line_buf)
+            out_buf.write_bytes(line_buf.view_of())?
+            return
+        },
+    }
+    let turns = airws_split_turns(ws_ix)
+    let no_hdrs: Vec<ai.Header> = []
+    let turn_idx = 0u64
+    for ti in 0u64..turns.len() {
+        if !airo_ws_turn_has_text(turns[ti]) { continue }
+        let sse = ws_to_sse(turns[ti])
+        let rep = airo_eval_interaction_target(
+            .OpenAiResponses,
+            .WsResponses,
+            200u16,
+            true,
+            "text/event-stream",
+            "",
+            no_hdrs,
+            sse,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        )
+        airo_record_row(mut counts, rep)
+        let key = AiroRowKey { path: row.path.clone(), label: label.clone(), interaction: row.interaction, ws_turn: .Some(turn_idx) }
+        airo_encode_row_line_key(key, rep, mut line_buf)
+        out_buf.write_bytes(line_buf.view_of())?
+        turn_idx = turn_idx + 1u64
+    }
+}
+
+priv fn airo_stream_noncore_http(
+    row: AiroNoncoreRow,
+    it: std.json.Value,
+    mut out_buf: std.io.StdoutWriter,
+    mut line_buf: std.bytes.Bytes,
+    mut acc: std.bytes.Bytes,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+    mut counts: AiroRunCounts,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let key = AiroRowKey { path: row.path.clone(), label: airo_noncore_label(row.protocol), interaction: row.interaction }
+    let req = match airo_parse_req(it) {
+        .Ok { method, url, req_encoding, req_raw, .. } => (method, url, req_encoding, req_raw),
+        .Err { error } => {
+            let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf)
+            airo_record_row(mut counts, rep)
+            airo_encode_row_line_key(key, rep, mut line_buf)
+            out_buf.write_bytes(line_buf.view_of())?
+            return
+        },
+    }
+    let (req_method, req_url, req_encoding, req_raw) = req
+    if row.protocol == .GoogleInteractions && std.text.eq_ignore_ascii_case(req_method, "DELETE") {
+        return
+    }
+    let parsed = airo_parse_interaction(it)
+    let .Ready { status, has_content_type, content_type, body_encoding, headers, resp_body, .. } = parsed else {
+        let msg = match parsed {
+            .Invalid { error } => error,
+            .Ready => "invalid interaction",
+        }
+        let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+        airo_record_row(mut counts, rep)
+        airo_encode_row_line_key(key, rep, mut line_buf)
+        out_buf.write_bytes(line_buf.view_of())?
+        return
+    }
+    match row.protocol {
+        .BedrockConverse => {
+            let rep = airo_eval_bedrock_row(status, body_encoding, headers, resp_body, mut acc, mut base_buf, mut cur_buf, mut tools_buf)
+            airo_record_row(mut counts, rep)
+            airo_encode_row_line_key(key, rep, mut line_buf)
+            out_buf.write_bytes(line_buf.view_of())?
+        },
+        .CohereChat => {
+            let rep = airo_eval_interaction_target(.OpenAiChat, .Extra { proto: .Cohere }, status, has_content_type, content_type, body_encoding, headers, resp_body, mut base_buf, mut cur_buf, mut tools_buf)
+            airo_record_row(mut counts, rep)
+            airo_encode_row_line_key(key, rep, mut line_buf)
+            out_buf.write_bytes(line_buf.view_of())?
+        },
+        .GoogleInteractions => {
+            let rep = airo_eval_interaction_target(.Google, .Extra { proto: .GoogleInteractions }, status, has_content_type, content_type, body_encoding, headers, resp_body, mut base_buf, mut cur_buf, mut tools_buf)
+            airo_record_row(mut counts, rep)
+            airo_encode_row_line_key(key, rep, mut line_buf)
+            out_buf.write_bytes(line_buf.view_of())?
+        },
+        .Embeddings | .Decisions | .Compact | .Extraction => {
+            let body = match airo_decode_utf8_or_err(resp_body, body_encoding, "response") {
+                .Ok(text) => text,
+                .Err(error) => {
+                    counts.processed = counts.processed + 1u64
+                    counts.load_errors = counts.load_errors + 1u64
+                    airo_encode_payload_err(key, status, "LoadError", error, mut line_buf)
+                    out_buf.write_bytes(line_buf.view_of())?
+                    return
+                },
+            }
+            match row.protocol {
+                .Embeddings => airo_encode_embed_line(key, row, status, req_url, body, mut line_buf),
+                .Decisions => {
+                    let req_body = match airo_decode_utf8_or_err(req_raw, req_encoding, "request") {
+                        .Ok(text) => text,
+                        .Err(error) => {
+                            counts.processed = counts.processed + 1u64
+                            counts.load_errors = counts.load_errors + 1u64
+                            airo_encode_payload_err(key, status, "LoadError", error, mut line_buf)
+                            out_buf.write_bytes(line_buf.view_of())?
+                            return
+                        },
+                    }
+                    airo_encode_decision_line(key, status, req_url, req_body, body, mut line_buf)
+                },
+                .Compact => airo_encode_compact_line(key, status, body, mut line_buf),
+                .Extraction => airo_encode_extraction_line(key, status, body, mut line_buf),
+                .BedrockConverse | .CohereChat | .GoogleInteractions | .WebSocket => (),
+            }
+            counts.processed = counts.processed + 1u64
+            out_buf.write_bytes(line_buf.view_of())?
+        },
+        .WebSocket => (),
+    }
+}
+
+priv fn airo_stream_noncore_rows(
+    recordings_dir: str,
+    rows: Vec<AiroNoncoreRow>,
+    mut counts: AiroRunCounts,
+) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if rows.len() == 0u64 { return }
+    let out_buf = std.io.StdoutWriter.new()
+    let line_buf = std.bytes.Bytes.with_capacity(512u64)
+    let acc = std.bytes.Bytes.new()
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+    let cached_path = ""
+    let cached: Option<AiroInteractionsLoad> = .None
+    for i in 0u64..rows.len() {
+        if cached.is_none() || cached_path != rows[i].path {
+            cached_path = rows[i].path.clone()
+            cached = .Some(airo_read_raw_interactions(recordings_dir, rows[i].path))
+        }
+        match cached {
+            .Some(.Ok { items }) => {
+                if rows[i].interaction >= items.len() {
+                    let msg = "interaction index ${rows[i].interaction} out of range (len=${items.len()})"
+                    let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+                    airo_record_row(mut counts, rep)
+                    let key = AiroRowKey { path: rows[i].path.clone(), label: airo_noncore_label(rows[i].protocol), interaction: rows[i].interaction }
+                    airo_encode_row_line_key(key, rep, mut line_buf)
+                    out_buf.write_bytes(line_buf.view_of())?
+                } else if rows[i].protocol == .WebSocket {
+                    airo_stream_ws_row(rows[i], items.get(rows[i].interaction), mut out_buf, mut line_buf, mut base_buf, mut cur_buf, mut tools_buf, mut counts)?
+                } else {
+                    airo_stream_noncore_http(rows[i], items.get(rows[i].interaction), mut out_buf, mut line_buf, mut acc, mut base_buf, mut cur_buf, mut tools_buf, mut counts)?
+                }
+            },
+            .Some(.Err { message }) => {
+                let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, message, message, mut base_buf)
+                airo_record_row(mut counts, rep)
+                let key = AiroRowKey { path: rows[i].path.clone(), label: airo_noncore_label(rows[i].protocol), interaction: rows[i].interaction }
+                airo_encode_row_line_key(key, rep, mut line_buf)
+                out_buf.write_bytes(line_buf.view_of())?
+            },
+            .None => (),
+        }
+    }
+    std.io.StdoutWriter.finish(move out_buf)?
+}

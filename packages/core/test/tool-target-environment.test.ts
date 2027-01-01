@@ -134,13 +134,13 @@ describe("Code Mode Bun", () => {
 
       return Effect.gen(function* () {
         yield* Effect.promise(() => fs.writeFile(file, "session\n"))
-        const result = yield* CodeModeTool.create(
-          { tools: new Map() },
-          { full: true, agents: false },
-          () => Effect.die("The program calls no tools."),
-          yield* Permission.Service,
-          yield* CodeModeTool.services,
-        ).execute(
+        const result = yield* CodeModeTool.create({
+          inventory: { tools: new Map() },
+          mode: { full: true, agents: false },
+          executeTool: () => Effect.die("The program calls no tools."),
+          permission: yield* Permission.Service,
+          services: yield* CodeModeTool.services,
+        }).execute(
           {
             code: `const written = await Bun.write("notes.txt", "one\\n")
               const notes = Bun.file("notes.txt")

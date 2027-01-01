@@ -2,17 +2,18 @@ import { Effect } from "effect"
 import {
   ai,
   AI,
-  type ImageModel,
+  type Model,
   type ImageJob,
-  type ImageModelOptions,
+  type NativeOptionsOf,
   type ImageOptions,
   type ImageRequest,
   type ImageResponse,
-  type ImageStatus,
+  type JobStatus,
   Media,
 } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { Google } from "../src/providers/google.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
 import { ZAI } from "../src/providers/zai.js"
@@ -27,9 +28,9 @@ type GoogleLikeOptions = {
   readonly thinkingLevel?: "LOW" | "HIGH"
 } & Record<string, unknown>
 
-declare const google: ImageModel<GoogleLikeOptions>
+declare const google: Model<"image", GoogleLikeOptions>
 // @ts-expect-error Extracted model options retain known provider fields.
-const invalidGoogleOptions: ImageModelOptions<typeof google> = { imageSize: "8K" }
+const invalidGoogleOptions: NativeOptionsOf<typeof google> = { imageSize: "8K" }
 void invalidGoogleOptions
 
 ai.image.generate({
@@ -73,8 +74,37 @@ ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2
 // @ts-expect-error Known Google boolean options retain their value kind.
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { includeThoughts: "yes" } })
 
+const googleInteractionsImage = Google.google({ apiKey: "test" }).image("gemini-nano-banana-3", {
+  api: "interactions-images",
+})
+ai.image.generate({
+  model: googleInteractionsImage,
+  prompt: "A lighthouse",
+  aspect: "16:9",
+  resolution: "4K",
+  native: {
+    mask: Media.bytes(Uint8Array.from([1]), "image/png"),
+    previous_interaction_id: "v1_prev",
+    store: true,
+    response_format: { mime_type: "image/png", background: "transparent", delivery: "inline" },
+    generation_config: { thinking_level: "high", image_config: { task: "upscale" } },
+    future_option: true,
+  },
+})
+ai.image.start({
+  model: GoogleVertex.googleVertex({ accessToken: "t", project: "p" }).image("gemini-nano-banana-3", {
+    api: "interactions-images",
+  }),
+  prompt: "A lighthouse",
+  native: { response_format: { delivery: "uri", gcs_uri: "gs://bucket/out/" } },
+})
+// @ts-expect-error Known Google Interactions image boolean options retain their value kind.
+ai.image.generate({ model: googleInteractionsImage, prompt: "A lighthouse", native: { store: "yes" } })
+// @ts-expect-error Masks on Interactions images are media assets, not strings.
+ai.image.generate({ model: googleInteractionsImage, prompt: "A lighthouse", native: { mask: "mask.png" } })
+
 const openai = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })
-const futureOpenAIOptions: ImageModelOptions<typeof openai> = { quality: "future-quality" }
+const futureOpenAIOptions: NativeOptionsOf<typeof openai> = { quality: "future-quality" }
 void futureOpenAIOptions
 ai.image.generate({
   model: openai,
@@ -149,8 +179,8 @@ ai.image.generate({ model: zai, prompt: "A lighthouse", native: { quality: 1 } }
 // @ts-expect-error Known Z.ai user IDs retain their value kind.
 ai.image.generate({ model: zai, prompt: "A lighthouse", native: { userID: 1 } })
 
-declare const generic: ImageModel<ImageOptions>
-const widenImage = <Options extends ImageOptions>(model: ImageModel<Options>): ImageModel => model
+declare const generic: Model<"image", ImageOptions>
+const widenImage = <Options extends ImageOptions>(model: Model<"image", Options>): Model<"image"> => model
 void widenImage
 ai.image.generate({ model: generic, prompt: "A lighthouse", native: { arbitrary: true } })
 const explicitAsset: Media.Asset = Media.url("https://example.com/image.png")
@@ -171,14 +201,14 @@ const request = ai.image.request({
   prompt: "A lighthouse",
   native: { imageSize: "1K", futureOption: true },
 })
-const typedRequest: ImageRequest<ImageModel<GoogleLikeOptions>> = request
+const typedRequest: ImageRequest<Model<"image", GoogleLikeOptions>> = request
 void typedRequest
 const generated = AI.Service.use((client) => client.image.generate(request))
 type GenerateRequirements = Assert<Equal<Requirements<typeof generated>, AI.Service>>
 void (true satisfies GenerateRequirements)
 
 type StartSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.start>>, ImageJob>>
-type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.status>>, ImageStatus>>
+type StatusSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.status>>, JobStatus>>
 type ResultSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.result>>, ImageResponse>>
 type CancelSuccess = Assert<Equal<Success<ReturnType<typeof ai.image.cancel>>, void>>
 void (true satisfies StartSuccess)

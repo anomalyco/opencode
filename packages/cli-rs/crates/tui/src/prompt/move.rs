@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{LocationGetInput, LocationQueryInput, ProjectID, SessionInfo, WorktreeCreateInput};
 use opencode_store::Location;
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::motion::Spinner;
 
 use super::editor::Inner;
 use crate::dialogs::worktrees::{self, Selection};

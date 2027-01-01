@@ -1,6 +1,6 @@
 export * as LocationActivity from "./location-activity.js"
 
-import { Clock, Context, Duration, Effect, Layer, Option, Queue, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Queue } from "effect"
 import type { Document } from "@opencode/schema/config"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
@@ -13,7 +13,6 @@ import { SessionExecution } from "./session/execution.js"
 import { SessionStore } from "./session/store.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 
-const isSessionEvent = Schema.is(SessionEvent.Durable)
 
 export class Service extends Context.Service<Service, {}>()("@opencode/LocationActivity") {}
 
@@ -30,9 +29,8 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
       const timeToLive = Duration.fromInputUnsafe(options.timeToLive ?? "60 minutes")
       const entries = new Map<string, { readonly ref: Location.Ref; touchedAt: number }>()
       const wake = yield* Queue.sliding<void>(1)
-      const key = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
       const touchSync = (ref: Location.Ref) => {
-        entries.set(key(ref), { ref, touchedAt: clock.currentTimeMillisUnsafe() })
+        entries.set(LocationServiceMap.key(ref), { ref, touchedAt: clock.currentTimeMillisUnsafe() })
         Queue.offerUnsafe(wake, undefined)
       }
       const touch = (ref: Location.Ref) => Effect.sync(() => touchSync(ref))
@@ -83,7 +81,7 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
         )
 
       const unsubscribe = yield* bus.listen((event) => {
-        if (!isSessionEvent(event) || !event.location) return Effect.void
+        if (!event.location || !Object.hasOwn(SessionEvent.Durable.cases, event.type)) return Effect.void
         const location = LocationServiceMap.canonical(event.location)
         return locations.has(location).pipe(Effect.flatMap((active) => (active ? touch(location) : Effect.void)))
       })
@@ -94,8 +92,10 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
       }
       const sweep = Effect.gen(function* () {
         const refs = yield* locations.keys
-        const cached = new Set(refs.map(key))
-        yield* Effect.forEach(refs, (ref) => (entries.has(key(ref)) ? Effect.void : touch(ref)), { discard: true })
+        const cached = new Set(refs.map(LocationServiceMap.key))
+        yield* Effect.forEach(refs, (ref) => (entries.has(LocationServiceMap.key(ref)) ? Effect.void : touch(ref)), {
+          discard: true,
+        })
         for (const id of entries.keys()) {
           if (!cached.has(id)) entries.delete(id)
         }
@@ -115,15 +115,16 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
         ]
         const occupied = new Set(
           (yield* Effect.forEach(owners, (sessionID) => sessions.get(sessionID))).flatMap((session) =>
-            session ? [key(session.location)] : [],
+            session ? [LocationServiceMap.key(session.location)] : [],
           ),
         )
         yield* Effect.forEach(
           expired,
           (entry) =>
             Effect.gen(function* () {
-              if (occupied.has(key(entry.ref)) || (yield* retained(entry.ref))) return yield* touch(entry.ref)
-              entries.delete(key(entry.ref))
+              if (occupied.has(LocationServiceMap.key(entry.ref)) || (yield* retained(entry.ref)))
+                return yield* touch(entry.ref)
+              entries.delete(LocationServiceMap.key(entry.ref))
               yield* Effect.logInfo("location services evicted", {
                 directory: entry.ref.directory,
                 workspaceID: entry.ref.workspaceID,

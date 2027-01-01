@@ -90,11 +90,17 @@ describe("FileWatch", () => {
       const target = path.join(tmp.path, "a.ts")
       yield* Effect.promise(() => fs.writeFile(target, "a"))
       const input = { location: { directory: AbsolutePath.make(tmp.path) }, file: target }
-      const events = yield* bus
-        .subscribe(FileSystem.Event.Changed)
-        .pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
+      const first = yield* Deferred.make<void>()
+      const events = yield* bus.subscribe(FileSystem.Event.Changed).pipe(
+        Stream.tap(() => Deferred.succeed(first, undefined)),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
       yield* fileWatch.watch(input)
       yield* test.emit({ path: target, type: "update" })
+      // The watch checks whether the file exists when it handles an update, so remove it only once the first is published.
+      yield* Deferred.await(first)
       yield* Effect.promise(() => fs.rm(target))
       yield* test.emit({ path: target, type: "update" })
       const received = yield* Fiber.join(events)

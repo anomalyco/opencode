@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "./agent.js"
+import { BlobStore } from "./blob-store.js"
 import { App } from "./app.js"
 import { Artifact } from "./artifact.js"
 import { AISDK } from "./aisdk.js"
@@ -34,6 +35,7 @@ import { Mcp } from "./mcp/index.js"
 import { Permission } from "./permission.js"
 import { Plugin } from "./plugin.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { ProviderRefresh } from "./plugin/provider/refresh.js"
 import { InstancePlugins } from "./plugin/instance.js"
 import { PluginSupervisor } from "./plugin/supervisor.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
@@ -85,6 +87,7 @@ const nodes = [
   AISDK.node,
   Plugin.node,
   PluginHooks.node,
+  ProviderRefresh.node,
   InstancePlugins.node,
   PluginSupervisor.node,
   WorktreeStrategies.node,
@@ -121,6 +124,10 @@ const nodes = [
   Snapshot.node,
   SessionRunnerLLM.node,
   ServerHandoff.node,
+  CodeModeRepl.node,
+  CodeModeRepl.sweepNode,
+  // Session media are stored while admitting a prompt inside its Location.
+  BlobStore.node,
   Vcs.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,
@@ -203,7 +210,7 @@ export function layer(ref: Location.Ref, options: Options = {}): Layer.Layer<Ser
     Layer.tap((context) =>
       Effect.addFinalizer(() =>
         Context.get(context, LocationLifecycle.Service).shutdown.pipe(
-          Effect.ensuring(Effect.sync(() => CodeModeRepl.forgetLocation(ref))),
+          Effect.ensuring(Effect.sync(() => Context.get(context, CodeModeRepl.Service).forgetLocation(ref))),
         ),
       ),
     ),

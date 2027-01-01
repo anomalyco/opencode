@@ -3,8 +3,8 @@ import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Effect, Schema, SchemaAST, Stream } from "effect"
-import type { Scope } from "effect"
+import { Effect, Schema, SchemaAST, Scope, Stream } from "effect"
+import type { Context } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
 import { AssertInput } from "../permission.js"
@@ -29,6 +29,9 @@ interface CompiledEndpoint {
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
+const isMissingSession = Schema.is(
+  Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
+)
 
 interface HostRpcCallContext {
   readonly error: (type: string, message: string, data?: unknown) => unknown
@@ -220,8 +223,12 @@ export function fromPromise(plugin: Plugin) {
     id: plugin.id,
     effect: (host) =>
       Effect.gen(function* () {
-        const [{ ClientApi }, { OpenCodeEvent }] = yield* Effect.promise(() =>
-          Promise.all([import("@opencode/protocol/client"), import("@opencode/protocol/groups/event")]),
+        const [{ ClientApi }, { OpenCodeEvent }, { SessionNotFoundError }] = yield* Effect.promise(() =>
+          Promise.all([
+            import("@opencode/protocol/client"),
+            import("@opencode/protocol/groups/event"),
+            import("@opencode/protocol/errors"),
+          ]),
         )
         const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
@@ -242,12 +249,15 @@ export function fromPromise(plugin: Plugin) {
         const WebSearchEndpoints = ClientApi.groups["server.websearch"].endpoints
         const WorktreeEndpoints = ClientApi.groups["server.worktree"].endpoints
         const runtime = yield* Effect.context<Scope.Scope>()
+        // While the plugin's cleanup runs, the context of the unload (e.g. the host's reload batch). Disposals the
+        // plugin makes from its cleanup must join that unload instead of the setup-time context, whose batch is over.
+        let releasing: Context.Context<never> | undefined
         const streams = yield* makeStreams()
 
         // Run a hook registration on the plugin scope and resolve once it is registered.
         const register = (effect: Effect.Effect<HostRegistration, never, Scope.Scope>): Promise<Registration> =>
           Effect.runPromiseWith(runtime)(effect).then((registration) => ({
-            dispose: () => Effect.runPromiseWith(runtime)(registration.dispose),
+            dispose: () => Effect.runPromiseWith(releasing ?? runtime)(registration.dispose),
           }))
 
         const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(runtime)(effect)
@@ -312,7 +322,16 @@ export function fromPromise(plugin: Plugin) {
                   Effect.flatMap(Schema.decodeUnknownEffect(JsonInput)),
                 )
                 const decoded = yield* Effect.forEach(compiled.decode, (decode) => decode(normalized))
-                const result = yield* method(Object.assign({}, ...decoded) as never)
+                const result = yield* method(Object.assign({}, ...decoded) as never).pipe(
+                  Effect.mapError((error) =>
+                    isMissingSession(error)
+                      ? new SessionNotFoundError({
+                          sessionID: error.sessionID,
+                          message: `Session not found: ${error.sessionID}`,
+                        })
+                      : error,
+                  ),
+                )
                 if (compiled.noContent) return undefined
                 return yield* compiled.encode(result)
               }),
@@ -390,6 +409,10 @@ export function fromPromise(plugin: Plugin) {
               text: adaptApiMethod(GenerateEndpoints["generate.text"], host.experimental.generate.text),
               image: adaptApiMethod(GenerateEndpoints["generate.image"], host.experimental.generate.image),
               decisions: adaptApiMethod(GenerateEndpoints["generate.decisions"], host.experimental.generate.decisions),
+              transcription: adaptApiMethod(
+                GenerateEndpoints["generate.transcription"],
+                host.experimental.generate.transcription,
+              ),
             },
             artifact: {
               reload: () => run(host.experimental.artifact.reload()),
@@ -397,17 +420,17 @@ export function fromPromise(plugin: Plugin) {
                 register(
                   host.experimental.artifact.transform((editor) => {
                     callback({
-                      add: (definition) =>
+                      add: (definition) => {
+                        const read = definition.read
                         editor.add({
-                          id: definition.id,
-                          name: definition.name,
-                          capabilities: definition.capabilities,
-                          prompt: definition.prompt,
+                          ...definition,
+                          destination: (target) => attempt((signal) => definition.destination(target, { signal })),
                           create: (input) => attempt((signal) => definition.create(input, { signal })),
-                          read: (id) => attempt((signal) => definition.read(id, { signal })),
+                          read: read && ((id, receipt) => attempt((signal) => read(id, receipt, { signal }))),
                           update: (id, input) => attempt((signal) => definition.update(id, input, { signal })),
-                          delete: (id) => attempt((signal) => definition.delete(id, { signal })),
-                        }),
+                          delete: (id, receipt) => attempt((signal) => definition.delete(id, receipt, { signal })),
+                        })
+                      },
                       remove: editor.remove,
                       default: editor.default,
                     })
@@ -501,12 +524,17 @@ export function fromPromise(plugin: Plugin) {
                         editor.method.update({
                           ...input,
                           authorize: (answer) =>
-                            Effect.promise(() => input.authorize(answer)).pipe(
+                            Effect.tryPromise({ try: () => input.authorize(answer), catch: (error) => error }).pipe(
                               Effect.map((authorization) => {
                                 if (authorization.mode === "code")
                                   return {
                                     ...authorization,
-                                    callback: (code: string) => Effect.promise(() => authorization.callback(code)),
+                                    // A rejected code keeps its own error, which the client shows as is.
+                                    callback: (code: string) =>
+                                      Effect.tryPromise({
+                                        try: () => authorization.callback(code),
+                                        catch: (error) => error,
+                                      }),
                                   }
                                 const submit = authorization.submit
                                 return {
@@ -523,7 +551,8 @@ export function fromPromise(plugin: Plugin) {
                           refresh:
                             refresh === undefined
                               ? undefined
-                              : (credential) => Effect.promise(() => refresh(credential)),
+                              : (credential) =>
+                                  Effect.tryPromise({ try: () => refresh(credential), catch: (error) => error }),
                           revoke:
                             revoke === undefined
                               ? undefined
@@ -747,10 +776,22 @@ export function fromPromise(plugin: Plugin) {
           },
         }
 
-        yield* Effect.acquireRelease(
-          Effect.promise(() => Promise.resolve(plugin.setup(context2))),
-          // JavaScript plugins may return anything, such as a v1-style hooks object; only a function is a cleanup.
-          (cleanup) => (typeof cleanup === "function" ? Effect.promise(() => Promise.resolve(cleanup())) : Effect.void),
+        // Unlike `acquireRelease`, `Scope.addFinalizer` runs the cleanup in the unloading fiber's context, so
+        // registrations the plugin disposes from it join the host's reload batch.
+        const scope = yield* Scope.Scope
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const cleanup = yield* Effect.promise(() => Promise.resolve(plugin.setup(context2)))
+            // JavaScript plugins may return anything, such as a v1-style hooks object; only a function is a cleanup.
+            if (typeof cleanup !== "function") return
+            yield* Scope.addFinalizer(
+              scope,
+              Effect.gen(function* () {
+                releasing = yield* Effect.context<never>()
+                yield* Effect.promise(() => Promise.resolve(cleanup()))
+              }).pipe(Effect.ensuring(Effect.sync(() => (releasing = undefined)))),
+            )
+          }),
         )
       }),
   })

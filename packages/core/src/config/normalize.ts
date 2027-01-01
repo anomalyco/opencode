@@ -2,7 +2,7 @@ export * as ConfigNormalize from "./normalize.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { isRecord } from "@opencode/util/record"
-import { Option, Schema } from "effect"
+import { Option, Result, Schema, SchemaIssue } from "effect"
 import { Info } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import { ConfigCommand } from "@opencode/schema/config/command"
@@ -11,6 +11,7 @@ import { ConfigFormatter } from "@opencode/schema/config/formatter"
 import { ConfigLSP } from "@opencode/schema/config/lsp"
 import { ConfigMedia } from "@opencode/schema/config/media"
 import { ConfigModel } from "@opencode/schema/config/model"
+import { ConfigIdentity } from "@opencode/schema/config/identity"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
@@ -53,6 +54,7 @@ const unsupportedExperimental = [
 const unsupportedProvider = ["id", "whitelist", "blacklist"] as const
 const unsupportedModel = ["release_date", "attachment", "reasoning", "temperature", "experimental"] as const
 const LegacyAutoupdate = Schema.Literals([true, false, "notify"])
+const formatIssue = SchemaIssue.makeFormatterStandardSchemaV1()
 
 export function normalize(input: unknown): Result {
   if (!isRecord(input))
@@ -188,6 +190,9 @@ export function normalize(input: unknown): Result {
     diagnostics,
   )
 
+  const identities = decodeMap(input.identities, ConfigIdentity.Info, ["identities"], diagnostics, decodeEncoded)
+  if (Object.keys(identities).length || isRecord(input.identities)) encoded.identities = identities
+
   const toolRules = migrateTools(input.tools, diagnostics)
   const permissionRules = migratePermissions(input.permission, diagnostics)
   const nativePermissions = decodeList(
@@ -294,7 +299,7 @@ function normalizeMcp(input: Record<string, unknown>, encoded: Record<string, un
         }
         if (name === "servers" && !isDirectLegacyMcp(value)) {
           Object.entries(
-            decodeMap(expandServerTimeouts(value), ConfigMCP.Server, path, diagnostics, decodeEncoded),
+            decodeMap(expandServerTimeouts(value), ConfigMCP.Entry, path, diagnostics, decodeMcpEntry),
           ).forEach(([key, server]) => setOwn(nativeServers, key, server))
           return
         }
@@ -345,6 +350,15 @@ function camelCaseLegacyOAuth(value: unknown) {
       }),
     ),
   }
+}
+
+// Only a bare `{ disabled: true }` matches ConfigMCP.Disabled so malformed full entries with `disabled: true`
+// are not swallowed by `onExcessProperty: "ignore"`.
+function decodeMcpEntry(_schema: typeof ConfigMCP.Entry, value: unknown, path: string[], diagnostics: Diagnostic[]) {
+  if (isRecord(value) && Object.keys(value).length === 1 && own(value, "disabled") && value.disabled === true) {
+    return decodeEncoded(ConfigMCP.Disabled, value, path, diagnostics)
+  }
+  return decodeEncoded(ConfigMCP.Server, value, path, diagnostics)
 }
 
 // Native servers accept the V1 bare-number timeout so one V1-shaped field does not drop the whole server.
@@ -770,9 +784,9 @@ function decodeValue<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const decoded = decodeOption(schema, value)
-  if (Option.isSome(decoded)) return decoded.value
-  invalid(path, diagnostics)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isSuccess(decoded)) return decoded.success
+  invalid(path, diagnostics, decoded.failure)
   return undefined
 }
 
@@ -782,7 +796,12 @@ function decodeEncoded<S extends Schema.Codec<unknown, unknown, never, never>>(
   path: string[],
   diagnostics: Diagnostic[],
 ) {
-  const encoded = roundTrip(schema, value)
+  const decoded = Schema.decodeUnknownResult(schema, options)(value)
+  if (Result.isFailure(decoded)) {
+    invalid(path, diagnostics, decoded.failure)
+    return undefined
+  }
+  const encoded = Schema.encodeUnknownOption(schema, options)(decoded.success)
   if (Option.isSome(encoded)) return plain(encoded.value)
   invalid(path, diagnostics)
   return undefined
@@ -857,8 +876,23 @@ function unsupportedIfPresent(value: Record<string, unknown>, key: string, path:
   diagnostics.push({ kind: "unsupported", path, message: "omitted unsupported legacy setting" })
 }
 
-function invalid(path: string[], diagnostics: Diagnostic[]) {
-  diagnostics.push({ kind: "invalid", path, message: "skipped malformed recognized value" })
+// Name the fields that failed inside a skipped value, so a single bad nested field doesn't hide why the whole entry
+// vanished. Only keys are reported, never values, which may hold secrets.
+function invalid(path: string[], diagnostics: Diagnostic[], error?: Schema.SchemaError) {
+  const fields = new Set(
+    (error ? formatIssue(error.issue).issues : []).flatMap((issue) =>
+      issue.path?.length
+        ? [issue.path.map((segment) => String(typeof segment === "object" ? segment.key : segment)).join(".")]
+        : [],
+    ),
+  )
+  diagnostics.push({
+    kind: "invalid",
+    path,
+    message: fields.size
+      ? `skipped malformed recognized value (invalid ${fields.size === 1 ? "field" : "fields"} ${[...fields].join(", ")})`
+      : "skipped malformed recognized value",
+  })
 }
 
 function conflict(path: string[], diagnostics: Diagnostic[]) {

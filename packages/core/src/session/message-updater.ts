@@ -157,7 +157,13 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
           type: "system",
           text: event.data.text,
           description: `Instructions updated: ${sources.join(", ")}`,
-          metadata: { ...event.metadata, notice: "instructions", instructionSources: sources },
+          // What the notice changed, so the state at any message can be rebuilt for forks and reverts.
+          metadata: {
+            ...event.metadata,
+            notice: "instructions",
+            instructionSources: sources,
+            instructionDelta: event.data.delta,
+          },
           time: { created },
         }),
       )
@@ -219,6 +225,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             produce(existing, (draft) => {
               draft.agent = event.data.agent
               draft.model = castDraft(event.data.model)
+              draft.credentialID = event.data.credentialID
               draft.retry = undefined
               draft.error = undefined
               draft.finish = undefined
@@ -252,6 +259,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             type: "assistant",
             agent: event.data.agent,
             model: event.data.model,
+            credentialID: event.data.credentialID,
             metadata: event.metadata,
             time: { created: DateTime.makeUnsafe(event.data.started) },
             content: [],
@@ -448,6 +456,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             : event.metadata,
           reason: event.data.reason,
           model: event.data.model,
+          credentialID: event.data.credentialID,
           native: event.data.native,
           summary: event.data.text,
           cost: event.data.cost,

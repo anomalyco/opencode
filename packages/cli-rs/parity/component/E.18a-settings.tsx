@@ -39,38 +39,11 @@ await renderComponent({
   act: (setup) => setup.mockInput.typeText("images"),
 })
 
-// The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md): its registry drops the
-// entry, as packages/tui/AGENTS.md describes graduating. The dialog is recorded with the same registry.
-registry.splice(
-  registry.findIndex((experiment) => experiment.id === "new-designs"),
-  1,
-)
-// The Rust-only model picker experiment (parity/deviations/E16-model-picker.md).
-registry.push({
-  id: "model-picker",
-  title: "Model picker",
-  description: "Try the model picker changes in progress, such as search by model ID and provider/model",
-})
-registry.push({
-  id: "model-picker-collapse",
-  title: "Model picker: older versions",
-  description: "Collapse older model versions in the model picker; needs Model picker on too",
-})
-// The TS TUI has no automations UI; the Rust client adds the experiment (parity/deviations/X03-automations-dialog.md).
-registry.push({
-  id: "automations",
-  title: "Automations",
-  description: "List the server's automations with /automations",
-})
-// `quiet-chrome` is the Rust client's own (parity/deviations/Q01-quiet-chrome.md); the dialog lists it last.
-registry.push(
-  { id: "quiet-chrome", title: "Quiet chrome", description: "Show less around the prompt" },
-  {
-    id: "drawer-slide",
-    title: "Sliding drawers",
-    description: "Slide floating side panels in from their edge (with Quiet chrome)",
-  },
-)
+// The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md) and `compaction_fold`
+// (X05-compaction-fold-graduated.md): its registry drops the entries, as packages/tui/AGENTS.md describes graduating.
+// The dialog is recorded with the same registry.
+const graduated = ["new-designs", "compaction_fold"]
+registry.splice(0, registry.length, ...registry.filter((experiment) => !graduated.includes(experiment.id)))
 const experiments = {
   width: 80,
   height: 24,

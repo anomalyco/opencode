@@ -1,6 +1,11 @@
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { Plugin } from "@opencode/core/plugin/service"
 import { PtyTicket } from "@opencode/core/pty/ticket"
+import { Session } from "@opencode/core/session"
+import { ShellSelect } from "@opencode/core/shell/select"
 import {
   ForbiddenError,
   InvalidRequestError,
@@ -12,32 +17,58 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
-import { Effect, Queue } from "effect"
+import { Cause, Effect, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
+import { requestRef } from "../location"
+import { Devices } from "@opencode/core/device"
+import {
+  isPrincipalRevoked,
+  principalKey,
+  resolvePrincipal,
+  singleSearchParam,
+} from "../middleware/authorization"
+import { DeviceStreamTracker } from "../stream-tracker"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
+import { makeDevice } from "./device"
 import { makeJob } from "./job"
-import { makeMachine, makeMachineLink } from "./machine"
+import { makeDeviceLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
 
+// PersistentPty is machine-wide, but the configured shell lives on a Location.
+// Resolve it there and leave command undefined on failure so PersistentPty keeps its $SHELL fallback.
+const configuredShell = (locations: LocationServiceMap.Interface, ref: Location.Ref) =>
+  Plugin.awaitActivation.pipe(
+    Effect.andThen(ShellSelect.Service.use((shell) => shell.resolve({ priority: "config" }))),
+    Effect.provide(locations.get(ref)),
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.failCause(cause).pipe(Effect.orDie)
+        : Effect.succeed(undefined),
+    ),
+  )
+
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
   Effect.gen(function* () {
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const auth = yield* ServerAuth.Config
+    const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
+    const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
     const pty = yield* PersistentPty.Service
+    const locations = yield* LocationServiceMap.Service
+    const sessions = yield* Session.Service
     const signal = yield* ServerHandoff.Service
     const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
@@ -46,8 +77,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const mediaGet = yield* makeMediaGet
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
-    const machine = yield* makeMachine
-    const machineLink = yield* makeMachineLink
+    const device = yield* makeDevice
+    const deviceLink = yield* makeDeviceLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
 
@@ -59,19 +90,25 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handleRaw("blob.content", (ctx) => blob.content(ctx.params.blobID, ctx.request))
       .handle("blob.update", (ctx) => blob.update(ctx.params.blobID, ctx.payload))
       .handle("blob.remove", (ctx) => blob.remove(ctx.params.blobID))
-      .handleRaw("browser.tunnel", (ctx) => browserTunnel(ctx.request))
+      .handle("browser.tunnelToken", (ctx) => browserTunnel.token(ctx.headers, ctx.payload, ctx.request))
+      .handle("browser.tunnelGrant", (ctx) => browserTunnel.grant(ctx.payload, ctx.request))
+      .handleRaw("browser.tunnel", (ctx) => browserTunnel.connect(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
-      .handle("job.cancel", (ctx) => job.cancel(ctx.params.id))
-      .handleRaw("machine.link", (ctx) => machineLink(ctx.request))
-      .handle("machine.list", () => machine.list())
-      .handle("machine.add", (ctx) => machine.add(ctx.payload))
-      .handle("machine.remove", (ctx) => machine.remove(ctx.params.name))
-      .handle("machine.update", (ctx) => machine.update(ctx.params.name, ctx.payload))
-      .handle("machine.file.ticket", (ctx) => machine.fileTicket(ctx.query.path))
-      .handleRaw("machine.file.read", (ctx) => machine.fileRead(ctx.query.path, ctx.request, ctx.query.ticket))
-      .handle("machine.file.list", (ctx) => machine.fileList(ctx.query.path))
+      .handle("job.cancel", (ctx) => job.cancel(ctx.params.id, ctx.query))
+      .handleRaw("device.link", (ctx) => deviceLink(ctx.request))
+      .handle("device.list", (ctx) => device.list(ctx.request))
+      .handle("device.remove", (ctx) => device.remove(ctx.params.id))
+      .handle("device.add", (ctx) => device.add(ctx.payload))
+      .handle("device.self.worker.register", (ctx) => device.registerSelfWorker(ctx.payload, ctx.request))
+      .handle("device.self.worker.remove", (ctx) => device.removeSelfWorker(ctx.request))
+      .handle("device.update", (ctx) => device.update(ctx.params.id, ctx.payload))
+      .handle("pair.cancel", (ctx) => device.pairCancel(ctx.params.id))
+      .handle("pair.status", (ctx) => device.pairStatus(ctx.params.id))
+      .handle("device.file.ticket", (ctx) => device.fileTicket(ctx.query.path, ctx.request))
+      .handleRaw("device.file.read", (ctx) => device.fileRead(ctx.query.path, ctx.request, ctx.query.ticket))
+      .handle("device.file.list", (ctx) => device.fileList(ctx.query.path))
       .handle("push.get", () => push.get())
-      .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload))
+      .handle("push.device.register", (ctx) => push.register(ctx.params.deviceID, ctx.payload, ctx.request))
       .handle("push.device.remove", (ctx) => push.remove(ctx.params.deviceID))
       .handle("push.device.update", (ctx) => push.update(ctx.params.deviceID, ctx.payload))
       .handle("push.device.session.set", (ctx) =>
@@ -94,6 +131,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("artifacts.delete", (ctx) => artifact.remove(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
       .handle("automation.create", (ctx) => automation.create(ctx.payload))
+      .handle("automation.update", (ctx) => automation.update(ctx.params.automationID, ctx.payload))
       .handle("automation.list", (ctx) => automation.list(ctx.query))
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
       .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
@@ -115,10 +153,15 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle(
         "persistentPty.create",
         Effect.fnUntraced(function* (ctx) {
+          const session = yield* sessions
+            .get(ctx.params.sessionID)
+            .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
-                command: ctx.payload.command,
+                command:
+                  ctx.payload.command ??
+                  (yield* configuredShell(locations, session?.location ?? requestRef(ctx.request))),
                 args: ctx.payload.args,
                 cwd: ctx.payload.cwd,
                 title: ctx.payload.title,
@@ -190,7 +233,13 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           )
             return yield* new ForbiddenError({ message: "Invalid persistent PTY connect token request" })
           yield* pty.get(ctx.params.ptyID).pipe(mapTerminalError)
-          return { data: yield* tickets.issue({ ptyID: ctx.params.ptyID }) }
+          const principal = ServerAuth.required(auth) ? yield* resolvePrincipal(request, auth, devices) : undefined
+          return {
+            data: yield* tickets.issue({
+              ptyID: ctx.params.ptyID,
+              ...(principal ? { principalId: principalKey(principal) } : {}),
+            }),
+          }
         }),
       )
       .handleRaw(
@@ -201,10 +250,18 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
 
           const params = yield* HttpServerRequest.ParsedSearchParams
           const ticket = singleSearchParam(params, PTY_CONNECT_TICKET_QUERY)
-          if (ticket !== undefined && !(yield* tickets.consume({ ticket, ptyID: ctx.params.ptyID })))
-            return HttpServerResponse.empty({ status: 403 })
-          if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
-            return HttpServerResponse.empty({ status: 401 })
+          let trackedPrincipal: string | undefined
+          if (ticket !== undefined) {
+            const consumed = yield* tickets.consumePrincipal({ ticket, ptyID: ctx.params.ptyID })
+            if (!consumed.ok) return HttpServerResponse.empty({ status: 403 })
+            if (consumed.principalId !== undefined && isPrincipalRevoked(consumed.principalId, devices))
+              return HttpServerResponse.empty({ status: 401 })
+            trackedPrincipal = consumed.principalId
+          } else if (ServerAuth.required(auth)) {
+            const principal = yield* resolvePrincipal(ctx.request, auth, devices)
+            if (!principal) return HttpServerResponse.empty({ status: 401 })
+            trackedPrincipal = principalKey(principal)
+          }
 
           const cursor = Number(singleSearchParam(params, "cursor") ?? "0")
           const role = singleSearchParam(params, "role") === "observer" ? "observer" : "controller"
@@ -272,6 +329,14 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             attachment.activate()
           })
 
+          const unregister =
+            streamTracker && trackedPrincipal !== undefined
+              ? streamTracker.register(trackedPrincipal, {
+                  close: () => {
+                    Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                  },
+                })
+              : undefined
           yield* runPtySocket({
             socket,
             outbox,
@@ -293,7 +358,9 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               return pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
             },
             detach: () => attachment?.detach(),
-          })
+            // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.
+            keepalive: { frame: JSON.stringify({ type: "keepalive" }), interval: "20 seconds" },
+          }).pipe(Effect.ensuring(Effect.sync(() => unregister?.())))
           return HttpServerResponse.empty()
         }),
       )

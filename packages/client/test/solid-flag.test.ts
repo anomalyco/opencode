@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { createRoot, createSignal } from "solid-js"
 import { createData, type CreateDataInput } from "../src/solid"
 import { OpenCode, type OpenCodeEvent } from "../src/promise"
+import { turn, until } from "./fixture/turn"
 
 type Listener = Parameters<CreateDataInput["event"]["listen"]>[0]
 
@@ -58,11 +59,6 @@ function setup(
   return { ...root, emit, count, requests }
 }
 
-const until = async (check: () => boolean) => {
-  for (let attempt = 0; attempt < 100 && !check(); attempt++) await Bun.sleep(5)
-  expect(check()).toBe(true)
-}
-
 test("syncs a location's flags with the location and reads them", async () => {
   const state = { enabled: true }
   const app = setup((directory) => Response.json({ location: { directory }, data: { full_codemode: state.enabled } }))
@@ -110,7 +106,7 @@ test("location.shutdown invalidates flags without fetching, so an evicted locati
     state.enabled = false
     app.emit({ id: "evt_shutdown", created: 1, type: "location.shutdown", location, data: {} })
     app.emit({ id: "evt_connected", created: 2, type: "server.connected", data: {} } as OpenCodeEvent)
-    await Bun.sleep(50)
+    await turn()
     expect(app.count()).toBe(1)
     // The last value stays until the location syncs again.
     expect(app.data.location.flag("full_codemode", location)).toBe(true)
@@ -132,7 +128,7 @@ test("config.updated from a location that shut down refreshes its flags again", 
     state.enabled = false
     app.emit({ id: "evt_shutdown", created: 1, type: "location.shutdown", location, data: {} })
     app.emit({ id: "evt_connected", created: 2, type: "server.connected", data: {} } as OpenCodeEvent)
-    await Bun.sleep(50)
+    await turn()
     expect(app.count()).toBe(1)
 
     app.emit({ id: "evt_config", created: 3, type: "config.updated", location, data: {} })
@@ -229,7 +225,7 @@ test("syncing via a non-canonical directory stores flags under the canonical key
     app.setStatus("reconnecting")
     app.setStatus("connected")
     app.emit({ id: "evt_connected", created: 3, type: "server.connected", data: {} } as OpenCodeEvent)
-    await Bun.sleep(50)
+    await turn()
     expect(app.count()).toBe(2)
   } finally {
     app.dispose()

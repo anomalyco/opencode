@@ -116,10 +116,36 @@ fn readable(path: &std::path::Path) -> bool {
 }
 
 // JavaScript's white space, for `trim` and `/\s+/`: a byte order mark is one, U+0085 is not.
+// Arguments keep their own newlines and spacing; only the separator after the name is dropped.
 fn detect_slash_command(text: &str) -> Option<Slash> {
     let value = text.trim_matches(is_whitespace);
     let rest = value.strip_prefix('/')?;
     let name = rest.split(is_whitespace).next().filter(|name| !name.is_empty())?;
-    let args = rest[name.len()..].split(is_whitespace).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let after = rest[name.len()..].trim_start_matches(|ch| is_whitespace(ch) && ch != '\n');
+    let args = after.strip_prefix('\n').unwrap_or(after).to_owned();
     Some(Slash { name: name.to_owned(), args })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_slash_command_keeps_arguments_verbatim() {
+        let case = |input| detect_slash_command(input).map(|slash| (slash.name, slash.args));
+        let s = |name: &str, args: &str| Some((name.to_owned(), args.to_owned()));
+        assert_eq!(
+            case("/review def greet():\n    return \"hello  world\""),
+            s("review", "def greet():\n    return \"hello  world\"")
+        );
+        assert_eq!(case("/review\n  indented first line"), s("review", "  indented first line"));
+        assert_eq!(case("/review  \r\n  indented"), s("review", "  indented"));
+        assert_eq!(case("/review\n\n  keep blank line"), s("review", "\n  keep blank line"));
+        assert_eq!(case("/review   two  spaces"), s("review", "two  spaces"));
+        assert_eq!(case("/review"), s("review", ""));
+        assert_eq!(case("/"), None);
+        assert_eq!(case("hello"), None);
+        assert_eq!(case("\u{feff}/review\u{feff}\n  bom \u{3000}"), s("review", "  bom"));
+        assert_eq!(case("/review\u{0085}x arg"), s("review\u{0085}x", "arg"));
+    }
 }

@@ -143,8 +143,8 @@ enum Command {
 }
 
 /// The theme's modes a theme change switches between; the theme's name stays, so only its palette changes.
-const MODES: [opencode_ui::theme::ThemeMode; 2] =
-    [opencode_ui::theme::ThemeMode::Dark, opencode_ui::theme::ThemeMode::Light];
+const MODES: [opencode_tui_ui::theme::ThemeMode; 2] =
+    [opencode_tui_ui::theme::ThemeMode::Dark, opencode_tui_ui::theme::ThemeMode::Light];
 
 fn apply(harness: &Harness, command: Command) {
     let tui = &harness.tui;
@@ -486,7 +486,6 @@ fn parts_harness() -> Harness {
         "/api/session" => (200, serde_json::json!({ "data": [], "cursor": {} })),
         "/api/session/ses_p" => (200, serde_json::json!({ "data": session })),
         "/api/session/ses_p/message" => (200, serde_json::json!({ "data": messages, "cursor": {} })),
-        "/api/session/ses_p/permission" => (200, serde_json::json!({ "data": [] })),
         _ => support::not_found(),
     });
     let deps = Deps {
@@ -514,15 +513,30 @@ fn a_kept_output_is_admitted_as_one_written_out() {
         let over = "x".repeat(88);
         let stages = [
             (1, "small output", "small output"),
-            (4, &over, "⋯ too large: 88 bytes"),
-            (7, "small again", "small again"),
+            (5, &over, "⋯ too large: 88 bytes"),
+            (9, "small again", "small again"),
         ];
         let frames: Vec<String> = stages
             .into_iter()
-            .map(|(seq, text, shows)| {
-                call_2(&harness, "session.tool.input.started", seq, serde_json::json!({ "name": "read" }));
-                call_2(&harness, "session.tool.called", seq + 1, serde_json::json!({ "input": {}, "executed": true }));
-                call_2(&harness, "session.tool.success", seq + 2, output(text));
+            .enumerate()
+            .map(|(index, (seq, text, shows))| {
+                let message = format!("msg_{}", 3 + index);
+                let send = |kind: &str, seq: u64, extra: serde_json::Value| {
+                    let ids = serde_json::json!({ "sessionID": "ses_p", "assistantMessageID": message });
+                    harness.tui.data.apply(vec![support::event("ses_p", kind, seq, support::merge(ids, extra))]);
+                    settle(&harness);
+                };
+                if index > 0 {
+                    let step = serde_json::json!({
+                        "agent": "build", "model": { "providerID": "provider", "id": "model" }, "started": 5000 + seq,
+                    });
+                    send("session.step.started", seq - 1, step);
+                }
+                send("session.tool.input.started", seq, serde_json::json!({ "id": "call_2", "name": "read" }));
+                let called = serde_json::json!({ "id": "call_2", "input": {}, "executed": true });
+                send("session.tool.called", seq + 1, called);
+                let done = support::merge(serde_json::json!({ "id": "call_2" }), output(text));
+                send("session.tool.success", seq + 2, done);
                 // The nodes it writes out show the output first.
                 harness.wait_for(shows);
                 settle(&harness);
@@ -898,7 +912,6 @@ fn a_theme_change_keeps_every_surface_mounted() {
             "/api/session" => (200, serde_json::json!({ "data": [session], "cursor": {} })),
             "/api/session/ses_t" => (200, serde_json::json!({ "data": session })),
             "/api/session/ses_t/message" => (200, serde_json::json!({ "data": [], "cursor": {} })),
-            "/api/session/ses_t/permission" => (200, serde_json::json!({ "data": [] })),
             _ => support::base(seen, support::DIRECTORY),
         })
     };
@@ -923,7 +936,7 @@ fn a_theme_change_keeps_every_surface_mounted() {
         harness.tui.hold_sync(true);
         let seen = RESTYLE.with(|log| log.borrow().clone());
         let work = reconcile::work();
-        assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_ui::theme::ThemeMode::Light), false));
+        assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_tui_ui::theme::ThemeMode::Light), false));
         harness.tui.theme_changed();
         settle(&harness);
         let done = reconcile::work().since(work);

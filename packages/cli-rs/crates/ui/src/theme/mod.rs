@@ -18,7 +18,7 @@ use opentui::style::Color;
 pub use opentui::theme::ThemeMode;
 
 pub use catalog::{Catalog, Loaded, ThemeSource, is_theme_source};
-pub(crate) use color::contrast;
+pub(crate) use color::{Oklch, contrast, linear_to_srgb, oklab_to_linear, srgb_to_linear, to_oklch};
 pub use color::{from_hex, tint};
 pub use discovery::{config_directories, discover};
 pub use state::{Effect, ModeSetting, ThemeError, ThemeState, ThemeStateOptions};

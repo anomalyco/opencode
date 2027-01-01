@@ -178,10 +178,20 @@ const graph = (fixture: Fixture, realPermissions = false) =>
 
 const fixture = (directory: string): Fixture => ({ directory, assertions: [], processes: [] })
 
-const connected = (machines: Machines.Interface, name: string, system?: Parameters<typeof makeWorker>[2]) =>
+const connected = (
+  machines: Machines.Interface,
+  name: string,
+  system?: Parameters<typeof makeWorker>[2],
+  options?: Parameters<typeof makeWorker>[3],
+) =>
   Effect.gen(function* () {
     const id = yield* machines.add(name)
-    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, system)
+    const worker = yield* makeWorker(
+      { connect: (connection) => machines.connect(id, connection) },
+      undefined,
+      system,
+      options,
+    )
     yield* worker.restore
     return { id, worker }
   })
@@ -196,7 +206,7 @@ const text = (value: Uint8Array) => new TextDecoder().decode(value)
 const bytes = (value: string) => new TextEncoder().encode(value)
 const slash = (value: string) => value.replaceAll("\\", "/")
 
-const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
+const on = testEffect(Layer.succeed(Flag.Overrides, "devices"))
 const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
 
 on.live("reads, writes and runs commands on a paired machine without requesting approval under default rules", () =>
@@ -1259,13 +1269,56 @@ on.effect("names the machine when its working directory does not exist", () =>
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
       const machines = yield* Machines.Service
-      const { worker } = yield* connected(machines, "gpu")
+      const { worker } = yield* connected(machines, "gpu", undefined, { validateCwd: true })
       const result = yield* executeTool(
         yield* Tool.Service,
         call("shell", { command: "pwd", workdir: "gpu:/no/such/dir" }),
       )
       expect(result.status).toBe("error")
       expect(result.error?.message).toBe("Working directory does not exist on gpu: /no/such/dir")
+      expect(worker.runs).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("skips the upfront stat RPC on a remote shell happy path", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "gpu", undefined, { validateCwd: true })
+      const gpu = yield* machines.get(id)
+      yield* gpu.files.mkdir("/work")
+      worker.received.length = 0
+
+      const running = yield* Effect.forkChild(
+        executeTool(yield* Tool.Service, call("shell", { command: "true", workdir: "gpu:/work" })),
+        { startImmediately: true },
+      )
+      while (worker.runs.length === 0) yield* Effect.yieldNow
+      yield* worker.runs[0]!.exit(0)
+      const result = yield* Fiber.join(running)
+
+      expect(result.status).toBe("completed")
+      expect(worker.received.filter((m) => m.type === "fs" && m.call === "stat")).toEqual([])
+    }).pipe(Effect.provide(graph(tools)))
+  }),
+)
+
+on.effect("reports a non-directory remote working directory when spawn fails", () =>
+  withTempDir((tmp) => {
+    const tools = fixture(tmp.path)
+    return Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const { id, worker } = yield* connected(machines, "gpu", undefined, { validateCwd: true })
+      const gpu = yield* machines.get(id)
+      yield* gpu.files.write("/not-a-dir", bytes("hello"))
+      const result = yield* executeTool(
+        yield* Tool.Service,
+        call("shell", { command: "pwd", workdir: "gpu:/not-a-dir" }),
+      )
+      expect(result.status).toBe("error")
+      expect(result.error?.message).toBe("Working directory is not a directory: /not-a-dir")
       expect(worker.runs).toEqual([])
     }).pipe(Effect.provide(graph(tools)))
   }),
@@ -1287,7 +1340,7 @@ on.effect("fails a shell on an offline machine with the driver's message", () =>
   }),
 )
 
-off.effect("leaves a local file failure's model-visible text as it was", () =>
+off.effect("surfaces a local file failure's underlying error message", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
@@ -1297,7 +1350,9 @@ off.effect("leaves a local file failure's model-visible text as it was", () =>
         call("write", { path: "blocker/child.txt", content: "blocked\n" }),
       )
       expect(result.status).toBe("error")
-      expect(result.error?.message).toBe("Unable to write blocker/child.txt")
+      expect(result.error?.type).toBe("tool.execution")
+      expect(result.error?.message).toStartWith("Unable to write blocker/child.txt: ")
+      expect(result.error?.message).toMatch(/ENOTDIR|EEXIST|ENOENT/)
     }).pipe(Effect.provide(graph(tools)))
   }),
 )

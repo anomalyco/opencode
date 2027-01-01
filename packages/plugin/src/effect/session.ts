@@ -206,12 +206,37 @@ export interface SessionIdle {
   readonly background: ReadonlyArray<SessionIdleBackground>
 }
 
+/**
+ * Runs before each model step, ahead of the input that step delivers, and again right after a compaction inside a
+ * step. Experimental.
+ */
+export interface SessionStep {
+  readonly sessionID: Session.ID
+  /** The first step since new input started work after the session went idle. */
+  readonly first: boolean
+  /**
+   * Messages recorded in history before the step, sent to the model as user messages. They skip the inbox, so they
+   * never wake the Session or count as a prompt. Hidden from transcripts unless they have a `description`.
+   */
+  readonly messages: Array<{ text: string; description?: string; metadata?: Record<string, unknown> }>
+}
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
+  /**
+   * Primary agent loop requests only; does not run for `compaction`, `generate`, or `title`.
+   * Editing `system`, `tools`, shared `messages`, or cache-affecting `options` (such as `reasoningEffort`) only here
+   * can cause `compaction` and `generate` (including prompt-cache warming) to miss the prompt cache; prefer mirroring
+   * those edits across all three hooks unless a request kind intentionally differs. Options such as `temperature` or
+   * `maxTokens` can usually stay on `context`. For instructions that change during a session, prefer
+   * `ctx.session.instructions.entry` over mutating `event.system`.
+   */
   readonly context: SessionContext
+  /** Checkpoint summary requests, including background summaries. Dispatched separately from `context`. */
   readonly compaction: SessionCompaction
+  /** Transient `session.generate` requests, including prompt-cache warming. Dispatched separately from `context`. */
   readonly generate: SessionGenerate
+  /** Title generation requests. Uses a separate prompt with no `agent` or `tools`. */
   readonly title: SessionTitle
   readonly "experimental.model.resolve": SessionModelResolve
   readonly "model.request": SessionModelRequest
@@ -221,6 +246,7 @@ export interface SessionHooks {
   readonly "experimental.ws.send": SessionWebSocketSend
   readonly "experimental.ws.receive": SessionWebSocketReceive
   readonly retry: SessionRetry
+  readonly "experimental.step": SessionStep
   readonly "experimental.idle": SessionIdle
 }
 

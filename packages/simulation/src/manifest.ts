@@ -41,9 +41,18 @@ export const Manifest = Schema.Struct({
     }),
   ),
   recording: Schema.optionalKey(
-    Schema.Struct({
-      timeline: AbsolutePath,
-    }),
+    Schema.Union(
+      [
+        Schema.Struct({
+          timeline: AbsolutePath,
+        }),
+        Schema.Struct({
+          video: AbsolutePath,
+          fps: Schema.optionalKey(PositiveInt),
+        }),
+      ],
+      { mode: "oneOf" },
+    ),
   ),
 })
 export interface Manifest extends Schema.Schema.Type<typeof Manifest> {}

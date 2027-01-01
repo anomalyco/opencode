@@ -4,7 +4,6 @@
 use opentui::native::ImageFit;
 use opentui::widget::{ImageView, VideoEvent, VideoView};
 
-use super::files;
 use super::model::{MediaItem, MediaKind, is_playable_video, media_name};
 use crate::prelude::*;
 
@@ -54,10 +53,11 @@ impl Strip {
     /// Shows `items` in tiles `height` rows tall within `width` columns. Unchanged items keep their tiles.
     pub fn update(&self, items: &[MediaItem], width: u16, height: u16, on_open: OnOpen) {
         *self.on_open.borrow_mut() = Some(on_open);
-        let next = (items.to_vec(), width, height);
-        if self.rendered.borrow().as_ref() == Some(&next) {
+        let same = |(shown, w, h): &(Vec<MediaItem>, u16, u16)| shown == items && (*w, *h) == (width, height);
+        if self.rendered.borrow().as_ref().is_some_and(same) {
             return;
         }
+        let next = (items.to_vec(), width, height);
         let Some(tui) = self.tui.upgrade() else { return };
         let theme = tui.page();
         let widths = strip_tiles(items, width, height);
@@ -66,12 +66,12 @@ impl Strip {
         let mut kept: Vec<Tile> = Vec::new();
         for ((index, item), tile_width) in items.iter().enumerate().zip(widths) {
             let size = (tile_width, height);
-            let reuse = tiles.iter().position(|tile| tile.item() == *item);
+            let reuse = tiles.iter().position(|tile| tile.0.item == *item);
             let tile = match reuse {
                 Some(at) => tiles.remove(at),
-                None => Tile::new(&tui, item.clone()),
+                None => Tile::new(&tui, item.clone(), size),
             };
-            tile.resize(size.0, size.1);
+            tile.resize(&tui, size);
             tile.set_index(index, self.on_open.clone());
             kept.push(tile);
         }
@@ -165,38 +165,45 @@ pub fn on_click(tui: &Tui, view: &impl Widget, run: impl Fn(&Rc<Tui>) + 'static)
     });
 }
 
-/// `MediaTile`: an image's thumbnail, or a video's poster frame while the media state lets it keep a player. The
-/// active video plays silently in a loop once the pointer rests on it; leaving pauses it on the poster. A video over
-/// the limit shows only its name, keeping no decoder open.
+/// `MediaTile`: an image's thumbnail, or a video's still ([`super::stills`]), and its name until there is one. The
+/// active video plays silently in a loop once the pointer rests on it; leaving closes its player and shows the still.
 pub struct Tile(Rc<TileInner>);
 
-struct TileInner {
-    key: u64,
+/// A decoded picture, and the pixels it was decoded to cover.
+type Picture = (opentui::native::Image, (u32, u32));
+
+pub(super) struct TileInner {
+    pub key: u64,
     tui: Weak<Tui>,
-    item: RefCell<MediaItem>,
+    pub item: MediaItem,
+    file_key: std::cell::OnceCell<String>,
+    /// The still is of the file as it was when the tile came near the screen, or there is none to have.
+    pub checked: Cell<bool>,
+    /// The video did not load, at the last try.
+    pub failed: Cell<bool>,
     root: View,
     mode: Cell<Option<Mode>>,
-    /// The image's bytes, or the video's file, once read; `Err` when no source could supply them.
-    image: RefCell<Option<Result<Vec<u8>, String>>>,
-    file: RefCell<Option<Result<std::path::PathBuf, String>>>,
-    /// The file that failed to open, so a new file for a changed item gets its own try.
-    broken: RefCell<Option<std::path::PathBuf>>,
-    video: RefCell<Option<(VideoView, Text)>>,
+    /// The picture, decoded for the size in [`Self::cells`] at the time; `Err` when it did not load.
+    picture: RefCell<Option<Result<Picture, ()>>>,
+    /// The tile's size in cells.
+    cells: Cell<(u16, u16)>,
+    /// The file to play, while the tile is active; `None` inside until it is found.
+    file: RefCell<Option<Option<std::path::PathBuf>>>,
+    video: RefCell<Option<VideoView>>,
+    badge: RefCell<Option<Text>>,
     labels: RefCell<Vec<Text>>,
     index: Cell<usize>,
     on_open: RefCell<Rc<RefCell<Option<OnOpen>>>>,
     rest: Cell<Option<opentui::app::TimerId>>,
-    refresh: RefCell<Option<Refresh>>,
 }
-
-/// Runs when the tile's poster state changes.
-type Refresh = Rc<dyn Fn(&Tui)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Image,
     Video,
-    /// The video's name, on screen without a player.
+    /// The video's still, by its id.
+    Still(u64),
+    /// The video's name, on screen without a still.
     Poster,
     Nothing,
     /// The kind and name, for a file that does not load.
@@ -215,24 +222,27 @@ impl Drop for TileInner {
 }
 
 impl Tile {
-    pub fn new(tui: &Tui, item: MediaItem) -> Self {
+    pub fn new(tui: &Tui, item: MediaItem, size: (u16, u16)) -> Self {
         let theme = tui.page();
         let root = View::new(&tui.app).shrink(0.0).bg(theme.background.raised.base);
         let inner = Rc::new(TileInner {
             key: tui.media.key(),
             tui: tui.weak(),
-            item: RefCell::new(item),
+            item,
+            file_key: std::cell::OnceCell::new(),
+            checked: Cell::new(false),
+            failed: Cell::new(false),
             root,
             mode: Cell::new(None),
-            image: RefCell::default(),
+            picture: RefCell::default(),
+            cells: Cell::new(size),
             file: RefCell::default(),
-            broken: RefCell::default(),
             video: RefCell::default(),
+            badge: RefCell::default(),
             labels: RefCell::default(),
             index: Cell::new(0),
             on_open: RefCell::default(),
             rest: Cell::new(None),
-            refresh: RefCell::default(),
         });
         let weak = Rc::downgrade(&inner);
         let owner = tui.weak();
@@ -269,15 +279,9 @@ impl Tile {
                 }
             }
         });
-        let refresh: Refresh = Rc::new(move |tui: &Tui| {
-            if let Some(inner) = weak.upgrade() {
-                inner.refresh(tui);
-            }
-        });
         if inner.poster() {
-            super::track(tui, inner.key, &inner.root, Rc::downgrade(&refresh));
+            super::track(tui, inner.key, &inner.root, weak);
         }
-        *inner.refresh.borrow_mut() = Some(refresh);
         inner.refresh(tui);
         Self(inner)
     }
@@ -286,12 +290,20 @@ impl Tile {
         &self.0.root
     }
 
-    pub fn item(&self) -> MediaItem {
-        self.0.item.borrow().clone()
-    }
-
-    fn resize(&self, width: u16, height: u16) {
+    /// A picture decoded for a smaller tile is read again at the new size.
+    fn resize(&self, tui: &Tui, (width, height): (u16, u16)) {
         self.0.root.width(width).height(height);
+        let inner = &self.0;
+        if inner.cells.replace((width, height)) == (width, height) {
+            return;
+        }
+        let target = super::picture_pixels(tui, (width, height));
+        let small = matches!(&*inner.picture.borrow(), Some(Ok((_, done))) if target.0 > done.0 || target.1 > done.1);
+        if small {
+            inner.picture.take();
+            inner.mode.set(None);
+            inner.refresh(tui);
+        }
     }
 
     fn set_index(&self, index: usize, on_open: Rc<RefCell<Option<OnOpen>>>) {
@@ -304,7 +316,7 @@ impl Tile {
         for label in self.0.labels.borrow().iter() {
             label.fg(theme.text.muted);
         }
-        if let Some((_, badge)) = &*self.0.video.borrow() {
+        if let Some(badge) = &*self.0.badge.borrow() {
             badge.fg(theme.text.base).bg(theme.background.raised.high);
         }
     }
@@ -312,7 +324,27 @@ impl Tile {
 
 impl TileInner {
     fn poster(&self) -> bool {
-        is_playable_video(&self.item.borrow())
+        is_playable_video(&self.item)
+    }
+
+    /// The file the tile shows, however its URI names it.
+    pub fn file_key(&self) -> &str {
+        self.file_key.get_or_init(|| super::file_key(&self.item))
+    }
+
+    /// The tile's size in the pixels it draws.
+    pub fn pixels(&self, tui: &Tui) -> (u32, u32) {
+        let (rect, cell) = (self.root.element().rect(), super::Media::cell_pixels(tui));
+        let height = f64::from(rect.height) * cell * super::Media::cell_aspect(tui);
+        ((f64::from(rect.width) * cell).ceil() as u32, height.ceil() as u32)
+    }
+
+    pub fn playing(&self) -> bool {
+        self.video.borrow().is_some()
+    }
+
+    pub fn still(&self) -> bool {
+        matches!(self.mode.get(), Some(Mode::Still(_)))
     }
 
     fn arm(&self, tui: &Tui) {
@@ -323,7 +355,9 @@ impl TileInner {
         let timer = tui.app.set_timeout(
             HOVER_REST,
             bind!(tui, |tui, _| {
-                super::set_active(&tui, Some(key));
+                if tui.media.poster_shown(key) && !tui.media.viewer_open() {
+                    super::set_active(&tui, Some(key));
+                }
             }),
         );
         self.rest.set(Some(timer));
@@ -339,54 +373,48 @@ impl TileInner {
     }
 
     fn mode(&self, tui: &Tui) -> Mode {
-        let item = self.item.borrow();
-        if item.kind == MediaKind::Image {
-            return if matches!(*self.image.borrow(), Some(Err(_))) { Mode::Label } else { Mode::Image };
+        if self.item.kind == MediaKind::Image {
+            return if matches!(*self.picture.borrow(), Some(Err(()))) { Mode::Label } else { Mode::Image };
         }
-        if !self.poster() {
-            return Mode::Label;
-        }
-        let failed = match &*self.file.borrow() {
-            Some(Err(_)) => true,
-            Some(Ok(path)) => self.broken.borrow().as_ref() == Some(path),
-            None => false,
-        };
-        if failed {
+        if !self.poster() || self.failed.get() {
             return Mode::Label;
         }
         let media = &tui.media;
-        if media.active() == Some(self.key) || media.poster_open(self.key) {
-            Mode::Video
-        } else if media.poster_shown(self.key) {
-            Mode::Poster
-        } else {
-            Mode::Nothing
+        if media.active() == Some(self.key) && matches!(*self.file.borrow(), Some(Some(_))) {
+            return Mode::Video;
         }
+        if !media.poster_shown(self.key) {
+            return Mode::Nothing;
+        }
+        media.stills.get(self.file_key(), |still| still.id).map_or(Mode::Poster, Mode::Still)
     }
 
-    fn refresh(self: &Rc<Self>, tui: &Tui) {
+    pub fn refresh(self: &Rc<Self>, tui: &Tui) {
+        if tui.media.active() != Some(self.key) {
+            self.file.take();
+        } else if self.file.borrow().is_none() {
+            self.find_file(tui);
+        }
         let mode = self.mode(tui);
         if self.mode.replace(Some(mode)) == Some(mode) {
-            if mode == Mode::Video {
-                self.apply_playback(tui);
-            }
             return;
         }
         self.root.clear();
         self.labels.borrow_mut().clear();
-        self.video.borrow_mut().take();
+        self.badge.take();
+        self.video.take();
         match mode {
             Mode::Image => self.show_image(tui),
             Mode::Video => self.show_video(tui),
-            Mode::Poster => self.label(tui, format!("▶ {}", media_name(&self.item.borrow()))),
+            Mode::Still(_) => self.show_still(tui),
+            Mode::Poster => self.label(tui, format!("▶ {}", media_name(&self.item))),
             Mode::Nothing => {}
             Mode::Label => {
-                let item = self.item.borrow();
-                let text = match &item.name {
-                    Some(_) => format!("{} · {}", item.kind.label(), media_name(&item)),
-                    None => item.kind.label().to_owned(),
+                let kind = self.item.kind.label();
+                let text = match &self.item.name {
+                    Some(_) => format!("{kind} · {}", media_name(&self.item)),
+                    None => kind.to_owned(),
                 };
-                drop(item);
                 self.label(tui, text);
             }
         }
@@ -405,37 +433,28 @@ impl TileInner {
         self.labels.borrow_mut().push(text);
     }
 
-    fn sources(tui: &Tui) -> files::Sources {
-        files::Sources {
-            files: tui.media.files.clone(),
-            local_server: tui.startup.args.local,
-            client: tui.data.client().clone(),
-        }
-    }
-
     fn show_image(self: &Rc<Self>, tui: &Tui) {
-        let loaded = self.image.borrow().as_ref().map(|result| result.as_ref().ok().cloned());
+        let loaded = self.picture.borrow().as_ref().map(|result| result.as_ref().ok().map(|(image, _)| image.clone()));
         match loaded {
-            Some(Some(bytes)) => {
+            Some(Some(picture)) => {
                 let image = ImageView::new(&tui.app)
                     .fit(ImageFit::Cover)
                     .width(Length::percent(100.0))
                     .height(Length::percent(100.0));
-                if image.load(&bytes).is_ok() {
-                    self.root.add(&image);
-                } else {
-                    *self.image.borrow_mut() = Some(Err("decode".into()));
-                    self.mode.set(None);
-                    self.refresh(tui);
-                }
+                self.root.add(&image.image(Some(picture)));
             }
             Some(None) => {}
             None => {
+                let target = super::picture_pixels(tui, self.cells.get());
                 let (weak, owner) = (Rc::downgrade(self), tui.weak());
-                let item = self.item.borrow().clone();
-                tui.app.spawn(files::image_bytes(item, Self::sources(tui)), move |_, result| {
+                let read = super::files::picture(self.item.clone(), super::sources(tui), Some(target));
+                tui.app.spawn(read, move |_, result| {
                     let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
-                    *inner.image.borrow_mut() = Some(result);
+                    let image = result.ok().and_then(|pixels| super::image(&tui, &pixels));
+                    // A tile that grew while it decoded reads it again, at its new size.
+                    let wanted = super::picture_pixels(&tui, inner.cells.get());
+                    let small = image.is_some() && (wanted.0 > target.0 || wanted.1 > target.1);
+                    *inner.picture.borrow_mut() = (!small).then(|| image.map(|image| (image, target)).ok_or(()));
                     inner.mode.set(None);
                     inner.refresh(&tui);
                 });
@@ -443,21 +462,34 @@ impl TileInner {
         }
     }
 
-    fn show_video(self: &Rc<Self>, tui: &Tui) {
-        let file = self.file.borrow().clone();
-        let Some(file) = file else {
-            let (weak, owner) = (Rc::downgrade(self), tui.weak());
-            let item = self.item.borrow().clone();
-            tui.app.spawn(files::video_file(item, Self::sources(tui)), move |_, result| {
-                let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade()) else { return };
-                *inner.file.borrow_mut() = Some(result);
-                inner.mode.set(None);
+    /// Finds the file of the active tile, which plays once it is here.
+    fn find_file(self: &Rc<Self>, tui: &Tui) {
+        *self.file.borrow_mut() = Some(None);
+        let (weak, owner) = (Rc::downgrade(self), tui.weak());
+        let find = super::stills::playable(self.item.clone(), super::sources(tui));
+        tui.app.spawn(find, move |_, result| {
+            let (Some(inner), Some(tui), Ok(path)) = (weak.upgrade(), owner.upgrade(), result) else { return };
+            if tui.media.active() == Some(inner.key) {
+                *inner.file.borrow_mut() = Some(Some(path));
                 inner.refresh(&tui);
-            });
+            }
+        });
+    }
+
+    fn show_still(&self, tui: &Tui) {
+        let Some((still, duration)) =
+            tui.media.stills.get(self.file_key(), |still| (still.image.clone(), still.duration))
+        else {
             return;
         };
-        let Ok(path) = file else { return };
-        let theme = tui.page();
+        let image =
+            ImageView::new(&tui.app).fit(ImageFit::Cover).width(Length::percent(100.0)).height(Length::percent(100.0));
+        self.root.add(&image.image(Some(still)));
+        self.add_badge(tui, duration);
+    }
+
+    fn show_video(self: &Rc<Self>, tui: &Tui) {
+        let Some(path) = self.file.borrow().clone().flatten() else { return };
         let video = VideoView::new(&tui.app)
             .audio(false)
             .looping(true)
@@ -470,51 +502,40 @@ impl TileInner {
             if let VideoEvent::Error(_) = event
                 && let (Some(inner), Some(tui)) = (weak.upgrade(), owner.upgrade())
             {
-                let path = inner.file.borrow().clone().and_then(Result::ok);
-                *inner.broken.borrow_mut() = path;
-                inner.mode.set(None);
-                inner.refresh(&tui);
+                inner.fail(&tui);
             }
         });
-        let info = match video.open(&path) {
-            Ok(info) => info,
-            Err(_) => {
-                *self.broken.borrow_mut() = Some(path);
-                self.mode.set(None);
-                self.refresh(tui);
-                return;
-            }
-        };
-        tui.media.note_duration(&self.item.borrow(), info.duration);
-        let badge = Text::new(&tui.app, format!("▶ {}", format_duration(info.duration.as_secs_f64())))
+        let Ok(info) = video.open(&path) else { return self.fail(tui) };
+        tui.media.note_duration(&self.item, info.duration);
+        self.root.add(&video);
+        self.add_badge(tui, info.duration);
+        // It plays on from the still.
+        video.seek(Duration::from_secs_f64(poster_time(info.duration.as_secs_f64())));
+        video.play();
+        *self.video.borrow_mut() = Some(video);
+    }
+
+    /// A video that does not play stops; it keeps its still, and shows its kind and name without one. A later
+    /// still clears that.
+    fn fail(self: &Rc<Self>, tui: &Tui) {
+        if tui.media.stills.get(self.file_key(), |_| ()).is_none() {
+            self.failed.set(true);
+        }
+        super::set_active(tui, None);
+        self.refresh(tui);
+    }
+
+    fn add_badge(&self, tui: &Tui, duration: Duration) {
+        let theme = tui.page();
+        let badge = Text::new(&tui.app, format!("▶ {}", format_duration(duration.as_secs_f64())))
             .fg(theme.text.base)
             .bg(theme.background.raised.high)
             .wrap(WrapMode::None)
             .selectable(false);
-        let corner =
-            View::new(&tui.app).absolute().position(Edge::Left, 0).position(Edge::Bottom, 0).z_index(1).child(&badge);
-        self.root.add(&video);
-        self.root.add(&corner);
-        *self.video.borrow_mut() = Some((video, badge));
-        self.apply_playback(tui);
-    }
-
-    /// The active tile plays; the others pause on the poster.
-    fn apply_playback(&self, tui: &Tui) {
-        let video = self.video.borrow();
-        let Some((player, _)) = &*video else { return };
-        if tui.media.active() == Some(self.key) {
-            player.play();
-            return;
-        }
-        let poster = poster_time(player.info().map_or(0.0, |info| info.duration.as_secs_f64()));
-        let paused = !player.is_playing();
-        let at = player.state().map(|state| state.current_time.as_secs_f64());
-        if paused && at == Some(poster) {
-            return;
-        }
-        player.pause();
-        player.seek(Duration::from_secs_f64(poster));
+        self.root.add(
+            &View::new(&tui.app).absolute().position(Edge::Left, 0).position(Edge::Bottom, 0).z_index(1).child(&badge),
+        );
+        *self.badge.borrow_mut() = Some(badge);
     }
 }
 

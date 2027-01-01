@@ -7,7 +7,7 @@ import { Effect, Schema } from "effect"
 import { Environment } from "../environment/index.js"
 import type { Files } from "../environment/index.js"
 import { Mime } from "../mime.js"
-import { AbsolutePath, NonNegativeInt, PositiveInt } from "../schema.js"
+import { AbsolutePath, PositiveInt } from "../schema.js"
 
 export const MAX_READ_LINES = 2_000
 export const MAX_READ_BYTES = 50 * 1024
@@ -18,7 +18,7 @@ const TAIL_LINES = 100
 export const EXCERPT_CHARS = 2_000
 // Enough UTF-8 bytes for the excerpt, including a BOM and a partial code point at the end.
 const EXCERPT_BYTES = 4 * (EXCERPT_CHARS + 1)
-export const MEDIA_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"])
+export const MEDIA_MIMES = new Set([...Mime.image, "application/pdf"])
 
 export class BinaryFileError extends Schema.TaggedError<BinaryFileError>()("ReadTool.BinaryFileError", {
   resource: Schema.String,
@@ -57,17 +57,9 @@ export class DirectoryOffsetError extends Schema.TaggedError<DirectoryOffsetErro
   }
 }
 
-export type ReadError =
-  | Environment.NotFound
-  | Environment.Failed
-  | BinaryFileError
-  | MediaIngestLimitError
-  | PathKindError
-  | DirectoryOffsetError
-
 export const PageInput = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int),
-  limit: Schema.optionalKey(NonNegativeInt),
+  limit: Schema.optionalKey(PositiveInt),
 })
 export type PageInput = typeof PageInput.Type
 
@@ -132,7 +124,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
   if ("type" in first) return first
 
   const media = Mime.detectMedia(first.bytes)
-  if (media && (MEDIA_MIMES.has(media) || Mime.audioVideo.has(media))) {
+  if (media && Mime.isMedia(media)) {
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     const whole = yield* readFile(files, input, resource)

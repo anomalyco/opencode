@@ -125,12 +125,9 @@ const online = Effect.flatMap(Machines.Service, (machines) =>
   ),
 )
 
+// Checks again after each turn of the event loop; a condition that never holds hangs until the test timeout.
 const until = Effect.fnUntraced(function* <R>(condition: Effect.Effect<boolean, never, R>) {
-  const deadline = performance.now() + 30_000
-  while (!(yield* condition)) {
-    if (performance.now() > deadline) return yield* Effect.die(new Error("the home never got there"))
-    yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
-  }
+  while (!(yield* condition)) yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
 })
 
 it.live("joins a machine over workerd's socket, frees its place after the handshake, and ends with the socket", () =>
@@ -258,7 +255,7 @@ it.live("delivers hello-refused before closing with 1008 when a paired worker sp
         type: "hello-refused",
         reason: "protocol-mismatch",
         minProtocol: 3,
-        maxProtocol: 3,
+        maxProtocol: 4,
         recommendedVersion: "0.2.0",
       })
       expect(yield* pair.closed).toBe(1008)
@@ -303,17 +300,17 @@ it.live("isUpgrade matches only same-site GET upgrades to the machine link path"
     const req = (url: string, init?: RequestInit) => new Request(url, init)
     expect(
       WorkerdMachineLink.isUpgrade(
-        req("http://opencode.local/api/experimental/machine/link", { headers: { upgrade: "websocket" } }),
+        req("http://opencode.local/api/experimental/device/link", { headers: { upgrade: "websocket" } }),
       ),
     ).toBe(true)
     expect(
       WorkerdMachineLink.isUpgrade(
-        req("http://opencode.local/api/experimental/machine/link", {
+        req("http://opencode.local/api/experimental/device/link", {
           headers: { upgrade: "websocket", "sec-fetch-site": "cross-site", origin: "https://evil.example" },
         }),
       ),
     ).toBe(false)
-    expect(WorkerdMachineLink.isUpgrade(req("http://opencode.local/api/experimental/machine/link"))).toBe(false)
+    expect(WorkerdMachineLink.isUpgrade(req("http://opencode.local/api/experimental/device/link"))).toBe(false)
     expect(
       WorkerdMachineLink.isUpgrade(req("http://opencode.local/api/other", { headers: { upgrade: "websocket" } })),
     ).toBe(false)
@@ -335,7 +332,7 @@ it.live("make returns 404 when machines are off and 503 after its scope closes",
       }
       readonly 1 = this[0]
     }
-    const upgrade = new Request("http://opencode.local/api/experimental/machine/link", {
+    const upgrade = new Request("http://opencode.local/api/experimental/device/link", {
       headers: { upgrade: "websocket" },
     })
 
@@ -344,7 +341,7 @@ it.live("make returns 404 when machines are off and 503 after its scope closes",
       database: { path: ":memory:" },
       fs: { filewatcher: false },
       models: { fetch: false },
-      config: { content: JSON.stringify({ experimental: { machines: false } }) },
+      config: { content: JSON.stringify({ experimental: { devices: false } }) },
     })
     const disabled = yield* WorkerdMachineLink.make().pipe(Effect.provide(off.context))
     const disabledEffect = disabled(upgrade, pairClass)
@@ -356,7 +353,7 @@ it.live("make returns 404 when machines are off and 503 after its scope closes",
       database: { path: ":memory:" },
       fs: { filewatcher: false },
       models: { fetch: false },
-      config: { content: JSON.stringify({ experimental: { machines: true } }) },
+      config: { content: JSON.stringify({ experimental: { devices: true } }) },
     })
     const closedScope = yield* Scope.make()
     const link = yield* WorkerdMachineLink.make().pipe(Scope.provide(closedScope), Effect.provide(on.context))
@@ -389,7 +386,7 @@ const boot = (storage: ReturnType<typeof makeDurableObjectStorage>, state: Worke
           {
             storage,
             app: { version: "test" },
-            config: { content: JSON.stringify({ experimental: { machines } }) },
+            config: { content: JSON.stringify({ experimental: { devices: machines } }) },
             models: { fetch: false },
           },
           [global(directory)],
@@ -483,7 +480,7 @@ const joined = Effect.gen(function* () {
   const join = Option.getOrThrow(Join.decode(yield* first.machines.invite(id, { reach: [] })))
   const pair = yield* hibernatable(route)
   const upgrade = first.link(
-    new Request("http://opencode.local/api/experimental/machine/link", { headers: { upgrade: "websocket" } }),
+    new Request("http://opencode.local/api/experimental/device/link", { headers: { upgrade: "websocket" } }),
     pair.Pair,
   )
   expect((yield* upgrade!).status).toBe(101)
@@ -522,8 +519,11 @@ const joined = Effect.gen(function* () {
 
 const listed = (http: (request: Request) => Promise<Response>) =>
   Effect.promise(async () => {
-    const response = await http(new Request("http://opencode.local/api/experimental/machine"))
-    return Schema.decodeUnknownSync(Schema.Struct({ data: Schema.Array(Schema.Unknown) }))(await response.json()).data
+    const response = await http(new Request("http://opencode.local/api/experimental/device"))
+    const rows = Schema.decodeUnknownSync(
+      Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String, status: Schema.Unknown })) }),
+    )(await response.json()).data
+    return rows.map(({ id, status }) => ({ id, status }))
   })
 
 const sleep = (machines: Machines.Interface, id: Environment.ID) =>
@@ -767,7 +767,7 @@ it.live("releases handshake permits when acceptWebSocket throws so upgrades neve
       getWebSockets: () => accepted,
     }
     const awake = yield* boot(makeDurableObjectStorage(), ctx)
-    const request = new Request("http://opencode.local/api/experimental/machine/link", {
+    const request = new Request("http://opencode.local/api/experimental/device/link", {
       headers: { upgrade: "websocket" },
     })
 

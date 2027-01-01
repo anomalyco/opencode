@@ -1,0 +1,487 @@
+---
+title: "API de videos"
+description: "Crea, consulta y descarga trabajos de video asíncronos a través de la inferencia de Console con modelos de xAI, OpenRouter y Google."
+---
+
+La generación de video es un trabajo asíncrono. Una solicitud de creación devuelve de inmediato un ID de trabajo, y el video llega en una consulta posterior, después de que el proveedor termine. Las solicitudes de creación nunca devuelven los bytes del video. La [API de imágenes](/console/api/images), en cambio, responde en una sola solicitud.
+
+Los ejemplos usan modelos de pago de OpenCode Models. Los trabajos de video se cobran contra el saldo del espacio de trabajo. Los valores JSON de los modelos en los ejemplos son ilustrativos. El [catálogo de modelos](/console/models#video-models) enumera los modelos de video de xAI y sus precios. La [lista de modelos actualizada](/console/api/models#inference-model-lists) devuelve todos los modelos de video y su entrada `api`.
+
+## Autenticación
+
+Envía una [clave de API personal](/console/api#personal-api-keys) o una [clave de cuenta de servicio](/console/api#service-accounts) como token Bearer.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google también acepta `x-goog-api-key`. Los ejemplos usan el encabezado Bearer con todos los proveedores.
+
+## Endpoints
+
+Todas las rutas empiezan por `https://opencode.ai/inference`. Las secciones de cada proveedor indican sus modelos y muestran cada solicitud.
+
+| Familia    | Creación                           | Consulta                               |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google cancela una interacción en ejecución con `POST /google/v1beta/interactions/{id}/cancel`. Console no tiene endpoint de cancelación ni de eliminación para los trabajos de xAI u OpenRouter.
+
+Los modelos son `grok-imagine-video-1.5` y `grok-imagine-video-1.5-lite` en xAI, `seedance-2.5`, `seedance-2.5-flash`, `veo-3.1` y `veo-3.1-fast` en OpenRouter, y `gemini-omni-1.2-flash` en Google. La [lista de modelos actualizada](/console/api/models#inference-model-lists) devuelve el conjunto actual con la entrada `api` de cada modelo.
+
+## Ciclo de vida del trabajo
+
+1. Envía una solicitud de creación con el modelo, el prompt y los fotogramas o las referencias que quieras.
+2. Guarda el ID de trabajo devuelto y consúltalo hasta que el estado sea terminal.
+3. Lee el video de la respuesta terminal. xAI y OpenRouter devuelven una URL de descarga, y Google devuelve base64 en línea.
+
+Consulta cada pocos segundos. El gateway deja de seguir un trabajo que sigue activo después de 24 horas, lo marca como fallido y no lo cobra. La consulta entonces devuelve `200` con un estado fallido y un motivo `task_stale`. Los trabajos de xAI y OpenRouter pueden seguir ejecutándose en el proveedor porque no tienen endpoint de cancelación. Un trabajo fallido, cancelado o caducado tampoco se cobra.
+
+El gateway conserva un registro del trabajo durante 7 días después de su creación, y 55 días en el caso de una interacción de Google Omni. Una consulta posterior devuelve `404`.
+
+| Familia    | Estados activos          | Estados terminales                                                  |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action` está obsoleto y el gateway lo trata como completado. El límite de 24 horas del gateway no es un estado `expired`. xAI conserva `error.code: "task_stale"`, OpenRouter devuelve el mensaje en `error`, y Google devuelve una entrada `errors[]` cuyo código aparece como `api_error` y cuyo mensaje es `Upstream request failed: [task_stale] Video task did not finish within 24 hours`.
+
+## xAI
+
+La API Grok Imagine de xAI ejecuta un trabajo e informa de su progreso hasta que el trabajo llega a `done`. Console no tiene endpoint de cancelación ni de eliminación para los trabajos de xAI, así que un trabajo en ejecución termina por su cuenta; el gateway deja de seguirlo al llegar al límite de 24 horas.
+
+### Crear un trabajo de xAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Campo              | Obligatorio | Notas                                                                               |
+| ------------------ | ----------- | ----------------------------------------------------------------------------------- |
+| `model`            | Sí          | `grok-imagine-video-1.5` o `grok-imagine-video-1.5-lite`.                           |
+| `prompt`           | Sí          | Una descripción no vacía del video.                                                 |
+| `image`            | No          | Un objeto con una `url`; consulta el ejemplo de estructura más abajo.               |
+| `last_frame`       | No          | Un objeto con una `url`; consulta el ejemplo de estructura más abajo.               |
+| `reference_images` | No          | Un array de objetos `{ "url": "..." }`.                                             |
+| `reference_audios` | No          | Un array de objetos `{ "voice_id": "..." }`; solo para Grok Imagine Video 1.5.      |
+| `duration`         | No          | Un número entero de segundos de hasta 15; el modelo rechaza un valor que no admite. |
+| `aspect_ratio`     | No          | Una relación de aspecto como `"16:9"`, `"9:16"` o `"1:1"`.                          |
+| `resolution`       | No          | `480p`, `720p` o `1080p`; xAI rechaza un valor que el modelo no admite.             |
+| `generate_audio`   | No          | `true` o `false`.                                                                   |
+
+En la solicitud de creación solo se aceptan estos campos. `image`, `last_frame` y cada entrada de `reference_images` son objetos con una `url`, no cadenas sueltas. `reference_audios` acepta objetos `voice_id` predefinidos, y una referencia `file_id` se rechaza. Un campo desconocido de nivel superior se rechaza, y una duración o resolución que el modelo no admite devuelve un error antes de que empiece el trabajo.
+
+Una imagen o un fotograma es un objeto con una `url`. `reference_images` es un array de esos objetos, y `reference_audios` es un array de objetos de voz predefinidos.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5 documenta la referencia a video y las referencias de audio. La entrada de catálogo de Lite incluye entradas de texto e imagen y ninguna de audio.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### Consultar el trabajo de xAI
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+La consulta devuelve el propio trabajo, plano y sin estructura envolvente. Mientras el trabajo se ejecuta, informa de un estado y un progreso.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+Un trabajo terminado incluye la URL del video y el número de segundos entregados. La URL tiene un tiempo limitado, así que descárgala cuanto antes o vuelve a consultar para obtener una nueva.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage` también incluye los recuentos y campos de costo propios del proveedor cuando xAI los informa. Define `VIDEO_URL` con el valor de `video.url` y descarga el video.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+Un trabajo fallido conserva `status: "failed"` y un objeto de error con el código y el mensaje del proveedor.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+No hay endpoint de cancelación ni de eliminación. Un trabajo se ejecuta hasta su propio estado terminal o hasta que el gateway deje de seguirlo al llegar al límite de 24 horas.
+
+## OpenRouter
+
+OpenRouter ejecuta trabajos de Seedance y Veo. Una creación responde con un ID y un estado, y una consulta responde con el estado del trabajo hasta que termina. El gateway sirve la salida a través de su propia ruta de contenido, así que la misma clave de Console la descarga. Console no tiene endpoint de cancelación ni de eliminación para los trabajos de OpenRouter, así que un trabajo puede acabar igualmente en `cancelled` en el proveedor.
+
+### Crear un trabajo de OpenRouter
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Campo              | Obligatorio | Notas                                                                                                                                                                 |
+| ------------------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | Sí          | Uno de los modelos de OpenRouter de arriba.                                                                                                                           |
+| `prompt`           | Sí          | Una descripción no vacía del video.                                                                                                                                   |
+| `frame_images`     | No          | Un array de objetos de fotograma; consulta el ejemplo de estructura más abajo.                                                                                        |
+| `input_references` | No          | Un array de objetos de referencia de imagen, video o audio; consulta más abajo.                                                                                       |
+| `duration`         | No          | Un número entero de segundos compatible con el modelo. Los modelos Veo 3.1 aceptan 4, 6 u 8; el proveedor rechaza un valor no admitido. El valor predeterminado es 8. |
+| `aspect_ratio`     | No          | Una relación de aspecto como `"16:9"` o `"9:16"`.                                                                                                                     |
+| `resolution`       | No          | `480p`, `720p`, `1080p` o `4K`. El valor predeterminado es 720p; el proveedor rechaza un valor que el modelo no admite.                                               |
+| `generate_audio`   | No          | Se acepta y se ignora; el gateway siempre envía `true`.                                                                                                               |
+| `seed`             | No          | Una semilla que el modelo acepta.                                                                                                                                     |
+| `provider`         | No          | Las opciones propias del modelo en `provider.options`.                                                                                                                |
+
+`frame_images` es un array. Cada fotograma es un objeto de imagen con un `frame_type` de `first_frame` o `last_frame`. `input_references` es un array de objetos de imagen, video o audio.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+Los fotogramas y las referencias de imagen pueden ser datos en línea o una URL HTTPS pública. Las referencias de video y audio deben ser URL HTTPS públicas. La entrada de catálogo de Veo incluye entradas de texto e imagen, y la de Seedance incluye además entradas de video y audio. Un campo `callback_url`, `previous_job_id` o `size` se rechaza.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### Consultar el trabajo de OpenRouter
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Un trabajo en ejecución informa de su estado, y puede informar de un progreso y un detalle de estado.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+Un trabajo completado informa de las URL de contenido del gateway en `unsigned_urls` y de una hora de caducidad en segundos Unix. El número de URL es el número de salidas, y cada URL lleva su propio `index`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage` informa del costo facturado y del mismo bloque `opencode` que el ejemplo de xAI. Descarga una salida con la misma clave. La ruta de contenido devuelve `404` hasta que se liquida el cargo del trabajo, así que reinténtalo cuando la consulta informe de `usage`.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+Define `CONTENT_URL` con uno de los valores de `unsigned_urls`.
+
+Un trabajo fallido conserva su estado y una cadena `error`. El mensaje de un filtro de seguridad empieza por `content policy`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+No hay endpoint de cancelación ni de eliminación. Un trabajo se ejecuta hasta su propio estado terminal o hasta que el gateway deje de seguirlo al llegar al límite de 24 horas. Un estado `cancelled` puede venir de OpenRouter aunque Console no tenga endpoint de cancelación.
+
+## Google Omni
+
+Gemini Omni usa la API de tareas Interactions. Una creación lanza una interacción en segundo plano, una consulta la lee, y una interacción completada incluye el video en línea como base64. Omni genera audio junto con el video, y el audio forma parte de la salida de video, no es un campo aparte. El gateway entrega el video solo como base64 en línea, y un `response_format.delivery` de `"uri"` se rechaza. Una finalización que solo incluye un URI del proveedor falla en lugar de devolverse.
+
+### Crear una interacción de Google
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| Campo                        | Obligatorio | Notas                                                                                          |
+| ---------------------------- | ----------- | ---------------------------------------------------------------------------------------------- |
+| `model`                      | Sí          | `gemini-omni-1.2-flash`.                                                                       |
+| `input`                      | Sí          | Un array de elementos de texto, imagen y video.                                                |
+| `response_format`            | No          | Un formato de video con `duration`, `resolution` y `aspect_ratio` opcionales.                  |
+| `response_format.duration`   | No          | Una cadena de duración como `"6s"`.                                                            |
+| `response_format.resolution` | No          | Una resolución como `"720p"`.                                                                  |
+| `generation_config`          | No          | `{ "video_config": { "task": "..." } }` para fotogramas, referencias, ediciones o extensiones. |
+| `previous_interaction_id`    | No          | Una interacción de Omni completada en el mismo espacio de trabajo, para continuarla.           |
+
+Un elemento de imagen es `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` o el mismo elemento con un `uri` público en lugar de `data`. Un elemento de video usa `"type": "video"` y un tipo MIME de video. Envía exactamente uno de `data` o `uri`.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+Sustituye la cadena base64 por los datos de la imagen. Los cinco valores de la tarea son `text_to_video`, `image_to_video`, `reference_to_video`, `edit` y `extend`. Una creación que solo usa texto puede omitir la tarea. Defínela cuando la entrada incluya fotogramas o referencias, o cuando continúes un video.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+El gateway fuerza `background: true` y `store: true` y nunca sirve un trabajo de video en streaming. No envíes ninguno de los dos campos.
+
+### Consultar la interacción de Google
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Una consulta responde con la interacción nativa. Una interacción completada incluye su video en un paso `model_output`.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Una consulta tras la liquidación añade `cost` y `opencode` a `usage`. `opencode.tokens` es cero en un trabajo de video, y los recuentos de tokens del propio modelo aparecen más arriba. Decodifica `steps[].content[].data` desde base64 y conserva el `mime_type`.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+Una interacción fallida o incompleta informa de su motivo en `errors` cuando el proveedor lo proporciona. Una interacción `incomplete` puede terminar sin video y sin `errors`, así que lee los pasos antes de darla por buena.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Cancelar una interacción de Google
+
+Cancela una interacción en ejecución con un POST. La respuesta es un objeto vacío. Una consulta posterior informa de `cancelled`, salvo que la interacción se haya completado antes. Si una finalización coincide con la cancelación, gana la finalización y se cobra.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+Cancelar una interacción que ya terminó no cambia nada. La interacción conserva su forma terminal.
+
+## Errores
+
+Una creación sin clave devuelve `401` con la estructura de error de la API de video. Una consulta, cancelación o solicitud de contenido sin clave se trata como un trabajo desconocido y devuelve `404`, porque el trabajo pertenece al espacio de trabajo que lo creó.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+Un trabajo desconocido, un trabajo que pertenece a otro espacio de trabajo, un registro que superó su periodo de retención o una solicitud de contenido antes de la liquidación devuelven `404`.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+El texto de los mensajes de la API usa `task`.
+
+| Estado | Significado                                                                                                                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | El cuerpo, una opción o la duración o resolución solicitadas no son válidos.                                                  |
+| `401`  | Una creación no incluye clave, o la clave de API no es válida o ha caducado.                                                  |
+| `402`  | El saldo del espacio de trabajo no cubre la creación.                                                                         |
+| `403`  | Una regla de contenido, un requisito de cumplimiento o una política de acceso rechazó la solicitud.                           |
+| `404`  | El trabajo es desconocido, pertenece a otro espacio de trabajo, su registro ha caducado o su contenido aún no está liquidado. |
+| `410`  | El modelo está obsoleto.                                                                                                      |
+| `413`  | El cuerpo de la solicitud es demasiado grande.                                                                                |
+| `426`  | La solicitud necesita una mejora de plan.                                                                                     |
+| `429`  | La solicitud superó un límite de solicitudes o de uso.                                                                        |
+| `502`  | El proveedor falló o devolvió un trabajo no utilizable.                                                                       |
+| `503`  | La generación de video o el seguimiento de trabajos no está disponible temporalmente.                                         |
+| `504`  | El proveedor agotó el tiempo de espera.                                                                                       |
+
+Un trabajo que falla después de crearse no es un error HTTP. Su consulta posterior devuelve `200` con un estado terminal y la forma de error de la familia, y el trabajo no se cobra. Los fallos de creación, validación, autenticación y búsqueda siguen usando los estados HTTP de arriba.
+
+## Relacionado
+
+- El [catálogo de modelos](/console/models#video-models) enumera los modelos de video de xAI y sus precios.
+- La [lista de modelos actualizada](/console/api/models#inference-model-lists) devuelve todos los modelos de video y su entrada `api`.
+- La [API de inferencia](/console/api/inference) cubre la autenticación y los campos compartidos `cost` y `opencode`.
+- La [API de imágenes](/console/api/images) cubre las solicitudes de imagen síncronas.

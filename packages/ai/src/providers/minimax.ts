@@ -7,8 +7,8 @@ import { OpenResponses } from "../protocols/open-responses.js"
 import { ProviderShared } from "../protocols/shared.js"
 import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/http.js"
-import type { LLMRequest } from "../schema/index.js"
+import type { TextRequest } from "../schema/index.js"
+import catalog from "./catalog/minimax.json" with { type: "json" }
 
 export type MessagesOptionsInput = {
   /** M3 defaults to disabled; M2.x always thinks. */
@@ -34,20 +34,18 @@ const ChatOptions = Schema.Struct({
 
 export type ChatOptionsInput = typeof ChatOptions.Encoded
 
-const chatProtocol = Protocol.make({
+const chatProtocol = Protocol.extend(OpenAIChat.protocol, {
   id: "minimax-chat",
-  body: {
-    from: Effect.fn("MiniMax.chatFromRequest")(function* (request: LLMRequest) {
-      const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
-      return {
-        ...(yield* OpenAIChat.protocol.body.from(request)),
-        thinking: options.thinking,
-        // MiniMax otherwise embeds <think> tags in ordinary assistant text.
-        reasoning_split: options.reasoningSplit ?? true,
-      }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(ChatOptions.fields),
+  from: Effect.fn("MiniMax.chatFromRequest")(function* (request: TextRequest, base) {
+    const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(ChatOptions))(request.native ?? {})
+    return {
+      ...(yield* base(request)),
+      thinking: options.thinking,
+      // MiniMax otherwise embeds <think> tags in ordinary assistant text.
+      reasoning_split: options.reasoningSplit ?? true,
+    }
+  }),
 })
 
 /** `baseURL` replaces every API's; video paths carry their own `/v2`, so video drops the version it carries. */
@@ -56,12 +54,10 @@ export const minimax = ({ baseURL, ...settings }: Provider.Settings<MessagesOpti
     id: "minimax",
     baseURL: baseURL ?? "https://api.minimax.io/v1",
     auth: Provider.apiKey("MINIMAX_API_KEY"),
+    catalog,
     apis: {
       language: [
-        {
-          ...AnthropicMessages.api,
-          transport: HttpTransport.httpJson({ framing: AnthropicMessages.framing }),
-        }.with<MessagesOptionsInput>({
+        AnthropicMessages.compatibleApi().with<MessagesOptionsInput>({
           baseURL: baseURL ?? "https://api.minimax.io/anthropic/v1",
           compatibility: { requireSignature: false },
         }),

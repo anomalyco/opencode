@@ -144,8 +144,9 @@ opencode service restart
 
 ## Desktop
 
-A plugin that exports `./gui-experimental` also adds panels, commands, or settings to OpenCode Desktop. The app loads
-plugins from the server it runs, so configure the plugin in your global `opencode.json(c)` to use it in every window.
+A plugin that exports `./gui-experimental` pointing at `plugin.toml` also adds panels, commands, or settings to OpenCode
+Desktop. The app loads GUI plugins from your global `opencode.json(c)`, from active local project `opencode.json(c)`
+files after you approve them, and from local folders such as `~/.config/opencode/plugins`.
 
 ```jsonc title="~/.config/opencode/opencode.jsonc"
 {

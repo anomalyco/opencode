@@ -89,16 +89,18 @@ export interface RelayPolicy {
 }
 
 export interface TransferPolicy {
+  readonly relayed: () => boolean
   readonly chunkBytes: () => number
+  readonly gateRead: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly gateWrite: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
 }
 
 /**
  * Throughput and concurrency policy for chunked transfers routed through this home:
- * - Direct Iroh and WebSocket links stay unthrottled at 4 MiB chunks.
+ * - Direct blood-p2p and WebSocket links stay unthrottled at 4 MiB chunks.
  * - Default n0 public relays (~95 KB/s) use 64 KiB chunks (64 KiB * 4/3 base64 ≈ 85 KB ≈ 0.9s, saturating 95 KB/s
- *   up to ~690ms RTT while keeping control messages interleavable) and 1 home-global bulk write permit.
- * - Custom Iroh relays use 256 KiB chunks and 4 home-global bulk write permits.
+ *   up to ~690ms RTT while keeping control messages interleavable) and 1 home-global bulk permit per direction.
+ * - Custom blood-p2p relays use 256 KiB chunks and 4 home-global bulk permits per direction.
  */
 export const relayPolicy = (relayed: boolean, mode: RelayMode): RelayPolicy => {
   if (!relayed) return { chunkBytes: 4 * 1024 * 1024, permits: undefined }
@@ -129,7 +131,9 @@ export interface Interface {
   readonly get: (id: Environment.ID) => Effect.Effect<Environment.Interface, NotFound>
   /** Whether file paths on `id` ignore case by default, from its newest hello; `undefined` when unknown or before any hello. */
   readonly caseInsensitive: (id: Environment.ID) => boolean | undefined
-  /** Records whether this home's Iroh endpoint uses n0's public relays or custom relay servers. */
+  /** Number of currently running processes tracked on worker `id`, or 0 when offline/unknown. */
+  readonly runningProcesses: (id: Environment.ID) => number
+  /** Records whether this home's P2P endpoint uses public relays or custom relay servers. */
   readonly configureRelays: (mode: RelayMode) => void
   /**
    * Chunk sizing and home-global bulk write gating for a transfer involving `source` and/or `target`.
@@ -261,13 +265,18 @@ const layer = Layer.effect(
     // A restart or a wake starts with none, so a live link it never ended is left alone when its worker reconnects.
     const endedLinks = new Map<Machine.Interface, Set<Machine.PeerLink>>()
     const linking = KeyedMutex.makeUnsafe<string>()
-    // Home-global gates for relayed bulk writes so parallel home->worker uploads over the shared relay pipe
-    // do not stack bufferbloat onto idle bystander workers.
+    // Home-global gates per direction for relayed bulk transfers so parallel uploads or downloads over the shared
+    // home relay connection do not stack bufferbloat onto idle bystander workers (separate per direction so a
+    // relayed->relayed copy cannot self-contend).
     const makeBulkGate = (mode: RelayMode) => {
       const permits = relayPolicy(true, mode).permits
       return permits === undefined ? undefined : Semaphore.makeUnsafe(permits)
     }
-    const relayBulkGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
+    const relayReadGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
+      public: makeBulkGate("public"),
+      custom: makeBulkGate("custom"),
+    }
+    const relayWriteGates: Record<RelayMode, Semaphore.Semaphore | undefined> = {
       public: makeBulkGate("public"),
       custom: makeBulkGate("custom"),
     }
@@ -281,7 +290,7 @@ const layer = Layer.effect(
       const current = instances.get(id)?.status()
       return (
         current?._tag === "Connected" &&
-        current.connection?.type === "iroh" &&
+        current.connection?.type === "blood-p2p" &&
         current.connection.route?.path === "relayed"
       )
     }
@@ -362,7 +371,7 @@ const layer = Layer.effect(
         return Effect.all(
           live.map((item) =>
             item.machine.peer({ type: "peer-close", link: item.link }).pipe(
-              // Any worker reply is final (including `ok: false` from a worker built without Iroh); keep the link
+              // Any worker reply is final (including `ok: false` from a worker without P2P); keep the link
               // queued for reconnect only when the worker never answered (`NotSent`, `Unknown`, or timeout).
               Effect.catchTag("Machine.PeerFailed", () => Effect.void),
               Effect.tap(() => Effect.sync(() => forgetEndedLink(item.machine, item.link))),
@@ -526,24 +535,28 @@ const layer = Layer.effect(
         return machine.environment
       }),
       caseInsensitive: (id) => instances.get(id)?.caseInsensitive(),
+      runningProcesses: (id) => instances.get(id)?.runningProcesses() ?? 0,
       configureRelays: (mode) => {
         relayMode = mode
       },
-      transferPolicy: (input) => ({
-        chunkBytes: () => {
-          const relayed = [input.source, input.target].some((id) => id !== undefined && isRelayed(id))
-          return relayPolicy(relayed, relayMode).chunkBytes
-        },
-        gateWrite: (effect) =>
-          Effect.suspend(() => {
-            // Home->worker uploads share one home upload pipe; worker->home reads are per-worker, so gate only relayed targets.
-            const relayed = input.target !== undefined && isRelayed(input.target)
-            if (relayPolicy(relayed, relayMode).permits === undefined) return effect
-            const gate = relayBulkGates[relayMode]
-            if (!gate) return effect
-            return gate.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow))
-          }),
-      }),
+      transferPolicy: (input) => {
+        const gate =
+          (id: Environment.ID | undefined, gates: Record<RelayMode, Semaphore.Semaphore | undefined>) =>
+          <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+            id === undefined
+              ? effect
+              : Effect.suspend(() => {
+                  const semaphore = isRelayed(id) ? gates[relayMode] : undefined
+                  return semaphore ? semaphore.withPermits(1)(effect).pipe(Effect.tap(() => Effect.yieldNow)) : effect
+                })
+        const relayed = () => [input.source, input.target].some((id) => id !== undefined && isRelayed(id))
+        return {
+          relayed,
+          chunkBytes: () => relayPolicy(relayed(), relayMode).chunkBytes,
+          gateRead: gate(input.source, relayReadGates),
+          gateWrite: gate(input.target, relayWriteGates),
+        }
+      },
       connect: Effect.fn("Machines.connect")(function* (id, connection) {
         const machine = instances.get(id)
         if (!machine) return yield* new NotFound({ machine: id })

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { eq } from "drizzle-orm"
 import { StreamEvent } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
@@ -22,6 +22,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
 import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
+import { HOSTED_JSON_RESULT_KEY } from "@opencode/core/session/runner/to-llm-message"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { it, testEffect } from "./lib/effect"
@@ -176,6 +177,63 @@ test("provider-executed success derives content and retains provider result stat
   })
 })
 
+test("provider-executed JSON success encodes canonical JSON once and marks native for replay", async () => {
+  const { published, publisher } = capture()
+  const item = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "Paris" } }
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolCall({
+        id: "ws_1",
+        name: "web_search",
+        input: item.action,
+        providerExecuted: true,
+        native: { anthropic: { itemId: "ws_1" } },
+      }),
+    ),
+  )
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolResult({
+        id: "ws_1",
+        name: "web_search",
+        result: { type: "json", value: item },
+        providerExecuted: true,
+        native: { anthropic: { itemId: "ws_1" } },
+      }),
+    ),
+  )
+  const success = published.find((event) => event.type === "session.tool.success.2")
+  expect(success?.data).toMatchObject({
+    executed: true,
+    content: [{ type: "text", text: JSON.stringify(item) }],
+    native: { itemId: "ws_1", [HOSTED_JSON_RESULT_KEY]: true },
+  })
+  expect(JSON.stringify(success).split("web_search_call")).toHaveLength(2)
+
+  // JSON string values must stay JSON-quoted so replay restores a string instead of failing to parse.
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolCall({ id: "str_1", name: "clock", input: {}, providerExecuted: true })),
+  )
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolResult({
+        id: "str_1",
+        name: "clock",
+        result: { type: "json", value: "2026-12-12T00:00:00Z" },
+        providerExecuted: true,
+      }),
+    ),
+  )
+  const strSuccess = published.find(
+    (event) => event.type === "session.tool.success.2" && (event.data as { id?: string }).id === "str_1",
+  )
+  expect(strSuccess?.data).toMatchObject({
+    executed: true,
+    content: [{ type: "text", text: '"2026-12-12T00:00:00Z"' }],
+    native: { [HOSTED_JSON_RESULT_KEY]: true },
+  })
+})
+
 testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node]), [
     Bus.node.replace(Bus.configured({ persist: true })),
@@ -312,6 +370,36 @@ test("local failure metadata completes the progress snapshot", async () => {
   })
 })
 
+test("failure and progress metadata are stored as JSON", async () => {
+  const { published, publisher } = capture()
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, { phase: "running", detail: undefined }))
+  await Effect.runPromise(publisher.progress(call.id, { phase: "skipped", count: 1n }))
+  await Effect.runPromise(
+    publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, { advisor: { question: undefined } }),
+  )
+
+  expect(
+    published.filter((event) => event.type === SessionEvent.Tool.Progress.type).map((event) => event.data),
+  ).toEqual([expect.objectContaining({ metadata: { phase: "running" } })])
+  expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    metadata: { phase: "running", advisor: {} },
+  })
+  expect(() => Schema.encodeUnknownSync(SessionEvent.Tool.Failed.data)(published.at(-1)?.data)).not.toThrow()
+})
+
+test("cyclic progress and error metadata cannot prevent a failed call from settling", async () => {
+  const { published, publisher } = capture()
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, cycle))
+  await Effect.runPromise(publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, cycle))
+  expect(published.some((event) => event.type === SessionEvent.Tool.Progress.type)).toBe(false)
+  expect(published.at(-1)?.type).toBe("session.tool.failed.2")
+  expect(published.at(-1)?.data).not.toHaveProperty("metadata")
+})
+
 test("failure snapshot retains canonical progress above the default byte limit", async () => {
   const { published, publisher } = capture("anthropic", { interruptProgress: true })
   await Effect.runPromise(publisher.publish(call))
@@ -399,12 +487,16 @@ it.effect("batches text deltas and flushes pending text before the terminal even
       { discard: true },
     )
 
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    // The leading chunk publishes without waiting for the interval; the rest batch behind it.
+    expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
+      { delta: "one" },
+    ])
     yield* TestClock.adjust("99 millis")
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(1)
     yield* TestClock.adjust("1 millis")
     expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
-      { delta: "one two three" },
+      { delta: "one" },
+      { delta: " two three" },
     ])
 
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " four" }))
@@ -464,11 +556,18 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
   Effect.gen(function* () {
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
+    let deltas = 0
     const { published, publisher } = capture("anthropic", {
-      beforeTextDelta: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      // Let the leading chunk through, then hold the timer's publication.
+      beforeTextDelta: Effect.suspend(() =>
+        ++deltas === 1
+          ? Effect.void
+          : Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      ),
     })
     yield* publisher.publish(StreamEvent.textStart({ id: "text" }))
-    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "comm" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "co" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "mm" }))
     yield* TestClock.adjust("100 millis")
     yield* Deferred.await(entered)
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "and." }))
@@ -478,8 +577,9 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
     expect(published.some((event) => event.type === "session.text.ended.1")).toBe(false)
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.join(ending)
-    expect(published.slice(-3)).toMatchObject([
-      { type: "session.text.delta", data: { delta: "comm" } },
+    expect(published.slice(-4)).toMatchObject([
+      { type: "session.text.delta", data: { delta: "co" } },
+      { type: "session.text.delta", data: { delta: "mm" } },
       { type: "session.text.delta", data: { delta: "and." } },
       { type: "session.text.ended.1", data: { text: "command." } },
     ])

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Result } from "effect"
+import { parseProgram } from "psychoscript/effect"
 import { CodeMode } from "../src/index.js"
 
 describe("CodeMode.scanTools", () => {
@@ -17,6 +18,13 @@ describe("CodeMode.scanTools", () => {
     }
   })
 
+  test("reads programs with type annotations", () => {
+    const scanned = CodeMode.scanTools(
+      `const read = (path: string) => tools.files.read({ path })\nreturn read("a" as string)`,
+    )
+    expect(Result.isSuccess(scanned) && scanned.success).toEqual(["files.read"])
+  })
+
   test("ignores shadowed local tools bindings", () => {
     const scanned = CodeMode.scanTools(`
       function helper(tools) {
@@ -29,6 +37,35 @@ describe("CodeMode.scanTools", () => {
       return helper({ [dynamicKey]: () => ({ wake: false }) })
     `)
     expect(scanned).toEqual(Result.succeed([]))
+  })
+
+  test("ignores tools shadowed by a block-scoped loop variable", () => {
+    for (const code of [
+      "for (const tools of [[]]) tools[dynamicKey]()\nreturn []",
+      "for (const tools in {}) tools[dynamicKey]()\nreturn []",
+      "for (let tools = 0; tools < 1; tools += 1) { tools[dynamicKey]() }\nreturn []",
+    ]) {
+      expect(CodeMode.scanTools(code)).toEqual(Result.succeed([]))
+    }
+  })
+
+  test("ignores tools shadowed inside a switch or a class static block", () => {
+    for (const code of [
+      "switch (1) { case 1: const tools = { a: { b() {} } }; tools.a.b() }\nreturn []",
+      "switch (1) { case 0: let tools = { a: { b() {} } }; break; default: tools.a.b() }\nreturn []",
+      "class C { static { const tools = { a: { b() {} } }; tools.a.b() } }\nreturn []",
+      "class C { static { if (true) { var tools = { a: { b() {} } } } tools.a.b() } }\nreturn []",
+    ]) {
+      expect(CodeMode.scanTools(code)).toEqual(Result.succeed([]))
+    }
+    expect(
+      CodeMode.scanTools(
+        "switch (1) { case 1: { const tools = 1 } await tools.slack.post({}) }\nclass C { static { var tools = 1 } }\nreturn await tools.files.read({})",
+      ),
+    ).toEqual(Result.succeed(["slack.post", "files.read"]))
+    expect(CodeMode.scanTools("switch (await tools.files.delete({})) { case 1: const tools = 1 }\nreturn 1")).toEqual(
+      Result.succeed(["files.delete"]),
+    )
   })
 
   test("rejects empty code, syntax errors, dynamic bracket access, and aliasing tools", () => {
@@ -70,5 +107,30 @@ describe("CodeMode.scanTools", () => {
       }),
     )
     expect(shadowed).toMatchObject({ ok: true, value: { wake: true, state: 9 } })
+  })
+})
+
+describe("CodeMode.scanProgram", () => {
+  const scanFile = (code: string) => {
+    const parsed = parseProgram(code, { typescript: true })
+    if (!parsed.ok) throw new Error(parsed.error.message)
+    const scanned = CodeMode.scanProgram(parsed.program, ["file"], ["slice"])
+    if (Result.isFailure(scanned)) throw new Error(scanned.failure.message)
+    return (scanned.success.globals.get("file") ?? []).map((use) => ({
+      member: use.member,
+      resultMembers: [...use.resultMembers],
+    }))
+  }
+
+  test("tracks result members on direct calls to a global and ignores shadowed bindings", () => {
+    expect(scanFile('await file("a").text()')).toEqual([{ member: undefined, resultMembers: ["text"] }])
+    expect(scanFile('await file("a").slice(0, 5).bytes()')).toEqual([{ member: undefined, resultMembers: ["bytes"] }])
+    expect(scanFile('const f = file("a"); await f.delete()')).toEqual([
+      { member: undefined, resultMembers: ["delete"] },
+    ])
+    expect(scanFile('const f = file("a"); return f')).toEqual([{ member: undefined, resultMembers: [undefined] }])
+    expect(scanFile("const fn = file; return fn")).toEqual([{ member: undefined, resultMembers: [undefined] }])
+    expect(scanFile('await file.call(null, "a").text()')).toEqual([{ member: "call", resultMembers: ["text"] }])
+    expect(scanFile('const file = { text: () => "hi" }; return file.text()')).toEqual([])
   })
 })

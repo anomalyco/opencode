@@ -250,4 +250,57 @@ describe("PushList", () => {
       yield* waitUntil(Effect.sync(() => updates === 5))
     }),
   )
+
+  it.effect("binds registrations to a principalId and removes only matching registrations via removeByPrincipal", () =>
+    Effect.gen(function* () {
+      const list = yield* PushList.Service
+      const kv = yield* KV.Service
+      const bus = yield* Bus.Service
+      const devA1 = Push.DeviceID.make("00000000-0000-4000-8000-0000000000a1")
+      const devA2 = Push.DeviceID.make("00000000-0000-4000-8000-0000000000a2")
+      const devB = Push.DeviceID.make("00000000-0000-4000-8000-0000000000b1")
+      const oldC = Push.DeviceID.make("00000000-0000-4000-8000-0000000000c1")
+      const unbound = Push.DeviceID.make("00000000-0000-4000-8000-0000000000d1")
+
+      let updates = 0
+      yield* bus.subscribe(Push.Event.Updated).pipe(
+        Stream.runForEach(() => Effect.sync(() => updates++)),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      const keyA1 = phoneKey()
+      yield* list.register(devA1, input(keyA1), { principalId: "dev_alpha" })
+      // Re-registering without principalId preserves the existing binding.
+      yield* list.register(devA1, { ...input(keyA1), name: "Pixel Renewed" })
+      yield* list.register(devA2, input(phoneKey()), { principalId: "dev_alpha" })
+      yield* list.register(devB, input(phoneKey()), { principalId: "dev_beta" })
+      yield* list.register(oldC, input(phoneKey()), { principalId: "old_gamma" })
+      // Legacy / unbound registration with no principalId remains backwards-compatible.
+      yield* list.register(unbound, input(phoneKey()))
+      yield* waitUntil(Effect.sync(() => updates === 6))
+
+      const beforeTargets = yield* list.targets()
+      expect(beforeTargets.devices.find((d) => d.id === devA1)?.principalId).toBe("dev_alpha")
+      expect(beforeTargets.devices.find((d) => d.id === unbound)?.principalId).toBeUndefined()
+
+      // Removing dev_alpha deletes both devA1 and devA2 while leaving devB, oldC, and unbound intact.
+      yield* list.removeByPrincipal("dev_alpha")
+      yield* waitUntil(Effect.sync(() => updates === 7))
+      expect(yield* kv.get(`push:device:${devA1}`)).toBeUndefined()
+      expect(yield* kv.get(`push:device:${devA2}`)).toBeUndefined()
+      const afterAlpha = (yield* list.info()).devices.map((d) => d.id).toSorted()
+      expect(afterAlpha).toEqual([devB, oldC, unbound].toSorted())
+
+      // Removing an old_* principal deletes its registration while leaving devB and unbound intact.
+      yield* list.removeByPrincipal("old_gamma")
+      yield* waitUntil(Effect.sync(() => updates === 8))
+      const afterOld = (yield* list.info()).devices.map((d) => d.id).toSorted()
+      expect(afterOld).toEqual([devB, unbound].toSorted())
+
+      // Removing a principal with no matching registrations is a no-op and emits no extra update.
+      yield* list.removeByPrincipal("dev_missing")
+      expect((yield* list.info()).devices.map((d) => d.id).toSorted()).toEqual([devB, unbound].toSorted())
+      expect(updates).toBe(8)
+    }),
+  )
 })

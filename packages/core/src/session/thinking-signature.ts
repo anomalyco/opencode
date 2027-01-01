@@ -1,9 +1,8 @@
 export * as ThinkingSignature from "./thinking-signature.js"
 
-import { LanguageModel } from "@opencode/ai/effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Layer } from "effect"
-import type { SessionRunnerModel } from "./runner/model.js"
+import { SessionRunnerModel } from "./runner/model.js"
 
 export interface Interface {
   /** Requires thinking signatures on a route that rejected an empty one, unless the model's compatibility already decides. */
@@ -14,26 +13,21 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/ThinkingSignature") {}
 
-// Per route, not per Session or Location: every Session on the route shares what one of them learned.
-const key = (resolved: SessionRunnerModel.Resolved) => {
-  const baseURL = resolved.model.api.baseURL
-  return `${resolved.ref.providerID}/${resolved.ref.id}/${typeof baseURL === "string" ? baseURL : ""}`
-}
-
 const layer = Layer.sync(Service, () => {
   const rejected = new Set<string>()
   return Service.of({
     apply: (resolved) =>
-      resolved.model.compatibility?.requireSignature !== undefined || !rejected.has(key(resolved))
+      resolved.model.compatibility?.requireSignature !== undefined || !rejected.has(SessionRunnerModel.routeKey(resolved))
         ? resolved
         : {
             ...resolved,
-            model: LanguageModel.update(resolved.model, {
+            model: {
+              ...resolved.model,
               compatibility: { ...resolved.model.compatibility, requireSignature: true },
-            }),
+            },
           },
     reject: (resolved) => {
-      rejected.add(key(resolved))
+      rejected.add(SessionRunnerModel.routeKey(resolved))
     },
   })
 })

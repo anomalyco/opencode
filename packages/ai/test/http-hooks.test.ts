@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
-import { AI, AIError, StreamEvent, Media, Message, type FetchMiddleware } from "../src/index.js"
+import { AI, AIError, StreamEvent, Media, Message, type HttpMiddleware } from "../src/index.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
@@ -11,7 +11,7 @@ import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 
 // Every Promise method that talks to a provider must send its requests through the caller's `middleware`. The
-// Promise client runs the Effect API under `RequestExecutor.withMiddleware`, so this covers the Effect side too.
+// Promise client runs the Effect API under `AI.withMiddleware`, so this covers the Effect side too.
 // Adding a method to the client fails "lists every method" until it is listed here: as a provider call, with a way to
 // call it, or as a local helper.
 
@@ -28,12 +28,11 @@ const image = openai.image("gpt-image-2", { api: "openai-images" })
 const chat = { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }
 
 type Client = ReturnType<typeof AI.make>
-type Call = (ai: Client, middleware: FetchMiddleware) => Promise<unknown> | AsyncIterable<unknown>
+type Call = (ai: Client, middleware: HttpMiddleware) => Promise<unknown> | AsyncIterable<unknown>
 
 const providerCalls: Record<string, Call> = {
   generate: (ai, middleware) => ai.generate(chat, { middleware }),
   text: (ai, middleware) => ai.text(chat, { middleware }),
-  object: (ai, middleware) => ai.object({ ...chat, schema: { type: "object" } }, { middleware }),
   stream: (ai, middleware) => ai.stream(chat, { middleware }),
   loop: (ai, middleware) => ai.loop(chat, { middleware }),
   compact: (ai, middleware) =>
@@ -44,8 +43,8 @@ const providerCalls: Record<string, Call> = {
   "image.status": (ai, middleware) => ai.image.status(image, "job", { middleware }),
   "image.result": (ai, middleware) => ai.image.result(image, "job", { middleware }),
   "image.cancel": (ai, middleware) => ai.image.cancel(image, "job", { middleware }),
-  "decision.generate": (ai, middleware) =>
-    ai.decision.generate(
+  decide: (ai, middleware) =>
+    ai.decide(
       {
         model: openai.decision("gpt-6-luna", { api: "openai-decisions" }),
         input: "Is this a greeting? hello",
@@ -53,8 +52,8 @@ const providerCalls: Record<string, Call> = {
       },
       { middleware },
     ),
-  "embedding.generate": (ai, middleware) =>
-    ai.embedding.generate(
+  embed: (ai, middleware) =>
+    ai.embed(
       { model: openai.embedding("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
       { middleware },
     ),
@@ -86,19 +85,16 @@ const providerCalls: Record<string, Call> = {
 // No provider request of their own: request builders, local folds and asset helpers. Downloads use the asset's own
 // `middleware` instead (see `Media.Asset`).
 const local = [
-  "bytes",
-  "base64",
-  "dataUrl",
-  "chunks",
-  "materialize",
-  "file",
-  "write",
+  "media.bytes",
+  "media.base64",
+  "media.dataUrl",
+  "media.chunks",
+  "media.materialize",
+  "media.file",
+  "media.write",
   "request",
-  "collect",
   "canCompact",
   "image.request",
-  "decision.request",
-  "embedding.request",
   "video.request",
   "speech.request",
   "transcription.request",
@@ -136,7 +132,7 @@ describe("fetch middleware", () => {
         ),
       })
       // Answers 400 so the call stops at once: a transport failure would be retried.
-      const middleware: FetchMiddleware = async (request) => {
+      const middleware: HttpMiddleware = async (request) => {
         hooked.push(request.url)
         return new Response("{}", { status: 400 })
       }
@@ -147,7 +143,7 @@ describe("fetch middleware", () => {
       await ai.dispose()
       expect(unhooked).toEqual([])
       // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
-      if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
+      if (error instanceof AIError && error.reason._tag === "Unsupported") return
       expect(hooked.length).toBeGreaterThan(0)
     })
 
@@ -266,16 +262,39 @@ describe("Media fetch middleware", () => {
         return next(request)
       },
     })
-    const caller: FetchMiddleware = (request, next) => {
+    const caller: HttpMiddleware = (request, next) => {
       request.headers.set("authorization", "Bearer caller")
       return next(request)
     }
-    expect(await ai.bytes(asset, {})).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.media.bytes(asset, {})).toEqual(Uint8Array.from([1, 2, 3]))
     // @ts-expect-error Asset reads take no caller middleware.
-    expect(await ai.bytes(asset, { middleware: caller })).toEqual(Uint8Array.from([1, 2, 3]))
+    expect(await ai.media.bytes(asset, { middleware: caller })).toEqual(Uint8Array.from([1, 2, 3]))
     await ai.dispose()
     // The second read is cached, so only one download happens.
     expect(headers).toEqual(["Bearer asset"])
+  })
+
+  test("client middleware wraps a url asset's own middleware", async () => {
+    const order: Array<string> = []
+    const ai = AI.make({
+      fetch: chatFetch(() => {
+        order.push("fetch")
+        return new Response(Uint8Array.from([1]))
+      }),
+      middleware: (request, next) => {
+        order.push("client")
+        return next(request)
+      },
+    })
+    const asset = Media.url("https://cdn.test/a.png", {
+      middleware: (request, next) => {
+        order.push("asset")
+        return next(request)
+      },
+    })
+    await ai.media.bytes(asset)
+    await ai.dispose()
+    expect(order).toEqual(["client", "asset", "fetch"])
   })
 
   test("streams a download through the middleware without buffering it", async () => {
@@ -309,7 +328,7 @@ describe("Media fetch middleware", () => {
     })
     const dir = await mkdtemp(join(tmpdir(), "ai-media-middleware-"))
     try {
-      await ai.write(asset, join(dir, "a.bin"))
+      await ai.media.write(asset, join(dir, "a.bin"))
       expect(await Bun.file(join(dir, "a.bin")).bytes()).toEqual(Uint8Array.from([10, 20, 30]))
       expect(unread).toEqual([false])
     } finally {

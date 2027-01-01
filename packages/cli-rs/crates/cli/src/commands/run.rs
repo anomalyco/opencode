@@ -110,7 +110,7 @@ async fn execute(
         }
     };
     if let Some(worktree) = &worktree {
-        let root = opencode_ui::terminal_text(&worktree.root);
+        let root = opencode_tui_ui::terminal_text(&worktree.root);
         ui::println(&[&format!("{}worktree {root}{}", ui::TEXT_DIM, ui::TEXT_NORMAL)]);
     }
     let target = target::resolve_session_target(
@@ -129,12 +129,14 @@ async fn execute(
     .await?;
     let session = target.session.id.0.clone();
     let failed = |error: String| Failure { message: error, session: Some(session.clone()) };
+    // A fork is a new session, so it takes an explicit title and archive flag; a plain resume keeps its own.
+    let fresh = !target.resume || args.fork;
     let title = match &args.title {
-        Some(title) if !target.resume => Some(if title.is_empty() { default_title(&message) } else { title.clone() }),
+        Some(title) if fresh => Some(if title.is_empty() { default_title(&message) } else { title.clone() }),
         _ => None,
     };
     // Archive before the first prompt is admitted, so the run never reaches an inbox as working or finished.
-    let archived = args.archived && (!target.resume || args.fork);
+    let archived = args.archived && fresh;
     if title.is_some() || archived {
         client
             .session_update(&SessionUpdateInput {

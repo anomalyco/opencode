@@ -2,6 +2,7 @@ import { Global } from "@opencode/util/global"
 import { OPENCODE_CHANNEL, OPENCODE_VERSION } from "../version"
 import { Hash } from "@opencode/util/hash"
 import { Service } from "@opencode/client/effect/service"
+import { OpenCode } from "@opencode/client/promise"
 import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect"
 import { randomBytes } from "crypto"
 import path from "path"
@@ -51,6 +52,19 @@ export function filename(channel = OPENCODE_CHANNEL) {
   if (channel === "latest" || channel === "dev" || channel === "beta" || channel === "next") return "service.json"
   return `service-${channel.replace(/[^a-zA-Z0-9._-]/g, "-")}.json`
 }
+
+// Explicit connections to the registered service (including dev:live) share the managed TUI's existing layout.
+export const storageKey = Effect.fn("ServiceConfig.storageKey")(function* (server: string, channel: string) {
+  const global = yield* Global.Service
+  const fs = yield* FileSystem.FileSystem
+  const registration = yield* fs
+    .readFileString(path.join(global.state, filename(channel)))
+    .pipe(Effect.flatMap(decodeRegistration), Effect.option)
+  const url = new URL(server)
+  const address = url.origin + url.pathname.replace(/\/+$/, "")
+  if (Option.isSome(registration) && registration.value.url.replace(/\/+$/, "") === address) return undefined
+  return Hash.sha256(address)
+})
 
 export function defaultPort(channel = OPENCODE_CHANNEL, platform = process.platform) {
   const port = channelPort(channel)
@@ -154,6 +168,32 @@ export const options = Effect.fnUntraced(function* (input: { readonly checkVersi
     env: processEnv((yield* read()).env),
     command: [...selfCommand(), "serve", "--service"],
   }
+})
+
+const matchesStar = /^\**[*?]\**$/
+
+// Read-only policy check against an already-running service (never starts one or mints a pairing code) so a deny
+// policy fails before the consent prompt, tunnel provisioning, restart, or saving remote=true.
+export const assertRemoteAllowed = Effect.fn("cli.service-config.assert-remote-allowed")(function* (
+  client?: ReturnType<typeof OpenCode.make>,
+) {
+  const target =
+    client ??
+    (yield* Service.discover({ file: yield* registrationFile() }).pipe(
+      Effect.map((endpoint) =>
+        endpoint ? OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }) : undefined,
+      ),
+    ))
+  if (target === undefined) return
+  const global = yield* Global.Service
+  const entries = yield* Effect.tryPromise(() => target.config.get({ location: { directory: global.config } }))
+  const policy = entries
+    .filter((entry) => entry.type === "document")
+    .toReversed()
+    .flatMap((entry) => entry.info.policies ?? [])
+    .findLast((item) => item.action === "experimental.server.pair" && matchesStar.test(item.resource))
+  if (policy?.effect === "deny")
+    return yield* Effect.fail(new Error("Blocked by configuration policy: remote access is turned off"))
 })
 
 export const read = Effect.fn("cli.service-config.read")(function* () {

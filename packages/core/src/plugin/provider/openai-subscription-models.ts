@@ -1,11 +1,12 @@
 export * as OpenAISubscriptionModels from "./openai-subscription-models.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Equal, Schema, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
+import { Flag } from "../../flag.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Provider } from "../../provider.js"
 import { ModelsDev } from "../../models-dev.js"
@@ -19,7 +20,7 @@ import { ProviderRefresh } from "./refresh.js"
 // special case goes away then, though they'll still need handling so they don't show up as separate providers.
 
 /**
- * Keeps a copy of the model IDs models.dev lists for one OpenAI subscription sign-in, and runs `reload` when a catalog
+ * Tracks the models and modalities for one OpenAI subscription sign-in, and runs `reload` when a catalog
  * refresh changes them. `current` is undefined when the catalog has no list for it (a cache or bundled snapshot from
  * before it was added, or a custom mirror) or the list is empty, so callers fall back to their own rules.
  */
@@ -29,17 +30,19 @@ export const track = Effect.fnUntraced(function* (
 ) {
   const modelsDev = yield* ModelsDev.Service
   const bus = yield* Bus.Service
-  const read = Effect.suspend(() => modelsDev.get()).pipe(
+  const flags = yield* Flag.Service
+  // Same catalog view as the models.dev plugin, so both read one cached copy.
+  const read = Effect.suspend(() => modelsDev.get(flags.current().model_speeds.enabled)).pipe(
     Effect.map((data) => {
-      const ids = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
+      const models = data.find((provider) => provider.info.id === Provider.ID.openai)?.subscriptions?.[list]
       // An empty list is treated as missing, so a bad catalog edit can't hide every model.
-      return ids?.length ? new Set(ids) : undefined
+      return models?.length ? new Map(models.map((model) => [model.id, model.modalities])) : undefined
     }),
   )
-  const state: { current: ReadonlySet<string> | undefined } = { current: yield* read }
+  const state = { current: yield* read }
   const update = read.pipe(
     Effect.flatMap((next) => {
-      if (same(next, state.current)) return Effect.void
+      if (Equal.equals(next, state.current)) return Effect.void
       state.current = next
       return reload
     }),
@@ -48,16 +51,16 @@ export const track = Effect.fnUntraced(function* (
     Stream.runForEach(() => update),
     Effect.forkScoped({ startImmediately: true }),
   )
+  yield* flags.changes().pipe(
+    Stream.filter((keys) => keys.has("model_speeds")),
+    Stream.runForEach(() => update),
+    Effect.forkScoped({ startImmediately: true }),
+  )
   // A refresh between the first read and the subscription published to nobody here; on a cold cache that read
   // served the bundled snapshot, so read again instead of waiting for the next refresh.
   yield* update
   return state
 })
-
-function same(left: ReadonlySet<string> | undefined, right: ReadonlySet<string> | undefined) {
-  if (!left || !right) return left === right
-  return left.size === right.size && [...left].every((id) => right.has(id))
-}
 
 const Listed = Schema.Struct({
   models: Schema.Array(
@@ -72,9 +75,9 @@ const Listed = Schema.Struct({
 
 /**
  * The models the signed-in account itself can use, with the service tiers each one offers there, refreshed like GitHub
- * Copilot's list and shared across Locations. `current` maps each model ID to its tiers ("priority", "ultrafast", ...),
- * and is undefined until the first good load for the active account, so callers fall back to the models.dev list.
- * A failed or empty load keeps the account's last good list.
+ * Copilot's list and shared across Locations. `current(connection)` maps each model ID to its tiers ("priority",
+ * "ultrafast", ...), and is undefined until the first good load for that connection, so callers fall back to the
+ * models.dev list while a switched-to account's list loads. A failed or empty load keeps the account's last good list.
  */
 export const live = Effect.fnUntraced(function* (
   ctx: Context,
@@ -86,9 +89,12 @@ export const live = Effect.fnUntraced(function* (
   const cache = yield* SharedCache.Service
   const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-  return yield* ProviderRefresh.start({
+  const listed = yield* ProviderRefresh.start({
     integrationID: "openai",
-    initial: undefined as Readonly<Record<string, readonly string[]>> | undefined,
+    // Keyed by the connection it was loaded for, so a switch never shows the previous account's list.
+    initial: undefined as
+      | { readonly key: string | undefined; readonly models: Readonly<Record<string, readonly string[]>> }
+      | undefined,
     active: ctx.integration.connection.active("openai"),
     reload: ctx.provider.reload(),
     load: Effect.fn("OpenAISubscriptionModels.live")(function* (_, options) {
@@ -119,9 +125,17 @@ export const live = Effect.fnUntraced(function* (
             ),
         })
         .pipe(Effect.orElseSucceed(() => undefined))
-      return { connection, value }
+      return { connection, value: value && { key: IntegrationConnection.key(connection), models: value } }
     }),
   })
+  return {
+    current: (connection: Parameters<typeof IntegrationConnection.key>[0]) => {
+      const value = listed.current
+      if (!value || !connection || value.key !== IntegrationConnection.key(connection)) return undefined
+      return value.models
+    },
+    refresh: listed.refresh,
+  }
 })
 
 // The speeds these sign-ins offer, by model ID suffix, and the tier each one asks for. Any other tier the account

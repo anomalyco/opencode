@@ -2,13 +2,15 @@ export * as WorkerdMachineLink from "./workerd-machine-link"
 
 import type { Identity } from "@opencode/core/machine/identity"
 import { Link } from "@opencode/core/machine/link"
+import { Mux } from "@opencode/core/machine/mux"
 import { Machines } from "@opencode/core/machine/machines"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
-import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
+import { DEVICE_LINK_PATH } from "@opencode/protocol/groups/device"
 import { Effect, Option, Schema, Semaphore, Struct } from "effect"
 import { HttpServerRequest } from "effect/http"
 import type { CorsOptions } from "./cors"
-import { CLOSE, MAX_HANDSHAKES, machinesEnabled } from "./handlers/machine"
+import { devicesEnabled } from "./handlers/device"
+import { CLOSE, MAX_HANDSHAKES } from "./handlers/machine"
 import { RequestSite } from "./request-site"
 /** Message too big: the close `ws` gives a message over `MAX_FRAME` on Node. */
 const TOO_BIG = 1009
@@ -139,7 +141,7 @@ declare const WebSocketPair: PairConstructor | undefined
  */
 export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
   Effect.gen(function* () {
-    const enabled = yield* machinesEnabled
+    const enabled = yield* devicesEnabled
     const services = yield* Effect.context<Machines.Service | Identity.Service>()
     const scope = yield* Effect.scope
     const handshakes = Semaphore.makeUnsafe(MAX_HANDSHAKES)
@@ -200,7 +202,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
         if (Option.isNone(saved)) return
         // Online before anything else this wake runs, as nothing is sent to resume it. Only a link upgraded with
         // machines on was ever saved; should they be off now, the socket is closed once that is known.
-        const link = yield* Link.resume(held.carrier, saved.value, fixed, { persist: held.keeper.persist })
+        const link = yield* Link.resume(held.carrier, saved.value, fixed, { persist: held.keeper.persist, budgets: Mux.WORKERD_BUDGETS })
         const machines = yield* Machines.Service
         yield* Effect.raceFirst(
           machines.connect(link.machine, { ...link.connection, busy: held.keeper.busy }),
@@ -216,7 +218,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
       state.acceptWebSocket(pair[1], [TAG])
       return Effect.gen(function* () {
         const held = yield* hibernating(pair[1])
-        const link = yield* Link.serve(held.carrier, fixed, { persist: held.keeper.persist }).pipe(
+        const link = yield* Link.serve(held.carrier, fixed, { persist: held.keeper.persist, budgets: Mux.WORKERD_BUDGETS }).pipe(
           Effect.ensuring(release),
         )
         const machines = yield* Machines.Service
@@ -354,7 +356,7 @@ export const serve = (socket: Socket, release: Effect.Effect<unknown>, fixed: Li
       return release
     })
     return Effect.gen(function* () {
-      const link = yield* Link.serve(yield* carrier(socket), fixed).pipe(Effect.ensuring(once))
+      const link = yield* Link.serve(yield* carrier(socket), fixed, { budgets: Mux.WORKERD_BUDGETS }).pipe(Effect.ensuring(once))
       const machines = yield* Machines.Service
       yield* machines.connect(link.machine, link.connection)
     }).pipe(Effect.ensuring(once), Effect.ignore, Effect.scoped)
@@ -390,5 +392,5 @@ export const carrier = Effect.fnUntraced(function* (socket: Socket) {
 export const isUpgrade = (request: Request, options?: CorsOptions) =>
   request.method === "GET" &&
   request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
-  URL.parse(request.url, "http://localhost")?.pathname === MACHINE_LINK_PATH &&
+  URL.parse(request.url, "http://localhost")?.pathname === DEVICE_LINK_PATH &&
   !RequestSite.rejected(HttpServerRequest.fromWeb(request), options)

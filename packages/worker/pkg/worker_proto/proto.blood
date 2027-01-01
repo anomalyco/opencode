@@ -1,0 +1,2 @@
+namespace worker_proto
+pub const WORKER_VERSION: str = "0.2.0"

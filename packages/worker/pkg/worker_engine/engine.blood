@@ -1,0 +1,2 @@
+namespace worker_engine
+pub fn engine_version() -> str { worker_proto.WORKER_VERSION }

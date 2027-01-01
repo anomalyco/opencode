@@ -116,12 +116,12 @@ it.live("serves stored media as refs only to clients that opt in while experimen
                 name: "shot.png",
                 bytes: size(png),
               },
+              // Text stays inline: it reaches the model as text anyway.
               {
-                uri: media(text),
+                data: text,
                 mime: "text/plain",
                 source: { type: "uri", uri: "file:///workspace/readme.txt" },
                 name: "readme.txt",
-                bytes: size(text),
               },
               {
                 uri: media(svg),
@@ -158,9 +158,23 @@ it.live("serves stored media as refs only to clients that opt in while experimen
           },
         ])
         const single: unknown = await opted.session.message.get({ sessionID, messageID: "msg_media_user" })
-        expect(single).toMatchObject({ files: [{ uri: media(png) }, { uri: media(text) }, {}, {}] })
+        expect(single).toMatchObject({ files: [{ uri: media(png) }, { data: text }, {}, {}] })
         expect(await plain.session.message.get({ sessionID, messageID: "msg_media_user" })).toEqual(user)
         expect((await opted.experimental.session.export({ sessionID })).messages).toEqual([user, assistant])
+
+        // Every read that switches on X-OpenCode-Capabilities advertises it in Vary on both representations.
+        for (const pathname of [
+          `/api/session/${sessionID}/message`,
+          `/api/session/${sessionID}/message/msg_media_user`,
+          `/api/session/${sessionID}/inbox`,
+        ]) {
+          for (const headers of [undefined, { "X-OpenCode-Capabilities": "experimental-media-uri" }]) {
+            const response = await handler(new Request(`http://opencode.local${pathname}`, { headers }))
+            expect(response.status).toBe(200)
+            const vary = (response.headers.get("vary") ?? "").split(",").map((token) => token.trim().toLowerCase())
+            expect(vary).toContain("x-opencode-capabilities")
+          }
+        }
 
         // The route serves raw bytes as downloads, with immutable caching and a 304; image types stay usable by <img>.
         const image = await handler(new Request(route(png)))
@@ -218,10 +232,10 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         const gone = "e".repeat(64)
         const orphan = "d".repeat(64)
         const db = new Sqlite(database)
-        db.run("INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (?, 'image/png', 3, ?, 1)", [
-          orphan,
-          Buffer.from("abc"),
-        ])
+        db.run(
+          "INSERT INTO blob_v2 (id, hash, mime, bytes, time_created, time_updated) VALUES ('blb_orphan', ?, 'image/png', 3, 1, 1)",
+          [orphan],
+        )
         db.run(
           "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, 'user', 1001, 1001, 1001, ?)",
           [
@@ -322,11 +336,10 @@ it.live("follows experimental.media_blob from the session's project config and s
 
         // A blob no message or inbox item references is unreadable, by route or as a prompt attachment.
         const db = new Sqlite(database)
-        db.run("INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (?, 'text/plain', ?, ?, 1)", [
-          hash(text),
-          size(text),
-          Buffer.from(text, "base64"),
-        ])
+        db.run(
+          "INSERT INTO blob_v2 (id, hash, mime, bytes, time_created, time_updated) VALUES ('blb_unreferenced', ?, 'text/plain', ?, 1, 1)",
+          [hash(text), size(text)],
+        )
         db.close()
         expect((await handler(new Request(route(text)))).status).toBe(404)
         const attached = await opted.session

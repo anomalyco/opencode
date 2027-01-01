@@ -158,7 +158,7 @@ describe("Z.ai Images", () => {
             ),
           ),
           Effect.flip,
-          Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+          Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
         ),
       )
     }),

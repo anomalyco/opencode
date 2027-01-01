@@ -136,19 +136,35 @@ fn server_flags_apply_where_declared() {
     assert!(!server(&["debug", "heap-dump"]).standalone);
 }
 
-/// machine.test.ts "accept the global --server flag in any position".
+/// Only a loopback host gets http://, whatever follows it, and a URL with a scheme stays as typed. `errors.json` has
+/// what TypeScript says to a value that is neither.
 #[test]
-fn machine_commands_take_server_anywhere() {
-    let url = "http://127.0.0.1:4096";
-    assert_eq!(server(&["machine", "list", "--server", url]).server.as_deref(), Some(url));
-    assert_eq!(server(&["machine", "--server", url, "add", "gpu"]).server.as_deref(), Some(url));
-    assert_eq!(server(&["--server", url, "machine", "remove", "gpu"]).server.as_deref(), Some(url));
-    assert_eq!(server(&["machine", "list"]).server, None);
-    assert_eq!(server(&["machine", "update", "--all", "--server", url]).server.as_deref(), Some(url));
-    assert_eq!(server(&["machine", "update", "gpu", "--to", "0.3.0", "--force", "--wait"]).server, None);
+fn a_bare_server_host_gets_a_scheme() {
+    let local = ["localhost", "a.localhost", "127.0.0.1", "[::1]"];
+    let remote = ["example.com", "localhost.example.com", "192.168.1.20", "[::ffff:127.0.0.1]"];
+    for (scheme, host) in local.map(|host| ("http", host)).into_iter().chain(remote.map(|host| ("https", host))) {
+        for rest in ["", ":4096", "/base/", ":8443/base"] {
+            let bare = format!("{host}{rest}");
+            assert_eq!(server(&["--server", &bare]).server, Some(format!("{scheme}://{bare}")));
+            let url = format!("http://{bare}");
+            assert_eq!(server(&["session", "list", "--server", &url]).server, Some(url));
+        }
+    }
 }
 
-/// login-alias.test.ts: the hidden `login` parses into the same input as `auth login`.
+/// device.test.ts "accept the global --server flag in any position".
+#[test]
+fn device_commands_take_server_anywhere() {
+    let url = "http://127.0.0.1:4096";
+    assert_eq!(server(&["device", "list", "--server", url]).server.as_deref(), Some(url));
+    assert_eq!(server(&["device", "--server", url, "add", "gpu"]).server.as_deref(), Some(url));
+    assert_eq!(server(&["--server", url, "device", "remove", "gpu", "--yes"]).server.as_deref(), Some(url));
+    assert_eq!(server(&["device", "list"]).server, None);
+    assert_eq!(server(&["device", "update", "--all", "--server", url]).server.as_deref(), Some(url));
+    assert_eq!(server(&["device", "update", "gpu", "--to", "0.3.0", "--force", "--wait"]).server, None);
+}
+
+/// login-alias.test.ts: `login` parses into the same input as `auth login`.
 #[test]
 fn login_parses_like_auth_login() {
     let args = ["openai", "--method", "api", "--answer", "key=value", "--server", "http://127.0.0.1:4096"];

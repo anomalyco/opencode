@@ -1,7 +1,8 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import type { Model } from "../model.js"
+import { ImageResponse, type ImageRequest } from "../image.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
@@ -36,7 +37,7 @@ export type CloudflareWorkersAIImageOptions = {
   readonly negative_prompt?: string
 } & Record<string, unknown>
 
-export type Request = ImageRequest<ImageModel<CloudflareWorkersAIImageOptions>>
+export type Request = ImageRequest<Model<"image", CloudflareWorkersAIImageOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Response schema

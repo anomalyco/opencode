@@ -1,0 +1,22 @@
+[package]
+name = "opencode-feature-plugin-boot"
+version = "0.0.1"
+description = "Staged plugin boot, on-demand deferred adoption, wasm32 single-flight pacing, and parent plugin-root watching for OpenCode (Rune)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# `PluginRootWatcher::estimated_bytes` heap attribution used when `opencode-desktop` enables `perf-monitor`.
+perf-monitor = []
+
+[dependencies]
+opencode-plugin-runtime = { path = "../../crates/opencode-plugin-runtime" }
+opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
+rune.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }
+
+[lints]
+workspace = true

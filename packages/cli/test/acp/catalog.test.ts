@@ -39,6 +39,18 @@ describe("acp catalog and config options over the wire", () => {
     expect(currentValue(await set("model", `${overlap}/low`), "effort")).toBe("low")
   })
 
+  test("reports the default agent's pinned model and variant for a new session (#71008)", async () => {
+    await using acp = await startWire()
+    const [build] = acp.server.catalog.agents
+    if (!build) throw new Error("missing build agent")
+    acp.server.catalog.agents[0] = { ...build, model: { providerID: "test", id: secondModel.id, variant: "medium" } }
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    expect(currentValue(session, "model")).toBe("test/second-model")
+    expect(currentValue(session, "effort")).toBe("medium")
+  })
+
   test("keeps the previous selection when a model or agent switch fails (#59789)", async () => {
     const failing = new Set<string>()
     await using acp = await startSession({
@@ -95,15 +107,36 @@ describe("acp catalog and config options over the wire", () => {
     ).toBe("test/second-model")
   })
 
+  test("mirrors the mode option as ACP modes and reports another client's switch (#68548)", async () => {
+    await using acp = await startWire()
+    await acp.initialize()
+    const session = await acp.newSession()
+    expect(currentValue(session, "mode")).toBe("build")
+    expect(session.modes).toEqual({
+      currentModeId: "build",
+      availableModes: [
+        { id: "build", name: "Build" },
+        { id: "plan", name: "Plan", description: "Plan first" },
+      ],
+    })
+
+    acp.server.send(durableEvent("session.agent.selected", { sessionID: session.sessionId, agent: "plan" }))
+    const update = await acp.waitForUpdate((item) => item.update.sessionUpdate === "current_mode_update")
+    expect(update.update).toEqual({ sessionUpdate: "current_mode_update", currentModeId: "plan" })
+  })
+
   test("answers the first session after a cold location activates its plugins (#52729, #52472)", async () => {
     await using acp = await startWire()
     const plugins = acp.server.catalog.plugins.splice(0)
     acp.server.catalog.models.splice(1)
     await acp.initialize()
-    const activated = Bun.sleep(200).then(() => {
-      acp.server.catalog.plugins.push(...plugins)
-      acp.server.catalog.models.push(secondModel)
-    })
+    // Activation lands once the agent has seen the cold location's empty plugin list.
+    const activated = acp
+      .until(() => acp.server.requests.some((request) => request.path === "/api/plugin"), "a cold plugin read")
+      .then(() => {
+        acp.server.catalog.plugins.push(...plugins)
+        acp.server.catalog.models.push(secondModel)
+      })
 
     const session = await acp.newSession()
     const selected = await acp.request("session/set_config_option", {
