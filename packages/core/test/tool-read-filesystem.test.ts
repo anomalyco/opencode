@@ -832,4 +832,22 @@ describe("ReadToolFileSystem", () => {
       expect(result.type === "media" && Buffer.from(result.bytes).toString()).toBe("%PDF-1.7\ncontent")
     }),
   )
+
+  it.effect("rejects offset and limit for media instead of attaching the whole file", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      const file = path.join(directory, "document.pdf")
+      yield* files.writeFileString(file, "%PDF-1.7\ncontent")
+
+      for (const page of [{ limit: 2 }, { offset: 2, limit: 1 }, { offset: 1 }]) {
+        const error = yield* ReadToolFileSystem.read(environment, absolute(file), "document.pdf", page).pipe(
+          Effect.flip,
+        )
+        expect(error).toBeInstanceOf(ReadToolFileSystem.MediaPageError)
+        expect(error.message).toBe(
+          "offset and limit only apply to text files and directories. document.pdf is application/pdf, which is read whole: read it again without offset and limit",
+        )
+      }
+    }),
+  )
 })
