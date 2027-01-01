@@ -181,17 +181,7 @@ const layer = Layer.effect(
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
-      const env = {
-        ...process.env,
-        ...input.env,
-        TERM: "xterm-256color",
-        OPENCODE_TERMINAL: "1",
-      } as Record<string, string>
-      if (process.platform === "win32") {
-        env.LC_ALL = "C.UTF-8"
-        env.LC_CTYPE = "C.UTF-8"
-        env.LANG = "C.UTF-8"
-      }
+      const env = terminalEnv(input.env)
       yield* Effect.logInfo("creating session", { id, cmd: command, args, cwd })
       const { spawn } = yield* Effect.promise(() => pty())
       const proc = yield* Effect.sync(() => spawn(command, args, { name: "xterm-256color", cwd, env }))
@@ -322,3 +312,18 @@ export const node = makeLocationNode({
   layer,
   deps: [Bus.node, Environment.node, EnvironmentHost.node, Location.node, ShellSelect.node],
 })
+
+function terminalEnv(input: CreateInput["env"] = {}) {
+  const defaults = { TERM: "xterm-256color", OPENCODE_TERMINAL: "1" }
+  if (process.platform !== "win32") return { ...process.env, ...input, ...defaults }
+
+  // Windows ignores case. Passing both spellings to the PTY can leave the child with the host's value.
+  const windows = { ...defaults, LC_ALL: "C.UTF-8", LC_CTYPE: "C.UTF-8", LANG: "C.UTF-8" }
+  const env = new Map<string, [string, string]>()
+  for (const source of [process.env, input, windows]) {
+    for (const [name, value] of Object.entries(source)) {
+      if (value !== undefined) env.set(name.toUpperCase(), [name, value])
+    }
+  }
+  return Object.fromEntries(env.values())
+}
