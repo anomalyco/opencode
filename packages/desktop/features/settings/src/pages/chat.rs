@@ -11,7 +11,7 @@ use rune::{El, Tx, col};
 use super::{header, page_with};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
-use crate::{BackgroundActivity, Choice as _, FollowUp, Settings, StartIn, Worktree, change_settings, list};
+use crate::{BackgroundActivity, Choice as _, FollowUp, RevertFiles, Settings, StartIn, Worktree, change_settings, list};
 
 const DEFAULTS: opencode_i18n::Key = key!("rune.settings.chat.section.defaults");
 const COMPOSER: opencode_i18n::Key = key!("rune.settings.chat.section.composer");
@@ -110,6 +110,16 @@ pub(crate) const COMPOSER_PREFERENCES: &[PreferenceRow] = &[
     .section(COMPOSER)
     .keywords("queue steer follow up")
     .omit_search_description(),
+    PreferenceRow::choice::<RevertFiles>(
+        PreferencePage::Chat,
+        PreferenceKey::new("settings-revert-files", "settings-revert-files-select"),
+        key!("rune.settings.revertFiles.title"),
+        RowDescription::Static(key!("rune.settings.revertFiles.description")),
+        |s| s.revert_files.name(),
+        |x, id| x.revert_files = RevertFiles::parse(Some(id)),
+    )
+    .section(COMPOSER)
+    .keywords("undo revert rollback files code keep ask"),
     PreferenceRow::choice::<BackgroundActivity>(
         PreferencePage::Chat,
         PreferenceKey::new("settings-background-activity", "settings-background-activity-select"),

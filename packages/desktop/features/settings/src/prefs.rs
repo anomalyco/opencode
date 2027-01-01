@@ -119,6 +119,24 @@ choice! {
 }
 
 choice! {
+    /// Whether Undo and Revert to here also restore files (`rune.revertFiles`).
+    RevertFiles { Ask => "ask", "rune.settings.revertFiles.ask", Revert => "revert", "rune.settings.revertFiles.revert", Keep => "keep", "rune.settings.revertFiles.keep" } default Ask
+}
+
+impl RevertFiles {
+    pub fn of(files: bool) -> Self { if files { Self::Revert } else { Self::Keep } }
+
+    /// `None` asks each time.
+    pub fn files(self) -> Option<bool> {
+        match self {
+            Self::Ask => None,
+            Self::Revert => Some(true),
+            Self::Keep => Some(false),
+        }
+    }
+}
+
+choice! {
     /// The timeline's column (`general.timelineWidth`).
     TimelineWidth { Focused => "focused", "settings.timeline.row.width.focused", Comfortable => "comfortable", "settings.timeline.row.width.comfortable", Wide => "wide", "settings.timeline.row.width.wide" } default Comfortable
 }

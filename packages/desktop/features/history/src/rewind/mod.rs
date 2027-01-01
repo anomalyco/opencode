@@ -10,9 +10,12 @@
 //! undelivered prompt is withdrawn instead, its words back in the composer once the server lets
 //! it go.
 
+mod ask;
 pub mod machine;
 pub mod limit_recall;
 mod pills;
+
+pub use ask::{ASK_OVERLAY_ID, ask_view, cancel_ask, request_rewind};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -80,6 +83,8 @@ pub struct UndoRewind {
 pub struct RewindState {
     /// The message whose menu is open: `(session_id, message_id)`.
     pub menu: Option<(String, String)>,
+    /// The "Revert code changes too?" dialog.
+    pub(crate) ask: ask::Ask,
     /// Each `(server, session)`'s rewinds, undos and redos (`machine.rs`).
     pub(crate) sessions: HashMap<(String, String), SessionRevert>,
     /// Failed step keys (`{server}\0{session_id}:{assistant_id}:{created_ms}`) whose prompt was
@@ -110,9 +115,12 @@ impl RewindState {
 
 /// Object-safe host boundary for session timeline Rewind (`/undo`, `/redo`, `"Reverted"` toast,
 /// staged revert commits, and user/assistant message actions menus).
-pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
+pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
     fn rewind(&self) -> &RewindState;
     fn rewind_mut(&mut self) -> &mut RewindState;
+    /// Whether Undo and Revert restore files, as Settings says; `None` asks each time.
+    fn revert_files_preference(&self) -> Option<bool>;
+    fn remember_revert_files(&mut self, files: bool);
     fn session(&self, session: &str) -> Option<&SessionInfo>;
     fn set_session_revert(&mut self, session: &str, revert: Option<String>);
     fn set_session_revert_files(&mut self, _session: &str, _has_files: bool) {}
@@ -306,7 +314,7 @@ pub fn undo_last(host: &mut dyn RewindHost, tx: &mut Tx) -> bool {
     let Some(session) = host.active_session_id().map(str::to_owned) else { return false };
     if host.rewind().busy_on(host.rewind_server(), &session) { return false; }
     let Some(last) = undo_target(host, &session) else { return false };
-    rewind_to(host, &session, &last, true, tx);
+    request_rewind(host, &session, &last, tx);
     true
 }
 
@@ -708,11 +716,15 @@ pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &st
             }
         }
         "fork" => host.fork_from_message(sid, mid, tx),
-        "revert" | "revert-keep-files" => {
+        "revert" => {
             // The menu closes in its frame, but the rows it reverts leave on their own exits, as
             // a revert from anywhere else does.
             tx.animated();
-            rewind_to(host, sid, mid, id == "revert", tx);
+            request_rewind(host, sid, mid, tx);
+        }
+        "revert-keep-files" => {
+            tx.animated();
+            rewind_to(host, sid, mid, false, tx);
         }
         "delete" => host.withdraw_pending(sid, mid, tx),
         _ => {}

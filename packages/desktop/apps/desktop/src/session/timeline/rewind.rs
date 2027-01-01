@@ -122,6 +122,8 @@ impl RewindHost for App {
     fn assistive(&self) -> bool { crate::speech::listening(self) }
     fn rewind(&self) -> &RewindState { self.kernel.slots.get(&REWIND) }
     fn rewind_mut(&mut self) -> &mut RewindState { self.kernel.slots.get_mut(&REWIND) }
+    fn revert_files_preference(&self) -> Option<bool> { self.settings.revert_files.files() }
+    fn remember_revert_files(&mut self, files: bool) { self.change_settings(|s| s.revert_files = crate::settings::RevertFiles::of(files)); }
     fn session(&self, session: &str) -> Option<&SessionInfo> { App::session(self, session) }
 
     fn set_session_revert(&mut self, session: &str, revert: Option<String>) {
@@ -744,7 +746,7 @@ fn unloaded_run_message_item(s: &mut App, sid: &str, mid: &str, id: &str, tx: &m
         "revert" | "revert-keep-files" if is_root_session(s, sid) => {
             tx.animated();
             let guard = RewindGuard::capture(s, sid, Some(mid), false);
-            split::enqueue_explicit_guarded(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned(), files: id == "revert" }, Some(guard), tx);
+            split::enqueue_explicit_guarded(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned(), files: (id == "revert-keep-files").then_some(false) }, Some(guard), tx);
         }
         "delete" => App::withdraw(s, sid, mid, tx),
         _ => {}

@@ -36,7 +36,7 @@ pub use host::{
 };
 pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute_request};
 pub use preferences::{PreferenceKey, PreferenceRow};
-pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
+pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, RevertFiles, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, Font, HardwareGpu, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, css_family, custom_name, font_index, matches_font_name, step_zoom,
@@ -151,6 +151,7 @@ pub struct Settings {
     pub last_used: BTreeMap<String, String>,
     /// What Enter does while the agent works (`general.followUpBehavior`).
     pub follow_up: FollowUp,
+    pub revert_files: RevertFiles,
     /// Ctrl-scroll and trackpad pinches zoom the window (Desktop's `pinchZoom`); off by default.
     pub pinch_zoom: bool,
     /// Underline misspelt words while typing (Desktop's `spellcheck`); on by default.
@@ -242,6 +243,7 @@ impl Default for Settings {
             worktree: Worktree::default(),
             last_used: BTreeMap::new(),
             follow_up: FollowUp::default(),
+            revert_files: RevertFiles::default(),
             pinch_zoom: false,
             spellcheck: true,
             keep_service_running: true,
@@ -328,6 +330,7 @@ impl Settings {
         m.insert("language".into(), json!(self.language));
         m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
         m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
+        m.insert("revertFiles".into(), json!(self.revert_files.name()));
         m.insert("pinchZoom".into(), json!(self.pinch_zoom));
         m.insert("spellcheck".into(), json!(self.spellcheck));
         m.insert("spellcheckLanguages".into(), json!(self.spellcheck_languages));
@@ -414,6 +417,7 @@ impl Settings {
                 })
                 .unwrap_or_default(),
             follow_up: FollowUp::parse(v["followUpBehavior"].as_str()),
+            revert_files: RevertFiles::parse(v["revertFiles"].as_str()),
             pinch_zoom: v["pinchZoom"].as_bool().unwrap_or(d.pinch_zoom),
             spellcheck: v["spellcheck"].as_bool().unwrap_or(d.spellcheck),
             close_to_tray: v["closeToTray"].as_bool().unwrap_or(d.close_to_tray),

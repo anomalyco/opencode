@@ -17,4 +17,4 @@ pub mod rewind;
 
 pub use fork::{FORK_OVERLAY_ID, ForkHost, ForkModal, ForkState, ForkableMessage};
 pub use message_nav::{JUMP_OVERLAY_ID, MessageNav, MessageNavHost};
-pub use rewind::{RewindHost, RewindState, SavedDraft, UndoRewind};
+pub use rewind::{ASK_OVERLAY_ID, RewindHost, RewindState, SavedDraft, UndoRewind};

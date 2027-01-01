@@ -37,6 +37,7 @@ fn rewind_open(s: &mut App, tx: &mut Play<App>) {
             }
         }
         _ => {
+            s.settings.revert_files = crate::settings::RevertFiles::Revert;
             tx.after(0.35, |s, tx| {
                 s.undo_last(tx);
             });

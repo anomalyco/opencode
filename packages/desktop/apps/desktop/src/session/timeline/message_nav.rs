@@ -353,6 +353,13 @@ impl Feature<App> for HistoryFeature {
                 .after_key(crate::fork::FORK_OVERLAY_ID)
                 .with_dismiss(|s, _| s.close_jump_dialog(true)),
         );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(opencode_feature_history::ASK_OVERLAY_ID)
+                .with_render(crate::overlays::layer::DIALOG, |s, cx| {
+                    split::ready_module(s).map_or_else(Vec::new, |m| (m.rewind_ask_view)(s, &crate::palette::pal(s.dark(cx)), cx))
+                })
+                .with_dismiss(|s, tx| if let Some(m) = split::ready_module(s) { (m.rewind_cancel_ask)(s, tx) }),
+        );
         builder.schedule(crate::tick::stage::INGEST_SESSION_PRE, "history.message_nav", |s, _, tx| {
             split::ready_module(s).is_some_and(|m| (m.nav_poll)(s, tx))
         });
