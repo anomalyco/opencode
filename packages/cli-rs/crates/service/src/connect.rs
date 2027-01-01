@@ -275,7 +275,8 @@ pub async fn restart(
     })
     .channel;
     let config = ServiceConfig::new(paths, &channel).read().map_err(Error::config)?;
-    // Snapshot other channels before stopping so restarting `file` never adopts a service that predated it.
+    // Snapshot other channels before stopping so restarting `file` does not adopt a service that predated it while
+    // the replacement is still starting.
     let ignore = discover::scan(&paths.state, &[file.to_path_buf()])
         .into_iter()
         .filter_map(|other| registration::read(&other).map(|info| (other, info)))

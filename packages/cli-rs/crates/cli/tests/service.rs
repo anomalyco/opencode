@@ -9,6 +9,7 @@ use opencode_service::ts_command::write_script;
 const SERVICE: &str = r#"
 import { appendFile, rename, writeFile } from "node:fs/promises"
 const [registration, log] = process.argv.slice(2)
+if (process.env.OPENCODE_TEST_EXIT_IF_REGISTERED === "1" && (await Bun.file(registration).exists())) process.exit(0)
 const urls = (process.env.FAKE_URLS ?? "").split(",").filter(Boolean)
 const handoff = {
   directory: registration + ".daemon",
@@ -345,6 +346,51 @@ fn restart_waits_for_its_replacement_when_another_channel_is_running() {
     let _ = other_reaper.join();
     assert!(sandbox.registration().is_none());
     assert!(sandbox.registration_at(other).is_none());
+}
+
+#[test]
+fn restart_accepts_incumbent_when_contender_exits_cleanly() {
+    let Some(sandbox) = Sandbox::new() else { return };
+    // Start the fake binary's own `local` channel first; a later contender exits 0 when it is already registered.
+    let start = sandbox.run(&["service", "start"], &[]);
+    assert!(start.status.success(), "{}", text(&start.stderr));
+    let local = sandbox.registration().unwrap();
+
+    // Start the discovered `latest` channel in `service.json` directly so discovery stops it on restart.
+    let shared_path = "state/opencode/service.json";
+    let mut shared_child = Command::new("bun")
+        .arg(sandbox.path("service.ts"))
+        .arg(sandbox.path(shared_path))
+        .arg(sandbox.path("log"))
+        .spawn()
+        .unwrap();
+    let shared_reaper = std::thread::spawn(move || shared_child.wait());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let shared = loop {
+        if let Some(info) = sandbox.registration_at(shared_path) {
+            break info;
+        }
+        assert!(std::time::Instant::now() < deadline, "shared channel did not register");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+
+    let started = std::time::Instant::now();
+    let restart = sandbox
+        .run(&["service", "restart"], &[("OPENCODE_CHANNEL", "latest"), ("OPENCODE_TEST_EXIT_IF_REGISTERED", "1")]);
+    assert!(restart.status.success(), "{}", text(&restart.stderr));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "restart took {:?}", started.elapsed());
+    assert_eq!(text(&restart.stdout), format!("{}\n", local["url"].as_str().unwrap()));
+    assert_eq!(sandbox.registration().as_ref(), Some(&local));
+    assert!(sandbox.registration_at(shared_path).is_none());
+    assert_eq!(sandbox.requests(pid(&shared)), ["POST /api/experimental/persistent-pty/handoff", "SIGTERM"]);
+    assert!(sandbox.requests(pid(&local)).is_empty());
+    assert!(!sandbox.path("state/opencode/service.json.pty-handoff").exists());
+    assert_eq!(sandbox.log().matches("serve --service").count(), 2);
+    let _ = shared_reaper.join();
+
+    let stop = sandbox.run(&["service", "stop"], &[]);
+    assert!(stop.status.success(), "{}", text(&stop.stderr));
+    assert!(sandbox.registration().is_none());
 }
 
 #[test]
