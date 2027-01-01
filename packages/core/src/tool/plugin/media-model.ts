@@ -6,6 +6,11 @@ import { Effect, Stream } from "effect"
 import { Model } from "../../model.js"
 import { BackgroundResult } from "../../session/background-result.js"
 
+export const namespace = {
+  name: "generate",
+  description: "Generate or edit media such as images and videos in the background.",
+} as const
+
 type Kind = "image" | "video" | "decision"
 
 interface Configured {

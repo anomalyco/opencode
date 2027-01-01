@@ -174,8 +174,10 @@ const registered = Tool.Service.use((registry) => registry.list()).pipe(
   Effect.map((tools) =>
     tools.some(
       (tool) =>
-        tool.name === ImageGenerateTool.name &&
-        typeof tool.options?.codemode === "object" &&
+        tool.id === ImageGenerateTool.name &&
+        tool.name === "image" &&
+        tool.options?.namespace === "generate" &&
+        typeof tool.options.codemode === "object" &&
         tool.options.codemode.pinned === true,
     ),
   ),
