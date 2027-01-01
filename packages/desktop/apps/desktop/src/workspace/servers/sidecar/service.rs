@@ -58,7 +58,7 @@ pub(super) struct EnsureTiming {
     pub(super) stop_poll_interval: Duration,
     pub(super) stop_poll_attempts: u32,
     pub(super) unresponsive_attempts: u32,
-    pub(super) handoff_timeout: Duration,
+    pub(super) final_probe_timeout: Duration,
 }
 
 pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
@@ -73,14 +73,15 @@ pub(super) const DEFAULT_TIMING: EnsureTiming = EnsureTiming {
     // A stalled service can miss probes while it boots a Location for 11-15 s; refused connections
     // fail immediately, so this grace window only delays replacing a live unresponsive owner.
     unresponsive_attempts: 9,
-    handoff_timeout: Duration::from_secs(3),
+    final_probe_timeout: Duration::from_secs(3),
 };
 
 const _: () = assert!(
     DEFAULT_TIMING.stop_poll_attempts == 230
         && DEFAULT_TIMING.stop_poll_interval.as_millis() * (DEFAULT_TIMING.stop_poll_attempts as u128)
             >= (SHUTDOWN_DEADLINE_MS + SHUTDOWN_LOG_FLUSH_MS) as u128
-        && DEFAULT_TIMING.request_timeout.as_millis() * (DEFAULT_TIMING.unresponsive_attempts as u128)
+        && DEFAULT_TIMING.request_timeout.as_millis() * ((DEFAULT_TIMING.unresponsive_attempts - 1) as u128)
+            + DEFAULT_TIMING.final_probe_timeout.as_millis()
             >= 18_000
 );
 
@@ -365,19 +366,11 @@ impl ContenderPool {
         self.spawn_delay = self.timing.spawn_delay;
     }
 
-    fn evict(&mut self, pid: u32, stop_others: bool) {
+    fn evict(&mut self, pid: u32) {
         let mut kept = Vec::with_capacity(self.contenders.len());
         for mut item in self.contenders.drain(..) {
-            let done = item.pid == pid || item.poll_exited().is_some();
-            if done || (stop_others && !matches!(item.state, ContenderState::Running { .. })) {
+            if item.pid == pid || item.poll_exited().is_some() {
                 item.release();
-            } else if stop_others {
-                let (other, signaled) = (item.pid, process::terminate_graceful(item.pid));
-                item.release();
-                if !(signaled && wait_until_stopped(other, Duration::from_millis(10), 10)) {
-                    process::terminate_force(other);
-                    wait_until_stopped(other, Duration::from_millis(10), 100);
-                }
             } else {
                 kept.push(item);
             }
@@ -587,6 +580,11 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
             {
                 (ProbeOutcome::AuthRejected, false)
             }
+            (ProbeStreak::TimedOut { info: prev, count }, Some(current))
+                if same_info(prev, current) && count + 1 >= opts.timing.unresponsive_attempts =>
+            {
+                (probe_result(current, &mut ProbeAgent::new(opts.timing.final_probe_timeout)), true)
+            }
             (_, Some(current)) => (probe_result(current, &mut agent), true),
             (_, None) => (ProbeOutcome::Unavailable, false),
         };
@@ -599,17 +597,14 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                     _ => 1,
                 };
                 if count >= opts.timing.unresponsive_attempts {
-                    eprintln!("opencode-rune: background service (pid {}) is unresponsive; replacing it", current.pid);
-                    let preserved = pty_handoff::prepare_for_recovery(opts.file, current, opts.timing.handoff_timeout);
-                    if !preserved {
-                        eprintln!(
-                            "opencode-rune: background service (pid {}) is unresponsive; recovery cannot preserve persistent terminals",
-                            current.pid
-                        );
-                    }
+                    eprintln!(
+                        "opencode-rune: background service (pid {}) is unresponsive; replacing it (recovery cannot preserve persistent terminals)",
+                        current.pid
+                    );
+                    pty_handoff::clear(opts.file);
                     // Evict first so if `current.pid` is a contender of ours, its reaper reaps it immediately
                     // on exit instead of `wait_until_stopped` stalling on a Unix zombie.
-                    pool.evict(current.pid, preserved);
+                    pool.evict(current.pid);
                     terminate(opts.file, current, opts.timing)?;
                     pool.recruit_now();
                     backoff.reset();
@@ -698,7 +693,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
                         reported = RetryReport::Reported;
                         (opts.on_retry)(RetryNotice::Competing);
                     }
-                    pool.evict(svc.info.pid, false);
+                    pool.evict(svc.info.pid);
                     let _ = stop(opts.file, pty, opts.timing);
                     backoff.reset();
                 }
@@ -749,7 +744,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
 pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<(), String> {
     let info = read_info(file);
     match (pty, &info) {
-        (PtyMode::Handoff, Some(info)) => pty_handoff::prepare(file, info, timing.handoff_timeout),
+        (PtyMode::Handoff, Some(info)) => pty_handoff::prepare(file, info, DEFAULT_TIMING.request_timeout),
         _ => pty_handoff::clear(file),
     }
     if let Some(info) = info {

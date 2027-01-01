@@ -14,9 +14,7 @@ if (mode === "record-start") {
 if (mode === "environment") {
   await appendFile(registration + ".starts", process.pid + "\n")
   await writeFile(registration + ".environment", process.env.OPENCODE_SERVICE_ENV_TEST ?? "")
-  const handoff = process.env.OPENCODE_PTY_HANDOFF ?? "null"
-  await writeFile(registration + `.handoff-${process.pid}`, handoff)
-  await writeFile(registration + ".handoff", handoff)
+  await writeFile(registration + ".handoff", process.env.OPENCODE_PTY_HANDOFF ?? "null")
 }
 if (mode === "signal") process.kill(process.pid, process.platform === "win32" ? "SIGTERM" : "SIGKILL")
 
@@ -61,15 +59,11 @@ const server = Bun.serve({
   port: 0,
   async fetch(request): Promise<Response> {
     const pathname = new URL(request.url).pathname
-    if (pathname.startsWith("/api/experimental/")) await appendFile(registration + ".pty-requests", pathname + "\n")
     if (mode === "protocol" && pathname === "/api/experimental/persistent-pty/handoff") {
       await writeFile(registration + ".handoff-request", "")
       return Response.json({ handoff: null })
     }
-    if (
-      pathname === "/api/experimental/persistent-pty/handoff" &&
-      (mode === "handoff" || mode === "slow-handoff" || mode === "hanging-handoff")
-    ) {
+    if (pathname === "/api/experimental/persistent-pty/handoff" && (mode === "handoff" || mode === "slow-handoff")) {
       if (request.method !== "POST" || request.headers.get("authorization") !== "Basic " + btoa("opencode:private"))
         return new Response(null, { status: 401 })
       // A handoff suspends running Code Mode scripts before answering, past the old 2-second request timeout.
@@ -79,14 +73,12 @@ const server = Bun.serve({
     }
     if (pathname === "/api/experimental/persistent-pty/handoff" && mode === "handoff-broken")
       return new Response(null, { status: 500 })
-    if (pathname === "/api/experimental/persistent-pty/handoff" && mode === "handoff-timeout")
-      return new Promise<Response>(() => {})
     if (pathname !== "/api/info") return new Response(null, { status: 404 })
     if (mode === "protocol" && (await Bun.file(registration + ".missing-health").exists()))
       return new Response(null, { status: 404 })
     requests += 1
     if (mode === "starting") await writeFile(registration + ".status-request", "")
-    if (mode === "hanging" || mode === "hanging-handoff" || mode === "handoff-timeout" || controlled === "hang") {
+    if (mode === "hanging" || controlled === "hang") {
       await appendFile(registration + ".requests", process.pid + "\n")
       return new Promise<Response>(() => {})
     }
@@ -136,10 +128,6 @@ await rename(registration + ".tmp", registration)
 async function shutdown(signal?: NodeJS.Signals) {
   if (signal !== undefined) {
     await writeFile(registration + ".signal", signal)
-    await writeFile(
-      registration + ".sidecar-at-signal",
-      (await Bun.file(registration + ".pty-handoff").exists()) ? "present" : "absent",
-    )
     const starts = (
       await Bun.file(registration + ".starts")
         .text()

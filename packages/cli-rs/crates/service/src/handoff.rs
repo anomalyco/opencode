@@ -55,7 +55,7 @@ pub async fn prepare(transport: Arc<dyn Transport>, file: &Path, info: &Registra
                 "Background service cannot hand off persistent terminals; shutting them down before replacement: {cause}"
             );
             let _ = tokio::time::timeout(timeout, client.experimental_persistent_pty_shutdown()).await;
-            return;
+            Value::Null
         }
     };
     if let Err(cause) = publish(file, info, handoff) {
@@ -230,13 +230,11 @@ mod tests {
         prepare(server.clone(), &file, &info(9), Duration::from_secs(1)).await;
         let urls: Vec<String> = server.requests().into_iter().map(|(url, _)| url).collect();
         assert_eq!(urls, [HANDOFF_URL, SHUTDOWN_URL]);
-        assert!(!sidecar(&file).exists());
+        let text = std::fs::read_to_string(sidecar(&file)).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["handoff"], Value::Null);
+        assert_eq!(value["source"]["pid"], 9);
         assert_eq!(environment(&file).1, None);
-        // A failed attempt writes nothing, so a later prepare retries and can publish a ticket.
-        let recovered = Arc::new(Server::default().reply(HANDOFF_URL, Reply::json(200, handoff_body())));
-        prepare(recovered.clone(), &file, &info(9), Duration::from_secs(1)).await;
-        assert_eq!(recovered.requests().len(), 1);
-        assert!(environment(&file).1.is_some());
         clear(&file);
         assert!(!sidecar(&file).exists());
     }

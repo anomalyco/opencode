@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test"
 import { Service, type EnsureReason } from "../src/promise/service"
-import { expectNotListening, serviceFixture, stopSignal } from "./fixture/service-fixture"
+import {
+  expectNotListening,
+  serviceFixture,
+  stopSignal,
+} from "./fixture/service-fixture"
 import { accelerate } from "./fixture/service-timing"
 
 const ensure = accelerate(Service.ensure)
@@ -165,11 +169,7 @@ test("stops the registered service even when terminal handoff fails", async () =
 
   expect(await fixture.signal()).toBe(stopSignal)
   expect(await Bun.file(registration).exists()).toBe(false)
-  expect(await Bun.file(registration + ".pty-handoff").exists()).toBe(false)
-  expect((await Bun.file(registration + ".pty-requests").text()).trim().split("\n")).toEqual([
-    "/api/experimental/persistent-pty/handoff",
-    "/api/experimental/persistent-pty/shutdown",
-  ])
+  expect((await Bun.file(registration + ".pty-handoff").json()).handoff).toBeNull()
 })
 
 test("stop escalates when the registration disappears before the process exits", async () => {
@@ -187,3 +187,4 @@ test("stop escalates when the registration disappears before the process exits",
   expect(await Bun.file(registration).exists()).toBe(false)
   await existing.exited
 })
+

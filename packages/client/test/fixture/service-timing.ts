@@ -8,7 +8,7 @@ const timing: Partial<EnsureTiming> = {
   stopPollInterval: 5,
   stopPollAttempts: 30,
   unresponsiveAttempts: 3,
-  handoffTimeout: 100,
+  finalProbeTimeout: 150,
 }
 
 export function accelerate<A extends object, B>(fn: (options?: A) => B) {

@@ -11,25 +11,16 @@ type Sidecar = {
   readonly expiresAt: number
 }
 
+/** The handoff saves running Code Mode scripts before it answers, so allow a little longer than a regular request. */
+const HANDOFF_TIMEOUT = 3_000
+
 /**
  * Publish the ticket before stopping its owner so every replacement contender can adopt it.
  * Never throws: terminals are best-effort, so any failure replaces the service without a handoff.
  */
 export async function prepare(file: string, info: Info, timeout: number) {
-  await prepareHandoff(file, info, timeout, false)
-}
-
-/**
- * Bounded recovery preparation for the unresponsive-eviction path. One handoff attempt, no
- * shutdown fallback that could break a concurrent caller's handoff, and writes or removes nothing
- * on failure.
- */
-export async function tryPrepare(file: string, info: Info, timeout: number): Promise<boolean> {
-  return prepareHandoff(file, info, timeout, true).catch(() => false)
-}
-
-async function prepareHandoff(file: string, info: Info, timeout: number, recovery: boolean): Promise<boolean> {
-  if (await prepared(file, info)) return true
+  const existing = await read(file)
+  if (existing !== undefined && existing.expiresAt > Date.now() && same(existing.source, info)) return
   const { OpenCode } = await import("./promise/index.js")
   const client = OpenCode.make({
     baseUrl: info.url,
@@ -39,31 +30,23 @@ async function prepareHandoff(file: string, info: Info, timeout: number, recover
     }),
   })
   const handoff = await client.experimental.persistentPty
-    .handoff({ signal: AbortSignal.timeout(timeout) })
+    .handoff({ signal: AbortSignal.timeout(Math.max(timeout, HANDOFF_TIMEOUT)) })
     .then(parse)
     .catch(async (cause: unknown) => {
       // Another caller may already have prepared and stopped this server.
-      if (recovery || (await prepared(file, info))) return undefined
+      const concurrent = await read(file)
+      if (concurrent !== undefined && concurrent.expiresAt > Date.now() && same(concurrent.source, info)) return
       console.warn(
         "Background service cannot hand off persistent terminals; shutting them down before replacement",
         cause,
       )
       await client.experimental.persistentPty.shutdown({ signal: AbortSignal.timeout(timeout) }).catch(() => {})
-      return undefined
+      return null
     })
-  if (handoff === undefined) return recovery && (await prepared(file, info))
-  return publish(file, info, handoff).then(
-    () => true,
-    (cause: unknown) => {
-      console.warn("Failed to publish persistent terminal handoff", cause)
-      return false
-    },
+  if (handoff === undefined) return
+  await publish(file, info, handoff).catch((cause: unknown) =>
+    console.warn("Failed to publish persistent terminal handoff", cause),
   )
-}
-
-async function prepared(file: string, info: Info) {
-  const existing = await read(file)
-  return existing !== undefined && existing.expiresAt > Date.now() && same(existing.source, info)
 }
 
 function parse(body: unknown) {

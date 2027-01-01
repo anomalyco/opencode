@@ -15,6 +15,9 @@ use serde_json::Value;
 
 use super::service::{Info, auth_header, normalize_origin};
 
+/// The handoff saves running Code Mode scripts before it answers, so allow a little longer than a
+/// regular request (`packages/client/src/pty-handoff.ts`).
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 /// Upper bound on sidecar and handoff JSON files (~200-500 B in practice).
 const MAX_JSON_FILE_BYTES: u64 = 64 * 1024;
 
@@ -129,7 +132,7 @@ fn parse_handoff(body: &Value) -> Result<Option<Handoff>, String> {
     Ok(Some(handoff))
 }
 
-fn publish(file: &Path, info: &Info, handoff: Option<Handoff>) -> bool {
+fn publish(file: &Path, info: &Info, handoff: Option<Handoff>) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut nonce = [0u8; 8];
     getrandom::fill(&mut nonce).ok();
@@ -159,7 +162,7 @@ fn publish(file: &Path, info: &Info, handoff: Option<Handoff>) -> bool {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let Ok(file_handle) = opts.open(&tmp) else { return false };
+    let Ok(file_handle) = opts.open(&tmp) else { return };
     let write_ok = {
         let mut writer = std::io::BufWriter::new(file_handle);
         serde_json::to_writer(&mut writer, &sidecar).is_ok()
@@ -167,43 +170,32 @@ fn publish(file: &Path, info: &Info, handoff: Option<Handoff>) -> bool {
     };
     if !write_ok || std::fs::rename(&tmp, handoff_path(file)).is_err() {
         std::fs::remove_file(&tmp).ok();
-        return false;
     }
-    true
 }
 
-fn prepared(file: &Path, info: &Info) -> bool {
-    read(file).is_some_and(|existing| existing.expires_at > now_ms() && same_source(&existing.source, info))
-}
-
-/// `PtyHandoff.prepare` (`packages/client/src/pty-handoff.ts`).
+/// `PtyHandoff.prepare` (`packages/client/src/pty-handoff.ts:22-50`).
 pub(super) fn prepare(file: &Path, info: &Info, timeout: Duration) {
-    if prepared(file, info) {
+    if let Some(existing) = read(file)
+        && existing.expires_at > now_ms()
+        && same_source(&existing.source, info)
+    {
         return;
     }
-    match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout).and_then(|v| parse_handoff(&v)) {
-        Ok(handoff) => {
-            publish(file, info, handoff);
-        }
+    let handoff = match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout.max(HANDOFF_TIMEOUT)).and_then(|v| parse_handoff(&v)) {
+        Ok(h) => Some(h),
         Err(_) => {
-            if prepared(file, info) {
+            if let Some(concurrent) = read(file)
+                && concurrent.expires_at > now_ms()
+                && same_source(&concurrent.source, info)
+            {
                 return;
             }
             post_pty(info, "/api/experimental/persistent-pty/shutdown", timeout).ok();
+            Some(None)
         }
-    }
-}
-
-/// `PtyHandoff.tryPrepare` (`packages/client/src/pty-handoff.ts`): bounded recovery preparation
-/// for the unresponsive-eviction path. One handoff attempt, no `/shutdown` fallback, and writes
-/// or removes nothing on failure.
-pub(super) fn prepare_for_recovery(file: &Path, info: &Info, timeout: Duration) -> bool {
-    if prepared(file, info) {
-        return true;
-    }
-    match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout).and_then(|v| parse_handoff(&v)) {
-        Ok(handoff) => publish(file, info, handoff),
-        Err(_) => prepared(file, info),
+    };
+    if let Some(handoff) = handoff {
+        publish(file, info, handoff);
     }
 }
 

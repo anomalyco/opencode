@@ -2,7 +2,7 @@
 
 **TypeScript.** `Service.ensure` (`packages/client/src/effect/service.ts:45-127`) replaces a
 service whose version does not match (`decide` returns `replace`, then `stop` with a PTY handoff),
-and stops a registered service that times out three probes in a row before it starts another. The TUI
+and stops a registered service that times out nine probes in a row (with a longer final 3-second probe) before it starts another. The TUI
 and `mini` ask for a match (`mismatch: "replace"`, `commands/handlers/default.ts:35-52`); the other
 commands use any version.
 

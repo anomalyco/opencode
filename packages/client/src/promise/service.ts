@@ -1,7 +1,7 @@
 import { readFile, rm } from "node:fs/promises"
 import type { DiscoverOptions, Endpoint, Info, EnsureOptions, StopOptions } from "../service.js"
 import { contenderPool, spawnServiceContender } from "../service-contender.js"
-import { ensureTiming, type EnsureTiming } from "../service-timing.js"
+import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
 import { decide, fallback, headers, isAlive, probeResult, same } from "../service-probe.js"
@@ -51,9 +51,13 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
     while (true) {
       if (Date.now() >= deadline)
         throw pool.failure() ?? new Error("Timed out waiting for the background service to start")
-      const registration = await registered(options.file, timing.requestTimeout)
+      const timeout =
+        timeouts !== undefined && timeouts.count + 1 >= timing.unresponsiveAttempts
+          ? timing.finalProbeTimeout
+          : timing.requestTimeout
+      const registration = await registered(options.file, timeout)
       // On Windows a killed service's closed port can time out instead of refusing; skip the
-      // grace window and handoff attempt when the registered PID is already gone.
+      // grace window when the registered PID is already gone.
       const live = registration.info !== undefined && isAlive(registration.info.pid)
       if (registration.timedOut && registration.info !== undefined && live) {
         timeouts = {
@@ -62,14 +66,8 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
         }
         if (timeouts.count >= timing.unresponsiveAttempts) {
           announce("missing")
-          const preserved = await PtyHandoff.tryPrepare(
-            options.file ?? fallback(),
-            registration.info,
-            timing.handoffTimeout,
-          ).catch(() => false)
-          if (!preserved)
-            console.warn("Background service is unresponsive; recovery cannot preserve persistent terminals")
-          if (preserved) await pool.stopOthers(registration.info.pid)
+          console.warn("Background service is unresponsive; recovery cannot preserve persistent terminals")
+          await PtyHandoff.clear(options.file ?? fallback())
           await terminate(registration.info, options, timing)
           pool.evict(registration.info.pid)
           pool.recruitNow()
@@ -111,14 +109,13 @@ export async function ensure(options: EnsureOptions = {}): Promise<Endpoint> {
 /** Stop the registered local service. */
 export async function stop(options: StopOptions = {}) {
   const info = await read(options.file)
-  const timing = ensureTiming(options)
   // Terminal handoff is best-effort; it must never keep the old service running.
   await (
     options.pty === "handoff" && info !== undefined
-      ? PtyHandoff.prepare(options.file ?? fallback(), info, timing.handoffTimeout)
+      ? PtyHandoff.prepare(options.file ?? fallback(), info, defaultEnsureTiming.requestTimeout)
       : PtyHandoff.clear(options.file ?? fallback())
   ).catch((cause: unknown) => console.warn("Failed to prepare persistent terminals for replacement", cause))
-  if (info !== undefined) await terminate(info, options, timing)
+  if (info !== undefined) await terminate(info, options, ensureTiming(options))
 }
 
 async function read(file?: string) {

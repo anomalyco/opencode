@@ -99,20 +99,6 @@ export function contenderPool(timing: EnsureTiming) {
       failure = undefined
       lastSpawn = 0
     },
-    /**
-     * Stop live attempts other than `pid` (such as contenders spawned before a newly published
-     * terminal handoff ticket existed) and drop them so their exits do not count as failures.
-     */
-    async stopOthers(pid: number) {
-      const others = [...contenders].filter((item) => item.child.pid !== pid)
-      await Promise.all(
-        others.map(async (item) => {
-          await stopContender(item)
-          item.release()
-          contenders.delete(item)
-        }),
-      )
-    },
     /** Let the next attempt start without waiting a spawn delay. */
     recruitNow() {
       lastSpawn = Date.now() - spawnDelay
@@ -164,34 +150,6 @@ function contenderFailure(contender: ServiceContender) {
 
 export function contenderFinished(contender: ServiceContender) {
   return contender.error() !== undefined || contender.exited()
-}
-
-const stopGrace = 100
-const stopForceWait = 1_000
-
-async function stopContender(item: ServiceContender) {
-  if (contenderFinished(item) || item.child.exitCode !== null || item.child.signalCode !== null) return
-  if (item.child.pid === undefined) return
-  if (item.child.kill("SIGTERM") && (await waitForExit(item.child, stopGrace))) return
-  if (item.child.exitCode !== null || item.child.signalCode !== null) return
-  item.child.kill("SIGKILL")
-  await waitForExit(item.child, stopForceWait)
-}
-
-function waitForExit(child: ChildProcess, timeout: number) {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
-  return new Promise<boolean>((resolve) => {
-    const done = (exited: boolean) => {
-      clearTimeout(timer)
-      child.off("exit", onExit)
-      child.off("error", onExit)
-      resolve(exited)
-    }
-    const onExit = () => done(true)
-    const timer = setTimeout(() => done(false), timeout)
-    child.once("exit", onExit)
-    child.once("error", onExit)
-  })
 }
 
 function startupError(message: string, stderr: string) {

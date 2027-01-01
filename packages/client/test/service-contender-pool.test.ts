@@ -95,37 +95,6 @@ test("evicting a replaced owner forgets its failure and restarts the spawn clock
   expect(owner.child.exitCode).toBeNull()
 })
 
-test("stopOthers terminates and drops pre-handoff contenders without failing the pool", async () => {
-  const pool = contenderPool({ ...defaultEnsureTiming, spawnDelay: 0 })
-  const owner = running()
-  const stale =
-    process.platform === "win32"
-      ? running()
-      : spawn(`process.on("SIGTERM", () => {}); console.error("ready"); setTimeout(() => {}, 60_000)`)
-  if (process.platform !== "win32") {
-    await new Promise<void>((resolve) => {
-      const read = () => {
-        if (!stale.stderr().includes("ready")) return
-        stale.child.stderr?.off("data", read)
-        resolve()
-      }
-      stale.child.stderr?.on("data", read)
-      read()
-    })
-  }
-  pool.add(owner)
-  pool.add(stale)
-  expect(pool.shouldRecruit(false)).toBe(false)
-
-  await pool.stopOthers(owner.child.pid!)
-
-  expect(stale.child.exitCode !== null || stale.child.signalCode !== null).toBe(true)
-  expect(pool.reap()).toBeUndefined()
-  expect(pool.failure()).toBeUndefined()
-  expect(owner.child.exitCode).toBeNull()
-  expect(pool.shouldRecruit(false)).toBe(true)
-})
-
 test("an unanswered registration gets one spawn delay before an attempt competes", () => {
   const timing = { ...defaultEnsureTiming, spawnDelay: 60_000 }
   expect(contenderPool(timing).shouldRecruit(false)).toBe(true)

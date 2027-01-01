@@ -37,6 +37,8 @@ fn fast() -> Timing {
     Timing {
         poll: Duration::from_millis(20),
         request: Duration::from_millis(100),
+        final_request: Duration::from_millis(150),
+        unresponsive_attempts: 3,
         delays: Delays { spawn: Duration::from_millis(200), max_spawn: Duration::from_millis(1_200) },
         deadline: Duration::from_millis(3_000),
         stop: Poll { interval: Duration::from_millis(5), attempts: 100 },
@@ -746,7 +748,7 @@ fn channel_build(fixture: &Fixture, mode: &str) -> (Options, PathBuf, PathBuf) {
 fn one_contender() -> Timing {
     let deadline = Duration::from_secs(10);
     let delays = Delays { spawn: Duration::from_secs(2), max_spawn: Duration::from_secs(2) };
-    Timing { request: deadline, delays, deadline, ..fast() }
+    Timing { request: deadline, final_request: deadline, delays, deadline, ..fast() }
 }
 
 fn spawned(spawns: &Path) -> usize {

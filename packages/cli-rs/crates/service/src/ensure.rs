@@ -22,6 +22,10 @@ use crate::ts_command::TsCommand;
 pub struct Timing {
     pub poll: Duration,
     pub request: Duration,
+    /// Timeout for the last probe before a live registered service counts as unresponsive.
+    pub final_request: Duration,
+    /// Probes in a row without an answer before a live registered service counts as unresponsive.
+    pub unresponsive_attempts: u32,
     pub delays: Delays,
     /// Wall-clock bound of the whole wait (`promiseTimeout`).
     pub deadline: Duration,
@@ -34,6 +38,8 @@ impl Default for Timing {
         Self {
             poll: Duration::from_millis(25),
             request: probe::REQUEST_TIMEOUT,
+            final_request: Duration::from_secs(3),
+            unresponsive_attempts: 9,
             delays: Delays { spawn: Duration::from_secs(5), max_spawn: Duration::from_secs(30) },
             deadline: Duration::from_secs(120),
             stop: Poll::default(),
@@ -81,9 +87,6 @@ pub struct Ensured {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Error(pub String);
-
-/// Probes in a row without an answer before a registered service counts as unresponsive.
-const UNRESPONSIVE: u32 = 3;
 
 /// Older services `ensure` replaces before it takes one, so it never fights another client for long.
 const REPLACEMENTS: u32 = 5;
@@ -141,11 +144,20 @@ impl Run<'_> {
         let file = &self.options.file;
         let info = registration::read(file);
         let probe = match &info {
-            Some(info) => probe::probe(self.transport.as_ref(), info, self.options.timing.request).await,
+            Some(info) => {
+                let final_probe = matches!(
+                    &self.timeouts,
+                    Some((previous, count))
+                        if previous.same(info) && count + 1 >= self.options.timing.unresponsive_attempts
+                );
+                let timeout = if final_probe { self.options.timing.final_request } else { self.options.timing.request };
+                probe::probe(self.transport.as_ref(), info, timeout).await
+            }
             None => Probe { service: None, timed_out: false },
         };
+        let live = info.as_ref().is_some_and(|info| stop::running(info.pid));
         match (&info, probe.timed_out) {
-            (Some(info), true) => self.unresponsive(info).await?,
+            (Some(info), true) => self.unresponsive(info, live).await?,
             _ => self.timeouts = None,
         }
         // Only a service registered in `file` that this call did not start is held to the version (TS checks its own file
@@ -180,7 +192,7 @@ impl Run<'_> {
         if let Some(failure) = self.pool.reap() {
             return Err(Error(failure));
         }
-        if self.pool.should_recruit(info.is_some(), Instant::now()) {
+        if self.timeouts.is_none() && self.pool.should_recruit(live, Instant::now()) {
             self.announce();
             let contender = Contender::spawn(&self.options.command, &self.environment())
                 .map_err(|error| Error(spawn_error(&self.options.command, &error)))?;
@@ -194,20 +206,22 @@ impl Run<'_> {
     // does that only for a process it started itself or one that no longer runs (a stale
     // registration: on Windows a killed service's closed port times out rather than refuses), and
     // otherwise gives up (docs/architecture.md).
-    async fn unresponsive(&mut self, info: &Registration) -> Result<(), Error> {
-        let count = match &self.timeouts {
-            Some((previous, count)) if previous.same(info) => count + 1,
-            _ => 1,
-        };
-        self.timeouts = Some((info.clone(), count));
-        if count < UNRESPONSIVE {
-            return Ok(());
-        }
-        if !self.pool.owns(info.pid) && stop::running(info.pid) {
-            return Err(Error(format!(
-                "Background service at {} (pid {}) is not responding. Stop it with `opencode service stop`, or pass --server.",
-                info.url, info.pid
-            )));
+    async fn unresponsive(&mut self, info: &Registration, live: bool) -> Result<(), Error> {
+        if live {
+            let count = match &self.timeouts {
+                Some((previous, count)) if previous.same(info) => count + 1,
+                _ => 1,
+            };
+            self.timeouts = Some((info.clone(), count));
+            if count < self.options.timing.unresponsive_attempts {
+                return Ok(());
+            }
+            if !self.pool.owns(info.pid) {
+                return Err(Error(format!(
+                    "Background service at {} (pid {}) is not responding. Stop it with `opencode service stop`, or pass --server.",
+                    info.url, info.pid
+                )));
+            }
         }
         self.announce();
         handoff::clear(&self.options.file);
@@ -282,4 +296,76 @@ fn spawn_error(command: &[OsString], error: &std::io::Error) -> String {
         "Failed to start server: {program}: {error}. Install opencode or set {} to the TypeScript opencode binary.",
         TsCommand::VAR
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use bytes::Bytes;
+    use opencode_api::transport::{BoxFuture, Request, Response};
+
+    use super::*;
+
+    struct Recovering {
+        pid: u32,
+        hang: u32,
+        delay: Duration,
+        calls: AtomicU32,
+    }
+
+    impl Transport for Recovering {
+        fn send(&self, _request: Request) -> BoxFuture<'_, Result<Response, String>> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let hang = self.hang;
+            let delay = self.delay;
+            let body = format!(r#"{{"version":"1.0.0","pid":{}}}"#, self.pid);
+            Box::pin(async move {
+                if attempt <= hang {
+                    return std::future::pending().await;
+                }
+                tokio::time::sleep(delay).await;
+                Ok(Response {
+                    status: 200,
+                    headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                    body: Box::pin(futures_util::stream::iter([Ok(Bytes::from(body))])),
+                })
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reuses_a_stalled_service_that_answers_the_longer_final_probe() {
+        let defaults = Timing::default();
+        assert_eq!(defaults.unresponsive_attempts, 9);
+        assert_eq!(defaults.request, Duration::from_secs(2));
+        assert_eq!(defaults.final_request, Duration::from_secs(3));
+
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let file = dir.path().join("service.json");
+        let pid = std::process::id();
+        std::fs::write(&file, format!(r#"{{"url":"http://127.0.0.1:4097","pid":{pid},"version":"1.0.0"}}"#)).unwrap();
+
+        let transport = Arc::new(Recovering {
+            pid,
+            hang: defaults.unresponsive_attempts - 1,
+            delay: Duration::from_millis(2_500),
+            calls: AtomicU32::new(0),
+        });
+        // Zero spawn delay ensures any unsuppressed recruitment immediately fails on the missing binary.
+        let options = Options {
+            file: file.clone(),
+            state: dir.path().to_path_buf(),
+            command: vec![OsString::from("/nonexistent/opencode-ts")],
+            env: Vec::new(),
+            version: None,
+            timing: Timing { delays: Delays { spawn: Duration::ZERO, max_spawn: Duration::ZERO }, ..defaults },
+        };
+        let mut started = false;
+        let ensured = ensure(transport.clone(), &options, &mut |_| started = true).await.unwrap();
+        assert_eq!(ensured.service.endpoint.url, "http://127.0.0.1:4097");
+        assert_eq!(transport.calls.load(Ordering::SeqCst), defaults.unresponsive_attempts);
+        assert!(!started);
+        assert!(file.exists());
+    }
 }
