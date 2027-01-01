@@ -120,6 +120,10 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         let error = "ECONNREFUSED: Unable to connect. Is the computer able to access the url?".to_owned();
         super::preview_step(s, "github-copilot", connect(State::Failed(sel(oauth("device", "Login with GitHub Copilot")), error, Retry::Start)));
     }),
+    ("connect-load-failed", |s| {
+        let error = "Location not found: /home/user/project".to_owned();
+        super::preview_step(s, "github-copilot", connect(State::LoadFailed { attempt: 0, error }));
+    }),
     ("connect-console-start", |s| {
         let (_, _, catalog) = console_catalog();
         super::preview_step(s, "opencode", connect(State::Choosing { attempt: 1, catalog }));

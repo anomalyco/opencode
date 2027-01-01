@@ -95,6 +95,9 @@ impl Sel {
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Loading { attempt: u32 },
+    /// The server could not describe the integration (for example, the project directory does
+    /// not exist on that server), so no method can work until a retry loads it.
+    LoadFailed { attempt: u32, error: String },
     Choosing { attempt: u32, catalog: Rc<Catalog> },
     Form(Sel, form::Form),
     Starting(Sel),
@@ -121,6 +124,7 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Loaded { attempt: u32, catalog: Catalog, manual: bool },
+    LoadFailed { attempt: u32, error: String },
     MethodSelected(usize),
     Form(form::Input),
     FormBrowserOpened { attempt: u32, browser: u32, opened: bool },
@@ -150,6 +154,7 @@ impl Event {
     fn attempt(&self) -> Option<u32> {
         match self {
             Self::Loaded { attempt, .. }
+            | Self::LoadFailed { attempt, .. }
             | Self::FormBrowserOpened { attempt, .. }
             | Self::OauthStarted { attempt, .. }
             | Self::CommandStarted { attempt, .. }
@@ -222,6 +227,11 @@ pub fn transition(state: &State, event: Event) -> Transition {
         State::Loading { attempt } => match event {
             Event::Loaded { catalog, manual, .. } if !manual && catalog.methods.len() == 1 => select(Rc::new(catalog), 0, attempt + 1, None),
             Event::Loaded { catalog, .. } => (State::Choosing { attempt: *attempt, catalog: Rc::new(catalog) }, vec![]),
+            Event::LoadFailed { error, .. } => (State::LoadFailed { attempt: *attempt, error }, vec![]),
+            _ => same(state, vec![]),
+        },
+        State::LoadFailed { attempt, .. } => match event {
+            Event::Retry => (State::Loading { attempt: attempt + 1 }, vec![Effect::Load { attempt: attempt + 1 }]),
             _ => same(state, vec![]),
         },
         _ => after_load(state, event),
@@ -341,7 +351,7 @@ pub fn screen(state: &State) -> Screen {
         State::Choosing { catalog, .. } if catalog.methods.is_empty() => Screen::EnvironmentOnly,
         State::Choosing { .. } => Screen::Methods,
         State::Form(..) => Screen::Form,
-        State::Failed(..) => Screen::Failed,
+        State::LoadFailed { .. } | State::Failed(..) => Screen::Failed,
         _ => match signin(state) {
             Some(Signin::Key(_)) => Screen::Key,
             Some(Signin::Code { .. }) => Screen::Code,
@@ -354,7 +364,7 @@ pub fn screen(state: &State) -> Screen {
 
 pub fn attempt(state: &State) -> Option<u32> {
     match state {
-        State::Loading { attempt } | State::Choosing { attempt, .. } => Some(*attempt),
+        State::Loading { attempt } | State::LoadFailed { attempt, .. } | State::Choosing { attempt, .. } => Some(*attempt),
         State::Disposed => None,
         _ => sel(state).map(|s| s.attempt),
     }
@@ -385,6 +395,14 @@ pub fn catalog(state: &State) -> Option<&Catalog> {
     match state {
         State::Choosing { catalog, .. } => Some(catalog),
         _ => sel(state).map(|s| &*s.catalog),
+    }
+}
+
+/// What went wrong, for the failed screen.
+pub fn failure(state: &State) -> Option<&str> {
+    match state {
+        State::LoadFailed { error, .. } | State::Failed(_, error, _) => Some(error),
+        _ => None,
     }
 }
 

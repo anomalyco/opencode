@@ -230,10 +230,10 @@ fn methods<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
 
 /// `ErrorRow` (`dialog.tsx:903-916`, `#63829`): ban sign, error message, right-aligned retry.
 fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
-    let error = match current(s) {
-        Conn::Failed(_, e, _) => e.clone(),
-        _ => String::new(),
-    };
+    let state = current(s);
+    let error = conn::failure(state).unwrap_or_default().to_owned();
+    // Nothing was authorized yet when the integration itself failed to load.
+    let plain = console || matches!(state, Conn::LoadFailed { .. });
     let retry_label = if console {
         opencode_i18n::t!("provider.connect.console.retry")
     } else {
@@ -243,12 +243,12 @@ fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
         .on_press(|s: &mut H, tx: &mut Tx| input(s, Input::Retry, tx))
         .build(&kit(p))
         .key("connect-retry");
-    build_failed_layout(p, console, error, retry)
+    build_failed_layout(p, plain, error, retry)
 }
 
 #[inline(never)]
-fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
-    let words = if console { error } else { opencode_i18n::t!("provider.connect.status.failed", error = error) };
+fn build_failed_layout(p: &Pal, plain: bool, error: String, retry: El) -> El {
+    let words = if plain { error } else { opencode_i18n::t!("provider.connect.status.failed", error = error) };
     col()
         .key("connect-failed")
         .gap(20.0)
